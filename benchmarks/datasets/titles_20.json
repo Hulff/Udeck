@@ -1,0 +1,202 @@
+[
+  {
+    "id": "t01",
+    "lang": "en",
+    "input": "Daft Punk - One More Time (Official Video) HD",
+    "expected": {
+      "artist": "Daft Punk",
+      "title": "One More Time"
+    },
+    "tags": ["Official Video", "HD", "Electronic"]
+  },
+  {
+    "id": "t02",
+    "lang": "pt",
+    "input": "Legião Urbana - Pais E Filhos Video Oficial [Remastered 4K]",
+    "expected": {
+      "artist": "Legião Urbana",
+      "title": "Pais E Filhos"
+    },
+    "tags": ["Video Oficial", "4K", "Remastered"]
+  },
+  {
+    "id": "t03",
+    "lang": "en",
+    "input": "Queen - Bohemian Rhapsody (Official Music Video) Remastered",
+    "expected": {
+      "artist": "Queen",
+      "title": "Bohemian Rhapsody"
+    },
+    "tags": ["Official Music Video", "Remastered"]
+  },
+  {
+    "id": "t04",
+    "lang": "pt",
+    "input": "Chorão Ao Vivo Clipe Oficial - Charlie Brown Jr.",
+    "expected": {
+      "artist": "Charlie Brown Jr.",
+      "title": "Chorão"
+    },
+    "tags": ["Ao Vivo", "Clipe Oficial", "Live"]
+  },
+  {
+    "id": "t05",
+    "lang": "en",
+    "input": "Shape of You - Ed Sheeran (Lyrics) ft. Stormzy",
+    "expected": {
+      "artist": "Ed Sheeran feat. Stormzy",
+      "title": "Shape of You"
+    },
+    "tags": ["Lyrics", "ft.", "Audio"]
+  },
+  {
+    "id": "t06",
+    "lang": "pt",
+    "input": "Marília Mendonça - Infiel (Ao Vivo) Letra HD",
+    "expected": {
+      "artist": "Marília Mendonça",
+      "title": "Infiel"
+    },
+    "tags": ["Ao Vivo", "Letra", "HD"]
+  },
+  {
+    "id": "t07",
+    "lang": "en",
+    "input": "Linkin Park - Numb [Official Audio] 4K",
+    "expected": {
+      "artist": "Linkin Park",
+      "title": "Numb"
+    },
+    "tags": ["Official Audio", "4K"]
+  },
+  {
+    "id": "t08",
+    "lang": "pt",
+    "input": "Evidências - Chitãozinho e Xororó (Clipe Oficial Ao Vivo)",
+    "expected": {
+      "artist": "Chitãozinho e Xororó",
+      "title": "Evidências"
+    },
+    "tags": ["Clipe Oficial", "Ao Vivo"]
+  },
+  {
+    "id": "t09",
+    "lang": "en",
+    "input": "Billie Eilish - bad guy (Official Music Video) [Audio]",
+    "expected": {
+      "artist": "Billie Eilish",
+      "title": "bad guy"
+    },
+    "tags": ["Official Music Video", "Audio"]
+  },
+  {
+    "id": "t10",
+    "lang": "pt",
+    "input": "Tim Maia - Azul da Colorido (Audio HD)",
+    "expected": {
+      "artist": "Tim Maia",
+      "title": "Azul da Colorido"
+    },
+    "tags": ["Audio", "HD"]
+  },
+  {
+    "id": "t11",
+    "lang": "en",
+    "input": "Michael Jackson - Thriller (Official Video) 4K Ultra HD",
+    "expected": {
+      "artist": "Michael Jackson",
+      "title": "Thriller"
+    },
+    "tags": ["Official Video", "4K", "Ultra HD"]
+  },
+  {
+    "id": "t12",
+    "lang": "pt",
+    "input": "Jorge & Mateus - Sosseguei (Ao Vivo em Goiânia) [Vídeo Oficial]",
+    "expected": {
+      "artist": "Jorge & Mateus",
+      "title": "Sosseguei"
+    },
+    "tags": ["Ao Vivo", "Vídeo Oficial"]
+  },
+  {
+    "id": "t13",
+    "lang": "en",
+    "input": "Stairway to Heaven - Led Zeppelin (Live at Madison Square Garden)",
+    "expected": {
+      "artist": "Led Zeppelin",
+      "title": "Stairway to Heaven"
+    },
+    "tags": ["Live", "Concert"]
+  },
+  {
+    "id": "t14",
+    "lang": "pt",
+    "input": "Skank - Pacato Cidadão (Letra / Lyrics)",
+    "expected": {
+      "artist": "Skank",
+      "title": "Pacato Cidadão"
+    },
+    "tags": ["Letra", "Lyrics"]
+  },
+  {
+    "id": "t15",
+    "lang": "en",
+    "input": "Smells Like Teen Spirit - Nirvana (Official Music Video)",
+    "expected": {
+      "artist": "Nirvana",
+      "title": "Smells Like Teen Spirit"
+    },
+    "tags": ["Official Music Video"]
+  },
+  {
+    "id": "t16",
+    "lang": "pt",
+    "input": "Racionais MCs - Vida Louca Pr Parte 1 (Audio Oficial)",
+    "expected": {
+      "artist": "Racionais MCs",
+      "title": "Vida Louca Pr Parte 1"
+    },
+    "tags": ["Audio Oficial"]
+  },
+  {
+    "id": "t17",
+    "lang": "en",
+    "input": "Blinding Lights - The Weeknd (Official Video) feat. someone",
+    "expected": {
+      "artist": "The Weeknd feat. someone",
+      "title": "Blinding Lights"
+    },
+    "tags": ["Official Video", "feat."]
+  },
+  {
+    "id": "t18",
+    "lang": "pt",
+    "input": "Águas de Março - Elis Regina e Tom Jobim (Ao Vivo / Live 1974)",
+    "expected": {
+      "artist": "Elis Regina e Tom Jobim",
+      "title": "Águas de Março"
+    },
+    "tags": ["Ao Vivo", "Live"]
+  },
+  {
+    "id": "t19",
+    "lang": "en",
+    "input": "Nothing Else Matters (Lyrics) HD",
+    "expected": {
+      "artist": "",
+      "title": "Nothing Else Matters"
+    },
+    "tags": ["Lyrics", "HD", "no_artist"]
+  },
+  {
+    "id": "t20",
+    "lang": "pt",
+    "input": "Trem Bala (Letra Oficial) Audio",
+    "expected": {
+      "artist": "",
+      "title": "Trem Bala"
+    },
+    "tags": ["Letra", "Audio", "no_artist"]
+  }
+]

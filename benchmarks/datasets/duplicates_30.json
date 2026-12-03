@@ -1,0 +1,396 @@
+[
+  {
+    "group_id": "d01",
+    "description": "Codec hierarchy: FLAC vs MP3 same source",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song A", "artist": "Artist A", "album": "Album A", "duration_sec": 210, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song A", "artist": "Artist A", "album": "Album A", "duration_sec": 210, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 45000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d02",
+    "description": "Codec hierarchy: ALAC vs AAC",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song B", "artist": "Artist B", "album": "Album B", "duration_sec": 180, "bitrate_kbps": 256, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 5000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song B", "artist": "Artist B", "album": "Album B", "duration_sec": 180, "bitrate_kbps": 1000, "codec": "alac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d03",
+    "description": "Codec hierarchy: WAV vs Opus",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song C", "artist": "Artist C", "album": "Album C", "duration_sec": 200, "bitrate_kbps": 160, "codec": "opus", "source_bitrate_kbps": null, "file_size_bytes": 4000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song C", "artist": "Artist C", "album": "Album C", "duration_sec": 200, "bitrate_kbps": 1411, "codec": "wav", "source_bitrate_kbps": null, "file_size_bytes": 48000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d04",
+    "description": "Codec hierarchy: AAC vs MP3",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song D", "artist": "Artist D", "album": "Album D", "duration_sec": 220, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 9000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song D", "artist": "Artist D", "album": "Album D", "duration_sec": 220, "bitrate_kbps": 256, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 6000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d05",
+    "description": "Codec hierarchy: Opus vs MP3",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song E", "artist": "Artist E", "album": "Album E", "duration_sec": 190, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song E", "artist": "Artist E", "album": "Album E", "duration_sec": 190, "bitrate_kbps": 160, "codec": "opus", "source_bitrate_kbps": null, "file_size_bytes": 3800000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d06",
+    "description": "Transcoded trap: MP3 320 from 128 source loses to native 192 MP3",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song F", "artist": "Artist F", "album": "Album F", "duration_sec": 240, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": 128, "file_size_bytes": 9500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song F", "artist": "Artist F", "album": "Album F", "duration_sec": 240, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 5500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d07",
+    "description": "Transcoded trap: AAC from low source loses to native AAC",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song G", "artist": "Artist G", "album": "Album G", "duration_sec": 210, "bitrate_kbps": 320, "codec": "aac", "source_bitrate_kbps": 96, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song G", "artist": "Artist G", "album": "Album G", "duration_sec": 210, "bitrate_kbps": 160, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 4000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d08",
+    "description": "Bitrate tie-breaker: same codec, higher effective bitrate wins",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song H", "artist": "Artist H", "album": "Album H", "duration_sec": 205, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 5000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song H", "artist": "Artist H", "album": "Album H", "duration_sec": 205, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d09",
+    "description": "Tag tie-breaker: same codec and bitrate, complete tags + cover wins",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song I", "artist": "Artist I", "album": "Album I", "duration_sec": 195, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": false, "has_complete_tags": false, "fingerprint_match": true},
+      {"index": 1, "title": "Song I", "artist": "Artist I", "album": "Album I", "duration_sec": 195, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d10",
+    "description": "Size tie-breaker: same codec, bitrate, tags, larger file size wins",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song J", "artist": "Artist J", "album": "Album J", "duration_sec": 210, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8100000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song J", "artist": "Artist J", "album": "Album J", "duration_sec": 210, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d11",
+    "description": "Studio vs Studio within 2s tolerance",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song K", "artist": "Artist K", "album": "Album K", "duration_sec": 200, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song K", "artist": "Artist K", "album": "Album K", "duration_sec": 201, "bitrate_kbps": 320, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 30000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d12",
+    "description": "Studio vs Live via marker ('Ao Vivo')",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song L", "artist": "Artist L", "album": "Studio Album", "duration_sec": 180, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song L (Ao Vivo)", "artist": "Artist L", "album": "Live Album", "duration_sec": 190, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "d13",
+    "description": "Studio vs Live via duration diff > 15s",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song M", "artist": "Artist M", "album": "Album M", "duration_sec": 200, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song M Extended Live", "artist": "Artist M", "album": "Album M Live", "duration_sec": 230, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "d14",
+    "description": "Android mode: has_chromaprint false, tier possible even if perfect match",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song N", "artist": "Artist N", "album": "Album N", "duration_sec": 210, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song N", "artist": "Artist N", "album": "Album N", "duration_sec": 210, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "possible",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d15",
+    "description": "Studio vs Live via marker 'concert'",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song O", "artist": "Artist O", "album": "Album O", "duration_sec": 180, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song O (Concert Version)", "artist": "Artist O", "album": "Live O", "duration_sec": 185, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "d16",
+    "description": "Studio vs Live via marker 'acoustic session'",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song P", "artist": "Artist P", "album": "Album P", "duration_sec": 190, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song P (Acoustic Session)", "artist": "Artist P", "album": "Live P", "duration_sec": 192, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "d17",
+    "description": "Three copies studio codec hierarchy test",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song Q", "artist": "Artist Q", "album": "Album Q", "duration_sec": 210, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song Q", "artist": "Artist Q", "album": "Album Q", "duration_sec": 210, "bitrate_kbps": 256, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 6000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 2, "title": "Song Q", "artist": "Artist Q", "album": "Album Q", "duration_sec": 210, "bitrate_kbps": 1000, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 2,
+    "expected_trash_indices": [0, 1]
+  },
+  {
+    "group_id": "d18",
+    "description": "Three copies with transcoded trap and native winner",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song R", "artist": "Artist R", "album": "Album R", "duration_sec": 220, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": 128, "file_size_bytes": 9000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song R", "artist": "Artist R", "album": "Album R", "duration_sec": 220, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 5500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 2, "title": "Song R", "artist": "Artist R", "album": "Album R", "duration_sec": 220, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 9000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 2,
+    "expected_trash_indices": [0, 1]
+  },
+  {
+    "group_id": "d19",
+    "description": "Lossless tie breaker by file size",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song S", "artist": "Artist S", "album": "Album S", "duration_sec": 250, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song S", "artist": "Artist S", "album": "Album S", "duration_sec": 250, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 45000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d20",
+    "description": "Lossless tie breaker by tags and cover",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song T", "artist": "Artist T", "album": "Album T", "duration_sec": 230, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": false, "has_complete_tags": false, "fingerprint_match": true},
+      {"index": 1, "title": "Song T", "artist": "Artist T", "album": "Album T", "duration_sec": 230, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d21",
+    "description": "Opus vs AAC tie breaker",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song U", "artist": "Artist U", "album": "Album U", "duration_sec": 190, "bitrate_kbps": 160, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 4000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song U", "artist": "Artist U", "album": "Album U", "duration_sec": 190, "bitrate_kbps": 160, "codec": "opus", "source_bitrate_kbps": null, "file_size_bytes": 4000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d22",
+    "description": "ALAC vs FLAC tie breaker",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song V", "artist": "Artist V", "album": "Album V", "duration_sec": 210, "bitrate_kbps": 1000, "codec": "alac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song V", "artist": "Artist V", "album": "Album V", "duration_sec": 210, "bitrate_kbps": 1000, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d23",
+    "description": "Android mode with codec and tag difference",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song W", "artist": "Artist W", "album": "Album W", "duration_sec": 200, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 5000000, "has_cover": false, "has_complete_tags": false, "fingerprint_match": false},
+      {"index": 1, "title": "Song W", "artist": "Artist W", "album": "Album W", "duration_sec": 200, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "possible",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d24",
+    "description": "Studio vs Live mixed with live marker and duration",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song X", "artist": "Artist X", "album": "Album X", "duration_sec": 210, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song X Live", "artist": "Artist X", "album": "Live X", "duration_sec": 240, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "d25",
+    "description": "Multiple transcode traps and clean MP3",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song Y", "artist": "Artist Y", "album": "Album Y", "duration_sec": 180, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": 128, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song Y", "artist": "Artist Y", "album": "Album Y", "duration_sec": 180, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": 160, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 2, "title": "Song Y", "artist": "Artist Y", "album": "Album Y", "duration_sec": 180, "bitrate_kbps": 256, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 6000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 2,
+    "expected_trash_indices": [0, 1]
+  },
+  {
+    "group_id": "d26",
+    "description": "WAV vs FLAC tie breaker",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song Z", "artist": "Artist Z", "album": "Album Z", "duration_sec": 200, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song Z", "artist": "Artist Z", "album": "Album Z", "duration_sec": 200, "bitrate_kbps": 1411, "codec": "wav", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d27",
+    "description": "M4A vs AAC tie breaker",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song AA", "artist": "Artist AA", "album": "Album AA", "duration_sec": 215, "bitrate_kbps": 256, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 6000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song AA", "artist": "Artist AA", "album": "Album AA", "duration_sec": 215, "bitrate_kbps": 256, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 6000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "d28",
+    "description": "Studio vs Live with uppercase LIVE tag",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song BB", "artist": "Artist BB", "album": "Album BB", "duration_sec": 190, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song BB LIVE", "artist": "Artist BB", "album": "Live BB", "duration_sec": 195, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "d29",
+    "description": "Three copies lossless vs lossy",
+    "has_chromaprint": true,
+    "copies": [
+      {"index": 0, "title": "Song CC", "artist": "Artist CC", "album": "Album CC", "duration_sec": 200, "bitrate_kbps": 128, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 3500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 1, "title": "Song CC", "artist": "Artist CC", "album": "Album CC", "duration_sec": 200, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true},
+      {"index": 2, "title": "Song CC", "artist": "Artist CC", "album": "Album CC", "duration_sec": 200, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true}
+    ],
+    "expected_is_live": [false, false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 2,
+    "expected_trash_indices": [0, 1]
+  },
+  {
+    "group_id": "d30",
+    "description": "Android mode with multiple fuzzy matches",
+    "has_chromaprint": false,
+    "copies": [
+      {"index": 0, "title": "Song DD", "artist": "Artist DD", "album": "Album DD", "duration_sec": 220, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 5000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false},
+      {"index": 1, "title": "Song DD Remix", "artist": "Artist DD", "album": "Album DD", "duration_sec": 220, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false}
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "possible",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  }
+]
