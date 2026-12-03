@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "UdeckSpike",
+    "slug": "udeck-spike",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.udeck.spike",
+      "adaptiveIcon": {
+        "backgroundColor": "#0F1214"
+      }
+    },
+    "plugins": [
+      "./plugins/withYoutubedlAndroid"
+    ]
+  }
+}
