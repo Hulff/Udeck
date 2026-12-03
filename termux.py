@@ -4,9 +4,17 @@ import shutil
 import subprocess
 
 
-def has_api() -> bool:
-    return shutil.which("termux-dialog") is not None
+def media_scan(path) -> None:
+    if shutil.which("termux-media-scan"):
+        try:
+            subprocess.run(["termux-media-scan", str(path)],
+                           capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
 
+def has_api() -> bool:
+    import os
+    return shutil.which("termux-dialog") is not None and not os.environ.get("NO_API")
 
 def _run_json(cmd):
     try:

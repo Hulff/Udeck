@@ -89,7 +89,7 @@ def main() -> int:
     tag_title = title or info.get("track") or info.get("title")
     write_tags(path, tag_artist, tag_title)
     history.add(chosen["id"], chosen["title"], str(path))
-
+    termux.media_scan(path)
     print(f"Saved: {path}")
     termux.notify("Download finished", chosen["title"])
     return 0
