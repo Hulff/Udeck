@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "intent": {
+      "type": "string",
+      "enum": [
+        "search",
+        "download_result",
+        "retry_query",
+        "review_dupes",
+        "library_query",
+        "cleanup",
+        "undo",
+        "cancel",
+        "retry_job",
+        "unknown"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "query": {
+      "type": "string"
+    },
+    "result_index": {
+      "type": "integer",
+      "enum": [-1, 0, 1, 2]
+    },
+    "filter": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string",
+          "enum": ["none", "bitrate_kbps", "codec", "created_days", "is_live"]
+        },
+        "op": {
+          "type": "string",
+          "enum": ["none", "lt", "lte", "eq", "gt"]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": ["field", "op", "value"],
+      "additionalProperties": false
+    },
+    "clarification": {
+      "type": "string"
+    }
+  },
+  "required": ["intent", "confidence", "query", "result_index", "filter", "clarification"],
+  "additionalProperties": false
+}

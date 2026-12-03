@@ -1,0 +1,15 @@
+root ::= "{" ws "\"intent\"" ws ":" ws intent ws "," ws "\"confidence\"" ws ":" ws confidence ws "," ws "\"query\"" ws ":" ws string ws "," ws "\"result_index\"" ws ":" ws result-index ws "," ws "\"filter\"" ws ":" ws filter-obj ws "," ws "\"clarification\"" ws ":" ws string ws "}"
+
+intent ::= "\"search\"" | "\"download_result\"" | "\"retry_query\"" | "\"review_dupes\"" | "\"library_query\"" | "\"cleanup\"" | "\"undo\"" | "\"cancel\"" | "\"retry_job\"" | "\"unknown\""
+
+confidence ::= "0" ("." [0-9]+)? | "1" ("." "0"+)?
+
+result-index ::= "-1" | "0" | "1" | "2"
+
+filter-obj ::= "{" ws "\"field\"" ws ":" ws filter-field ws "," ws "\"op\"" ws ":" ws filter-op ws "," ws "\"value\"" ws ":" ws string ws "}"
+
+filter-field ::= "\"none\"" | "\"bitrate_kbps\"" | "\"codec\"" | "\"created_days\"" | "\"is_live\""
+filter-op ::= "\"none\"" | "\"lt\"" | "\"lte\"" | "\"eq\"" | "\"gt\""
+
+ws ::= ([ \t\n\r] ws)?
+string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "keep_index": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "reason": {
+      "type": "string"
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["rename", "write_tags", "embed_cover", "move_to_trash"]
+          },
+          "target_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9
+          },
+          "artist": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "target_index", "artist", "title"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["keep_index", "confidence", "reason", "actions"],
+  "additionalProperties": false
+}
