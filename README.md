@@ -1,0 +1,70 @@
+# Udeck
+
+Local-first music utility for **Desktop (Windows/Linux)** and **Android** (no backend, offline library/LLM, safe `.trash` with 30-day undo).
+
+> **Golden rule:** deterministic code measures and executes; the optional local LLM only classifies, formats, and explains; the user always confirms before files change.
+
+Specifications:
+- Architecture & flows: [`Udeck v1.1.md`](./Udeck%20v1.1.md)
+- UI & design tokens: [`DESIGN.md`](./DESIGN.md)
+- Phased roadmap & Phase 0 sign-off: [`PLAN.md`](./PLAN.md)
+- Phase 0 benchmark report: [`benchmarks/REPORT.md`](./benchmarks/REPORT.md)
+
+## Monorepo Layout
+
+```text
+Udeck/
+├── packages/
+│   ├── contracts/           # Zod + TS schemas, UdeckEngine interface, shared parity fixtures
+│   ├── tokens/              # Canonical design tokens + Tailwind v4 & NativeWind v4 adapters
+│   └── llm-assets/          # GBNF grammars, JSON Schemas, /no_think prompts (target_ctx=768)
+├── core/
+│   └── python-api/          # FastAPI + sse-starlette, yt-dlp, ffprobe, mutagen, Chromaprint, SQLite
+├── apps/
+│   ├── desktop/             # Tauri 2 + React + Vite + shadcn/ui + Tailwind v4 (Phase 2)
+│   └── android/             # Expo Dev Build + RN Reusables + NativeWind v4 (Phase 3)
+├── benchmarks/              # Phase 0 datasets (20/30/60), baseline rules, llama-server runner
+├── spikes/
+│   └── android-youtubedl/   # Validated Phase 0.4 Expo Dev Build (youtubedl-android + SAF .trash)
+└── legacy/
+    └── termux-cli/          # Original Termux Python prototype
+```
+
+## Status
+
+- **Phase 0 (Validation & Spike):** `PASS`
+  - Qwen3 `0.6B` / `1.7B` `Q4_K_M` passed `>= +10 pp` intent accuracy (`78.3%` / `85.0%` vs. `68.3%` rules) and `< 2 s` route latency (`p95` `821 ms` / `1792 ms`), locking `target_ctx = 768` and `2.0x` RAM guard.
+  - Android `youtubedl-android` (`0.18.1`) + `ffmpeg` + SAF `DocumentsContract.moveDocument` verified on physical device.
+- **Phase 1 (Contracts, Tokens & Python Core):** `COMPLETE`
+  - `@udeck/tokens`, `@udeck/contracts` (TypeScript + Zod + shared fixtures), and `core/python-api` (ephemeral port/token, `Host`/`Origin` validation, single-use confirmation plans, `.trash`/undo/30-day purge, SSE download jobs, RAM guard) tested with 100% parity.
+- **Phase 2 (Desktop MVP):** Next (`apps/desktop`).
+- **Phase 3 (Android Port):** Planned (`apps/android`).
+
+## Setup & Tests
+
+### Prerequisites
+- Node.js `>= 22`, `pnpm` (`12.x`)
+- Python `>= 3.12`
+- `ffmpeg` / `ffprobe` (optional `fpcalc` for desktop Chromaprint audio fingerprinting, `llama-server` for local LLM)
+
+### Install & Verify All Suites
+
+```bash
+pnpm install
+python3 -m venv core/python-api/.venv
+core/python-api/.venv/bin/pip install -r core/python-api/requirements.txt
+
+pnpm test:all
+```
+
+Individual suites:
+- `pnpm test:phase0` — Phase 0 datasets, GBNF/prompt checks, and baseline rules (`10` tests)
+- `pnpm test:tokens` — `@udeck/tokens` parity across JSON, Tailwind v4 CSS, and NativeWind preset (`3` tests)
+- `pnpm test:contracts` — `@udeck/contracts` `tsc --noEmit` + Vitest parity fixtures (`4` tests)
+- `pnpm test:python` — `core/python-api` parity, security, `.trash`/undo/purge, SSE, and LLM guardrails (`11` tests)
+
+### Run Local Python API Sidecar
+
+```bash
+core/python-api/.venv/bin/python -m udeck_api --port 0
+```
