@@ -1,5 +1,5 @@
 root ::= "{" ws "\"artist\"" ws ":" ws string "," ws "\"title\"" ws ":" ws string ws "}"
 
 # standard JSON primitives
-ws ::= ([ \t\n\r] ws)?
+ws ::= ""
 string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""

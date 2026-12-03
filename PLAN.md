@@ -8,7 +8,16 @@ Base specification: [`Udeck v1.1.md`](./Udeck%20v1.1.md)
 - **Existing prototype:** Preserved in `legacy/termux-cli/` as reference.
 - **Design tokens (`packages/tokens`):** Framework-agnostic TS/JSON tokens exporting a Tailwind v4 `@theme` CSS layer for Desktop and a Tailwind v3 / NativeWind v4 preset for Android.
 - **Android distribution:** Sideload APK (personal / GitHub Releases).
-- **Phase 0 LLM exit gate:** Minimum **+10 pp** semantic accuracy gain over deterministic rules, `< 2 s` route latency, real token budget verified (`512` vs. `768`/`1024`), and exact GGUF size / `1.5x` RAM threshold measured.
+- **Phase 0 LLM exit gate:** Minimum **+10 pp** semantic accuracy gain over deterministic rules, `< 2 s` route latency, real token budget verified (`512` -> bumped to `768`), and exact GGUF size / `2.0x` RAM threshold measured.
+
+## Phase 0 Empirical Sign-Off (Measured)
+
+- **Benchmark 0.3 (`PASS`):**
+  - Rules baseline: `titles_20` **35.0%** (`7/20`), `duplicates_30` **100.0%** (`30/30`), `chat_60` **68.3%** (`41/60`).
+  - `qwen3-0.6b-q4_k_m` (`378.3 MB` disk, `858.7 MB` peak RSS): `titles_20` **60.0%** (`+25.0 pp`), `chat_60` **78.3%** (`+10.0 pp`), `duplicates_30` `66.7%`, route p50/p95 **701.1 / 821.0 ms**.
+  - `qwen3-1.7b-q4_k_m` (`1056.1 MB` disk, `2029.4 MB` peak RSS): `titles_20` **75.0%** (`+40.0 pp`), `chat_60` **85.0%** (`+16.7 pp`), `duplicates_30` `66.7%`, route p50/p95 **1608.1 / 1791.9 ms**.
+- **Locked empirical parameters:** `target_ctx = 768` (`0` overflows vs. `30` over `512`), RAM guard **`>= 2.0x` GGUF size** (~`1.0 GB` for `0.6B`, ~`2.2 GB` for `1.7B`), deterministic `rule_winner_id` kept authoritative in Duplicate Review (`100.0%` vs. `66.7%` LLM), and strict output path-leak sanitizer enforced.
+- **Android spike 0.4 (`PASS` on device `com.udeck.spike`):** `youtubedl-android` auto-update `496 ms` (`ALREADY_UP_TO_DATE`), passthrough M4A + metadata + cover embed (`exitCode: 0`, `26.7 s`), and SAF same-tree `.trash` move via `DocumentsContract.moveDocument` (`mode: "same_tree_move"`). Phase 3 build must also set `expo.useLegacyPackaging=true` and split ABIs (`arm64-v8a`).
 
 ## Repository Layout
 

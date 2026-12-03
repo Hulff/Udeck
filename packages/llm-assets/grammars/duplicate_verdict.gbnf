@@ -10,5 +10,5 @@ action ::= "{" ws "\"type\"" ws ":" ws action-type ws "," ws "\"target_index\"" 
 
 action-type ::= "\"rename\"" | "\"write_tags\"" | "\"embed_cover\"" | "\"move_to_trash\""
 
-ws ::= ([ \t\n\r] ws)?
+ws ::= ""
 string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""

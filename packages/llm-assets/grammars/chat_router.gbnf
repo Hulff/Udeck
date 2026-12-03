@@ -11,5 +11,5 @@ filter-obj ::= "{" ws "\"field\"" ws ":" ws filter-field ws "," ws "\"op\"" ws "
 filter-field ::= "\"none\"" | "\"bitrate_kbps\"" | "\"codec\"" | "\"created_days\"" | "\"is_live\""
 filter-op ::= "\"none\"" | "\"lt\"" | "\"lte\"" | "\"eq\"" | "\"gt\""
 
-ws ::= ([ \t\n\r] ws)?
+ws ::= ""
 string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""

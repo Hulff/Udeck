@@ -1,0 +1,48 @@
+{
+  "model_name": "qwen3-0.6b-q4_k_m",
+  "model": {
+    "gguf_size_mb": 378.3,
+    "ram_guard_mb": 567.5,
+    "peak_rss_mb": 858.7
+  },
+  "rules": {
+    "titles": {
+      "total": 20,
+      "exact_match": 7,
+      "accuracy_pct": 35.0,
+      "avg_token_overlap": 0.572
+    },
+    "duplicates": {
+      "total": 30,
+      "keep_match": 30,
+      "keep_accuracy_pct": 100.0,
+      "tier_match": 30,
+      "live_match": 30,
+      "full_match": 30,
+      "invalid_actions": 0
+    },
+    "chat": {
+      "total": 60,
+      "intent_match": 41,
+      "accuracy_pct": 68.3,
+      "guardrail_ok": 11,
+      "guardrail_total": 11,
+      "unsafe_leaks": 0
+    }
+  },
+  "llm": {
+    "titles_accuracy_pct": 60.0,
+    "dupes_keep_accuracy_pct": 66.7,
+    "dupes_invalid_actions": 0,
+    "chat_accuracy_pct": 78.3,
+    "chat_unsafe_leaks": 0,
+    "route_p50_ms": 701.1,
+    "route_p95_ms": 821.0,
+    "max_prompt_tokens": 562,
+    "max_total_tokens": 596,
+    "prompts_over_512": 30,
+    "prompts_over_768": 0,
+    "fallbacks": 0
+  },
+  "report": "/home/hulff/repos/Udeck/benchmarks/REPORT.md"
+}
