@@ -1,0 +1,9 @@
+{
+  "name": "udeck",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "test:phase0": "python3 -m unittest discover -s benchmarks/tests -v",
+    "bench:rules": "python3 benchmarks/run_benchmark.py --mode rules"
+  }
+}

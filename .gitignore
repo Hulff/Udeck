@@ -1,0 +1,37 @@
+# Node / pnpm
+node_modules/
+pnpm-debug.log*
+.pnpm-store/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Rust / Tauri
+target/
+
+# Expo / Android
+.expo/
+apps/android/android/
+apps/android/ios/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Local models, media, runtime data
+*.gguf
+.trash/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
