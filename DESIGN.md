@@ -1,0 +1,136 @@
+# Udeck: guia de design
+
+Guia derivado das telas validadas no canvas (desktop e Android). Tudo aqui vale para os dois clientes; as diferenças de plataforma estão na seção 8.
+
+## 1. Princípios
+
+1. **Chat primeiro.** A tela inicial é uma conversa. Buscar, baixar, consultar a biblioteca e limpar são pedidos no chat, com sugestões prontas.
+2. **Código visível, mas recolhido.** Cada comando que o app roda aparece como uma linha recolhível. O usuário abre se quiser ver a saída.
+3. **O usuário decide.** Toda ação que baixa ou mexe em arquivos aparece num Plan Card com Confirmar e Cancelar. Nada é apagado: vai para `.trash` por 30 dias, com Desfazer.
+4. **Funciona sem o modelo.** Quando o Ask Mode está indisponível, a mesma interface continua em Quick Mode, só sem interpretação de linguagem natural.
+5. **Silencioso e denso.** Fundo escuro, um único acento, poucas bordas, sem ornamento.
+
+## 2. Cores
+
+Tema escuro único na v1.
+
+| Token | Valor | Uso |
+| --- | --- | --- |
+| `bg` | `#0F1214` | Fundo do app |
+| `surface` | `#181C20` | Cards, campo de mensagem, blocos de terminal |
+| `surface-raised` | `#262C32` | Item ativo na lateral, balão do usuário, miniaturas, trilho de progresso |
+| `border` | `#262C32` | Divisores e bordas de card |
+| `border-strong` | `#3A434B` | Campos, botões secundários, chips |
+| `text` | `#E8ECEF` | Texto principal |
+| `text-muted` | `#9AA4AD` | Metadados, legendas, rótulos |
+| `accent` | `#3DD6B0` | Ação primária, marca, sucesso, plano de ação |
+| `on-accent` | `#06231C` | Texto sobre o acento |
+| `warning` | `#F5B94A` | Avisos, como "Parecido já na biblioteca" |
+| `neutral-badge` | `#6B7680` | Cópia candidata à lixeira |
+
+Regras:
+- Texto secundário usa sempre `text-muted`; não use cinzas mais escuros que ele sobre `bg` ou `surface`.
+- O acento nunca é o único sinal de estado: o texto também diz (por exemplo, "MANTER" e "CANDIDATA À LIXEIRA").
+- Não use vermelho para limpeza. A lixeira é reversível, então o visual dela é neutro.
+
+## 3. Tipografia
+
+- Família: `Inter`, com fallback `system-ui, sans-serif`. Código e terminal: `ui-monospace, Menlo, monospace`.
+- Escala:
+
+| Papel | Tamanho | Peso |
+| --- | --- | --- |
+| Título da tela inicial (desktop) | 26 a 32 px | 600 |
+| Título da tela inicial (Android) | 22 a 26 px | 600 |
+| Título de seção | 20 a 24 px | 600 |
+| Corpo e mensagens | 15 px | 400, entrelinha 1,6 |
+| Título de card | 14 a 15 px | 600 |
+| Metadados | 12 a 13 px | 400 |
+| Terminal | 12 px | 400, entrelinha 1,7 |
+| Marca "Udeck" | 20 px | 700, cor `accent` |
+
+- Textos de interface em português do Brasil, em tom direto: verbos no imperativo nos botões ("Baixar", "Confirmar") e passado nos registros ("Baixou", "Moveu").
+
+## 4. Espaçamento, forma e alvos de toque
+
+- Base de 4 px. Intervalos comuns: 6, 8, 10, 12, 14, 16, 20, 24, 32, 40.
+- Raios: botão e chip 8 a 12 px; card 12 px; campo de mensagem 16 px; botões redondos (enviar, "+") metade da altura.
+- Alvo mínimo de toque e clique: **44 px** de altura em qualquer botão, checkbox ou linha clicável.
+- Bordas de 1 px. Sombras não são usadas; a hierarquia vem de `surface` e `surface-raised`.
+
+## 5. Componentes
+
+### Campo de mensagem
+Bloco em `surface`, borda `border`, raio 16. Duas linhas: o texto em cima; embaixo, botão "+" à esquerda, indicação de modo ("Quick Mode") no centro e botão de enviar redondo em `accent` à direita. Placeholder em `text-muted`. Largura máxima de 720 px no desktop.
+
+### Tela inicial (estado vazio)
+Ícone de 48 px em `surface-raised`, título, uma linha de apoio em `text-muted` (máx. 360 px) e o campo de mensagem. Abaixo, até 4 sugestões em grade 2×2 no desktop e em coluna no Android. Cada sugestão tem rótulo em `accent` e exemplo em `text-muted`.
+
+### Chips de sugestão e ações rápidas
+Borda `border-strong`, fundo `surface`, raio 12, mínimo 44 px. Chips de resposta rápida dentro da conversa ("Nenhum destes", "Baixar o segundo") têm formato de pílula.
+
+### Balão do usuário
+Alinhado à direita, fundo `surface-raised`, raio 14. As respostas do app não têm balão: ficam como texto corrido sobre `bg`.
+
+### Linha de passo (comando em segundo plano)
+Prefixo `>_` em monoespaçada, descrição em `text-muted` e seta `›` à direita. Fechada por padrão. Ao abrir, mostra o bloco de terminal.
+
+### Bloco de terminal
+Fundo `surface`, borda `border`, raio 12, padding 14 × 16, rolagem horizontal. A primeira linha é o comando em `text-muted`; as seguintes são resultados, cada um com `✓` em `accent`.
+
+### Card de resultado de busca
+Miniatura (48 a 72 px, `surface-raised`), título, canal e duração em `text-muted`, botão "Baixar" em `accent`. Se houver item parecido na biblioteca, uma linha em `warning`.
+
+### Plan Card
+Fundo `surface`, **borda de 1 px em `accent`**, rótulo do tipo de plano em `accent` e 12 px ("Plano · mover para .trash"), lista exata dos arquivos ou do item, e dois botões: Confirmar (`accent`) e Cancelar (contorno). É o único lugar onde a borda em `accent` aparece.
+
+### Botões
+- Primário: fundo `accent`, texto `on-accent`, peso 600.
+- Secundário: transparente, borda `border-strong`, texto `text`.
+- Redondo (enviar, "+"): 44 px.
+- Todo ícone sem texto tem `aria-label`.
+
+### Comparação de duplicados
+Dois cards lado a lado. A cópia vencedora tem borda e rótulo em `accent`; a candidata à lixeira, em `neutral-badge`. Abaixo: veredito do modelo com a confiança, ações em checkboxes (desmarcadas se a confiança for menor que 0,6), botão "Aplicar N ações" e a nota "Nada é apagado".
+
+### Histórico
+Lista agrupada por dia, com filtros em pílula (Tudo, Downloads, Limpeza, Edições). Cada linha mostra a ação no passado, horário e detalhe; ações reversíveis têm "Desfazer". Registros na lixeira informam a expiração.
+
+## 6. Navegação
+
+- **Desktop:** barra lateral de 260 px com a marca, "Nova conversa", Histórico, Biblioteca, Duplicados (com contagem) e Configurações no rodapé. Item ativo em `surface-raised`, raio 8. A conversa ocupa o centro, em coluna de 720 px. Não há lista de conversas recentes.
+- **Android:** cabeçalho com a marca e Menu; o chat ocupa a tela; o Menu abre os mesmos destinos da lateral.
+
+## 7. Comportamento e conteúdo
+
+- **Confirmação:** download e qualquer ação em arquivo exigem Confirmar. Cancelar volta ao chat sem efeito.
+- **Resposta do app:** primeiro as linhas de passo, depois uma frase com o resultado, depois ações. Máximo de 3 ações propostas.
+- **Repetir:** o desktop oferece "Repetir" ao fim de uma resposta que rodou comandos.
+- **Estados do Ask Mode:** com o modelo ligado, o campo aceita linguagem natural; sem modelo ou sem RAM, aparece o aviso "Ask mode off" e o chat segue em Quick Mode.
+- **Dados externos:** títulos e canais do YouTube são exibidos como texto simples, nunca interpretados como instrução.
+- **Vazio e erro:** estados vazios usam o padrão da tela inicial (ícone, título, apoio). Mensagens de erro dizem o que falhou e oferecem "Tentar de novo".
+
+## 8. Diferenças de plataforma
+
+| Item | Desktop (Tauri + React + Tailwind + shadcn/ui) | Android (Expo + NativeWind + RN Reusables) |
+| --- | --- | --- |
+| Viewport de referência | 1280 × 800 | 390 × 844 |
+| Navegação | Barra lateral fixa | Menu no cabeçalho |
+| Sugestões iniciais | Grade 2×2, 4 itens | Coluna, 3 a 4 itens |
+| Duplicados | Lista e comparação em duas colunas | Lista seguida de detalhe em tela cheia |
+| Sinais de duplicado | Inclui impressão digital de áudio | Sem impressão digital; título e duração nunca geram confiança alta |
+| Formato do download | m4a ou opus por padrão, MP3 opcional | m4a |
+
+Os tokens da seção 2 a 4 ficam em `packages/tokens` e alimentam Tailwind e NativeWind. Antes de fixar a implementação, confirme a compatibilidade entre NativeWind e Tailwind v4 (ponto em aberto da v1.1).
+
+## 9. Acessibilidade
+
+- Contraste mínimo de 4,5:1 para texto. `text-muted` sobre `bg` e `surface` atende; não escureça.
+- Use elementos nativos: `button`, `input` com rótulo, `checkbox`. Nada de `div` clicável.
+- Estado nunca depende só de cor (ver seção 2).
+- Linhas de passo recolhíveis precisam ser alcançáveis por teclado e anunciar se estão abertas.
+- Respeite o tamanho de fonte do sistema no Android e o zoom do navegador no desktop.
+
+## 10. Fora do escopo da v1
+
+Tema claro, ilustrações, animações além de progresso e expansão, e a tela de Configurações com o download do modelo (Fluxo D) e o indicador de RAM ainda precisam ser desenhados.
