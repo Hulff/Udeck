@@ -1,0 +1,148 @@
+"""Library scanner and deterministic duplicate group builder."""
+from __future__ import annotations
+
+import hashlib
+import shutil
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from rapidfuzz import fuzz
+
+from .db import Database
+from .media import fingerprint_audio, probe_audio
+from .rules import clean_title_noise, detect_is_live, evaluate_duplicate_group, normalize_text
+
+AUDIO_EXTS = {".mp3", ".m4a", ".opus", ".ogg", ".flac", ".wav", ".alac", ".aac"}
+
+
+def scan_library_dir(db: Database, music_dir: Path, trash_dir: Path) -> dict[str, int]:
+    """Index audio files under music_dir (excluding .trash) into SQLite."""
+    music_dir.mkdir(parents=True, exist_ok=True)
+    seen_paths: set[str] = set()
+    added = 0
+    scanned = 0
+
+    for path in music_dir.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTS:
+            continue
+        if trash_dir in path.parents or ".trash" in path.parts:
+            continue
+        scanned += 1
+        path_str = str(path)
+        seen_paths.add(path_str)
+        existing = db.get_track_by_path(path_str)
+        if existing and existing["file_size_bytes"] == path.stat().st_size:
+            continue
+
+        probed = probe_audio(path)
+        fp = existing["fingerprint"] if existing else fingerprint_audio(path)
+        track = {
+            "id": existing["id"] if existing else uuid.uuid4().hex[:12],
+            "path": path_str,
+            "title": probed["title"],
+            "artist": probed["artist"],
+            "album": probed["album"],
+            "duration_sec": probed["duration_sec"],
+            "bitrate_kbps": probed["bitrate_kbps"],
+            "codec": probed["codec"],
+            "file_size_bytes": probed["file_size_bytes"],
+            "has_cover": probed["has_cover"],
+            "fingerprint": fp,
+            "is_live": detect_is_live(probed["title"]),
+            "created_at": existing["created_at"] if existing else int(time.time()),
+        }
+        db.upsert_track(track)
+        if not existing:
+            added += 1
+
+    removed = 0
+    for track in db.list_tracks():
+        if track["path"] not in seen_paths and not Path(track["path"]).exists():
+            db.delete_track(track["id"])
+            removed += 1
+
+    return {"scanned": scanned, "added": added, "removed": removed}
+
+
+def find_duplicate_groups(db: Database) -> list[dict[str, Any]]:
+    """Group candidate duplicate tracks and evaluate deterministic winner & confidence tier."""
+    tracks = db.list_tracks()
+    if len(tracks) < 2:
+        return []
+
+    has_fpcalc = shutil.which("fpcalc") is not None
+    used: set[str] = set()
+    groups: list[dict[str, Any]] = []
+
+    for i, base in enumerate(tracks):
+        if base["id"] in used:
+            continue
+        base_key = normalize_text(clean_title_noise(f"{base['artist']} {base['title']}", strip_live=True))
+        if not base_key:
+            continue
+        cluster = [base]
+        signals: set[str] = set()
+
+        for cand in tracks[i + 1 :]:
+            if cand["id"] in used:
+                continue
+            cand_key = normalize_text(clean_title_noise(f"{cand['artist']} {cand['title']}", strip_live=True))
+            fp_match = bool(base.get("fingerprint") and cand.get("fingerprint") and base["fingerprint"] == cand["fingerprint"])
+            title_score = fuzz.token_sort_ratio(base_key, cand_key) if cand_key else 0
+            if fp_match:
+                signals.add("chromaprint")
+                cluster.append(cand)
+            elif title_score >= 85:
+                signals.add("normalized_title")
+                if abs((base.get("duration_sec") or 0) - (cand.get("duration_sec") or 0)) <= 2:
+                    signals.add("duration_match")
+                cluster.append(cand)
+
+        if len(cluster) < 2:
+            continue
+
+        for c in cluster:
+            used.add(c["id"])
+
+        copies = []
+        for idx, t in enumerate(cluster):
+            copies.append(
+                {
+                    "index": idx,
+                    "track_id": t["id"],
+                    "title": t["title"],
+                    "artist": t["artist"],
+                    "album": t.get("album", ""),
+                    "duration_sec": t.get("duration_sec", 0),
+                    "bitrate_kbps": t.get("bitrate_kbps", 0),
+                    "codec": t.get("codec", ""),
+                    "source_bitrate_kbps": None,
+                    "file_size_bytes": t.get("file_size_bytes", 0),
+                    "has_cover": bool(t.get("has_cover")),
+                    "has_complete_tags": bool(t.get("artist") and t.get("title")),
+                    "fingerprint_match": bool(base.get("fingerprint") and t.get("fingerprint") == base.get("fingerprint")),
+                }
+            )
+
+        eval_res = evaluate_duplicate_group({"has_chromaprint": has_fpcalc, "copies": copies})
+        for idx, c in enumerate(copies):
+            c["is_live"] = eval_res["is_live"][idx]
+
+        winner_idx = eval_res["rule_winner_index"]
+        group_id = hashlib.sha1("|".join(sorted(t["id"] for t in cluster)).encode()).hexdigest()[:12]
+        groups.append(
+            {
+                "group_id": group_id,
+                "confidence_tier": eval_res["confidence_tier"],
+                "signals": sorted(signals),
+                "copies": copies,
+                "rule_winner_id": cluster[winner_idx]["id"],
+                "rule_winner_index": winner_idx,
+                "suggested_trash_indices": eval_res["suggested_trash_indices"],
+                "llm_verdict": None,
+            }
+        )
+
+    return groups

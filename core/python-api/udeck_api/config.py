@@ -1,0 +1,58 @@
+"""Configuration for Udeck local FastAPI sidecar."""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass
+class AppConfig:
+    """Runtime settings injected by Tauri host or CLI flags."""
+
+    host: str = "127.0.0.1"
+    port: int = 0
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    data_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_DATA_DIR", "~/.local/share/udeck")).expanduser())
+    music_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MUSIC_DIR", "~/Music/Udeck")).expanduser())
+    llm_url: str = field(default_factory=lambda: os.environ.get("UDECK_LLM_URL", "http://127.0.0.1:8080/v1/chat/completions"))
+    llm_assets_dir: Path = field(default_factory=lambda: REPO_ROOT / "packages" / "llm-assets")
+    model_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MODEL_DIR", "~/.cache/udeck/models")).expanduser())
+    model_name: str = os.environ.get("UDECK_MODEL_NAME", "qwen3-1.7b-q4_k_m")
+    model_filename: str = os.environ.get("UDECK_MODEL_FILE", "Qwen3-1.7B-Q4_K_M.gguf")
+    llm_idle_unload_sec: int = 75
+    ram_guard_multiplier: float = 2.0
+    target_ctx: int = 768
+    allowed_origins: tuple[str, ...] = (
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+    )
+
+    @property
+    def trash_dir(self) -> Path:
+        return self.music_dir / ".trash"
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "udeck.db"
+
+    @property
+    def ytdlp_dir(self) -> Path:
+        return self.data_dir / "yt-dlp"
+
+    @property
+    def model_path(self) -> Path:
+        return self.model_dir / self.model_filename
+
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.music_dir.mkdir(parents=True, exist_ok=True)
+        self.trash_dir.mkdir(parents=True, exist_ok=True)
+        self.ytdlp_dir.mkdir(parents=True, exist_ok=True)
+        self.model_dir.mkdir(parents=True, exist_ok=True)
