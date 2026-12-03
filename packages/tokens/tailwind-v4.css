@@ -1,0 +1,28 @@
+@theme {
+  --color-bg: #0F1214;
+  --color-surface: #181C20;
+  --color-surface-raised: #262C32;
+  --color-border: #262C32;
+  --color-border-strong: #3A434B;
+  --color-text: #E8ECEF;
+  --color-text-muted: #9AA4AD;
+  --color-accent: #3DD6B0;
+  --color-on-accent: #06231C;
+  --color-warning: #F5B94A;
+  --color-neutral-badge: #6B7680;
+
+  --font-sans: Inter, system-ui, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+
+  --radius-nav-item: 8px;
+  --radius-button: 10px;
+  --radius-chip: 12px;
+  --radius-card: 12px;
+  --radius-bubble: 14px;
+  --radius-composer: 16px;
+  --radius-pill: 9999px;
+
+  --spacing-tap: 44px;
+  --spacing-sidebar: 260px;
+  --spacing-chat-max: 720px;
+}

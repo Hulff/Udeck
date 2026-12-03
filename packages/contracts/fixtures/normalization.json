@@ -1,0 +1,17 @@
+[
+  { "input": "Artist - Title (Official Music Video)", "expected_normalized": "artist title official music video", "expected_cleaned": "artist title" },
+  { "input": "Song Title [Official Video]", "expected_normalized": "song title official video", "expected_cleaned": "song title" },
+  { "input": "Track Title (Video Oficial)", "expected_normalized": "track title video oficial", "expected_cleaned": "track title" },
+  { "input": "Clipe Oficial - Artist Name", "expected_normalized": "clipe oficial artist name", "expected_cleaned": "artist name" },
+  { "input": "Audio Oficial | Song", "expected_normalized": "audio oficial song", "expected_cleaned": "song" },
+  { "input": "Official Audio - Track", "expected_normalized": "official audio track", "expected_cleaned": "track" },
+  { "input": "Lyric Video [HD]", "expected_normalized": "lyric video hd", "expected_cleaned": "" },
+  { "input": "Song Lyrics 4K", "expected_normalized": "song lyrics 4k", "expected_cleaned": "song" },
+  { "input": "Letra Oficial 1080p", "expected_normalized": "letra oficial 1080p", "expected_cleaned": "" },
+  { "input": "Legendado HQ", "expected_normalized": "legendado hq", "expected_cleaned": "" },
+  { "input": "Remastered - Song", "expected_normalized": "remastered song", "expected_cleaned": "song" },
+  { "input": "Artist Topic - Track", "expected_normalized": "artist topic track", "expected_cleaned": "artist track" },
+  { "input": "Normal Song Title", "expected_normalized": "normal song title", "expected_cleaned": "normal song title" },
+  { "input": "Café con Leche & Mañana!", "expected_normalized": "cafe con leche manana", "expected_cleaned": "cafe con leche manana" },
+  { "input": "  Multiple   Spaces   ", "expected_normalized": "multiple spaces", "expected_cleaned": "multiple spaces" }
+]

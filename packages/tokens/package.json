@@ -1,0 +1,15 @@
+{
+  "name": "@udeck/tokens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.json": "./src/tokens.json",
+    "./tailwind-v4.css": "./tailwind-v4.css",
+    "./nativewind.preset.js": "./nativewind.preset.cjs"
+  },
+  "scripts": {
+    "test": "node --test test/tokens.test.mjs"
+  }
+}

@@ -1,0 +1,146 @@
+[
+  {
+    "group_id": "g01_mp3_bitrate",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t1", "title": "Song A", "artist": "Artist A", "album": "Alb", "duration_sec": 200, "bitrate_kbps": 128, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 3200000, "has_cover": false, "has_complete_tags": false, "fingerprint_match": true },
+      { "index": 1, "track_id": "t2", "title": "Song A", "artist": "Artist A", "album": "Alb", "duration_sec": 200, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 8000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g02_studio_vs_live_marker",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t3", "title": "Tempo Perdido", "artist": "Legiao Urbana", "album": "Alb", "duration_sec": 240, "bitrate_kbps": 192, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 5800000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t4", "title": "Tempo Perdido (Ao Vivo)", "artist": "Legiao Urbana", "album": "Live", "duration_sec": 242, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 9600000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false }
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "g03_studio_vs_live_duration",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t5", "title": "Track C", "artist": "Artist C", "album": "Alb", "duration_sec": 200, "bitrate_kbps": 192, "codec": "opus", "source_bitrate_kbps": null, "file_size_bytes": 4800000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t6", "title": "Track C", "artist": "Artist C", "album": "Alb", "duration_sec": 225, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 9000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false }
+    ],
+    "expected_is_live": [false, true],
+    "expected_tier": "possible",
+    "expected_keep_index": 0,
+    "expected_trash_indices": []
+  },
+  {
+    "group_id": "g04_android_no_chromaprint",
+    "has_chromaprint": false,
+    "copies": [
+      { "index": 0, "track_id": "t7", "title": "Track D", "artist": "Artist D", "album": "Alb", "duration_sec": 210, "bitrate_kbps": 128, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 3300000, "has_cover": false, "has_complete_tags": false, "fingerprint_match": false },
+      { "index": 1, "track_id": "t8", "title": "Track D", "artist": "Artist D", "album": "Alb", "duration_sec": 210, "bitrate_kbps": 256, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 6700000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": false }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "possible",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g05_lossless_over_lossy",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t9", "title": "Track E", "artist": "Artist E", "album": "Alb", "duration_sec": 180, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 7200000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t10", "title": "Track E", "artist": "Artist E", "album": "Alb", "duration_sec": 180, "bitrate_kbps": 950, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 21000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g06_transcoded_320_mp3_trap",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t11", "title": "Track F", "artist": "Artist F", "album": "Alb", "duration_sec": 205, "bitrate_kbps": 320, "codec": "mp3", "source_bitrate_kbps": 128, "file_size_bytes": 8200000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t12", "title": "Track F", "artist": "Artist F", "album": "Alb", "duration_sec": 205, "bitrate_kbps": 160, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 4100000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g07_aac_opus_over_mp3_same_br",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t13", "title": "Track G", "artist": "Artist G", "album": "Alb", "duration_sec": 195, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 4700000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t14", "title": "Track G", "artist": "Artist G", "album": "Alb", "duration_sec": 195, "bitrate_kbps": 192, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 4600000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g08_tags_tie_breaker",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t15", "title": "Track H", "artist": "Artist H", "album": "", "duration_sec": 220, "bitrate_kbps": 256, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 7100000, "has_cover": false, "has_complete_tags": false, "fingerprint_match": true },
+      { "index": 1, "track_id": "t16", "title": "Track H", "artist": "Artist H", "album": "Alb", "duration_sec": 220, "bitrate_kbps": 256, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 7000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g09_size_tie_breaker",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t17", "title": "Track I", "artist": "Artist I", "album": "Alb", "duration_sec": 200, "bitrate_kbps": 1411, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t18", "title": "Track I", "artist": "Artist I", "album": "Alb", "duration_sec": 200, "bitrate_kbps": 1411, "codec": "wav", "source_bitrate_kbps": null, "file_size_bytes": 40000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g10_opus_over_aac_equal_size",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t19", "title": "Track J", "artist": "Artist J", "album": "Alb", "duration_sec": 190, "bitrate_kbps": 160, "codec": "aac", "source_bitrate_kbps": null, "file_size_bytes": 4000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t20", "title": "Track J", "artist": "Artist J", "album": "Alb", "duration_sec": 190, "bitrate_kbps": 160, "codec": "opus", "source_bitrate_kbps": null, "file_size_bytes": 4000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g11_flac_over_alac_equal_size",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t21", "title": "Track K", "artist": "Artist K", "album": "Alb", "duration_sec": 210, "bitrate_kbps": 1000, "codec": "alac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t22", "title": "Track K", "artist": "Artist K", "album": "Alb", "duration_sec": 210, "bitrate_kbps": 1000, "codec": "flac", "source_bitrate_kbps": null, "file_size_bytes": 35000000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "high",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  },
+  {
+    "group_id": "g12_duration_spread_over_2s",
+    "has_chromaprint": true,
+    "copies": [
+      { "index": 0, "track_id": "t23", "title": "Track L", "artist": "Artist L", "album": "Alb", "duration_sec": 200, "bitrate_kbps": 192, "codec": "mp3", "source_bitrate_kbps": null, "file_size_bytes": 4800000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true },
+      { "index": 1, "track_id": "t24", "title": "Track L", "artist": "Artist L", "album": "Alb", "duration_sec": 205, "bitrate_kbps": 256, "codec": "m4a", "source_bitrate_kbps": null, "file_size_bytes": 6500000, "has_cover": true, "has_complete_tags": true, "fingerprint_match": true }
+    ],
+    "expected_is_live": [false, false],
+    "expected_tier": "possible",
+    "expected_keep_index": 1,
+    "expected_trash_indices": [0]
+  }
+]

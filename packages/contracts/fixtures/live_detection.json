@@ -1,0 +1,12 @@
+[
+  { "title": "Song Title (Live at Wembley)", "tags_text": "", "duration_sec": 210, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "Song Title [Ao Vivo]", "tags_text": "", "duration_sec": 200, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "Concert Performance", "tags_text": "", "duration_sec": 200, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "Acoustic Session", "tags_text": "", "duration_sec": 195, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "MTV Unplugged Version", "tags_text": "", "duration_sec": 200, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "Acústico", "tags_text": "", "duration_sec": 205, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "Studio Track", "tags_text": "", "duration_sec": 240, "reference_duration_sec": 200, "expected_is_live": true },
+  { "title": "Studio Track", "tags_text": "", "duration_sec": 202, "reference_duration_sec": 200, "expected_is_live": false },
+  { "title": "Normal Studio Song", "tags_text": "Album", "duration_sec": 180, "reference_duration_sec": 180, "expected_is_live": false },
+  { "title": "Another Regular Track", "tags_text": "", "duration_sec": 220, "reference_duration_sec": 215, "expected_is_live": false }
+]

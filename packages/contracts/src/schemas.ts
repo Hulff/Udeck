@@ -1,0 +1,201 @@
+import { z } from "zod";
+
+export const TrackSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  title: z.string(),
+  artist: z.string(),
+  album: z.string(),
+  duration_sec: z.number(),
+  bitrate_kbps: z.number(),
+  codec: z.string(),
+  file_size_bytes: z.number(),
+  has_cover: z.boolean(),
+  fingerprint: z.string().nullable(),
+  is_live: z.boolean(),
+  created_at: z.union([z.number().int(), z.string()]),
+});
+export type Track = z.infer<typeof TrackSchema>;
+
+export const DownloadStatusSchema = z.enum([
+  "queued",
+  "downloading",
+  "converting",
+  "tagging",
+  "done",
+  "error",
+  "canceled",
+]);
+export type DownloadStatus = z.infer<typeof DownloadStatusSchema>;
+
+export const DownloadFormatSchema = z.enum(["m4a", "opus", "mp3"]);
+export type DownloadFormat = z.infer<typeof DownloadFormatSchema>;
+
+export const DownloadJobSchema = z.object({
+  job_id: z.string(),
+  query: z.string(),
+  source_url: z.string(),
+  format: DownloadFormatSchema,
+  status: DownloadStatusSchema,
+  progress_pct: z.number().min(0).max(100),
+  output_path: z.string(),
+  error_message: z.string().nullable(),
+  created_at: z.union([z.number().int(), z.string()]),
+});
+export type DownloadJob = z.infer<typeof DownloadJobSchema>;
+
+export const SearchResultSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  channel: z.string(),
+  duration_sec: z.number().nullable(),
+  url: z.string(),
+  thumbnail_url: z.string().nullable(),
+  similar_in_library: z.boolean(),
+  similar_track_title: z.string().nullable(),
+});
+export type SearchResult = z.infer<typeof SearchResultSchema>;
+
+export const DuplicateActionTypeSchema = z.enum([
+  "rename",
+  "write_tags",
+  "embed_cover",
+  "move_to_trash",
+]);
+export type DuplicateActionType = z.infer<typeof DuplicateActionTypeSchema>;
+
+export const DuplicateActionSchema = z.object({
+  type: DuplicateActionTypeSchema,
+  target_index: z.number().int().min(0).max(9),
+  artist: z.string(),
+  title: z.string(),
+});
+export type DuplicateAction = z.infer<typeof DuplicateActionSchema>;
+
+export const LlmDuplicateVerdictSchema = z.object({
+  keep_index: z.number().int().min(0).max(9),
+  confidence: z.number().min(0).max(1),
+  reason: z.string(),
+  actions: z.array(DuplicateActionSchema).max(3),
+});
+export type LlmDuplicateVerdict = z.infer<typeof LlmDuplicateVerdictSchema>;
+
+export const DuplicateCopySchema = z.object({
+  index: z.number().int(),
+  track_id: z.string().nullable(),
+  title: z.string(),
+  artist: z.string(),
+  album: z.string(),
+  duration_sec: z.number(),
+  bitrate_kbps: z.number(),
+  codec: z.string(),
+  source_bitrate_kbps: z.number().nullable(),
+  file_size_bytes: z.number(),
+  has_cover: z.boolean(),
+  has_complete_tags: z.boolean(),
+  fingerprint_match: z.boolean(),
+  is_live: z.boolean(),
+});
+export type DuplicateCopy = z.infer<typeof DuplicateCopySchema>;
+
+export const DuplicateGroupSchema = z.object({
+  group_id: z.string(),
+  confidence_tier: z.enum(["high", "possible"]),
+  signals: z.array(z.string()),
+  copies: z.array(DuplicateCopySchema),
+  rule_winner_id: z.string().nullable(),
+  rule_winner_index: z.number().int(),
+  suggested_trash_indices: z.array(z.number().int()),
+  llm_verdict: LlmDuplicateVerdictSchema.nullable(),
+});
+export type DuplicateGroup = z.infer<typeof DuplicateGroupSchema>;
+
+export const ActivityActionSchema = z.enum([
+  "download",
+  "move_to_trash",
+  "rename",
+  "write_tags",
+  "embed_cover",
+  "cleanup",
+  "cross_volume_copy",
+  "cross_volume_delete",
+]);
+export type ActivityAction = z.infer<typeof ActivityActionSchema>;
+
+export const ActivityLogEntrySchema = z.object({
+  id: z.string(),
+  action: ActivityActionSchema,
+  targets: z.array(z.string()),
+  before_state: z.record(z.unknown()),
+  created_at: z.union([z.number().int(), z.string()]),
+  expires_at: z.union([z.number().int(), z.string()]),
+  undone: z.boolean(),
+});
+export type ActivityLogEntry = z.infer<typeof ActivityLogEntrySchema>;
+
+export const AskIntentSchema = z.enum([
+  "search",
+  "download_result",
+  "retry_query",
+  "review_dupes",
+  "library_query",
+  "cleanup",
+  "undo",
+  "cancel",
+  "retry_job",
+  "unknown",
+]);
+export type AskIntent = z.infer<typeof AskIntentSchema>;
+
+export const ChatFilterSchema = z.object({
+  field: z.enum(["none", "bitrate_kbps", "codec", "created_days", "is_live"]),
+  op: z.enum(["none", "lt", "lte", "eq", "gt"]),
+  value: z.string(),
+});
+export type ChatFilter = z.infer<typeof ChatFilterSchema>;
+
+export const AskRouteResultSchema = z.object({
+  intent: AskIntentSchema,
+  confidence: z.number().min(0).max(1),
+  query: z.string(),
+  result_index: z.union([
+    z.literal(-1),
+    z.literal(0),
+    z.literal(1),
+    z.literal(2),
+  ]),
+  filter: ChatFilterSchema,
+  clarification: z.string(),
+  used_llm: z.boolean(),
+});
+export type AskRouteResult = z.infer<typeof AskRouteResultSchema>;
+
+export const PlanCardSchema = z.object({
+  plan_id: z.string(),
+  kind: z.enum(["download", "cleanup", "duplicates_apply"]),
+  title: z.string(),
+  items: z.array(z.string()),
+  expires_at: z.union([z.number().int(), z.string()]),
+});
+export type PlanCard = z.infer<typeof PlanCardSchema>;
+
+export const CommandStepLogSchema = z.object({
+  command: z.string(),
+  output_lines: z.array(z.string()),
+  exit_code: z.number().int(),
+});
+export type CommandStepLog = z.infer<typeof CommandStepLogSchema>;
+
+export const ModelStatusSchema = z.object({
+  installed: z.boolean(),
+  loaded: z.boolean(),
+  model_name: z.string(),
+  gguf_size_mb: z.number(),
+  ram_guard_multiplier: z.number().default(2.0),
+  required_free_ram_mb: z.number(),
+  free_ram_mb: z.number(),
+  can_load: z.boolean(),
+  target_ctx: z.literal(768),
+  download_progress_pct: z.number().nullable(),
+});
+export type ModelStatus = z.infer<typeof ModelStatusSchema>;
