@@ -33,6 +33,8 @@ export interface HttpEngineOptions {
   fetch?: typeof fetch;
 }
 
+export type DownloadStreamStatus = "connecting" | "connected" | "disconnected";
+
 /** FastAPI implementation for desktop. The host owns sidecar startup and credentials. */
 export class HttpEngine implements UdeckEngine {
   private readonly baseUrl: string;
@@ -96,15 +98,18 @@ export class HttpEngine implements UdeckEngine {
     return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
   }
 
-  subscribeDownloads(onEvent: (job: DownloadJob) => void): () => void {
+  subscribeDownloads(onEvent: (job: DownloadJob) => void, onStatus?: (status: DownloadStreamStatus) => void): () => void {
     const controller = new AbortController();
-    void this.readDownloadEvents(controller.signal, onEvent).catch((error: unknown) => {
+    onStatus?.("connecting");
+    void this.readDownloadEvents(controller.signal, onEvent, onStatus).catch((error: unknown) => {
       if (!controller.signal.aborted) console.error("Udeck download event stream failed", error);
+    }).finally(() => {
+      if (!controller.signal.aborted) onStatus?.("disconnected");
     });
     return () => controller.abort();
   }
 
-  private async readDownloadEvents(signal: AbortSignal, onEvent: (job: DownloadJob) => void): Promise<void> {
+  private async readDownloadEvents(signal: AbortSignal, onEvent: (job: DownloadJob) => void, onStatus?: (status: DownloadStreamStatus) => void): Promise<void> {
     const response = await this.request(`${this.baseUrl}/api/downloads/events`, {
       headers: {
         Accept: "text/event-stream",
@@ -114,6 +119,7 @@ export class HttpEngine implements UdeckEngine {
     });
     if (!response.ok) throw new Error(`Udeck API ${response.status}: ${await response.text()}`);
     if (!response.body) throw new Error("Udeck API did not provide an event stream");
+    onStatus?.("connected");
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();

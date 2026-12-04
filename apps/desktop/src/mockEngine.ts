@@ -1,8 +1,8 @@
-import type { ActivityLogEntry, DuplicateAction, DuplicateGroup, ModelStatus, PlanCard, SearchResult, Track, UdeckEngine } from "@udeck/contracts";
+import type { ActivityLogEntry, DownloadJob, DuplicateAction, DuplicateGroup, ModelStatus, PlanCard, SearchResult, Track, UdeckEngine } from "@udeck/contracts";
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 type PrototypeEngine = Pick<UdeckEngine,
-  "search" | "startDownload" | "listLibrary" | "listDuplicates" | "listActivity" |
+  "search" | "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "listDuplicates" | "listActivity" |
   "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp"
 >;
 
@@ -34,6 +34,13 @@ const duplicatePaths: Record<string, Record<number, string>> = {
 };
 const pendingDuplicatePlans = new Map<string, PlanCard>();
 let nextMockPlanId = 1;
+let nextMockJobId = 1;
+const mockJobs: DownloadJob[] = [];
+const downloadListeners = new Set<(job: DownloadJob) => void>();
+
+function emitMockJob(job: DownloadJob) {
+  for (const listener of downloadListeners) listener(job);
+}
 
 const activity: ActivityLogEntry[] = [
   { id: "mock-download", action: "download", targets: ["Dreams — Fleetwood Mac"], before_state: {}, created_at: "2026-12-04T14:32:00Z", expires_at: "2027-01-03T14:32:00Z", undone: false },
@@ -52,17 +59,42 @@ export const mockEngine: PrototypeEngine = {
     await Promise.resolve();
     const createdAt = new Date().toISOString();
     activity.unshift({ id: `mock-download-${activity.length}`, action: "download", targets: [input.title ?? input.query], before_state: {}, created_at: createdAt, expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(), undone: false });
-    return {
-      job_id: "mock-job-1",
+    const shouldDemonstrateFailure = input.query.toLocaleLowerCase("pt-BR").includes("falha simulada");
+    const job: DownloadJob = {
+      job_id: `mock-job-${nextMockJobId++}`,
       query: input.query,
       source_url: input.source_url,
       format: input.format ?? "m4a",
-      status: "queued",
+      status: shouldDemonstrateFailure ? "error" : "queued",
       progress_pct: 0,
       output_path: `Music/${input.title ?? input.query}`,
-      error_message: null,
+      error_message: shouldDemonstrateFailure ? "Falha simulada para demonstrar a nova tentativa." : null,
       created_at: createdAt,
     };
+    mockJobs.unshift(job);
+    emitMockJob(job);
+    return job;
+  },
+  async cancelDownload(jobId) {
+    const job = mockJobs.find((item) => item.job_id === jobId);
+    if (!job) throw new Error("Unknown mock download job");
+    const canceled = { ...job, status: "canceled" as const, error_message: "Canceled in demo" };
+    mockJobs[mockJobs.indexOf(job)] = canceled;
+    emitMockJob(canceled);
+    return canceled;
+  },
+  async retryDownload(jobId) {
+    const job = mockJobs.find((item) => item.job_id === jobId);
+    if (!job) throw new Error("Unknown mock download job");
+    const retry: DownloadJob = { ...job, job_id: `mock-job-${nextMockJobId++}`, status: "queued", progress_pct: 0, output_path: "", error_message: null, created_at: new Date().toISOString() };
+    mockJobs.unshift(retry);
+    emitMockJob(retry);
+    return retry;
+  },
+  subscribeDownloads(onEvent) {
+    downloadListeners.add(onEvent);
+    mockJobs.forEach(onEvent);
+    return () => { downloadListeners.delete(onEvent); };
   },
   async listLibrary(query = "") {
     return library.filter((track) => `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(query.toLowerCase()));
