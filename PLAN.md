@@ -64,7 +64,10 @@ Udeck/
   - Resumable Hugging Face GGUF download + SHA-256 verification, `>= 1.5x` RAM pre-check, lazy load, 60-90 s idle unload, index-only validation with silent fallback to rules.
 - **1.4 Parity CI:** TS (Vitest) and Python (Pytest) suites passing against identical `packages/contracts` fixtures.
 
+**Phase 1 sign-off items from the latest independent review (recheck before closing):** GGUF download/progress is not wired into the API; the LLM runtime does not start/stop `llama-server`; trash expiry has no startup job; duplicate `embed_cover` is accepted but not applied; downloads lack Plan Card confirmation and activity logging; cleanup ignores `created_days`; RAM detection is Linux-only; SSE has no tests; no parity CI workflow exists. Review also flagged the query-token auth path and a few contract/token documentation gaps.
+
 ### Phase 2 — Desktop MVP (`apps/desktop`)
+- **Current status (2026-12-04):** Search, download, library, duplicate, history/undo, and settings screens have contract-shaped mock methods and fixtures. The current desktop path is a local browser UI with a loopback-only Python API proxy; native Tauri hosting and model integration are deferred. Phase 1 also needs the gaps recorded above closed or explicitly deferred before sign-off.
 - **2.1 Tauri 2 host & sidecars:** Random free port + CSPRNG token IPC, Python API sidecar, `llama-server` lifecycle, `ffmpeg`/`ffprobe`/`fpcalc` resolution.
 - **2.2 `HttpEngine`:** `UdeckEngine` over FastAPI + SSE with TanStack Query & Zustand.
 - **2.3 UI flows:** Quick Search & Download (zero LLM default, 3 cards, similarity warning, live SSE, "Nenhum destes" retry), Library & 30-day Undo History, Duplicate Review (`high`/`possible`, `is_live` guardrails, on-demand LLM verdict, checkbox Apply), Ask Mode (10 intents, Confirm Plan Card, "Ask mode off" fallback) & Model/yt-dlp Manager.

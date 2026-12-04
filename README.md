@@ -35,9 +35,8 @@ Udeck/
 - **Phase 0 (Validation & Spike):** `PASS`
   - Qwen3 `0.6B` / `1.7B` `Q4_K_M` passed `>= +10 pp` intent accuracy (`78.3%` / `85.0%` vs. `68.3%` rules) and `< 2 s` route latency (`p95` `821 ms` / `1792 ms`), locking `target_ctx = 768` and `2.0x` RAM guard.
   - Android `youtubedl-android` (`0.18.1`) + `ffmpeg` + SAF `DocumentsContract.moveDocument` verified on physical device.
-- **Phase 1 (Contracts, Tokens & Python Core):** `COMPLETE`
-  - `@udeck/tokens`, `@udeck/contracts` (TypeScript + Zod + shared fixtures), and `core/python-api` (ephemeral port/token, `Host`/`Origin` validation, single-use confirmation plans, `.trash`/undo/30-day purge, SSE download jobs, RAM guard) tested with 100% parity.
-- **Phase 2 (Desktop MVP):** Next (`apps/desktop`).
+- **Phase 1 (Contracts, Tokens & Python Core):** Implemented; final sign-off pending. Review found unwired model download/lifecycle paths, ignored duplicate action, missing CI, and other API gaps; see `PLAN.md` before treating Phase 1 as complete.
+- **Phase 2 (Desktop MVP):** In progress. `apps/desktop` runs as a local browser UI and connects to the Python API through a loopback-only dev proxy. Tauri hosting and model integration are deferred; Windows/Linux verification remains pending.
 - **Phase 3 (Android Port):** Planned (`apps/android`).
 
 ## Setup & Tests

@@ -14,6 +14,20 @@ from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
 
 
+def test_dev_origin_is_opt_in_and_keeps_production_defaults(monkeypatch) -> None:
+    from udeck_api.config import _allowed_origins
+
+    monkeypatch.delenv("UDECK_ALLOWED_ORIGINS", raising=False)
+    defaults = _allowed_origins()
+    assert "http://127.0.0.1:5173" not in defaults
+
+    monkeypatch.setenv("UDECK_ALLOWED_ORIGINS", "http://127.0.0.1:5173, ,http://127.0.0.1:5173/")
+    extended = _allowed_origins()
+    assert "http://127.0.0.1:5173" in extended
+    assert all(origin in extended for origin in defaults)
+    assert extended.count("http://127.0.0.1:5173") == 1
+
+
 def _make_client(tmp_path: Path) -> tuple[TestClient, AppConfig]:
     cfg = AppConfig(
         token="secret-test-token",

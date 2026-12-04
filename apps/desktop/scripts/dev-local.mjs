@@ -1,0 +1,132 @@
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createServer as createNetServer } from "node:net";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer as createViteServer } from "vite";
+
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const apiDir = resolve(desktopDir, "../../core/python-api");
+const token = randomBytes(32).toString("base64url");
+const host = "127.0.0.1";
+
+function reservePort() {
+  return new Promise((resolvePort, reject) => {
+    const probe = createNetServer();
+    probe.once("error", reject);
+    probe.listen(0, host, () => {
+      const { port } = probe.address();
+      probe.close((error) => error ? reject(error) : resolvePort(port));
+    });
+  });
+}
+
+function awaitApiReady(child) {
+  return new Promise((resolveReady, reject) => {
+    let buffer = "";
+    const timeout = setTimeout(() => reject(new Error("Local API did not announce its port in time")), 15_000);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      clearTimeout(timeout);
+      try {
+        const info = JSON.parse(buffer.slice(0, newline));
+        if (info.host !== host || !Number.isInteger(info.port) || info.port < 1) throw new Error("API announced an invalid loopback address");
+        resolveReady(info);
+      } catch (error) { reject(error); }
+    });
+    child.once("error", (error) => { clearTimeout(timeout); reject(error); });
+    child.once("exit", (code) => {
+      clearTimeout(timeout);
+      reject(new Error(`Local API exited before startup (code ${code ?? "unknown"})`));
+    });
+  });
+}
+
+function hostOriginGuard(expectedHost, expectedOrigin) {
+  return {
+    name: "udeck-local-dev-host-origin-guard",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const requestHost = req.headers.host;
+        if (requestHost !== expectedHost) {
+          res.statusCode = 403;
+          res.end("Forbidden host");
+          return;
+        }
+        if ((req.url ?? "").startsWith("/local-api/")) {
+          const requestOrigin = req.headers.origin;
+          const readOnlyWithoutOrigin = !requestOrigin && ["GET", "HEAD"].includes(req.method ?? "");
+          if ((requestOrigin && requestOrigin !== expectedOrigin) || (!requestOrigin && !readOnlyWithoutOrigin)) {
+            res.statusCode = 403;
+            res.end("Forbidden origin");
+            return;
+          }
+        }
+        next();
+      });
+    },
+  };
+}
+
+const vitePort = await reservePort();
+const origin = `http://${host}:${vitePort}`;
+const python = process.env.UDECK_PYTHON ?? "python3";
+const api = spawn(python, ["-m", "udeck_api", "--port", "0"], {
+  cwd: apiDir,
+  env: {
+    ...process.env,
+    UDECK_API_TOKEN: token,
+    UDECK_ALLOWED_ORIGINS: origin,
+  },
+  stdio: ["ignore", "pipe", "inherit"],
+});
+
+let vite;
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  if (vite) await vite.close().catch(() => undefined);
+  if (api.exitCode === null) api.kill("SIGTERM");
+}
+process.once("SIGINT", () => void shutdown().finally(() => process.exit(130)));
+process.once("SIGTERM", () => void shutdown().finally(() => process.exit(143)));
+
+try {
+  const apiInfo = await awaitApiReady(api);
+  const expectedHost = `${host}:${vitePort}`;
+  vite = await createViteServer({
+    configFile: resolve(desktopDir, "vite.config.ts"),
+    plugins: [hostOriginGuard(expectedHost, origin)],
+    server: {
+      host,
+      port: vitePort,
+      strictPort: true,
+      proxy: {
+        "/local-api": {
+          target: `http://${apiInfo.host}:${apiInfo.port}`,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/local-api/, ""),
+          configure(proxy) {
+            proxy.on("proxyReq", (proxyReq) => {
+              proxyReq.setHeader("Authorization", `Bearer ${token}`);
+              proxyReq.setHeader("Origin", origin);
+              proxyReq.removeHeader("Cookie");
+            });
+          },
+        },
+      },
+    },
+  });
+  await vite.listen();
+  console.log(`Udeck local UI: ${origin}`);
+  console.log("API credential stays inside the local launcher and API process.");
+  console.log("Stop with Ctrl+C.");
+} catch (error) {
+  await shutdown();
+  console.error(error instanceof Error ? error.message : "Unable to start local Udeck dev mode");
+  process.exitCode = 1;
+}

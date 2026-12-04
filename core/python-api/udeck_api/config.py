@@ -9,6 +9,20 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+def _allowed_origins() -> tuple[str, ...]:
+    defaults = (
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+    )
+    # A desktop dev host may add its one exact origin without changing the
+    # production defaults. Empty entries are ignored; no wildcard is accepted.
+    extra = tuple(value.strip().rstrip("/") for value in os.environ.get("UDECK_ALLOWED_ORIGINS", "").split(",") if value.strip())
+    return tuple(dict.fromkeys((*defaults, *extra)))
+
+
 @dataclass
 class AppConfig:
     """Runtime settings injected by Tauri host or CLI flags."""
@@ -26,13 +40,7 @@ class AppConfig:
     llm_idle_unload_sec: int = 75
     ram_guard_multiplier: float = 2.0
     target_ctx: int = 768
-    allowed_origins: tuple[str, ...] = (
-        "tauri://localhost",
-        "http://tauri.localhost",
-        "https://tauri.localhost",
-        "http://localhost:1420",
-        "http://127.0.0.1:1420",
-    )
+    allowed_origins: tuple[str, ...] = field(default_factory=_allowed_origins)
 
     @property
     def trash_dir(self) -> Path:

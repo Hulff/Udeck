@@ -1,0 +1,208 @@
+import {
+  ActivityLogEntrySchema,
+  AskRouteResultSchema,
+  CommandStepLogSchema,
+  DownloadJobSchema,
+  DuplicateGroupSchema,
+  LlmDuplicateVerdictSchema,
+  ModelStatusSchema,
+  PlanCardSchema,
+  SearchResultSchema,
+  TrackSchema,
+  type ActivityLogEntry,
+  type AskRouteResult,
+  type ChatFilter,
+  type CommandStepLog,
+  type DownloadFormat,
+  type DownloadJob,
+  type DuplicateAction,
+  type DuplicateGroup,
+  type LlmDuplicateVerdict,
+  type ModelStatus,
+  type PlanCard,
+  type SearchResult,
+  type Track,
+  type UdeckEngine,
+} from "@udeck/contracts";
+
+export interface HttpEngineOptions {
+  /** Loopback URL reported by the desktop host, or the local Vite proxy path. */
+  baseUrl: string;
+  /** Ephemeral sidecar credential supplied by the desktop host, kept in memory only. */
+  token?: string;
+  fetch?: typeof fetch;
+}
+
+/** FastAPI implementation for desktop. The host owns sidecar startup and credentials. */
+export class HttpEngine implements UdeckEngine {
+  private readonly baseUrl: string;
+  private readonly authorization?: string;
+  private readonly request: typeof fetch;
+
+  constructor(options: HttpEngineOptions) {
+    if (options.baseUrl === "/local-api") {
+      if (options.token !== undefined) throw new Error("The same-origin local API proxy does not accept browser tokens");
+      this.baseUrl = options.baseUrl;
+    } else {
+      const url = new URL(options.baseUrl);
+      if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost" && url.hostname !== "[::1]") {
+        throw new Error("Udeck API must use a loopback address");
+      }
+      if (!options.token?.trim()) throw new Error("Udeck API token is required for direct loopback access");
+      this.baseUrl = url.toString().replace(/\/$/, "");
+      this.authorization = `Bearer ${options.token}`;
+    }
+    this.request = options.fetch ?? fetch;
+  }
+
+  private async call<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await this.request(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+        ...(this.authorization ? { Authorization: this.authorization } : {}),
+      },
+    });
+    if (!response.ok) {
+      const body = await response.text();
+      let detail = body || response.statusText;
+      try {
+        const parsed = JSON.parse(body) as { detail?: unknown };
+        if (typeof parsed.detail === "string") detail = parsed.detail;
+      } catch { /* Keep the response body as the useful error. */ }
+      throw new Error(`Udeck API ${response.status}: ${detail}`);
+    }
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
+  }
+
+  async search(query: string, limit = 3): Promise<SearchResult[]> {
+    const rows = await this.call<unknown>("/api/search", { method: "POST", body: JSON.stringify({ query, limit }) });
+    return SearchResultSchema.array().parse(rows);
+  }
+
+  async startDownload(input: { query: string; source_url: string; title?: string; artist?: string; format?: DownloadFormat }): Promise<DownloadJob> {
+    const row = await this.call<unknown>("/api/downloads", { method: "POST", body: JSON.stringify(input) });
+    return DownloadJobSchema.parse(row);
+  }
+
+  async cancelDownload(jobId: string): Promise<DownloadJob> {
+    return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+  }
+
+  async retryDownload(jobId: string): Promise<DownloadJob> {
+    return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
+  }
+
+  subscribeDownloads(onEvent: (job: DownloadJob) => void): () => void {
+    const controller = new AbortController();
+    void this.readDownloadEvents(controller.signal, onEvent).catch((error: unknown) => {
+      if (!controller.signal.aborted) console.error("Udeck download event stream failed", error);
+    });
+    return () => controller.abort();
+  }
+
+  private async readDownloadEvents(signal: AbortSignal, onEvent: (job: DownloadJob) => void): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/api/downloads/events`, {
+      headers: {
+        Accept: "text/event-stream",
+        ...(this.authorization ? { Authorization: this.authorization } : {}),
+      },
+      signal,
+    });
+    if (!response.ok) throw new Error(`Udeck API ${response.status}: ${await response.text()}`);
+    if (!response.body) throw new Error("Udeck API did not provide an event stream");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const event = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+          if (event) onEvent(DownloadJobSchema.parse(JSON.parse(event)));
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
+  async listLibrary(query = ""): Promise<Track[]> {
+    const params = new URLSearchParams();
+    if (query) params.set("q", query);
+    const rows = await this.call<unknown>(`/api/library${params.size ? `?${params}` : ""}`);
+    return TrackSchema.array().parse(rows);
+  }
+
+  async scanLibrary(): Promise<{ scanned: number; added: number; removed: number }> {
+    return this.call("/api/library/scan", { method: "POST" });
+  }
+
+  async listDuplicates(): Promise<DuplicateGroup[]> {
+    return DuplicateGroupSchema.array().parse(await this.call("/api/duplicates"));
+  }
+
+  async requestDuplicateVerdict(groupId: string): Promise<LlmDuplicateVerdict | null> {
+    const value = await this.call<unknown>(`/api/duplicates/${encodeURIComponent(groupId)}/verdict`, { method: "POST" });
+    return value === null ? null : LlmDuplicateVerdictSchema.parse(value);
+  }
+
+  async planDuplicatesApply(groupId: string, actions: DuplicateAction[]): Promise<PlanCard> {
+    return PlanCardSchema.parse(await this.call("/api/duplicates/plan", { method: "POST", body: JSON.stringify({ group_id: groupId, actions }) }));
+  }
+
+  async applyDuplicatesPlan(planId: string): Promise<ActivityLogEntry> {
+    return ActivityLogEntrySchema.parse(await this.call("/api/duplicates/apply", { method: "POST", body: JSON.stringify({ plan_id: planId }) }));
+  }
+
+  async planCleanup(filter: ChatFilter): Promise<PlanCard> {
+    return PlanCardSchema.parse(await this.call("/api/cleanup/plan", { method: "POST", body: JSON.stringify(filter) }));
+  }
+
+  async executeCleanup(planId: string): Promise<ActivityLogEntry> {
+    return ActivityLogEntrySchema.parse(await this.call("/api/cleanup/execute", { method: "POST", body: JSON.stringify({ plan_id: planId }) }));
+  }
+
+  async listActivity(): Promise<ActivityLogEntry[]> {
+    return ActivityLogEntrySchema.array().parse(await this.call("/api/activity"));
+  }
+
+  async undoActivity(activityId?: string): Promise<ActivityLogEntry> {
+    return ActivityLogEntrySchema.parse(await this.call("/api/activity/undo", { method: "POST", body: JSON.stringify({ activity_id: activityId ?? null }) }));
+  }
+
+  async purgeExpiredTrash(): Promise<{ purged: number }> {
+    return this.call("/api/activity/purge", { method: "POST" });
+  }
+
+  async parseQuery(text: string): Promise<{ artist: string; title: string; used_llm: boolean }> {
+    return this.call("/api/llm/parse-query", { method: "POST", body: JSON.stringify({ text }) });
+  }
+
+  async routeAsk(text: string, context: { has_result_set: boolean; result_count?: number; active_job?: boolean; failed_job?: boolean; recent_turns?: string[] }): Promise<AskRouteResult> {
+    return AskRouteResultSchema.parse(await this.call("/api/llm/route", { method: "POST", body: JSON.stringify({ text, context }) }));
+  }
+
+  async getModelStatus(): Promise<ModelStatus> {
+    return ModelStatusSchema.parse(await this.call("/api/llm/status"));
+  }
+
+  async unloadModel(): Promise<void> {
+    await this.call("/api/llm/unload", { method: "POST" });
+  }
+
+  async updateYtdlp(): Promise<CommandStepLog> {
+    return CommandStepLogSchema.parse(await this.call("/api/system/ytdlp-update", { method: "POST" }));
+  }
+}
