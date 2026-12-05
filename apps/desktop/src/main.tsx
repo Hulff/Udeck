@@ -2,9 +2,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AudioLines, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Download, History, Library, MessageSquarePlus, Music2, RefreshCw, Search, Settings, ShieldCheck, Trash2, TriangleAlert, Undo2, X, Zap } from "lucide-react";
-import type { ActivityLogEntry, DownloadFormat, DownloadJob, DuplicateGroup, ModelStatus, SearchResult, Track, PlanCard } from "@udeck/contracts";
+import type { ActivityLogEntry, AlbumCandidate, ArtistCandidate, DownloadFormat, DownloadJob, DuplicateGroup, IntentMode, ModelStatus, SearchResult, Track, PlanCard } from "@udeck/contracts";
 import { mockEngine } from "./mockEngine";
 import { HttpEngine } from "./engine/httpEngine";
+import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
+import { DownloadQueuePanel } from "./components/DownloadQueuePanel";
 import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
 import "./styles.css";
@@ -31,11 +33,21 @@ function App() {
   const [library, setLibrary] = useState<Track[]>([]);
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);
-  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
-  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
-  const [copiedErrorId, setCopiedErrorId] = useState<string | null>(null);
-  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
   const [jobActionId, setJobActionId] = useState<string | null>(null);
+  const [inputMode, setInputMode] = useState<IntentMode | null>(null);
+  const [artistInput, setArtistInput] = useState("");
+  const [albumCandidates, setAlbumCandidates] = useState<AlbumCandidate[]>([]);
+  const [albumOtherCandidates, setAlbumOtherCandidates] = useState<AlbumCandidate[]>([]);
+  const [showOtherTypes, setShowOtherTypes] = useState(false);
+  const [albumEmptyState, setAlbumEmptyState] = useState<{ album: string; artist: string } | null>(null);
+  const [albumErrorState, setAlbumErrorState] = useState<{ message: string; retry: () => void } | null>(null);
+  const [albumArtists, setAlbumArtists] = useState<string[]>([]);
+  const [albumQueryText, setAlbumQueryText] = useState("");
+  const [artistCandidates, setArtistCandidates] = useState<ArtistCandidate[]>([]);
+  const [pendingLatestChoice, setPendingLatestChoice] = useState<{ artist: ArtistCandidate; kind?: "release" | "tracks"; count?: number; inferredSlots: string[] } | null>(null);
+  const [latestPrefs, setLatestPrefs] = useState<{ kind?: "release" | "tracks"; count?: number; inferredSlots: string[]; needsKindChoice: boolean }>({ inferredSlots: [], needsKindChoice: false });
+  const [albumPlan, setAlbumPlan] = useState<AlbumPlanState | null>(null);
+  const [intentSlotsHint, setIntentSlotsHint] = useState<{ exclude?: number[]; include?: number[]; range?: [number, number]; inferred?: string[]; diagId?: string }>({});
   const [streamState, setStreamState] = useState<DownloadStreamState>("inactive");
   const [streamRevision, setStreamRevision] = useState(0);
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
@@ -244,26 +256,48 @@ function App() {
     }
   }
 
-  async function copyJobError(job: DownloadJob) {
-    if (!job.error_message || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(job.error_message);
-      setCopiedErrorId(job.job_id);
-      window.setTimeout(() => setCopiedErrorId((current) => (current === job.job_id ? null : current)), 1800);
-    } catch {
-      reportFailure("Não foi possível copiar o erro", new Error("Área de transferência indisponível"));
-    }
-  }
-
-  async function copyJobLog(job: DownloadJob) {
-    const text = (job.log_tail ?? []).join("\n");
+  async function copyText(label: string, text: string, id: string, setter: (value: string | null) => void) {
     if (!text || !navigator.clipboard) return;
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedLogId(job.job_id);
-      window.setTimeout(() => setCopiedLogId((current) => (current === job.job_id ? null : current)), 1800);
+      setter(id);
+      window.setTimeout(() => setter(null), 1800);
     } catch {
-      reportFailure("Não foi possível copiar os detalhes", new Error("Área de transferência indisponível"));
+      reportFailure(`Não foi possível copiar ${label}`, new Error("Área de transferência indisponível"));
+    }
+  }
+
+  async function cancelBatchJobs(batchId: string) {
+    setBusy(true);
+    try {
+      const updated = await engine.cancelBatch(batchId);
+      setDownloadJobs((current) => {
+        const byId = new Map(updated.map((j) => [j.job_id, j]));
+        return current.map((j) => byId.get(j.job_id) ?? j);
+      });
+      notify.info({ title: "Lote cancelado", description: "Os downloads pendentes deste lote foram cancelados." });
+    } catch (error) {
+      reportFailure("Não foi possível cancelar o lote", error, () => void cancelBatchJobs(batchId));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryBatchJobs(batchId: string) {
+    setBusy(true);
+    try {
+      const updated = await engine.retryBatch(batchId);
+      setDownloadJobs((current) => {
+        const updatedIds = new Set(updated.map((j) => j.job_id));
+        return [...updated, ...current.filter((j) => !updatedIds.has(j.job_id))]
+          .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
+          .slice(0, 40);
+      });
+      notify.success({ title: "Faixas reenfileiradas", description: `${updated.length} ${updated.length === 1 ? "item" : "itens"} em fila.` });
+    } catch (error) {
+      reportFailure("Não foi possível repetir as falhas", error, () => void retryBatchJobs(batchId));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -342,6 +376,341 @@ function App() {
     };
   }, [plan]);
 
+  function applyCommandToSelection(
+    allPositions: number[],
+    currentSelected: number[],
+    manualPositions: Record<number, boolean>,
+    patch: { include?: number[] | null; exclude?: number[] | null; range?: [number, number] | null; count?: number | null },
+  ): number[] {
+    const selectedSet = new Set(currentSelected);
+    const sorted = [...allPositions].sort((a, b) => a - b);
+    if (patch.range && patch.range.length === 2) {
+      const [start, end] = patch.range;
+      for (const pos of sorted) {
+        if (manualPositions[pos]) continue;
+        if (pos >= start && pos <= end) selectedSet.add(pos);
+        else selectedSet.delete(pos);
+      }
+    } else if (typeof patch.count === "number" && patch.count > 0) {
+      const allowed = new Set(sorted.slice(0, patch.count));
+      for (const pos of sorted) {
+        if (manualPositions[pos]) continue;
+        if (allowed.has(pos)) selectedSet.add(pos);
+        else selectedSet.delete(pos);
+      }
+    }
+    if (patch.include?.length) {
+      for (const pos of patch.include) {
+        if (!manualPositions[pos] && sorted.includes(pos)) selectedSet.add(pos);
+      }
+    }
+    if (patch.exclude?.length) {
+      for (const pos of patch.exclude) {
+        if (!manualPositions[pos]) selectedSet.delete(pos);
+      }
+    }
+    return sorted.filter((pos) => selectedSet.has(pos));
+  }
+
+  async function openAlbumPlan(
+    candidate: AlbumCandidate,
+    opts?: {
+      releaseId?: string;
+      include?: number[];
+      exclude?: number[];
+      range?: [number, number];
+      inferredSlots?: string[];
+      albumOverride?: string;
+      artistOverride?: string;
+    },
+  ) {
+    setBusy(true);
+    try {
+      const [tracksRes, planRes] = await Promise.all([
+        engine.getAlbumTracks(candidate.id, opts?.releaseId),
+        engine.planAlbum({
+          release_group_id: candidate.id,
+          release_id: opts?.releaseId,
+          title: opts?.albumOverride,
+          artist: opts?.artistOverride,
+          include: opts?.include,
+          exclude: opts?.exclude,
+          range: opts?.range,
+          audio_format: preferredFormat,
+        }),
+      ]);
+      setAlbumCandidates([]);
+      setAlbumOtherCandidates([]);
+      setShowOtherTypes(false);
+      setAlbumEmptyState(null);
+      setAlbumErrorState(null);
+      setAlbumArtists([]);
+      setArtistCandidates([]);
+      setPendingLatestChoice(null);
+      setAlbumPlan({
+        mode: "album",
+        plan: planRes,
+        editions: tracksRes.editions,
+        inferredSlots: opts?.inferredSlots ?? [],
+        selectedPositions: planRes.tracks.filter((t) => t.selected !== false).map((t) => t.position),
+        manualPositions: {},
+      });
+    } catch (error) {
+      reportFailure("Não foi possível carregar o álbum", error, () => void openAlbumPlan(candidate, opts));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openLatestPlan(
+    artist: ArtistCandidate,
+    kind: "release" | "tracks",
+    count: number,
+    inferredSlots: string[] = [],
+  ) {
+    setBusy(true);
+    try {
+      const latest = await engine.getArtistLatest(artist.id, count, kind, false);
+      const planRes = await engine.planAlbum({
+        artist: latest.artist.name,
+        title: latest.title,
+        tracks: latest.tracks,
+        audio_format: preferredFormat,
+      });
+      setAlbumCandidates([]);
+      setAlbumOtherCandidates([]);
+      setShowOtherTypes(false);
+      setAlbumEmptyState(null);
+      setAlbumErrorState(null);
+      setAlbumArtists([]);
+      setArtistCandidates([]);
+      setPendingLatestChoice(null);
+      setAlbumPlan({
+        mode: "latest",
+        plan: planRes,
+        editions: [],
+        inferredSlots,
+        selectedPositions: planRes.tracks.filter((t) => t.selected !== false).map((t) => t.position),
+        manualPositions: {},
+        artistInfo: latest.artist,
+        latestKind: latest.kind,
+        latestCount: latest.count,
+        catalogNote: latest.catalog_note || undefined,
+        youtubeFallbackQuery: latest.youtube_fallback_query || undefined,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível buscar os últimos lançamentos", error, () => void openLatestPlan(artist, kind, count, inferredSlots));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAlbumFlow(
+    albumText: string,
+    artistText?: string,
+    slotOverrides?: { exclude?: number[]; include?: number[]; range?: [number, number]; inferred?: string[]; diagId?: string; refresh?: boolean },
+  ) {
+    if (!albumText.trim()) return;
+    setBusy(true);
+    setResults([]);
+    setArtistCandidates([]);
+    setPendingLatestChoice(null);
+    setAlbumEmptyState(null);
+    setAlbumErrorState(null);
+    setShowOtherTypes(false);
+    setPage("chat");
+    try {
+      const effectiveArtist = artistText?.trim() || artistInput.trim() || undefined;
+      const res = await engine.searchAlbums(albumText.trim(), effectiveArtist, Boolean(slotOverrides?.refresh), false, 5);
+      setAlbumQueryText(res.query.album || albumText.trim());
+      setAlbumArtists(res.artists);
+      if (slotOverrides) setIntentSlotsHint(slotOverrides);
+      const primary = res.candidates.slice(0, 5);
+      const other = res.other_candidates ?? [];
+      if (primary.length === 0 && other.length === 0) {
+        setAlbumCandidates([]);
+        setAlbumOtherCandidates([]);
+        setAlbumEmptyState({ album: res.query.album || albumText.trim(), artist: effectiveArtist ?? "" });
+        return;
+      }
+      if (primary.length === 1 && other.length === 0 && res.can_auto_pick !== false) {
+        await openAlbumPlan(primary[0], {
+          exclude: slotOverrides?.exclude,
+          include: slotOverrides?.include,
+          range: slotOverrides?.range,
+          inferredSlots: slotOverrides?.inferred,
+        });
+        return;
+      }
+      setAlbumCandidates(primary);
+      setAlbumOtherCandidates(other);
+      if (primary.length === 0 && other.length > 0) {
+        setAlbumEmptyState({ album: res.query.album || albumText.trim(), artist: effectiveArtist ?? "" });
+      }
+    } catch (error) {
+      setAlbumCandidates([]);
+      setAlbumOtherCandidates([]);
+      setAlbumEmptyState(null);
+      const rawDetail = error instanceof Error ? error.message : "Não foi possível consultar o MusicBrainz.";
+      const friendlyMessage = /failed to fetch|networkerror|load failed/i.test(rawDetail)
+        ? "Serviço local indisponível. Tente de novo."
+        : rawDetail;
+      setAlbumErrorState({
+        message: friendlyMessage,
+        retry: () => void handleAlbumFlow(albumText, artistText, { ...slotOverrides, refresh: true }),
+      });
+      reportFailure("Falha ao buscar álbum", error, () => void handleAlbumFlow(albumText, artistText, { ...slotOverrides, refresh: true }));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLatestFlow(
+    artistText: string,
+    kind: "release" | "tracks" | null | undefined,
+    count: number | null | undefined,
+    inferredSlots: string[],
+    needsChoice: string[],
+  ) {
+    if (!artistText.trim()) return;
+    setBusy(true);
+    setResults([]);
+    setAlbumCandidates([]);
+    setAlbumArtists([]);
+    setPage("chat");
+    try {
+      const res = await engine.searchArtists(artistText.trim());
+      if (res.artists.length === 0) {
+        setArtistCandidates([]);
+        setPendingLatestChoice(null);
+        notify.info({
+          id: "artist:not-found",
+          title: "Artista não encontrado",
+          description: "Confira a grafia ou busque a música diretamente.",
+        });
+        return;
+      }
+      const needsKindChoice = needsChoice.includes("kind") && !kind;
+      const resolvedKind = kind ?? "release";
+      const resolvedCount = count ?? 5;
+      setLatestPrefs({ kind: resolvedKind, count: resolvedCount, inferredSlots, needsKindChoice });
+      if (res.artists.length === 1) {
+        setArtistCandidates([]);
+        if (needsKindChoice) {
+          setPendingLatestChoice({ artist: res.artists[0], kind: resolvedKind, count: resolvedCount, inferredSlots });
+        } else {
+          await openLatestPlan(res.artists[0], resolvedKind, resolvedCount, inferredSlots);
+        }
+        return;
+      }
+      setPendingLatestChoice(null);
+      setArtistCandidates(res.artists);
+    } catch (error) {
+      reportFailure("Falha ao buscar artista", error, () => void handleLatestFlow(artistText, kind, count, inferredSlots, needsChoice));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleComposerSubmit(overrideText?: string, overrideMode?: IntentMode | null) {
+    const raw = (overrideText ?? query).trim();
+    if (!raw || busy) return;
+    if (engineMode === "api" && connection !== "connected") return;
+    if (overrideText !== undefined) setQuery(overrideText);
+    const activeMode = overrideMode !== undefined ? overrideMode : inputMode;
+
+    try {
+      const proposal = await engine.parseIntent({
+        text: raw,
+        mode: activeMode,
+        has_active_plan: Boolean(albumPlan),
+      });
+      const diagId = proposal.diagnostic_id;
+
+      if (proposal.intent === "edit_selection" && albumPlan) {
+        const allPositions = albumPlan.plan.tracks.map((t) => t.position);
+        const nextSelected = applyCommandToSelection(
+          allPositions,
+          albumPlan.selectedPositions,
+          albumPlan.manualPositions,
+          {
+            include: proposal.slots.include,
+            exclude: proposal.slots.exclude,
+            range: proposal.slots.range,
+            count: proposal.slots.count,
+          },
+        );
+        setAlbumPlan({ ...albumPlan, selectedPositions: nextSelected });
+        notify.info({ id: "album:selection-updated", title: "Seleção atualizada", description: `${nextSelected.length} de ${allPositions.length} selecionadas.` });
+        return;
+      }
+
+      if (proposal.intent === "download_album" || activeMode === "album") {
+        const albumName = proposal.slots.album || raw;
+        const rangeSlot = proposal.slots.range ?? (proposal.slots.count ? [1, proposal.slots.count] as [number, number] : undefined);
+        await handleAlbumFlow(albumName, proposal.slots.artist ?? undefined, {
+          exclude: proposal.slots.exclude ?? undefined,
+          include: proposal.slots.include ?? undefined,
+          range: rangeSlot,
+          inferred: proposal.inferred_slots,
+          diagId,
+        });
+        return;
+      }
+
+      if (proposal.intent === "download_latest" || activeMode === "latest") {
+        const artistName = proposal.slots.artist || raw;
+        await handleLatestFlow(
+          artistName,
+          proposal.slots.kind,
+          proposal.slots.count,
+          proposal.inferred_slots,
+          proposal.needs_choice,
+        );
+        return;
+      }
+
+      setAlbumCandidates([]);
+      setAlbumOtherCandidates([]);
+      setShowOtherTypes(false);
+      setAlbumEmptyState(null);
+      setAlbumErrorState(null);
+      setAlbumArtists([]);
+      setArtistCandidates([]);
+      setPendingLatestChoice(null);
+      await search(proposal.slots.track || raw);
+    } catch (error) {
+      reportFailure("Não foi possível interpretar o pedido", error, () => void handleComposerSubmit(raw, activeMode));
+    }
+  }
+
+  async function confirmAlbumPlan() {
+    if (!albumPlan) return;
+    setBusy(true);
+    try {
+      const res = await engine.confirmAlbum({
+        plan_id: albumPlan.plan.plan_id,
+        selected_positions: albumPlan.selectedPositions,
+        audio_format: preferredFormat,
+      });
+      setDownloadJobs((current) => {
+        const ids = new Set(res.jobs.map((j) => j.job_id));
+        return [...res.jobs, ...current.filter((j) => !ids.has(j.job_id))]
+          .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
+          .slice(0, 40);
+      });
+      setAlbumPlan(null);
+      notify.success({
+        title: "Álbum na fila",
+        description: `${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"} · ${res.album_title}`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível iniciar o lote", error, () => void confirmAlbumPlan());
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function search(text = query) {
     if (!text.trim()) return;
     if (engineMode === "api" && connection !== "connected") {
@@ -419,16 +788,277 @@ function App() {
         {engineMode !== "demo" && <button className="secondary-button connection-action" onClick={chooseDemo} disabled={Boolean(plan)}>Usar demonstração</button>}
         {engineMode === "demo" && connection === "connected" && <button className="secondary-button connection-action" onClick={() => setEngineMode("api")} disabled={Boolean(plan)}>Usar API local</button>}
       </section>
-      {(downloadJobs.length > 0 || (engineMode === "api" && connection === "connected")) && <section className="download-queue" aria-label="Fila de downloads"><header><h2>Downloads</h2><span>{downloadJobs.length} {downloadJobs.length === 1 ? "item" : "itens"}</span><span className={`stream-status ${streamState}`}>{streamStatusLabel(streamState)}</span>{downloadJobs.some((job) => ["done", "error", "failed", "canceled"].includes(job.status)) && <button className="secondary-button queue-clear" onClick={() => void clearDownloadLogs()} disabled={busy || Boolean(plan)}>Limpar logs</button>}{engineMode === "api" && connection === "connected" && streamState === "disconnected" && <button className="secondary-button stream-reconnect" onClick={() => setStreamRevision((revision) => revision + 1)}>Reconectar eventos</button>}</header>{downloadJobs.length === 0 ? <p className="queue-empty">Nenhum download nesta sessão.</p> : <div className="download-list">{downloadJobs.map((job) => { const isErrorExpanded = Boolean(expandedErrors[job.job_id]); const isFailed = job.status === "error" || job.status === "failed"; const logLines = job.log_tail ?? []; const isLogExpanded = expandedLogs[job.job_id] ?? (isFailed && logLines.length > 0); const stageKey = (job.stage ?? job.status) as DownloadJob["status"]; const isIndeterminate = job.progress === null; const pct = Math.round(job.progress ?? job.progress_pct); const speedText = formatSpeed(job.speed); const etaText = formatEta(job.eta); return <article className="download-job" key={job.job_id}><div className="download-job-main"><div className="download-job-title"><strong>{job.query}</strong><div className="download-job-badges"><span className={`job-status ${job.status}`}>{downloadStatusLabel(stageKey)}</span><span className="job-format-progress">{job.format.toUpperCase()} · {isIndeterminate ? "…" : `${pct}%`}{speedText ? ` · ${speedText}` : ""}{etaText ? ` · ${etaText}` : ""}</span></div></div><div className={`job-progress ${isIndeterminate ? "indeterminate" : ""}`} role="progressbar" aria-label={`Progresso de ${job.query}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={isIndeterminate ? undefined : pct}><span style={isIndeterminate ? undefined : { width: `${pct}%` }}/></div>{job.error_message && <div className="job-error-wrap"><p className={`job-error ${isErrorExpanded ? "expanded" : "clamped"}`}>{job.error_message}</p><div className="job-error-actions"><button type="button" className="text-link-button" onClick={() => setExpandedErrors((current) => ({ ...current, [job.job_id]: !isErrorExpanded }))} aria-expanded={isErrorExpanded}>{isErrorExpanded ? "Recolher" : "Expandir"}</button><button type="button" className="text-link-button" onClick={() => void copyJobError(job)}>{copiedErrorId === job.job_id ? "Copiado" : "Copiar"}</button></div></div>}{logLines.length > 0 && <div className="job-log-wrap"><div className="job-log-bar"><button type="button" className="job-log-toggle" aria-expanded={isLogExpanded} onClick={() => setExpandedLogs((current) => ({ ...current, [job.job_id]: !isLogExpanded }))}><code>&gt;_</code><span>Ver detalhes ({logLines.length})</span>{isLogExpanded ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}</button>{isLogExpanded && <button type="button" className="text-link-button" onClick={() => void copyJobLog(job)}>{copiedLogId === job.job_id ? "Copiado" : "Copiar"}</button>}</div>{isLogExpanded && <pre className="job-terminal" ref={(el) => { if (el) el.scrollTop = el.scrollHeight; }}>{logLines.map((line, idx) => <span key={idx} className={isFailed && idx >= Math.max(0, logLines.length - 3) ? "job-terminal-highlight" : ""}>{line}</span>)}</pre>}</div>}</div><div className="download-job-actions">{["queued", "resolving", "downloading", "converting", "tagging", "indexing"].includes(job.status) && <button className="secondary-button" onClick={() => void cancelDownloadJob(job)} disabled={jobActionId === job.job_id || Boolean(plan)} aria-label={`Cancelar download de ${job.query}`}>{jobActionId === job.job_id ? "Aguarde…" : "Cancelar"}</button>}{isFailed && <button className="secondary-button" onClick={() => setPlan({ type: "retry", job })} disabled={Boolean(plan)} aria-label={`Repetir download de ${job.query}`}>Repetir</button>}{["done", "error", "failed", "canceled"].includes(job.status) && <button className="secondary-button" onClick={() => void deleteDownloadJob(job)} disabled={jobActionId === job.job_id || Boolean(plan)} aria-label={`Apagar log de ${job.query}`}>Apagar</button>}</div></article>; })}</div>}</section>}
+      <DownloadQueuePanel
+        jobs={downloadJobs}
+        engineMode={engineMode}
+        connection={connection}
+        streamState={streamState}
+        busy={busy}
+        hasOpenPlan={Boolean(plan || albumPlan)}
+        jobActionId={jobActionId}
+        onClearLogs={() => void clearDownloadLogs()}
+        onReconnectStream={() => setStreamRevision((revision) => revision + 1)}
+        onCancelJob={(job) => void cancelDownloadJob(job)}
+        onRetryJob={(job) => setPlan({ type: "retry", job })}
+        onDeleteJob={(job) => void deleteDownloadJob(job)}
+        onCancelBatch={(batchId) => void cancelBatchJobs(batchId)}
+        onRetryBatch={(batchId) => void retryBatchJobs(batchId)}
+        onPickReviewCandidate={(_job, candidate) => setPlan({ type: "download", result: candidate })}
+        onCopyText={(label, text, id, setter) => void copyText(label, text, id, setter)}
+      />
       {page === "chat" && <section className="chat-page" aria-label="Conversa">
-        <div className={`conversation ${results.length ? "has-results" : ""}`}>
-          {!results.length ? <div className="welcome"><div className="welcome-icon"><AudioLines size={27}/></div><p className="eyebrow">SUA MÚSICA, ORGANIZADA</p><h1>O que vamos ouvir?</h1><p className="welcome-copy">Busque uma música, encontre algo na biblioteca ou organize seus arquivos.</p><div className="suggestions">
-            <button onClick={() => search("Under Pressure Queen")}><span>BUSCAR</span><small>“Under Pressure Queen”</small></button><button onClick={() => navigate("library")}><span>BIBLIOTECA</span><small>“O que eu já tenho?”</small></button><button onClick={() => navigate("duplicates")}><span>ORGANIZAR</span><small>“Revisar duplicados”</small></button><button onClick={() => navigate("history")}><span>HISTÓRICO</span><small>“O que mudou?”</small></button>
-          </div></div> : <div className="messages">
+        <div className={`conversation ${results.length || albumCandidates.length || albumOtherCandidates.length || albumEmptyState || albumErrorState || artistCandidates.length || pendingLatestChoice ? "has-results" : ""}`}>
+          {!results.length && !albumCandidates.length && !albumOtherCandidates.length && !albumEmptyState && !albumErrorState && !artistCandidates.length && !pendingLatestChoice ? <div className="welcome"><div className="welcome-icon"><AudioLines size={27}/></div><p className="eyebrow">SUA MÚSICA, ORGANIZADA</p><h1>O que vamos ouvir?</h1><p className="welcome-copy">Busque uma música, encontre um álbum completo ou peça as últimas faixas de um artista.</p><div className="suggestions">
+            <button onClick={() => void handleComposerSubmit("Under Pressure Queen")}><span>BUSCAR</span><small>“Under Pressure Queen”</small></button><button onClick={() => { setInputMode("album"); void handleComposerSubmit("baixar álbum Fear of the Dark de Iron Maiden", "album"); }}><span>ÁLBUM</span><small>“Álbum Fear of the Dark”</small></button><button onClick={() => navigate("library")}><span>BIBLIOTECA</span><small>“O que eu já tenho?”</small></button><button onClick={() => navigate("duplicates")}><span>ORGANIZAR</span><small>“Revisar duplicados”</small></button>
+          </div></div> : results.length > 0 ? <div className="messages">
             <div className="user-bubble">{query}</div><div className="assistant-response"><div className="command-row"><button className="command-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><code>&gt;_</code><span>Buscar {results.length} resultados para “{query}”</span>{expanded ? <ChevronDown/> : <ChevronRight/>}</button>{expanded && <pre className="terminal"><span>$ ytsearch3:{query} audio</span>{results.map((result) => <span key={result.id} className="terminal-line">✓ {result.title} · {result.channel}</span>)}</pre>}</div><p className="response-copy">Encontrei estas opções. Escolha uma para revisar o plano de download.</p><div className="result-list">{results.map((result, index) => <article className="result-card" key={result.id}><div className="cover"><Music2 size={19}/><span>0{index + 1}</span></div><div className="result-info"><h3>{result.title}</h3><p>{result.channel} <span>·</span> {formatDuration(result.duration_sec)}</p>{result.similar_in_library && <div className="similar"><Search size={13}/> Parecido na biblioteca: {result.similar_track_title}</div>}</div><button className="download-button" onClick={() => setPlan({ type: "download", result })}><Download size={16}/> Baixar</button></article>)}</div><button className="quick-chip" onClick={() => search(`${query} ao vivo`)}>Nenhum destes · tentar ao vivo</button></div>
-          </div>}
+          </div> : (
+            <div className="messages">
+              <div className="user-bubble">{query}</div>
+              {(albumCandidates.length > 0 || albumOtherCandidates.length > 0) && (
+                <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-text">Qual álbum você quer revisar?</h2>
+                    <p className="text-[12px] text-text-muted mt-0.5">Lista oficial via MusicBrainz. Nada será baixado antes de confirmar.</p>
+                  </div>
+                  {albumArtists.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2" aria-label="Filtrar por artista">
+                      <span className="text-[11px] text-text-muted uppercase tracking-[0.06em]">Artista:</span>
+                      {albumArtists.map((artistName) => (
+                        <button
+                          key={artistName}
+                          type="button"
+                          className="min-h-[44px] px-3 rounded-full border border-border-strong bg-bg text-text text-[12px] hover:border-accent"
+                          onClick={() => void handleAlbumFlow(albumQueryText, artistName, intentSlotsHint)}
+                        >
+                          {artistName}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {albumCandidates.length > 0 && (
+                    <div className="grid gap-2">
+                      {albumCandidates.map((cand) => (
+                        <article
+                          key={cand.id}
+                          className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
+                        >
+                          <div className="min-w-0">
+                            <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
+                            <span className="text-[12px] text-text-muted">
+                              {cand.artist}{formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} · {cand.primary_type}
+                              {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="primary-button shrink-0"
+                            disabled={busy}
+                            onClick={() => void openAlbumPlan(cand, {
+                              exclude: intentSlotsHint.exclude,
+                              include: intentSlotsHint.include,
+                              range: intentSlotsHint.range,
+                              inferredSlots: intentSlotsHint.inferred,
+                            })}
+                          >
+                            Revisar faixas
+                          </button>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                  {albumOtherCandidates.length > 0 && (
+                    <div className="grid gap-2 pt-1">
+                      <button
+                        type="button"
+                        className="secondary-button justify-self-start min-h-[44px]"
+                        onClick={() => setShowOtherTypes((current) => !current)}
+                        aria-expanded={showOtherTypes}
+                      >
+                        {showOtherTypes ? "Ocultar outros tipos" : `Mostrar outros tipos (${albumOtherCandidates.length})`}
+                      </button>
+                      {showOtherTypes && albumOtherCandidates.map((cand) => (
+                        <article
+                          key={cand.id}
+                          className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
+                        >
+                          <div className="min-w-0">
+                            <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
+                            <span className="text-[12px] text-text-muted">
+                              {cand.artist}{formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} · {cand.primary_type}
+                              {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="secondary-button shrink-0"
+                            disabled={busy}
+                            onClick={() => void openAlbumPlan(cand, {
+                              exclude: intentSlotsHint.exclude,
+                              include: intentSlotsHint.include,
+                              range: intentSlotsHint.range,
+                              inferredSlots: intentSlotsHint.inferred,
+                            })}
+                          >
+                            Revisar faixas
+                          </button>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {albumErrorState && (
+                <div className="rounded-[12px] border border-warning bg-surface p-4 grid gap-3" role="alert">
+                  <div className="flex items-start gap-2.5">
+                    <TriangleAlert size={18} className="text-warning shrink-0 mt-0.5" />
+                    <div>
+                      <h2 className="text-[15px] font-semibold text-text">Não foi possível buscar o álbum</h2>
+                      <p className="text-[13px] text-text-muted mt-0.5">{albumErrorState.message}</p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button type="button" className="secondary-button min-h-[44px]" disabled={busy} onClick={albumErrorState.retry}>
+                      Tentar de novo
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {albumEmptyState && !albumErrorState && (
+                <form
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleAlbumFlow(albumEmptyState.album, albumEmptyState.artist, { ...intentSlotsHint, refresh: true });
+                  }}
+                >
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-text">Nenhum álbum encontrado</h2>
+                    <p className="text-[13px] text-text-muted mt-0.5">Não encontrei esse álbum. Confira a grafia ou informe o artista.</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      aria-label="Informar artista"
+                      placeholder="Nome do artista (ex: Polyphia)"
+                      value={albumEmptyState.artist}
+                      onChange={(e) => setAlbumEmptyState((current) => current ? { ...current, artist: e.target.value } : null)}
+                      className="flex-1 min-w-[200px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px] placeholder:text-text-muted"
+                    />
+                    <button type="submit" className="primary-button min-h-[44px]" disabled={busy}>
+                      Tentar de novo
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {artistCandidates.length > 0 && (
+                <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-text">Qual artista você quis dizer?</h2>
+                    <p className="text-[12px] text-text-muted mt-0.5">Selecione um artista para consultar os lançamentos.</p>
+                  </div>
+                  <div className="grid gap-2">
+                    {artistCandidates.map((artist) => (
+                      <button
+                        key={artist.id}
+                        type="button"
+                        className="min-h-[44px] flex items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-bg px-3 py-2 text-left hover:border-accent"
+                        onClick={() => {
+                          setArtistCandidates([]);
+                          if (latestPrefs.needsKindChoice) {
+                            setPendingLatestChoice({
+                              artist,
+                              kind: latestPrefs.kind,
+                              count: latestPrefs.count,
+                              inferredSlots: latestPrefs.inferredSlots,
+                            });
+                          } else {
+                            void openLatestPlan(artist, latestPrefs.kind ?? "release", latestPrefs.count ?? 5, latestPrefs.inferredSlots);
+                          }
+                        }}
+                      >
+                        <span className="text-[14px] font-medium text-text">{artist.name}</span>
+                        <span className="text-[12px] text-text-muted">
+                          {[artist.country, artist.begin_year ? `desde ${artist.begin_year}` : null, artist.disambiguation].filter(Boolean).join(" · ") || "Artista"}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {pendingLatestChoice && (
+                <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-text">{pendingLatestChoice.artist.name}</h2>
+                    <p className="text-[13px] text-text-muted mt-0.5">Você prefere o último lançamento ou as últimas faixas?</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={busy}
+                      onClick={() => void openLatestPlan(pendingLatestChoice.artist, "release", pendingLatestChoice.count ?? 5, pendingLatestChoice.inferredSlots)}
+                    >
+                      Último lançamento
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() => void openLatestPlan(pendingLatestChoice.artist, "tracks", pendingLatestChoice.count ?? 5, pendingLatestChoice.inferredSlots)}
+                    >
+                      Últimas {pendingLatestChoice.count ?? 5} faixas
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-        <div className="composer-wrap"><form className="composer" onSubmit={(e) => { e.preventDefault(); void search(); }}><input aria-label="Mensagem" placeholder="Busque uma música ou faça um pedido…" value={query} onChange={(e) => setQuery(e.target.value)} /><div className="composer-footer"><span className="mode-indicator"><Zap size={14}/> Quick Mode</span><span className="mock-hint">{engineMode === "demo" ? "modo demonstração" : "API local · Quick Mode"}</span><button className="send-button" aria-label="Buscar" disabled={busy || !query.trim() || (engineMode === "api" && connection !== "connected")}>{busy ? <span className="spinner"/> : <ArrowUp size={19}/>}</button></div></form><p className="composer-disclaimer">{engineMode === "demo" ? "Ações simuladas. Nenhum arquivo será alterado." : "Downloads e alterações de arquivos só seguem após confirmação."}</p></div>
+        <div className="composer-wrap">
+          <form className="composer" onSubmit={(e) => { e.preventDefault(); void handleComposerSubmit(); }}>
+            <input
+              aria-label="Mensagem"
+              placeholder={inputMode === "album" ? "Nome do álbum (ex: Fear of the Dark)…" : inputMode === "latest" ? "Nome do artista (ex: Polyphia)…" : "Busque uma música, álbum ou novidades de um artista…"}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {inputMode === "album" && (
+              <input
+                aria-label="Artista (opcional)"
+                placeholder="Artista (opcional)"
+                value={artistInput}
+                onChange={(e) => setArtistInput(e.target.value)}
+                className="mt-2 border-t border-border pt-2 text-[14px]"
+              />
+            )}
+            <div className="flex items-center gap-2 flex-wrap pt-2" role="group" aria-label="Modo do pedido">
+              {([
+                { id: "track", label: "Música" },
+                { id: "album", label: "Álbum" },
+                { id: "latest", label: "Últimas" },
+              ] as const).map((chip) => {
+                const active = inputMode === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setInputMode(active ? null : chip.id)}
+                    className={`min-h-[44px] px-3.5 rounded-full border text-[13px] font-medium transition-colors ${active ? "border-accent text-accent bg-accent-soft" : "border-border text-text-muted bg-bg hover:border-border-strong hover:text-text"}`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="composer-footer"><span className="mode-indicator"><Zap size={14}/> Quick Mode</span><span className="mock-hint">{engineMode === "demo" ? "modo demonstração" : "API local · Quick Mode"}</span><button className="send-button" aria-label="Buscar" disabled={busy || !query.trim() || (engineMode === "api" && connection !== "connected")}>{busy ? <span className="spinner"/> : <ArrowUp size={19}/>}</button></div>
+          </form>
+          <p className="composer-disclaimer">{engineMode === "demo" ? "Ações simuladas. Nenhum arquivo será alterado." : "Downloads e alterações de arquivos só seguem após confirmação."}</p>
+        </div>
       </section>}
       {page === "library" && (() => {
         const presentCount = library.filter((track) => track.status !== "missing").length;
@@ -440,6 +1070,124 @@ function App() {
     </main>
     <Toaster />
     {plan && <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setPlan(null); }}><section ref={dialogRef} tabIndex={-1} className="plan-card" role="dialog" aria-modal="true" aria-labelledby="plan-title"><div className="plan-heading"><span>PLANO · {plan.type === "duplicates" ? "MOVER PARA .TRASH" : plan.type === "remove_index" ? "REMOVER DO ÍNDICE" : plan.type === "retry" ? "NOVA TENTATIVA" : "DOWNLOAD"}</span><button className="icon-button" aria-label="Cancelar" onClick={() => setPlan(null)} disabled={busy}><X/></button></div><h2 ref={dialogTitleRef} tabIndex={-1} id="plan-title">{plan.type === "duplicates" ? "Revisar limpeza" : plan.type === "remove_index" ? "Remover do índice" : plan.type === "retry" ? "Confirmar nova tentativa" : "Confirmar download"}</h2><p>{plan.type === "duplicates" ? engineMode === "demo" ? "A cópia selecionada será movida para a .trash simulada." : "O arquivo listado será movido para .trash e poderá ser restaurado durante o prazo de retenção." : plan.type === "remove_index" ? "O registro será removido da biblioteca local. O histórico e os arquivos no disco não serão alterados." : plan.type === "retry" ? engineMode === "demo" ? "Uma nova tarefa simulada será criada para este item." : "Uma nova tarefa será criada para repetir este download após sua confirmação." : engineMode === "demo" ? "Este item será adicionado a uma fila de download simulada." : "Este item será solicitado para download e adicionado à fila local."}</p><div className="plan-item"><Music2 size={19}/><span>{plan.type === "duplicates" ? plan.details.items.join(", ") : plan.type === "remove_index" ? `${plan.track.title}${plan.track.artist ? ` — ${plan.track.artist}` : ""}` : plan.type === "retry" ? `${plan.job.query} · ${plan.job.format.toUpperCase()}` : plan.result.title}</span></div><div className="plan-footer"><button className="secondary-button" onClick={() => setPlan(null)} disabled={busy}>Cancelar</button><button className="primary-button" onClick={() => void confirmPlan()} disabled={busy}>{busy ? "Processando…" : plan.type === "duplicates" ? "Confirmar plano" : plan.type === "remove_index" ? "Remover do índice" : plan.type === "retry" ? "Confirmar nova tentativa" : "Confirmar download"}</button></div><small className="simulated-note">{engineMode === "demo" ? "Demonstração · nenhuma ação real será executada" : "A ação só ocorre após sua confirmação"}</small></section></div>}
+    {albumPlan && (
+      <AlbumPlanCard
+        state={albumPlan}
+        busy={busy}
+        onChangeEdition={(releaseId) => {
+          if (!albumPlan.plan.release_group_id) return;
+          void openAlbumPlan(
+            {
+              id: albumPlan.plan.release_group_id,
+              title: albumPlan.plan.title,
+              artist: albumPlan.plan.artist,
+              year: albumPlan.plan.year,
+              primary_type: "Album",
+              secondary_types: [],
+              score: 100,
+            },
+            { releaseId, inferredSlots: albumPlan.inferredSlots },
+          );
+        }}
+        onUpdateSlots={(patch) => {
+          if (intentSlotsHint.diagId) {
+            void engine.recordIntentDiagnostic(intentSlotsHint.diagId, patch).catch(() => undefined);
+          }
+          if (albumPlan.mode === "album") {
+            void handleAlbumFlow(patch.album ?? albumPlan.plan.title, patch.artist ?? albumPlan.plan.artist);
+            return;
+          }
+          const nextKind = patch.latestKind ?? albumPlan.latestKind ?? "release";
+          const nextCount = nextKind === "release"
+            ? 1
+            : (patch.latestCount ?? (albumPlan.latestKind === "tracks" ? (albumPlan.latestCount ?? 5) : 5));
+          if (patch.artist && patch.artist !== albumPlan.plan.artist) {
+            void handleLatestFlow(patch.artist, nextKind, nextCount, [], []);
+            return;
+          }
+          const targetArtist = albumPlan.artistInfo ?? {
+            id: "",
+            name: patch.artist ?? albumPlan.plan.artist,
+            country: null,
+            begin_year: null,
+          };
+          if (!targetArtist.id) {
+            void handleLatestFlow(targetArtist.name, nextKind, nextCount, [], []);
+            return;
+          }
+          void openLatestPlan(targetArtist, nextKind, nextCount, []);
+        }}
+        onToggleTrack={(position, checked) => {
+          setAlbumPlan((current) => {
+            if (!current) return null;
+            const next = checked
+              ? [...new Set([...current.selectedPositions, position])].sort((a, b) => a - b)
+              : current.selectedPositions.filter((pos) => pos !== position);
+            return {
+              ...current,
+              selectedPositions: next,
+              manualPositions: { ...current.manualPositions, [position]: true },
+            };
+          });
+        }}
+        onSelectAll={() => {
+          setAlbumPlan((current) => current ? {
+            ...current,
+            selectedPositions: current.plan.tracks.map((t) => t.position),
+            manualPositions: {},
+          } : null);
+        }}
+        onClearAll={() => {
+          setAlbumPlan((current) => current ? {
+            ...current,
+            selectedPositions: [],
+            manualPositions: {},
+          } : null);
+        }}
+        onApplyTextEdit={async (command) => {
+          const proposal = await engine.parseIntent({
+            text: command,
+            mode: null,
+            has_active_plan: true,
+          });
+          const hasEdits = Boolean(
+            proposal.slots.include?.length ||
+            proposal.slots.exclude?.length ||
+            proposal.slots.range?.length ||
+            proposal.slots.count,
+          );
+          if (!hasEdits) {
+            notify.info({
+              id: "album:edit-unrecognized",
+              title: "Nenhum filtro reconhecido",
+              description: "Exemplos: “tira a 3 e a 7” ou “só as 5 primeiras”.",
+            });
+            return;
+          }
+          setAlbumPlan((current) => {
+            if (!current) return null;
+            const nextSelected = applyCommandToSelection(
+              current.plan.tracks.map((t) => t.position),
+              current.selectedPositions,
+              current.manualPositions,
+              {
+                include: proposal.slots.include,
+                exclude: proposal.slots.exclude,
+                range: proposal.slots.range,
+                count: proposal.slots.count,
+              },
+            );
+            return { ...current, selectedPositions: nextSelected };
+          });
+        }}
+        onYoutubeFallback={(q) => {
+          setAlbumPlan(null);
+          void search(q);
+        }}
+        onConfirm={() => void confirmAlbumPlan()}
+        onClose={() => setAlbumPlan(null)}
+      />
+    )}
   </div>;
 }
 
@@ -461,35 +1209,17 @@ function activityDetail(entry: ActivityLogEntry, demo: boolean) {
 }
 function formatTime(value: number | string) { const date = typeof value === "number" ? new Date(value * 1000) : new Date(value); return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }); }
 function downloadCreatedAt(job: DownloadJob) { return typeof job.created_at === "number" ? job.created_at * 1000 : new Date(job.created_at).getTime(); }
-function downloadStatusLabel(status: DownloadJob["status"]) {
-  const labels: Record<DownloadJob["status"], string> = {
-    queued: "Na fila",
-    resolving: "Resolvendo",
-    downloading: "Baixando",
-    converting: "Convertendo",
-    tagging: "Aplicando tags",
-    indexing: "Indexando",
-    done: "Concluído",
-    error: "Falhou",
-    failed: "Falhou",
-    canceled: "Cancelado",
-  };
-  return labels[status] ?? status;
-}
-function formatSpeed(bytesPerSec?: number | null) {
-  if (!bytesPerSec || bytesPerSec <= 0) return "";
-  if (bytesPerSec >= 1_000_000) return `${(bytesPerSec / 1_000_000).toFixed(1)} MB/s`;
-  return `${Math.round(bytesPerSec / 1000)} KB/s`;
-}
-function formatEta(seconds?: number | null) {
-  if (seconds === null || seconds === undefined || seconds < 0) return "";
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${mins}:${String(secs).padStart(2, "0")}`;
-}
-function streamStatusLabel(status: DownloadStreamState) {
-  const labels: Record<DownloadStreamState, string> = { inactive: "Eventos inativos", connecting: "Conectando eventos…", connected: "Eventos ao vivo", disconnected: "Eventos desconectados" };
-  return labels[status];
+function formatCandidateDate(cand: AlbumCandidate): string {
+  const val = (cand.first_release_date ?? "").trim();
+  if (val) {
+    const full = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (full) return `${full[3]}/${full[2]}/${full[1]}`;
+    const month = val.match(/^(\d{4})-(\d{2})$/);
+    if (month) return `${month[2]}/${month[1]}`;
+    const year = val.match(/^(\d{4})$/);
+    if (year) return year[1];
+  }
+  return cand.year ? String(cand.year) : "";
 }
 function formatDuration(seconds: number | null) { if (seconds === null) return "Duração desconhecida"; return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`; }
 

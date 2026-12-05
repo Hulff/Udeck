@@ -1,15 +1,28 @@
 import {
   ActivityLogEntrySchema,
+  AlbumConfirmResponseSchema,
+  AlbumPlanResponseSchema,
+  AlbumSearchResponseSchema,
+  AlbumTracksResponseSchema,
+  ArtistLatestResponseSchema,
+  ArtistSearchResponseSchema,
   AskRouteResultSchema,
   CommandStepLogSchema,
   DownloadJobSchema,
   DuplicateGroupSchema,
+  IntentProposalSchema,
   LlmDuplicateVerdictSchema,
   ModelStatusSchema,
   PlanCardSchema,
   SearchResultSchema,
   TrackSchema,
   type ActivityLogEntry,
+  type AlbumConfirmResponse,
+  type AlbumPlanResponse,
+  type AlbumSearchResponse,
+  type AlbumTracksResponse,
+  type ArtistLatestResponse,
+  type ArtistSearchResponse,
   type AskRouteResult,
   type ChatFilter,
   type CommandStepLog,
@@ -17,6 +30,8 @@ import {
   type DownloadJob,
   type DuplicateAction,
   type DuplicateGroup,
+  type IntentMode,
+  type IntentProposal,
   type LlmDuplicateVerdict,
   type ModelStatus,
   type PlanCard,
@@ -232,5 +247,93 @@ export class HttpEngine implements UdeckEngine {
 
   async updateYtdlp(): Promise<CommandStepLog> {
     return CommandStepLogSchema.parse(await this.call("/api/system/ytdlp-update", { method: "POST" }));
+  }
+
+  async parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }): Promise<IntentProposal> {
+    return IntentProposalSchema.parse(
+      await this.call("/api/intent/parse", { method: "POST", body: JSON.stringify(input) }),
+    );
+  }
+
+  async recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void> {
+    await this.call(`/api/intent/diagnostic/${encodeURIComponent(diagId)}`, {
+      method: "POST",
+      body: JSON.stringify({ corrected_slots: correctedSlots }),
+    });
+  }
+
+  async searchAlbums(
+    album: string,
+    artist?: string,
+    refresh = false,
+    includeOtherTypes = false,
+    limit = 5,
+  ): Promise<AlbumSearchResponse> {
+    const params = new URLSearchParams({ album, limit: String(limit) });
+    if (artist?.trim()) params.set("artist", artist.trim());
+    if (includeOtherTypes) params.set("include_other_types", "true");
+    if (refresh) params.set("refresh", "true");
+    return AlbumSearchResponseSchema.parse(await this.call(`/api/albums/search?${params}`));
+  }
+
+  async getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh = false): Promise<AlbumTracksResponse> {
+    const params = new URLSearchParams();
+    if (releaseId?.trim()) params.set("release_id", releaseId.trim());
+    if (refresh) params.set("refresh", "true");
+    const qs = params.size ? `?${params}` : "";
+    return AlbumTracksResponseSchema.parse(
+      await this.call(`/api/albums/${encodeURIComponent(releaseGroupId)}/tracks${qs}`),
+    );
+  }
+
+  async searchArtists(q: string, refresh = false): Promise<ArtistSearchResponse> {
+    const params = new URLSearchParams({ q });
+    if (refresh) params.set("refresh", "true");
+    return ArtistSearchResponseSchema.parse(await this.call(`/api/artists/search?${params}`));
+  }
+
+  async getArtistLatest(
+    artistId: string,
+    count = 5,
+    kind: "release" | "tracks" = "release",
+    includeLive = false,
+    refresh = false,
+  ): Promise<ArtistLatestResponse> {
+    const params = new URLSearchParams({ count: String(count), kind });
+    if (includeLive) params.set("include_live", "true");
+    if (refresh) params.set("refresh", "true");
+    return ArtistLatestResponseSchema.parse(
+      await this.call(`/api/artists/${encodeURIComponent(artistId)}/latest?${params}`),
+    );
+  }
+
+  async planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse> {
+    return AlbumPlanResponseSchema.parse(
+      await this.call("/api/albums/plan", { method: "POST", body: JSON.stringify(input) }),
+    );
+  }
+
+  async confirmAlbum(input: {
+    plan_id: string;
+    selected_positions?: number[];
+    audio_format?: DownloadFormat;
+  }): Promise<AlbumConfirmResponse> {
+    return AlbumConfirmResponseSchema.parse(
+      await this.call("/api/albums/confirm", { method: "POST", body: JSON.stringify(input) }),
+    );
+  }
+
+  async cancelBatch(batchId: string): Promise<DownloadJob[]> {
+    const res = await this.call<{ jobs: unknown }>(`/api/batches/${encodeURIComponent(batchId)}/cancel`, {
+      method: "POST",
+    });
+    return DownloadJobSchema.array().parse(res.jobs);
+  }
+
+  async retryBatch(batchId: string): Promise<DownloadJob[]> {
+    const res = await this.call<{ jobs: unknown }>(`/api/batches/${encodeURIComponent(batchId)}/retry`, {
+      method: "POST",
+    });
+    return DownloadJobSchema.array().parse(res.jobs);
   }
 }

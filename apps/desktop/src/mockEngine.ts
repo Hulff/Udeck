@@ -1,4 +1,24 @@
-import type { ActivityLogEntry, DownloadJob, DuplicateAction, DuplicateGroup, ModelStatus, PlanCard, SearchResult, Track, UdeckEngine } from "@udeck/contracts";
+import type {
+  ActivityLogEntry,
+  AlbumConfirmResponse,
+  AlbumPlanResponse,
+  AlbumSearchResponse,
+  AlbumTrackItem,
+  AlbumTracksResponse,
+  ArtistLatestResponse,
+  ArtistSearchResponse,
+  DownloadFormat,
+  DownloadJob,
+  DuplicateAction,
+  DuplicateGroup,
+  IntentMode,
+  IntentProposal,
+  ModelStatus,
+  PlanCard,
+  SearchResult,
+  Track,
+  UdeckEngine,
+} from "@udeck/contracts";
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 type PrototypeEngine = Pick<UdeckEngine,
@@ -9,6 +29,16 @@ type PrototypeEngine = Pick<UdeckEngine,
   clearDownloadLogs(): Promise<void>;
   refreshLibrary(): Promise<Track[]>;
   removeTrackFromIndex(trackId: string): Promise<void>;
+  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }): Promise<IntentProposal>;
+  recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void>;
+  searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number): Promise<AlbumSearchResponse>;
+  getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean): Promise<AlbumTracksResponse>;
+  searchArtists(q: string, refresh?: boolean): Promise<ArtistSearchResponse>;
+  getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks", includeLive?: boolean, refresh?: boolean): Promise<ArtistLatestResponse>;
+  planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse>;
+  confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat }): Promise<AlbumConfirmResponse>;
+  cancelBatch(batchId: string): Promise<DownloadJob[]>;
+  retryBatch(batchId: string): Promise<DownloadJob[]>;
 };
 
 const results: SearchResult[] = [
@@ -38,6 +68,7 @@ const duplicatePaths: Record<string, Record<number, string>> = {
   },
 };
 const pendingDuplicatePlans = new Map<string, PlanCard>();
+const pendingMockAlbumPlans = new Map<string, AlbumPlanResponse>();
 let nextMockPlanId = 1;
 let nextMockJobId = 1;
 const mockJobs: DownloadJob[] = [];
@@ -153,4 +184,201 @@ export const mockEngine: PrototypeEngine = {
   },
   async getModelStatus() { return modelStatus; },
   async updateYtdlp() { return { command: "yt-dlp --update", output_lines: ["Atualização simulada."], exit_code: 0 }; },
+  async parseIntent(input) {
+    const raw = input.text.trim();
+    const excludeMatch = raw.match(/^(?:tira|remove|sem)\s+(.+)$/i);
+    const mode = input.mode ?? null;
+    if (excludeMatch) {
+      const nums = (excludeMatch[1].match(/\d+/g) ?? []).map(Number).filter((n) => n > 0);
+      if (nums.length) return { intent: "edit_selection", slots: { exclude: nums }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
+    }
+    const rangeMatch = raw.match(/(\d+)\s+primeiras?/i);
+    if (rangeMatch) {
+      return { intent: "edit_selection", slots: { range: [1, Number(rangeMatch[1])] }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
+    }
+    if (mode === "track") {
+      return { intent: "search_track", slots: { track: raw }, source: "mode", mode, inferred_slots: [], needs_choice: [] };
+    }
+    if (mode === "album" || /[aá]lbum/i.test(raw)) {
+      const cleaned = raw
+        .replace(/^(?:baixe|baixar|quero baixar)\s+/i, "")
+        .replace(/^(?:o\s+)?(?:[aá]lbum|disco|ep|single)\s+/i, "")
+        .trim();
+      const parts = cleaned.split(/\s+(?:de|da|do|by|[-–—])\s+/i);
+      const albumPart = (parts[0] || cleaned).replace(/^(?:o\s+)?(?:[aá]lbum|disco|ep|single)\s+/i, "").trim();
+      const artistPart = parts.slice(1).join(" ").trim() || null;
+      return {
+        intent: "download_album",
+        slots: { album: albumPart || "Fear of the Dark", artist: artistPart },
+        source: mode === "album" ? "mode" : "rules",
+        mode,
+        inferred_slots: [],
+        needs_choice: artistPart ? [] : ["artist"],
+      };
+    }
+    if (mode === "latest" || /[uú]ltimas?|novas?/i.test(raw)) {
+      const numMatch = raw.match(/(\d+)/);
+      const count = numMatch ? Number(numMatch[1]) : 1;
+      const artist = raw.replace(/^.*?(?:de|da|do)\s+/i, "").replace(/\d+/g, "").trim() || "Polyphia";
+      return {
+        intent: "download_latest",
+        slots: { artist, count, kind: count > 1 ? "tracks" : "release" },
+        source: mode === "latest" ? "mode" : "rules",
+        mode,
+        inferred_slots: count === 1 ? ["kind"] : [],
+        needs_choice: count === 1 ? ["kind"] : [],
+      };
+    }
+    return { intent: "search_track", slots: { track: raw }, source: "default", mode, inferred_slots: [], needs_choice: [] };
+  },
+  async recordIntentDiagnostic() { return undefined; },
+  async searchAlbums(album, artist, _refresh = false, includeOtherTypes = false, limit = 5) {
+    const primary = [
+      { id: "mock-rg-poly", title: "BE NOT AFRAID", artist: "Polyphia", year: 2026, first_release_date: "2026-10-23", primary_type: "Album", secondary_types: [], score: 100, title_similarity: 100 },
+      { id: "mock-rg-1", title: "Fear of the Dark", artist: "Iron Maiden", year: 1992, first_release_date: "1992-05-11", primary_type: "Album", secondary_types: [], score: 100, title_similarity: 100 },
+    ].filter((c) => {
+      const titleOk = !album || c.title.toLowerCase().includes(album.toLowerCase()) || album.toLowerCase().includes(c.title.toLowerCase());
+      const artistOk = !artist || c.artist.toLowerCase().includes(artist.toLowerCase());
+      return titleOk && artistOk;
+    }).slice(0, limit);
+    const other = [
+      { id: "mock-rg-2", title: album || "Fear of the Dark", artist: "Outro Artista", year: 2004, first_release_date: "2004-01-01", primary_type: "Album", secondary_types: ["Live"], score: 78, title_similarity: 90 },
+    ].filter((c) => !artist || c.artist.toLowerCase().includes(artist.toLowerCase()));
+    const candidates = includeOtherTypes ? [...primary, ...other].slice(0, limit) : primary;
+    const otherCandidates = includeOtherTypes ? [] : other;
+    return {
+      query: { album, artist: artist ?? null },
+      candidates,
+      other_candidates: otherCandidates,
+      artists: [...new Set(candidates.map((c) => c.artist))],
+      can_auto_pick: candidates.length === 1 && otherCandidates.length === 0,
+      cached: false,
+    };
+  },
+  async getAlbumTracks(releaseGroupId, releaseId) {
+    const tracks: AlbumTrackItem[] = [
+      { position: 1, track_number: 1, disc: 1, title: "Be Quick or Be Dead", artist: "Iron Maiden", duration_ms: 204000, is_bonus: false, is_extra: false },
+      { position: 2, track_number: 2, disc: 1, title: "Fear of the Dark", artist: "Iron Maiden", duration_ms: 438000, is_bonus: false, is_extra: false },
+      { position: 3, track_number: 3, disc: 1, title: "Wasting Love", artist: "Iron Maiden", duration_ms: 350000, is_bonus: false, is_extra: false },
+      ...(releaseId === "mock-rel-deluxe"
+        ? [{ position: 4, track_number: 4, disc: 1, title: "Nodding Donkey Blues (Bonus Track)", artist: "Iron Maiden", duration_ms: 197000, is_bonus: true, is_extra: true }]
+        : []),
+    ];
+    return {
+      release_group_id: releaseGroupId,
+      release_id: releaseId || "mock-rel-std",
+      title: "Fear of the Dark",
+      artist: "Iron Maiden",
+      year: 1992,
+      primary_type: "Album",
+      secondary_types: [],
+      editions: [
+        { release_id: "mock-rel-std", title: "Fear of the Dark", status: "Official", date: "1992-05-11", year: 1992, country: "GB", disambiguation: "", edition_label: "Padrão", is_standard: true },
+        { release_id: "mock-rel-deluxe", title: "Fear of the Dark (Deluxe)", status: "Official", date: "2015", year: 2015, country: "GB", disambiguation: "Deluxe Remaster", edition_label: "Deluxe Remaster", is_standard: false },
+      ],
+      tracks,
+      total_duration_ms: tracks.reduce((s, t) => s + (t.duration_ms ?? 0), 0),
+      cached: false,
+    };
+  },
+  async searchArtists(q) {
+    return {
+      query: q,
+      artists: [
+        { id: "mock-art-1", name: q || "Polyphia", country: "US", begin_year: 2010, disambiguation: "math rock", score: 100 },
+      ],
+      cached: false,
+    };
+  },
+  async getArtistLatest(artistId, count = 5, kind = "release") {
+    const tracks: AlbumTrackItem[] = [
+      { position: 1, track_number: 1, disc: 1, title: "Playing God", artist: "Polyphia", duration_ms: 205000, is_bonus: false, is_extra: false, album_title: "Remember That You Will Die", year: 2022, release_date: "2022", date_precision: "year" },
+      { position: 2, track_number: 2, disc: 1, title: "Ego Death", artist: "Polyphia", duration_ms: 348000, is_bonus: false, is_extra: false, album_title: "Remember That You Will Die", year: 2022, release_date: "2022", date_precision: "year" },
+    ].slice(0, kind === "release" ? 2 : count);
+    return {
+      artist: { id: artistId, name: "Polyphia", country: "US", begin_year: 2010, disambiguation: "math rock" },
+      kind,
+      count: tracks.length,
+      title: kind === "release" ? "Remember That You Will Die" : "Últimas de Polyphia",
+      releases_considered: [{ release_group_id: "mock-rg-poly", release_id: "mock-rel-poly", title: "Remember That You Will Die", release_date: "2022", date_precision: "year", year_only: true }],
+      tracks,
+      total_duration_ms: tracks.reduce((s, t) => s + (t.duration_ms ?? 0), 0),
+      catalog_note: "Lançamentos muito recentes podem ainda não estar catalogados no MusicBrainz.",
+      youtube_fallback_query: "Polyphia official audio",
+      cached: false,
+    };
+  },
+  async planAlbum(input) {
+    const rawTracks = (input.tracks as AlbumTrackItem[] | undefined) ?? (await this.getAlbumTracks(String(input.release_group_id || "mock-rg-1"), input.release_id as string | undefined)).tracks;
+    const tracks: AlbumTrackItem[] = rawTracks.map((t, i) => ({
+      ...t,
+      in_library: i === 0,
+      selected: i !== 0 && !t.is_bonus,
+    }));
+    const selected = tracks.filter((t) => t.selected);
+    const plan: AlbumPlanResponse = {
+      plan_id: `mock-album-plan-${nextMockPlanId++}`,
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+      release_group_id: (input.release_group_id as string | undefined) ?? null,
+      release_id: (input.release_id as string | undefined) ?? "mock-rel-std",
+      title: String(input.title || "Fear of the Dark"),
+      artist: String(input.artist || "Iron Maiden"),
+      year: (input.year as number | undefined) ?? 1992,
+      allow_live: Boolean(input.allow_live),
+      audio_format: (input.audio_format as DownloadFormat | undefined) ?? "m4a",
+      tracks,
+      selected_count: selected.length,
+      total_count: tracks.length,
+      selected_duration_ms: selected.reduce((s, t) => s + (t.duration_ms ?? 0), 0),
+    };
+    pendingMockAlbumPlans.set(plan.plan_id, plan);
+    return plan;
+  },
+  async confirmAlbum(input) {
+    const plan = pendingMockAlbumPlans.get(input.plan_id);
+    if (!plan) throw new Error("Plano expirado ou desconhecido.");
+    pendingMockAlbumPlans.delete(input.plan_id);
+    const posSet = input.selected_positions ? new Set(input.selected_positions) : null;
+    const chosen = plan.tracks.filter((t) => (posSet ? posSet.has(t.position) : t.selected));
+    const batchId = `mock-batch-${nextMockPlanId++}`;
+    const created: DownloadJob[] = chosen.map((t, idx) => {
+      const job: DownloadJob = {
+        job_id: `mock-job-${nextMockJobId++}`,
+        query: `${t.artist} - ${t.title}`,
+        source_url: `mock://album/${batchId}/${idx}`,
+        format: input.audio_format ?? plan.audio_format,
+        status: idx === 0 ? "done" : "downloading",
+        stage: idx === 0 ? "done" : "downloading",
+        progress_pct: idx === 0 ? 100 : 45,
+        progress: idx === 0 ? 100 : 45,
+        album_batch_id: batchId,
+        album_title: plan.title,
+        album_artist: plan.artist,
+        track_number: t.track_number,
+        disc_number: t.disc,
+        year: plan.year,
+        output_path: `Music/${t.title}.m4a`,
+        error_message: null,
+        created_at: new Date().toISOString(),
+      };
+      mockJobs.unshift(job);
+      emitMockJob(job);
+      return job;
+    });
+    return { album_batch_id: batchId, album_title: plan.title, artist: plan.artist, total_tracks: created.length, jobs: created };
+  },
+  async cancelBatch(batchId) {
+    const updated: DownloadJob[] = [];
+    for (let i = 0; i < mockJobs.length; i += 1) {
+      if (mockJobs[i].album_batch_id === batchId && !["done", "error", "canceled"].includes(mockJobs[i].status)) {
+        mockJobs[i] = { ...mockJobs[i], status: "canceled", stage: "canceled" };
+        emitMockJob(mockJobs[i]);
+        updated.push(mockJobs[i]);
+      }
+    }
+    return updated;
+  },
+  async retryBatch(batchId) {
+    return mockJobs.filter((j) => j.album_batch_id === batchId);
+  },
 };

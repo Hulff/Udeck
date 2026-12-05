@@ -6,6 +6,10 @@ export const TrackSchema = z.object({
   title: z.string(),
   artist: z.string(),
   album: z.string(),
+  album_artist: z.string().optional(),
+  track_number: z.number().int().nullable().optional(),
+  disc_number: z.number().int().nullable().optional(),
+  year: z.number().int().nullable().optional(),
   duration_sec: z.number(),
   bitrate_kbps: z.number(),
   codec: z.string(),
@@ -28,12 +32,25 @@ export const DownloadStatusSchema = z.enum([
   "done",
   "error",
   "failed",
+  "needs_review",
   "canceled",
 ]);
 export type DownloadStatus = z.infer<typeof DownloadStatusSchema>;
 
 export const DownloadFormatSchema = z.enum(["m4a", "opus", "mp3"]);
 export type DownloadFormat = z.infer<typeof DownloadFormatSchema>;
+
+export const SearchResultSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  channel: z.string(),
+  duration_sec: z.number().nullable(),
+  url: z.string(),
+  thumbnail_url: z.string().nullable(),
+  similar_in_library: z.boolean(),
+  similar_track_title: z.string().nullable(),
+});
+export type SearchResult = z.infer<typeof SearchResultSchema>;
 
 export const DownloadJobSchema = z.object({
   job_id: z.string(),
@@ -49,23 +66,18 @@ export const DownloadJobSchema = z.object({
   downloaded_bytes: z.number().nullable().optional(),
   total_bytes: z.number().nullable().optional(),
   log_tail: z.array(z.string()).optional(),
+  album_batch_id: z.string().nullable().optional(),
+  album_title: z.string().nullable().optional(),
+  album_artist: z.string().nullable().optional(),
+  track_number: z.number().int().nullable().optional(),
+  disc_number: z.number().int().nullable().optional(),
+  year: z.number().int().nullable().optional(),
+  needs_review_candidates: z.array(SearchResultSchema).nullable().optional(),
   output_path: z.string(),
   error_message: z.string().nullable(),
   created_at: z.union([z.number().int(), z.string()]),
 });
 export type DownloadJob = z.infer<typeof DownloadJobSchema>;
-
-export const SearchResultSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  channel: z.string(),
-  duration_sec: z.number().nullable(),
-  url: z.string(),
-  thumbnail_url: z.string().nullable(),
-  similar_in_library: z.boolean(),
-  similar_track_title: z.string().nullable(),
-});
-export type SearchResult = z.infer<typeof SearchResultSchema>;
 
 export const DuplicateActionTypeSchema = z.enum([
   "rename",
@@ -97,6 +109,10 @@ export const DuplicateCopySchema = z.object({
   title: z.string(),
   artist: z.string(),
   album: z.string(),
+  album_artist: z.string().optional(),
+  track_number: z.number().int().nullable().optional(),
+  disc_number: z.number().int().nullable().optional(),
+  year: z.number().int().nullable().optional(),
   duration_sec: z.number(),
   bitrate_kbps: z.number(),
   codec: z.string(),
@@ -210,3 +226,163 @@ export const ModelStatusSchema = z.object({
   download_progress_pct: z.number().nullable(),
 });
 export type ModelStatus = z.infer<typeof ModelStatusSchema>;
+
+export const IntentModeSchema = z.enum(["track", "album", "latest"]);
+export type IntentMode = z.infer<typeof IntentModeSchema>;
+
+export const IntentSlotsSchema = z.object({
+  track: z.string().nullable().optional(),
+  album: z.string().nullable().optional(),
+  artist: z.string().nullable().optional(),
+  count: z.number().int().nullable().optional(),
+  kind: z.enum(["tracks", "release"]).nullable().optional(),
+  include: z.array(z.number().int()).nullable().optional(),
+  exclude: z.array(z.number().int()).nullable().optional(),
+  range: z.tuple([z.number().int(), z.number().int()]).nullable().optional(),
+});
+export type IntentSlots = z.infer<typeof IntentSlotsSchema>;
+
+export const IntentProposalSchema = z.object({
+  intent: z.enum(["search_track", "download_album", "download_latest", "edit_selection", "other"]),
+  slots: IntentSlotsSchema,
+  source: z.enum(["mode", "rules", "llm", "default"]),
+  mode: IntentModeSchema.nullable().optional(),
+  inferred_slots: z.array(z.string()).default([]),
+  needs_choice: z.array(z.string()).default([]),
+  diagnostic_id: z.string().optional(),
+});
+export type IntentProposal = z.infer<typeof IntentProposalSchema>;
+
+export const AlbumCandidateSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  artist: z.string(),
+  year: z.number().int().nullable(),
+  first_release_date: z.string().nullable().optional(),
+  primary_type: z.string(),
+  secondary_types: z.array(z.string()),
+  score: z.number(),
+  title_similarity: z.number().optional(),
+});
+export type AlbumCandidate = z.infer<typeof AlbumCandidateSchema>;
+
+export const AlbumSearchResponseSchema = z.object({
+  query: z.object({ album: z.string(), artist: z.string().nullable() }),
+  candidates: z.array(AlbumCandidateSchema),
+  other_candidates: z.array(AlbumCandidateSchema).default([]),
+  artists: z.array(z.string()),
+  can_auto_pick: z.boolean().optional(),
+  cached: z.boolean(),
+});
+export type AlbumSearchResponse = z.infer<typeof AlbumSearchResponseSchema>;
+
+export const AlbumEditionSchema = z.object({
+  release_id: z.string(),
+  title: z.string(),
+  status: z.string(),
+  date: z.string(),
+  year: z.number().int().nullable(),
+  country: z.string(),
+  disambiguation: z.string(),
+  edition_label: z.string(),
+  is_standard: z.boolean(),
+});
+export type AlbumEdition = z.infer<typeof AlbumEditionSchema>;
+
+export const AlbumTrackItemSchema = z.object({
+  position: z.number().int(),
+  track_number: z.number().int(),
+  disc: z.number().int(),
+  title: z.string(),
+  artist: z.string(),
+  duration_ms: z.number().nullable(),
+  recording_id: z.string().nullable().optional(),
+  is_bonus: z.boolean().default(false),
+  is_extra: z.boolean().default(false),
+  in_library: z.boolean().optional(),
+  selected: z.boolean().optional(),
+  album_title: z.string().optional(),
+  year: z.number().int().nullable().optional(),
+  release_date: z.string().nullable().optional(),
+  date_precision: z.string().optional(),
+});
+export type AlbumTrackItem = z.infer<typeof AlbumTrackItemSchema>;
+
+export const AlbumTracksResponseSchema = z.object({
+  release_group_id: z.string(),
+  release_id: z.string(),
+  title: z.string(),
+  artist: z.string(),
+  year: z.number().int().nullable(),
+  primary_type: z.string(),
+  secondary_types: z.array(z.string()),
+  editions: z.array(AlbumEditionSchema),
+  tracks: z.array(AlbumTrackItemSchema),
+  total_duration_ms: z.number(),
+  cached: z.boolean(),
+});
+export type AlbumTracksResponse = z.infer<typeof AlbumTracksResponseSchema>;
+
+export const ArtistCandidateSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  country: z.string().nullable(),
+  begin_year: z.number().int().nullable(),
+  disambiguation: z.string().nullable().optional(),
+  score: z.number().optional(),
+});
+export type ArtistCandidate = z.infer<typeof ArtistCandidateSchema>;
+
+export const ArtistSearchResponseSchema = z.object({
+  query: z.string(),
+  artists: z.array(ArtistCandidateSchema),
+  cached: z.boolean(),
+});
+export type ArtistSearchResponse = z.infer<typeof ArtistSearchResponseSchema>;
+
+export const ArtistLatestResponseSchema = z.object({
+  artist: ArtistCandidateSchema,
+  kind: z.enum(["release", "tracks"]),
+  count: z.number().int(),
+  title: z.string(),
+  releases_considered: z.array(z.object({
+    release_group_id: z.string(),
+    release_id: z.string(),
+    title: z.string(),
+    release_date: z.string().nullable(),
+    date_precision: z.string(),
+    year_only: z.boolean(),
+  })),
+  tracks: z.array(AlbumTrackItemSchema),
+  total_duration_ms: z.number(),
+  catalog_note: z.string(),
+  youtube_fallback_query: z.string(),
+  cached: z.boolean(),
+});
+export type ArtistLatestResponse = z.infer<typeof ArtistLatestResponseSchema>;
+
+export const AlbumPlanResponseSchema = z.object({
+  plan_id: z.string(),
+  expires_at: z.union([z.number().int(), z.string()]),
+  release_group_id: z.string().nullable(),
+  release_id: z.string().nullable(),
+  title: z.string(),
+  artist: z.string(),
+  year: z.number().int().nullable(),
+  allow_live: z.boolean(),
+  audio_format: DownloadFormatSchema,
+  tracks: z.array(AlbumTrackItemSchema),
+  selected_count: z.number().int(),
+  total_count: z.number().int(),
+  selected_duration_ms: z.number(),
+});
+export type AlbumPlanResponse = z.infer<typeof AlbumPlanResponseSchema>;
+
+export const AlbumConfirmResponseSchema = z.object({
+  album_batch_id: z.string(),
+  album_title: z.string(),
+  artist: z.string(),
+  total_tracks: z.number().int(),
+  jobs: z.array(DownloadJobSchema),
+});
+export type AlbumConfirmResponse = z.infer<typeof AlbumConfirmResponseSchema>;
