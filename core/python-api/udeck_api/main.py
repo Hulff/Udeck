@@ -13,7 +13,7 @@ from .db import Database
 from .jobs import JobManager
 from .llm_runtime import LlmRuntime
 from .media import search_youtube, update_ytdlp
-from .scanner import find_duplicate_groups, scan_library_dir
+from .scanner import find_duplicate_groups, reconcile_library, scan_library_dir
 from .security import LocalSecurityMiddleware, consume_confirmed_plan, create_plan
 from .trash import move_tracks_to_trash, purge_expired_trash, rename_track, undo_activity, write_track_tags
 
@@ -88,7 +88,15 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     cfg = config or AppConfig()
     cfg.ensure_dirs()
     db = Database(cfg.db_path)
-    jobs = JobManager(db, cfg.music_dir, cfg.ytdlp_dir)
+    reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+    jobs = JobManager(
+        db,
+        cfg.music_dir,
+        cfg.ytdlp_dir,
+        cookies_from_browser=cfg.cookies_from_browser,
+        cookies_file=cfg.cookies_file,
+        js_runtime=cfg.js_runtime,
+    )
     llm = LlmRuntime(cfg)
 
     app = FastAPI(title="Udeck Local API", version="0.1.0")
@@ -104,17 +112,40 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.post("/api/search")
     def api_search(body: SearchRequest) -> list[dict[str, Any]]:
-        return search_youtube(body.query, body.limit, db.list_tracks(), cfg.ytdlp_dir)
+        reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+        return search_youtube(
+            body.query,
+            body.limit,
+            db.list_tracks(include_missing=False),
+            cfg.ytdlp_dir,
+            cookies_from_browser=cfg.cookies_from_browser,
+            cookies_file=cfg.cookies_file,
+            js_runtime=cfg.js_runtime,
+        )
 
     @app.post("/api/downloads")
     async def api_start_download(body: DownloadRequest) -> dict[str, Any]:
         if body.format not in ("m4a", "opus", "mp3"):
             raise HTTPException(status_code=400, detail="Unsupported audio format")
+        reconcile_library(db, cfg.music_dir, cfg.trash_dir)
         return await jobs.start_job(body.query, body.source_url, body.format, body.artist, body.title)
 
     @app.get("/api/downloads")
     def api_list_downloads() -> list[dict[str, Any]]:
         return db.list_jobs()
+
+    @app.delete("/api/downloads")
+    def api_clear_downloads() -> dict[str, int]:
+        return {"deleted_count": db.clear_finished_jobs()}
+
+    @app.delete("/api/downloads/{job_id}")
+    def api_delete_download(job_id: str) -> dict[str, str]:
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Unknown download job")
+        if not db.delete_job(job_id):
+            raise HTTPException(status_code=409, detail="Cannot delete active download job")
+        return {"deleted": job_id}
 
     @app.get("/api/downloads/events")
     async def api_download_events() -> EventSourceResponse:
@@ -138,6 +169,13 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return job
 
+    @app.get("/api/jobs/{job_id}/log")
+    def api_get_job_log(job_id: str) -> dict[str, Any]:
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"job_id": job_id, "lines": jobs.get_job_logs(job_id)}
+
     @app.get("/api/library")
     def api_list_library(q: str = "") -> list[dict[str, Any]]:
         return db.list_tracks(q)
@@ -145,6 +183,19 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     @app.post("/api/library/scan")
     def api_scan_library() -> dict[str, int]:
         return scan_library_dir(db, cfg.music_dir, cfg.trash_dir)
+
+    @app.post("/api/library/refresh")
+    def api_refresh_library() -> dict[str, Any]:
+        stats = reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+        return {**stats, "tracks": db.list_tracks()}
+
+    @app.delete("/api/library/{track_id}")
+    def api_delete_library_track(track_id: str) -> dict[str, str]:
+        track = db.get_track(track_id)
+        if not track:
+            raise HTTPException(status_code=404, detail="Faixa não encontrada no índice.")
+        db.delete_track(track_id)
+        return {"deleted": track_id}
 
     @app.get("/api/duplicates")
     def api_list_duplicates() -> list[dict[str, Any]]:
@@ -180,14 +231,23 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         payload = consume_confirmed_plan(db, body.plan_id, "duplicates_apply")
         trash_ids = [a["track_id"] for a in payload["actions"] if a["type"] == "move_to_trash"]
         last_entry: dict[str, Any] | None = None
-        for act in payload["actions"]:
-            if act["type"] == "write_tags":
-                last_entry = write_track_tags(db, act["track_id"], artist=act["artist"], title=act["title"])
-            elif act["type"] == "rename":
-                stem = f"{act['artist']} - {act['title']}".strip(" -") or act["title"]
-                last_entry = rename_track(db, act["track_id"], stem)
-        if trash_ids:
-            last_entry = move_tracks_to_trash(db, cfg.trash_dir, trash_ids, action_name="move_to_trash")
+        try:
+            for act in payload["actions"]:
+                track = db.get_track(act["track_id"])
+                if not track or track.get("status") == "missing" or not Path(track["path"]).is_file():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Arquivo não encontrado no disco. Atualize a biblioteca ou remova do índice.",
+                    )
+                if act["type"] == "write_tags":
+                    last_entry = write_track_tags(db, act["track_id"], artist=act["artist"], title=act["title"])
+                elif act["type"] == "rename":
+                    stem = f"{act['artist']} - {act['title']}".strip(" -") or act["title"]
+                    last_entry = rename_track(db, act["track_id"], stem)
+            if trash_ids:
+                last_entry = move_tracks_to_trash(db, cfg.trash_dir, trash_ids, action_name="move_to_trash")
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Faixa não encontrada. Atualize a biblioteca.") from exc
         return last_entry or {"status": "noop"}
 
     @app.post("/api/cleanup/plan")

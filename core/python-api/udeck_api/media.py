@@ -2,16 +2,161 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import shutil
 import subprocess
 import sys
 import threading
+import warnings
 from pathlib import Path
 from typing import Any, Callable
 
 from rapidfuzz import fuzz
 
 from .rules import normalize_text
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_cookies_from_browser(value: str | tuple[str, ...] | None) -> tuple[str, ...] | None:
+    """Parse browser name and optional profile ('firefox' or 'firefox:profile') into yt-dlp tuple."""
+    if value is None:
+        return None
+    if isinstance(value, tuple):
+        parts = tuple(part.strip() for part in value if part and part.strip())
+        return parts or None
+    raw = value.strip()
+    if not raw:
+        return None
+    if ":" in raw:
+        browser, profile = raw.split(":", 1)
+        browser = browser.strip()
+        profile = profile.strip()
+        if not browser:
+            return None
+        return (browser, profile) if profile else (browser,)
+    return (raw,)
+
+
+def _apply_cookie_opts(
+    opts: dict[str, Any],
+    cookies_from_browser: str | tuple[str, ...] | None = None,
+    cookies_file: Path | str | None = None,
+) -> None:
+    """Apply optional yt-dlp cookie settings; cookies_file takes priority over cookies_from_browser."""
+    if cookies_file is not None and str(cookies_file).strip():
+        path = Path(cookies_file).expanduser()
+        if path.is_file():
+            opts["cookiefile"] = str(path)
+        else:
+            msg = f"Configured yt-dlp cookies_file does not exist: {path}"
+            logger.warning(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+        return
+
+    parsed_browser = _parse_cookies_from_browser(cookies_from_browser)
+    if parsed_browser:
+        opts["cookiesfrombrowser"] = parsed_browser
+
+
+def _parse_js_runtime(value: str | None) -> dict[str, dict[str, str | None]] | None:
+    """Parse UDECK_YTDLP_JS_RUNTIME ('deno' or 'deno:/path/to/deno') into yt-dlp js_runtimes dict."""
+    if value is None:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if ":" in raw:
+        runtime, path = raw.split(":", 1)
+        runtime = runtime.strip().lower()
+        if not runtime:
+            return None
+        resolved_path = str(Path(path.strip()).expanduser()) if path.strip() else None
+        return {runtime: {"path": resolved_path}}
+    return {raw.lower(): {"path": None}}
+
+
+def _apply_js_runtime_opts(opts: dict[str, Any], js_runtime: str | None = None) -> None:
+    """Apply optional yt-dlp js_runtimes setting; keeps yt-dlp default when unset."""
+    parsed = _parse_js_runtime(js_runtime)
+    if parsed:
+        opts["js_runtimes"] = parsed
+
+
+_COOKIE_REDACT_RE = re.compile(
+    r"(--cookies(?:-from-browser)?\s+\S+|cookiefile['\"]?\s*[:=]\s*['\"]?[^'\",\s}]+|[^\s'\"]*cookies\.txt|(?:set-)?cookie:\s*[^\r\n]+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_log_line(msg: str) -> str:
+    """Redact cookie paths, flags, and cookie header values from yt-dlp log lines."""
+    return _COOKIE_REDACT_RE.sub("[REDACTED_COOKIES]", str(msg)).strip()
+
+
+class _YdlMessageCollector:
+    """Captures yt-dlp debug/warning/error lines in memory with cookie redaction."""
+
+    def __init__(self, on_log: Callable[[str], None] | None = None) -> None:
+        self.messages: list[str] = []
+        self._on_log = on_log
+
+    def _record(self, msg: str) -> None:
+        clean = _redact_log_line(msg)
+        if not clean:
+            return
+        self.messages.append(clean)
+        if self._on_log:
+            self._on_log(clean)
+
+    def debug(self, msg: str) -> None:
+        text = str(msg)
+        if text.startswith("[download]") and "%" in text:
+            return
+        self._record(text)
+
+    def info(self, msg: str) -> None:
+        self._record(msg)
+
+    def warning(self, msg: str) -> None:
+        self._record(msg)
+
+    def error(self, msg: str) -> None:
+        self._record(msg)
+
+
+def _run_ydl_extract(
+    ydl: Any,
+    target: str,
+    *,
+    download: bool,
+    collector: _YdlMessageCollector | None = None,
+) -> Any:
+    """Run yt-dlp extract_info and surface actionable guidance on JS runtime, invalid cookies, or bot checks."""
+    try:
+        return ydl.extract_info(target, download=download)
+    except Exception as exc:
+        combined = "\n".join([*(collector.messages if collector else []), str(exc)]).lower().replace("\u2019", "'")
+        if "no supported javascript runtime" in combined:
+            raise RuntimeError(
+                "yt-dlp não encontrou um runtime JavaScript compatível (ex.: deno). "
+                "Instale o deno no sistema ou configure UDECK_YTDLP_JS_RUNTIME=deno "
+                "(ou deno:/caminho/para/deno)."
+            ) from exc
+        if "cookies are no longer valid" in combined:
+            raise RuntimeError(
+                "Os cookies configurados para o YouTube não são mais válidos ou expiraram. "
+                "Reexporte o arquivo cookies.txt (preferencialmente de uma janela anônima) "
+                "e atualize UDECK_YTDLP_COOKIES_FILE."
+            ) from exc
+        if "sign in to confirm you're not a bot" in combined:
+            raise RuntimeError(
+                "YouTube exigiu verificação anti-bot ('Sign in to confirm you're not a bot'). "
+                "Configure cookies_from_browser (ex.: UDECK_YTDLP_COOKIES_FROM_BROWSER=firefox) "
+                "ou cookies_file (UDECK_YTDLP_COOKIES_FILE=/caminho/para/cookies.txt)."
+            ) from exc
+        raise
 
 
 def _ensure_ytdlp_on_path(ytdlp_dir: Path) -> None:
@@ -25,16 +170,30 @@ def search_youtube(
     limit: int = 3,
     library_tracks: list[dict[str, Any]] | None = None,
     ytdlp_dir: Path | None = None,
+    cookies_from_browser: str | tuple[str, ...] | None = None,
+    cookies_file: Path | str | None = None,
+    js_runtime: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run ytsearchN:<query> audio without downloading and flag library similarity."""
     if ytdlp_dir:
         _ensure_ytdlp_on_path(ytdlp_dir)
     from yt_dlp import YoutubeDL
 
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+    collector = _YdlMessageCollector()
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "logger": collector,
+    }
+    _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
+    _apply_js_runtime_opts(opts, js_runtime=js_runtime)
     full_query = f"{query.strip()} audio".strip()
+    if on_event:
+        on_event({"stage": "resolving", "progress": None, "speed": None, "eta": None})
     with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{limit}:{full_query}", download=False)
+        info = _run_ydl_extract(ydl, f"ytsearch{limit}:{full_query}", download=False, collector=collector)
 
     lib_pairs = [
         (t["title"], normalize_text(f"{t.get('artist', '')} {t.get('title', '')}"))
@@ -154,6 +313,11 @@ def download_audio(
     ytdlp_dir: Path | None = None,
     on_progress: Callable[[str, float], None] | None = None,
     cancel_event: threading.Event | None = None,
+    cookies_from_browser: str | tuple[str, ...] | None = None,
+    cookies_file: Path | str | None = None,
+    js_runtime: str | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """Download audio (passthrough m4a/opus default; mp3 only when explicitly requested)."""
     if ytdlp_dir:
@@ -162,25 +326,78 @@ def download_audio(
 
     music_dir.mkdir(parents=True, exist_ok=True)
 
-    def hook(d: dict[str, Any]) -> None:
+    def progress_hook(d: dict[str, Any]) -> None:
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("Download canceled by user")
         status = d.get("status")
-        if status == "downloading" and on_progress:
-            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            done = d.get("downloaded_bytes") or 0
-            pct = round((done / total) * 100.0, 1) if total else 0.0
-            on_progress("downloading", pct)
-        elif status == "finished" and on_progress:
-            on_progress("converting", 90.0)
+        if status == "downloading":
+            done = d.get("downloaded_bytes")
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            speed = d.get("speed")
+            eta = d.get("eta")
+            if total and total > 0 and done is not None:
+                dl_pct = min(99.0, max(0.0, (done / total) * 100.0))
+                pct: float | None = round(dl_pct * 0.9, 1)
+            else:
+                pct = None
+            if on_event:
+                on_event(
+                    {
+                        "stage": "downloading",
+                        "progress": pct,
+                        "speed": float(speed) if speed is not None else None,
+                        "eta": int(eta) if eta is not None else None,
+                        "downloaded_bytes": int(done) if done is not None else None,
+                        "total_bytes": int(total) if total is not None else None,
+                    }
+                )
+            elif on_progress and pct is not None:
+                on_progress("downloading", pct)
+        elif status == "finished":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            done = d.get("downloaded_bytes")
+            if on_event:
+                on_event(
+                    {
+                        "stage": "converting",
+                        "progress": 90.0,
+                        "speed": None,
+                        "eta": 0,
+                        "downloaded_bytes": int(done) if done is not None else None,
+                        "total_bytes": int(total) if total is not None else None,
+                    }
+                )
+            elif on_progress:
+                on_progress("converting", 90.0)
 
+    def postprocessor_hook(d: dict[str, Any]) -> None:
+        if cancel_event and cancel_event.is_set():
+            raise RuntimeError("Download canceled by user")
+        pp_status = d.get("status")
+        if on_event and pp_status in ("started", "processing", "finished"):
+            on_event(
+                {
+                    "stage": "converting",
+                    "progress": 94.0 if pp_status == "finished" else 92.0,
+                    "speed": None,
+                    "eta": None,
+                }
+            )
+
+    collector = _YdlMessageCollector(on_log=on_log)
     opts: dict[str, Any] = {
         "outtmpl": str(music_dir / "%(title)s.%(ext)s"),
         "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "progress_hooks": [hook],
+        "overwrites": True,
+        "quiet": False,
+        "no_warnings": False,
+        "noprogress": True,
+        "progress_hooks": [progress_hook],
+        "postprocessor_hooks": [postprocessor_hook],
+        "logger": collector,
     }
+    _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
+    _apply_js_runtime_opts(opts, js_runtime=js_runtime)
     if audio_format == "mp3":
         opts["format"] = "bestaudio/best"
         opts["postprocessors"] = [
@@ -197,8 +414,10 @@ def download_audio(
             {"key": "FFmpegMetadata"},
         ]
 
+    if on_event:
+        on_event({"stage": "resolving", "progress": None, "speed": None, "eta": None})
     with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+        info = _run_ydl_extract(ydl, url, download=True, collector=collector)
         out_path: str | None = None
         for item in info.get("requested_downloads") or []:
             out_path = item.get("filepath") or out_path

@@ -13,15 +13,17 @@ from rapidfuzz import fuzz
 from .db import Database
 from .media import fingerprint_audio, probe_audio
 from .rules import clean_title_noise, detect_is_live, evaluate_duplicate_group, normalize_text
+from .trash import _read_audio_tags
 
 AUDIO_EXTS = {".mp3", ".m4a", ".opus", ".ogg", ".flac", ".wav", ".alac", ".aac"}
 
 
-def scan_library_dir(db: Database, music_dir: Path, trash_dir: Path) -> dict[str, int]:
-    """Index audio files under music_dir (excluding .trash) into SQLite."""
+def reconcile_library(db: Database, music_dir: Path, trash_dir: Path) -> dict[str, int]:
+    """Reconcile SQLite library rows with music_dir on disk without deleting missing rows."""
     music_dir.mkdir(parents=True, exist_ok=True)
     seen_paths: set[str] = set()
     added = 0
+    restored = 0
     scanned = 0
 
     for path in music_dir.rglob("*"):
@@ -33,42 +35,61 @@ def scan_library_dir(db: Database, music_dir: Path, trash_dir: Path) -> dict[str
         path_str = str(path)
         seen_paths.add(path_str)
         existing = db.get_track_by_path(path_str)
-        if existing and existing["file_size_bytes"] == path.stat().st_size:
+        file_size = path.stat().st_size
+        if existing and existing["file_size_bytes"] == file_size:
+            if existing.get("status") != "present":
+                db.mark_track_status(existing["id"], "present")
+                restored += 1
             continue
 
         probed = probe_audio(path)
+        tags = _read_audio_tags(path)
+        title = probed["title"] or tags.get("title") or path.stem
+        artist = probed["artist"] or tags.get("artist") or ""
+        album = probed["album"] or tags.get("album") or ""
         fp = existing["fingerprint"] if existing else fingerprint_audio(path)
+        track_id = existing["id"] if existing else hashlib.sha256(path_str.encode("utf-8")).hexdigest()[:12]
         track = {
-            "id": existing["id"] if existing else uuid.uuid4().hex[:12],
+            "id": track_id,
             "path": path_str,
-            "title": probed["title"],
-            "artist": probed["artist"],
-            "album": probed["album"],
+            "title": title,
+            "artist": artist,
+            "album": album,
             "duration_sec": probed["duration_sec"],
             "bitrate_kbps": probed["bitrate_kbps"],
             "codec": probed["codec"],
-            "file_size_bytes": probed["file_size_bytes"],
+            "file_size_bytes": probed["file_size_bytes"] or file_size,
             "has_cover": probed["has_cover"],
             "fingerprint": fp,
-            "is_live": detect_is_live(probed["title"]),
+            "is_live": detect_is_live(title),
+            "status": "present",
             "created_at": existing["created_at"] if existing else int(time.time()),
         }
         db.upsert_track(track)
         if not existing:
             added += 1
+        elif existing.get("status") != "present":
+            restored += 1
 
-    removed = 0
+    missing = 0
     for track in db.list_tracks():
-        if track["path"] not in seen_paths and not Path(track["path"]).exists():
-            db.delete_track(track["id"])
-            removed += 1
+        if track["path"] not in seen_paths and not Path(track["path"]).is_file():
+            if track.get("status") != "missing":
+                db.mark_track_status(track["id"], "missing")
+            missing += 1
 
-    return {"scanned": scanned, "added": added, "removed": removed}
+    return {"scanned": scanned, "added": added, "restored": restored, "missing": missing}
+
+
+def scan_library_dir(db: Database, music_dir: Path, trash_dir: Path) -> dict[str, int]:
+    """Index audio files under music_dir (excluding .trash) into SQLite."""
+    res = reconcile_library(db, music_dir, trash_dir)
+    return {"scanned": res["scanned"], "added": res["added"], "removed": res["missing"]}
 
 
 def find_duplicate_groups(db: Database) -> list[dict[str, Any]]:
     """Group candidate duplicate tracks and evaluate deterministic winner & confidence tier."""
-    tracks = db.list_tracks()
+    tracks = db.list_tracks(include_missing=False)
     if len(tracks) < 2:
         return []
 

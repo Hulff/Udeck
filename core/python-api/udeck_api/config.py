@@ -23,6 +23,16 @@ def _allowed_origins() -> tuple[str, ...]:
     return tuple(dict.fromkeys((*defaults, *extra)))
 
 
+def _env_optional_str(name: str) -> str | None:
+    value = os.environ.get(name, "").strip()
+    return value or None
+
+
+def _env_optional_path(name: str) -> Path | None:
+    value = os.environ.get(name, "").strip()
+    return Path(value).expanduser() if value else None
+
+
 @dataclass
 class AppConfig:
     """Runtime settings injected by Tauri host or CLI flags."""
@@ -40,6 +50,9 @@ class AppConfig:
     llm_idle_unload_sec: int = 75
     ram_guard_multiplier: float = 2.0
     target_ctx: int = 768
+    cookies_from_browser: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_COOKIES_FROM_BROWSER"))
+    cookies_file: Path | None = field(default_factory=lambda: _env_optional_path("UDECK_YTDLP_COOKIES_FILE"))
+    js_runtime: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_JS_RUNTIME"))
     allowed_origins: tuple[str, ...] = field(default_factory=_allowed_origins)
 
     @property

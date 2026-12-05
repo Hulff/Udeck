@@ -39,6 +39,7 @@ class Database:
                 has_cover INTEGER NOT NULL DEFAULT 0,
                 fingerprint TEXT,
                 is_live INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'present',
                 created_at INTEGER NOT NULL
             );
 
@@ -74,6 +75,9 @@ class Database:
             );
             """
         )
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(tracks)").fetchall()}
+        if "status" not in cols:
+            self._conn.execute("ALTER TABLE tracks ADD COLUMN status TEXT NOT NULL DEFAULT 'present'")
         self._conn.commit()
 
     def close(self) -> None:
@@ -81,14 +85,14 @@ class Database:
             self._conn.close()
 
     # --- Tracks ---
-    def upsert_track(self, track: dict[str, Any]) -> None:
+    def upsert_track(self, track: dict[str, Any]) -> str:
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO tracks (
                     id, path, title, artist, album, duration_sec, bitrate_kbps,
-                    codec, file_size_bytes, has_cover, fingerprint, is_live, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    codec, file_size_bytes, has_cover, fingerprint, is_live, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     title=excluded.title,
                     artist=excluded.artist,
@@ -99,7 +103,8 @@ class Database:
                     file_size_bytes=excluded.file_size_bytes,
                     has_cover=excluded.has_cover,
                     fingerprint=COALESCE(excluded.fingerprint, tracks.fingerprint),
-                    is_live=excluded.is_live
+                    is_live=excluded.is_live,
+                    status='present'
                 """,
                 (
                     track["id"],
@@ -114,10 +119,13 @@ class Database:
                     1 if track.get("has_cover") else 0,
                     track.get("fingerprint"),
                     1 if track.get("is_live") else 0,
+                    track.get("status", "present"),
                     int(track.get("created_at") or time.time()),
                 ),
             )
+            row = self._conn.execute("SELECT id FROM tracks WHERE path = ?", (track["path"],)).fetchone()
             self._conn.commit()
+            return str(row["id"]) if row else str(track["id"])
 
     def _row_to_track(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -133,20 +141,31 @@ class Database:
             "has_cover": bool(row["has_cover"]),
             "fingerprint": row["fingerprint"],
             "is_live": bool(row["is_live"]),
+            "status": row["status"] or "present",
             "created_at": row["created_at"],
         }
 
-    def list_tracks(self, query: str = "") -> list[dict[str, Any]]:
+    def list_tracks(self, query: str = "", include_missing: bool = True) -> list[dict[str, Any]]:
         with self._lock:
+            where_parts: list[str] = []
+            params: list[Any] = []
+            if not include_missing:
+                where_parts.append("status != 'missing'")
             if query.strip():
                 like = f"%{query.strip()}%"
-                rows = self._conn.execute(
-                    "SELECT * FROM tracks WHERE title LIKE ? OR artist LIKE ? OR album LIKE ? ORDER BY created_at DESC",
-                    (like, like, like),
-                ).fetchall()
-            else:
-                rows = self._conn.execute("SELECT * FROM tracks ORDER BY created_at DESC").fetchall()
+                where_parts.append("(title LIKE ? OR artist LIKE ? OR album LIKE ?)")
+                params.extend([like, like, like])
+            where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+            rows = self._conn.execute(
+                f"SELECT * FROM tracks {where_sql} ORDER BY created_at DESC",
+                params,
+            ).fetchall()
         return [self._row_to_track(r) for r in rows]
+
+    def mark_track_status(self, track_id: str, status: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE tracks SET status = ? WHERE id = ?", (status, track_id))
+            self._conn.commit()
 
     def get_track(self, track_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -209,6 +228,23 @@ class Database:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM download_jobs ORDER BY created_at DESC").fetchall()
         return [dict(r) for r in rows]
+
+    def delete_job(self, job_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM download_jobs WHERE job_id = ? AND status IN ('done', 'error', 'failed', 'canceled')",
+                (job_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def clear_finished_jobs(self) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM download_jobs WHERE status IN ('done', 'error', 'failed', 'canceled')"
+            )
+            self._conn.commit()
+            return cur.rowcount
 
     # --- Activity Log ---
     def insert_activity(self, entry: dict[str, Any]) -> None:
