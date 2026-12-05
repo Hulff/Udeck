@@ -21,7 +21,7 @@ import type {
 } from "@udeck/contracts";
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
-type PrototypeEngine = Pick<UdeckEngine,
+export type PrototypeEngine = Pick<UdeckEngine,
   "search" | "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "listDuplicates" | "listActivity" |
   "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp"
 > & {
@@ -39,6 +39,7 @@ type PrototypeEngine = Pick<UdeckEngine,
   confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat }): Promise<AlbumConfirmResponse>;
   cancelBatch(batchId: string): Promise<DownloadJob[]>;
   retryBatch(batchId: string): Promise<DownloadJob[]>;
+  setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus>;
 };
 
 const results: SearchResult[] = [
@@ -84,7 +85,8 @@ const activity: ActivityLogEntry[] = [
   { id: "mock-tags", action: "write_tags", targets: ["Dreams", "Under Pressure"], before_state: {}, created_at: "2026-12-04T11:46:00Z", expires_at: "2027-01-03T11:46:00Z", undone: false },
 ];
 
-const modelStatus: ModelStatus = { installed: false, loaded: false, model_name: "Qwen3 0.6B", gguf_size_mb: 378.3, ram_guard_multiplier: 2, required_free_ram_mb: 757, free_ram_mb: 0, can_load: false, target_ctx: 768, download_progress_pct: null };
+let mockLlmIntentEnabled = false;
+const modelStatus: ModelStatus = { installed: false, loaded: false, model_name: "Qwen3 0.6B", gguf_size_mb: 378.3, ram_guard_multiplier: 2, required_free_ram_mb: 757, free_ram_mb: 0, can_load: false, target_ctx: 768, download_progress_pct: null, intent_llm_enabled: false };
 
 export const mockEngine: PrototypeEngine = {
   async search(query) {
@@ -182,7 +184,11 @@ export const mockEngine: PrototypeEngine = {
     pendingDuplicatePlans.delete(planId);
     return entry;
   },
-  async getModelStatus() { return modelStatus; },
+  async getModelStatus() { return { ...modelStatus, intent_llm_enabled: mockLlmIntentEnabled }; },
+  async setLlmIntentEnabled(enabled: boolean) {
+    mockLlmIntentEnabled = enabled;
+    return { ...modelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+  },
   async updateYtdlp() { return { command: "yt-dlp --update", output_lines: ["Atualização simulada."], exit_code: 0 }; },
   async parseIntent(input) {
     const raw = input.text.trim();

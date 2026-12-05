@@ -69,10 +69,18 @@ Regras:
 ## 5. Componentes
  
 ### Campo de mensagem
-Bloco em `surface`, borda `border`, raio 16. Duas linhas: o texto em cima; embaixo, botão "+" à esquerda, indicação de modo ("Quick Mode") no centro e botão de enviar redondo em `accent` à direita. Placeholder em `text-muted`. Largura máxima de 720 px no desktop.
+Bloco em `surface`, borda `border-strong`, raio 16, fixado no rodapé da coluna central (largura máxima de 720 px no desktop). Contém: campo de texto em cima; chips de modo (`Música`, `Álbum`, `Últimas`, mínimo 44 px) com botão de fixar opcional logo abaixo; linha de rodapé com indicação de modo ("Quick Mode" ou "Quick Mode + Modelo local"), gatilho compacto de Downloads com contagem e indicador ativo quando a viewport for menor que `1100 px`, e botão redondo de enviar em `accent` à direita. Ao enviar: o rascunho é limpo imediatamente mantendo o foco no campo, o chip de modo volta ao padrão (a menos que esteja fixado) e resultados ou planos não confirmados da troca anterior são substituídos (arquivados no Histórico). Editar o rascunho nunca altera mensagens já enviadas.
  
-### Tela inicial (estado vazio)
-Ícone de 48 px em `surface-raised`, título, uma linha de apoio em `text-muted` (máx. 360 px) e o campo de mensagem. Abaixo, até 4 sugestões em grade 2×2 no desktop e em coluna no Android. Cada sugestão tem rótulo em `accent` e exemplo em `text-muted`.
+### Coluna e drawer de Downloads
+- **Desktop (`>= 1100 px`):** coluna fixa à direita com largura de `380 px`, dividida por borda de `1 px` (`border`), com rolagem independente (`min-h-0`, `overflow-y: auto` e barra de rolagem discreta) para que a página inteira nunca role e nenhum card seja cortado ao meio. Cabeçalho fixo (`sticky`) com **"Downloads · N itens"** (contando itens de nível superior: downloads avulsos e lotes agrupados, nunca as faixas filhas de um lote) e **"Limpar"**. Quando não há downloads na sessão, a coluna direita é ocultada e o chat permanece centralizado em `720 px` sem estado vazio.
+- **Viewports `< 1100 px`:** a coluna direita é substituída por um drawer recolhível aberto pelo botão ao lado do campo de mensagem ou pelo item **Downloads** na barra lateral (com badge numérico e indicador discreto de progresso enquanto houver tarefa ativa).
+- **Card de lote de álbum:** cabeçalho fixo com progresso consolidado e contadores separados (`Concluídas`, `Em andamento`, `Falhas`, `Canceladas`), botões `44 px` (**Cancelar lote** abre Plan Card de confirmação; **Repetir falhas (N)** só aparece quando `Falhas > 0`), lista interna de faixas com rolagem própria ordenada por número de faixa (`1..N`).
+- **Status de conexão e eventos ao vivo:** sem banner horizontal no topo da área principal; o status resumido fica no rodapé da barra lateral e os controles de **Demonstração / API local** e **Eventos ao vivo (SSE)** ficam em **Configurações**.
+ 
+### Tela inicial (estado vazio) e reset da conversa
+Ícone de 48 px em `surface-raised`, título, uma linha de apoio em `text-muted` (máx. 360 px) e o campo de mensagem fixo no rodapé. Abaixo do apoio, até 4 sugestões em grade 2×2 no desktop e em coluna no Android. Cada sugestão tem rótulo em `accent` e exemplo em `text-muted`.
+- Após **Confirmar** ou **Cancelar** um plano, a troca atual é recolhida para um resumo de uma linha no topo da tela inicial (ex.: `"Baixando BE NOT AFRAID · 12 faixas"` ou `"Plano cancelado"`), devolvendo o chat às sugestões iniciais enquanto os downloads seguem visíveis na coluna direita.
+- **Nova conversa** na barra lateral reinicia conversa, rascunho, modo e resumo mantendo os downloads intactos.
  
 ### Chips de sugestão e ações rápidas
 Borda `border-strong`, fundo `surface`, raio 12, mínimo 44 px. Chips de resposta rápida dentro da conversa ("Nenhum destes", "Baixar o segundo") têm formato de pílula.
@@ -106,8 +114,9 @@ Lista agrupada por dia, com filtros em pílula (Tudo, Downloads, Limpeza, Ediç�
  
 ## 6. Navegação
  
-- **Desktop:** barra lateral de 260 px com a marca, "Nova conversa", Histórico, Biblioteca, Duplicados (com contagem) e Configurações no rodapé. Item ativo em `surface-raised`, raio 8. A conversa ocupa o centro, em coluna de 720 px. Não há lista de conversas recentes.
-- **Android:** cabeçalho com a marca e Menu; o chat ocupa a tela; o Menu abre os mesmos destinos da lateral.
+- **Desktop (`>= 1100 px`):** shell em até três colunas sem rolagem da janela principal: barra lateral fixa de `260 px` à esquerda (marca, "Nova conversa", Histórico, Biblioteca, Duplicados com contagem, Configurações e status local no rodapé), coluna central de conversa/conteúdo com largura máxima de `720 px` (rolagem própria na conversa e campo de mensagem fixado no rodapé) e coluna de **Downloads** de `380 px` à direita com rolagem própria e divisor `1 px border` (oculta quando vazia). Não há lista de conversas recentes na lateral nem banner horizontal acima do chat.
+- **Desktop estreito / Tablet (`< 1100 px`):** a coluna direita recolhe para um drawer aberto pelo gatilho no rodapé do compositor ou pelo item "Downloads" na barra lateral com badge de contagem e indicador ativo.
+- **Android:** cabeçalho com a marca e Menu; o chat ocupa a tela; o Menu abre os mesmos destinos da lateral (mantendo layout próprio de plataforma conforme seção 8).
  
 ## 7. Comportamento e conteúdo
  
@@ -122,7 +131,7 @@ Lista agrupada por dia, com filtros em pílula (Tudo, Downloads, Limpeza, Ediç�
  
 | Item | Desktop (Tauri + React + Tailwind + shadcn/ui) | Android (Expo + NativeWind + RN Reusables) |
 | --- | --- | --- |
-| Viewport de referência | 1280 × 800 | 390 × 844 |
+| Viewport de referência | `1280 × 800` (2 colunas; drawer de Downloads `< 1100 px`) | `390 × 844` (layout próprio Android) |
 | Navegação | Barra lateral fixa | Menu no cabeçalho |
 | Sugestões iniciais | Grade 2×2, 4 itens | Coluna, 3 a 4 itens |
 | Duplicados | Lista e comparação em duas colunas | Lista seguida de detalhe em tela cheia |

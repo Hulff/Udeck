@@ -241,6 +241,15 @@ export class HttpEngine implements UdeckEngine {
     return ModelStatusSchema.parse(await this.call("/api/llm/status"));
   }
 
+  async setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus> {
+    return ModelStatusSchema.parse(
+      await this.call("/api/llm/settings", {
+        method: "POST",
+        body: JSON.stringify({ intent_llm_enabled: enabled }),
+      }),
+    );
+  }
+
   async unloadModel(): Promise<void> {
     await this.call("/api/llm/unload", { method: "POST" });
   }

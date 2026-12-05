@@ -9,6 +9,7 @@ export interface AlbumPlanState {
   plan: AlbumPlanResponse;
   editions: AlbumEdition[];
   inferredSlots: string[];
+  proposalSource?: "mode" | "rules" | "llm" | "default";
   selectedPositions: number[];
   manualPositions: Record<number, boolean>;
   artistInfo?: ArtistCandidate;
@@ -65,7 +66,7 @@ export function AlbumPlanCard({
   onConfirm,
   onClose,
 }: AlbumPlanCardProps) {
-  const { plan, editions, inferredSlots, selectedPositions, artistInfo, latestKind, latestCount, catalogNote, youtubeFallbackQuery } = state;
+  const { plan, editions, inferredSlots, proposalSource, selectedPositions, artistInfo, latestKind, latestCount, catalogNote, youtubeFallbackQuery } = state;
   const effectiveKind = latestKind ?? "release";
   const [artistDraft, setArtistDraft] = useState(plan.artist);
   const [albumDraft, setAlbumDraft] = useState(plan.title);
@@ -150,8 +151,11 @@ export function AlbumPlanCard({
         </div>
 
         <div className="rounded-[10px] border border-border bg-bg p-3 mb-3 grid gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-semibold text-text">Entendi:</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-[12px] font-semibold text-text">
+              Entendi:
+              {proposalSource === "llm" && <Badge variant="muted">modelo local</Badge>}
+            </span>
             {artistMeta && <span className="text-[11px] text-text-muted">{artistMeta}</span>}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

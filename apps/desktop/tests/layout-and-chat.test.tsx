@@ -1,0 +1,393 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AlbumTrackItem, DownloadJob } from "@udeck/contracts";
+import { App } from "../src/App";
+import { mockEngine, type PrototypeEngine } from "../src/mockEngine";
+
+function setViewportWidth(width: number) {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: width,
+  });
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query.includes("1100px") ? width >= 1100 : false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  window.dispatchEvent(new Event("resize"));
+}
+
+function makeTwelveTrackAlbumJobs(batchId = "batch-12", overrides: Partial<DownloadJob>[] = []): DownloadJob[] {
+  return Array.from({ length: 12 }, (_, idx) => {
+    const num = idx + 1;
+    return {
+      job_id: `job-${num}`,
+      query: `Polyphia - Track ${num}`,
+      source_url: `https://yt/${num}`,
+      format: "m4a",
+      status: num <= 2 ? "done" : num === 3 ? "downloading" : "queued",
+      progress_pct: num <= 2 ? 100 : num === 3 ? 45 : 0,
+      progress: num <= 2 ? 100 : num === 3 ? 45 : 0,
+      album_batch_id: batchId,
+      album_title: "BE NOT AFRAID",
+      album_artist: "Polyphia",
+      track_number: num,
+      disc_number: 1,
+      year: 2026,
+      output_path: "",
+      error_message: null,
+      created_at: 1_700_000_000 + num,
+      ...(overrides[idx] ?? {}),
+    };
+  });
+}
+
+function makeTestEngine(initialJobs: DownloadJob[] = []): {
+  engine: PrototypeEngine;
+  emitJob: (job: DownloadJob) => void;
+  cancelBatchSpy: ReturnType<typeof vi.fn>;
+  retryBatchSpy: ReturnType<typeof vi.fn>;
+  searchSpy: ReturnType<typeof vi.fn>;
+  confirmAlbumSpy: ReturnType<typeof vi.fn>;
+} {
+  let listener: ((job: DownloadJob) => void) | null = null;
+  let currentJobs = [...initialJobs];
+
+  const twelveTracks: AlbumTrackItem[] = Array.from({ length: 12 }, (_, i) => ({
+    position: i + 1,
+    track_number: i + 1,
+    disc: 1,
+    title: `Track ${i + 1}`,
+    artist: "Polyphia",
+    duration_ms: 190_000,
+    is_bonus: false,
+    is_extra: false,
+  }));
+
+  const cancelBatchSpy = vi.fn(async (batchId: string) =>
+    currentJobs.map((j) => (j.album_batch_id === batchId ? { ...j, status: "canceled" as const } : j)),
+  );
+  const retryBatchSpy = vi.fn(async (batchId: string) =>
+    currentJobs
+      .filter((j) => j.album_batch_id === batchId && j.status === "error")
+      .map((j) => ({ ...j, status: "queued" as const, error_message: null })),
+  );
+  const searchSpy = vi.fn(async (query: string) => [
+    {
+      id: `res-${query}`,
+      title: `${query} Official Audio`,
+      channel: "Artist Official",
+      duration_sec: 210,
+      url: `https://yt/${encodeURIComponent(query)}`,
+      thumbnail_url: null,
+      similar_in_library: false,
+      similar_track_title: null,
+    },
+  ]);
+  const confirmAlbumSpy = vi.fn(async () => {
+    const jobs = makeTwelveTrackAlbumJobs("batch-be-not-afraid");
+    currentJobs = jobs;
+    return {
+      album_batch_id: "batch-be-not-afraid",
+      album_title: "BE NOT AFRAID",
+      artist: "Polyphia",
+      total_tracks: 12,
+      jobs,
+    };
+  });
+
+  const engine: PrototypeEngine = {
+    ...mockEngine,
+    subscribeDownloads(onEvent) {
+      listener = onEvent;
+      for (const job of currentJobs) onEvent(job);
+      return () => {
+        listener = null;
+      };
+    },
+    search: searchSpy,
+    cancelBatch: cancelBatchSpy,
+    retryBatch: retryBatchSpy,
+    confirmAlbum: confirmAlbumSpy,
+    async searchAlbums(album, artist) {
+      return {
+        query: { album, artist: artist ?? null },
+        candidates: [
+          {
+            id: "rg-poly",
+            title: "BE NOT AFRAID",
+            artist: "Polyphia",
+            year: 2026,
+            first_release_date: "2026-10-23",
+            primary_type: "Album",
+            secondary_types: [],
+            score: 100,
+            title_similarity: 100,
+          },
+        ],
+        other_candidates: [],
+        artists: ["Polyphia"],
+        can_auto_pick: true,
+        cached: false,
+      };
+    },
+    async getAlbumTracks(rgId) {
+      return {
+        release_group_id: rgId,
+        release_id: "rel-poly",
+        title: "BE NOT AFRAID",
+        artist: "Polyphia",
+        year: 2026,
+        primary_type: "Album",
+        secondary_types: [],
+        editions: [
+          {
+            release_id: "rel-poly",
+            title: "BE NOT AFRAID",
+            status: "Official",
+            date: "2026-10-23",
+            year: 2026,
+            country: "US",
+            disambiguation: "",
+            edition_label: "Padrão",
+            is_standard: true,
+          },
+        ],
+        tracks: twelveTracks,
+        total_duration_ms: 12 * 190_000,
+        cached: false,
+      };
+    },
+    async planAlbum(input) {
+      return {
+        plan_id: "plan-be-not-afraid",
+        expires_at: "2099-01-01T00:00:00Z",
+        release_group_id: (input.release_group_id as string) ?? "rg-poly",
+        release_id: (input.release_id as string) ?? "rel-poly",
+        title: "BE NOT AFRAID",
+        artist: "Polyphia",
+        year: 2026,
+        allow_live: false,
+        audio_format: "m4a",
+        tracks: twelveTracks.map((t) => ({ ...t, in_library: false, selected: true })),
+        selected_count: 12,
+        total_count: 12,
+        selected_duration_ms: 12 * 190_000,
+      };
+    },
+  };
+
+  return {
+    engine,
+    emitJob: (job) => listener?.(job),
+    cancelBatchSpy,
+    retryBatchSpy,
+    searchSpy,
+    confirmAlbumSpy,
+  };
+}
+
+beforeEach(() => {
+  setViewportWidth(1280);
+});
+
+describe("Desktop two-column layout, top-level counts, batch controls, and chat reset", () => {
+  it("hides right Downloads column when empty at 1280x800, removes top banner, and shows rail when a download appears", async () => {
+    const { engine, emitJob } = makeTestEngine([]);
+    const { container } = render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // No top connection banner in main area
+    expect(container.querySelector(".connection-panel")).not.toBeInTheDocument();
+    // Right rail hidden when there are no downloads
+    expect(screen.queryByTestId("downloads-rail")).not.toBeInTheDocument();
+    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+
+    // First download appears -> right rail mounts without showing any top banner
+    act(() => {
+      emitJob({
+        job_id: "single-1",
+        query: "Queen - Under Pressure",
+        source_url: "https://yt/1",
+        format: "m4a",
+        status: "downloading",
+        progress_pct: 50,
+        progress: 50,
+        output_path: "",
+        error_message: null,
+        created_at: 1_700_000_000,
+      });
+    });
+
+    const rail = await screen.findByTestId("downloads-rail");
+    expect(rail).toBeInTheDocument();
+    expect(within(rail).getByTestId("downloads-count")).toHaveTextContent("1 item");
+    // Independent scroll containers lock outer shell without max-height clipping
+    expect(rail.className).toContain("downloads-rail");
+    expect(container.querySelector(".workspace-main")).toBeInTheDocument();
+  });
+
+  it("collapses Downloads into a drawer under 1100px (900px) with sidebar badge + composer trigger", () => {
+    setViewportWidth(900);
+    const { engine } = makeTestEngine(makeTwelveTrackAlbumJobs("batch-900"));
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // Right rail is not rendered below 1100px
+    expect(screen.queryByTestId("downloads-rail")).not.toBeInTheDocument();
+
+    const sidebarItem = screen.getByTestId("sidebar-downloads-item");
+    expect(sidebarItem).toHaveTextContent("Downloads");
+    expect(sidebarItem).toHaveTextContent("1");
+    expect(within(sidebarItem).getByLabelText("Downloads em andamento")).toBeInTheDocument();
+
+    const composerTrigger = screen.getByTestId("composer-downloads-trigger");
+    expect(composerTrigger).toHaveTextContent("1");
+    fireEvent.click(composerTrigger);
+
+    const drawer = screen.getByRole("dialog", { name: "Fila de downloads" });
+    expect(drawer).toBeInTheDocument();
+    expect(within(drawer).getByTestId("downloads-count")).toHaveTextContent("1 item");
+
+    fireEvent.click(within(drawer).getByLabelText("Fechar downloads"));
+    expect(screen.queryByRole("dialog", { name: "Fila de downloads" })).not.toBeInTheDocument();
+  });
+
+  it("counts top-level items (batch=1 + single=1 => 2 itens), orders batch tracks 1..12, hides retry without errors, and confirms before Canceling batch", async () => {
+    const batchJobs = makeTwelveTrackAlbumJobs("batch-a");
+    // Shuffle arrival order in initial list to verify 1..12 sorting
+    const shuffled = [...batchJobs].reverse();
+    const singleJob: DownloadJob = {
+      job_id: "single-2",
+      query: "Single Song",
+      source_url: "https://yt/single",
+      format: "m4a",
+      status: "done",
+      progress_pct: 100,
+      progress: 100,
+      output_path: "",
+      error_message: null,
+      created_at: 1_700_000_500,
+    };
+
+    const { engine, emitJob, cancelBatchSpy } = makeTestEngine([...shuffled, singleJob]);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const rail = screen.getByTestId("downloads-rail");
+    expect(within(rail).getByTestId("downloads-count")).toHaveTextContent("2 itens");
+    expect(within(rail).getByTestId("batch-counters-batch-a")).toHaveTextContent("Concluídas: 2/12");
+    expect(within(rail).getByTestId("batch-counters-batch-a")).toHaveTextContent("Em andamento: 10");
+    // Repetir falhas MUST NOT render when there are no failures
+    expect(within(rail).queryByText(/Repetir falhas/)).not.toBeInTheDocument();
+
+    // Expand batch and verify tracks are ordered 1..12
+    fireEvent.click(within(rail).getByRole("button", { name: "Alternar faixas de BE NOT AFRAID" }));
+    const titles = within(rail)
+      .getAllByText(/^Polyphia - Track \d+$/)
+      .map((el) => el.textContent);
+    expect(titles).toEqual(Array.from({ length: 12 }, (_, i) => `Polyphia - Track ${i + 1}`));
+
+    // Clicking "Cancelar lote" opens confirmation Plan Card before invoking cancelBatch
+    fireEvent.click(within(rail).getByRole("button", { name: "Cancelar lote" }));
+    expect(cancelBatchSpy).not.toHaveBeenCalled();
+    const confirmDialog = screen.getByRole("dialog", { name: "Confirmar cancelamento do lote" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Confirmar cancelamento" }));
+    await waitFor(() => expect(cancelBatchSpy).toHaveBeenCalledWith("batch-a"));
+
+    // Emitting one failed job shows "Repetir falhas (1)"
+    emitJob({ ...batchJobs[3], status: "error", error_message: "Falha de rede" });
+    await waitFor(() => {
+      expect(within(rail).getByRole("button", { name: "Repetir falhas (1)" })).toBeInTheDocument();
+    });
+  });
+
+  it("clears draft immediately on send, keeps focus, resets unpinned mode chip, does not mutate previous bubble on draft edit, and replaces unconfirmed results", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem") as HTMLInputElement;
+    // Select unpinned "Música" chip, type query, submit
+    const musicChip = screen.getByRole("button", { name: "Música" });
+    fireEvent.click(musicChip);
+    expect(musicChip).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.change(input, { target: { value: "Under Pressure" } });
+    fireEvent.submit(input.closest("form")!);
+
+    // Draft clears immediately, focus remains on input, mode chip resets
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(musicChip).toHaveAttribute("aria-pressed", "false");
+
+    await waitFor(() => expect(screen.getByText("Under Pressure Official Audio")).toBeInTheDocument());
+    expect(screen.getByText("Under Pressure")).toBeInTheDocument();
+
+    // Typing a new draft MUST NOT mutate the submitted .user-bubble
+    fireEvent.change(input, { target: { value: "Master of Puppets" } });
+    expect(screen.getByText("Under Pressure")).toBeInTheDocument();
+    expect(screen.queryByText("Master of Puppets", { selector: ".user-bubble" })).not.toBeInTheDocument();
+
+    // Pin mode chip, send new prompt -> unconfirmed results are replaced & mode stays pinned
+    fireEvent.click(musicChip);
+    fireEvent.click(screen.getByRole("button", { name: "Fixar modo" }));
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(screen.getByText("Master of Puppets Official Audio")).toBeInTheDocument());
+    expect(screen.queryByText("Under Pressure Official Audio")).not.toBeInTheDocument();
+    expect(musicChip).toHaveAttribute("aria-pressed", "true");
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+
+    // Archived exchange is visible in Histórico
+    fireEvent.click(screen.getByRole("button", { name: /Histórico/ }));
+    await waitFor(() => expect(screen.getByTestId("session-exchanges-history")).toBeInTheDocument());
+    expect(within(screen.getByTestId("session-exchanges-history")).getByText("Under Pressure")).toBeInTheDocument();
+  });
+
+  it("confirms 12-track batch, collapses exchange to one-line summary + home screen while right rail keeps updating, and resets on Cancelar / Nova conversa", async () => {
+    const { engine, confirmAlbumSpy } = makeTestEngine([]);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // Send album request -> opens AlbumPlanCard -> Confirmar
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.click(screen.getByRole("button", { name: "Álbum" }));
+    fireEvent.change(input, { target: { value: "Be Not Afraid Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const albumDialog = await screen.findByRole("dialog", { name: "BE NOT AFRAID" });
+    fireEvent.click(within(albumDialog).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(confirmAlbumSpy).toHaveBeenCalled());
+    // Chat collapses to one-line summary + returns to home screen while right column shows batch (1 item)
+    await waitFor(() => expect(screen.getByTestId("exchange-summary")).toHaveTextContent("Baixando BE NOT AFRAID · 12 faixas"));
+    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+
+    const rail = screen.getByTestId("downloads-rail");
+    expect(within(rail).getByTestId("downloads-count")).toHaveTextContent("1 item");
+    expect(within(rail).getByText("BE NOT AFRAID")).toBeInTheDocument();
+
+    // Another search runs cleanly without hiding right column, then Cancelar collapses to "Plano cancelado"
+    fireEvent.change(input, { target: { value: "Another Song" } });
+    fireEvent.submit(input.closest("form")!);
+    const downloadBtn = await screen.findByRole("button", { name: "Baixar" });
+    fireEvent.click(downloadBtn);
+
+    const planDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
+    fireEvent.click(within(planDialog).getByText("Cancelar"));
+    expect(screen.getByTestId("exchange-summary")).toHaveTextContent("Plano cancelado");
+    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+    expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
+
+    // "Nova conversa" clears draft, mode chip, summary, keeping downloads visible
+    fireEvent.click(screen.getByRole("button", { name: "Música" }));
+    fireEvent.change(input, { target: { value: "rascunho" } });
+    fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
+    expect((input as HTMLInputElement).value).toBe("");
+    expect(screen.queryByTestId("exchange-summary")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Música" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
+  });
+});
