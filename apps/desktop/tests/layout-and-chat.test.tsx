@@ -194,6 +194,7 @@ function makeTestEngine(initialJobs: DownloadJob[] = []): {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   setViewportWidth(1280);
 });
 
@@ -305,7 +306,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     });
   });
 
-  it("clears draft immediately on send, keeps focus, resets unpinned mode chip, does not mutate previous bubble on draft edit, and replaces unconfirmed results", async () => {
+  it("clears draft immediately on send, keeps focus, resets unpinned mode chip, does not mutate previous bubble on draft edit, and collapses previous results in-thread", async () => {
     const { engine, searchSpy } = makeTestEngine([]);
     render(<App initialEngineMode="demo" engineOverride={engine} />);
 
@@ -331,23 +332,27 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.getByText("Under Pressure")).toBeInTheDocument();
     expect(screen.queryByText("Master of Puppets", { selector: ".user-bubble" })).not.toBeInTheDocument();
 
-    // Pin mode chip, send new prompt -> unconfirmed results are replaced & mode stays pinned
+    // Pin mode chip, send new prompt -> previous unconfirmed results collapse in-thread & mode stays pinned
     fireEvent.click(musicChip);
     fireEvent.click(screen.getByRole("button", { name: "Fixar modo" }));
     fireEvent.submit(input.closest("form")!);
 
     await waitFor(() => expect(screen.getByText("Master of Puppets Official Audio")).toBeInTheDocument());
     expect(screen.queryByText("Under Pressure Official Audio")).not.toBeInTheDocument();
+    expect(screen.getByText(/1 resultado para “Under Pressure”/)).toBeInTheDocument();
     expect(musicChip).toHaveAttribute("aria-pressed", "true");
     expect(searchSpy).toHaveBeenCalledTimes(2);
 
-    // Archived exchange is visible in Histórico
+    // "Nova conversa" archives thread to Histórico and restores home screen
+    fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
+    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: /Histórico/ }));
-    await waitFor(() => expect(screen.getByTestId("session-exchanges-history")).toBeInTheDocument());
-    expect(within(screen.getByTestId("session-exchanges-history")).getByText("Under Pressure")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("archived-threads-history")).toBeInTheDocument());
+    expect(within(screen.getByTestId("archived-threads-history")).getByText(/Under Pressure/)).toBeInTheDocument();
   });
 
-  it("confirms 12-track batch, collapses exchange to one-line summary + home screen while right rail keeps updating, and resets on Cancelar / Nova conversa", async () => {
+  it("confirms 12-track batch, collapses exchange in-thread while right rail keeps updating, and resets on Nova conversa", async () => {
     const { engine, confirmAlbumSpy } = makeTestEngine([]);
     render(<App initialEngineMode="demo" engineOverride={engine} />);
 
@@ -361,9 +366,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.click(within(albumDialog).getByRole("button", { name: "Confirmar" }));
 
     await waitFor(() => expect(confirmAlbumSpy).toHaveBeenCalled());
-    // Chat collapses to one-line summary + returns to home screen while right column shows batch (1 item)
-    await waitFor(() => expect(screen.getByTestId("exchange-summary")).toHaveTextContent("Baixando BE NOT AFRAID · 12 faixas"));
-    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+    // Turn collapses in-thread to one-line summary while right column shows batch (1 item)
+    await waitFor(() => expect(screen.getByText("Baixando BE NOT AFRAID · 12 faixas")).toBeInTheDocument());
+    expect(screen.queryByText("O que vamos ouvir?")).not.toBeInTheDocument();
 
     const rail = screen.getByTestId("downloads-rail");
     expect(within(rail).getByTestId("downloads-count")).toHaveTextContent("1 item");
@@ -377,16 +382,17 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     const planDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
     fireEvent.click(within(planDialog).getByText("Cancelar"));
-    expect(screen.getByTestId("exchange-summary")).toHaveTextContent("Plano cancelado");
-    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+    expect(screen.getByText("Plano cancelado")).toBeInTheDocument();
+    expect(screen.getByText("Baixando BE NOT AFRAID · 12 faixas")).toBeInTheDocument();
     expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
 
-    // "Nova conversa" clears draft, mode chip, summary, keeping downloads visible
+    // "Nova conversa" clears active thread, draft, mode chip and returns to home screen keeping downloads visible
     fireEvent.click(screen.getByRole("button", { name: "Música" }));
     fireEvent.change(input, { target: { value: "rascunho" } });
     fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
     expect((input as HTMLInputElement).value).toBe("");
-    expect(screen.queryByTestId("exchange-summary")).not.toBeInTheDocument();
+    expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
+    expect(screen.queryByText("Baixando BE NOT AFRAID · 12 faixas")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Música" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
   });

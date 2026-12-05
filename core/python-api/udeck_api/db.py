@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,15 @@ class Database:
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_threads (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                messages_json TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
             """
@@ -532,4 +542,147 @@ class Database:
                 """,
                 (key, value, ts),
             )
+            self._conn.commit()
+
+    @staticmethod
+    def _sanitize_chat_messages(
+        messages: list[dict[str, Any]],
+        max_messages: int = 200,
+        retention_days: int = 30,
+        now: int | None = None,
+    ) -> list[dict[str, Any]]:
+        ts_now = int(now if now is not None else time.time())
+        cutoff = ts_now - max(1, retention_days) * 86_400
+        allowed_keys = {
+            "id",
+            "role",
+            "text",
+            "mode",
+            "timestamp",
+            "requestId",
+            "userMessageId",
+            "normalizedQuery",
+            "command",
+            "status",
+            "collapsed",
+            "summary",
+            "outcome",
+            "emptyQueryPrompt",
+            "unsupportedModeMessage",
+            "planKind",
+            "planTitle",
+            "canReopen",
+        }
+        kept: list[dict[str, Any]] = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            raw_ts = msg.get("timestamp")
+            if isinstance(raw_ts, (int, float)):
+                ts_sec = float(raw_ts) / 1000.0 if raw_ts > 1e12 else float(raw_ts)
+                if ts_sec < cutoff:
+                    continue
+            elif isinstance(raw_ts, str) and raw_ts:
+                try:
+                    parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    if parsed.timestamp() < cutoff:
+                        continue
+                except ValueError:
+                    pass
+            clean_msg = {k: msg[k] for k in allowed_keys if k in msg}
+            kept.append(clean_msg)
+        if max_messages > 0 and len(kept) > max_messages:
+            kept = kept[-max_messages:]
+        return kept
+
+    @staticmethod
+    def _row_to_thread(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "title": str(row["title"]),
+            "messages": json.loads(row["messages_json"] or "[]"),
+            "archived": bool(row["archived"]),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def get_active_thread(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM chat_threads WHERE archived = 0 ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            return self._row_to_thread(row) if row else None
+
+    def list_archived_threads(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM chat_threads WHERE archived = 1 ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [self._row_to_thread(row) for row in rows]
+
+    def save_active_thread(
+        self,
+        thread_id: str,
+        title: str,
+        messages: list[dict[str, Any]],
+        max_messages: int = 200,
+        retention_days: int = 30,
+        now: int | None = None,
+    ) -> dict[str, Any]:
+        ts = int(now if now is not None else time.time())
+        clean_messages = self._sanitize_chat_messages(
+            messages,
+            max_messages=max_messages,
+            retention_days=retention_days,
+            now=ts,
+        )
+        encoded = json.dumps(clean_messages, ensure_ascii=False)
+        clean_title = (title or "Conversa").strip()[:120] or "Conversa"
+        with self._lock:
+            self._conn.execute("DELETE FROM chat_threads WHERE archived = 0 AND id != ?", (thread_id,))
+            existing = self._conn.execute("SELECT created_at FROM chat_threads WHERE id = ?", (thread_id,)).fetchone()
+            created_at = int(existing["created_at"]) if existing else ts
+            self._conn.execute(
+                """
+                INSERT INTO chat_threads (id, title, messages_json, archived, created_at, updated_at)
+                VALUES (?, ?, ?, 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    messages_json = excluded.messages_json,
+                    archived = 0,
+                    updated_at = excluded.updated_at
+                """,
+                (thread_id, clean_title, encoded, created_at, ts),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM chat_threads WHERE id = ?", (thread_id,)).fetchone()
+            return self._row_to_thread(row)
+
+    def archive_active_thread(self, now: int | None = None) -> dict[str, Any] | None:
+        ts = int(now if now is not None else time.time())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM chat_threads WHERE archived = 0 ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            msgs = json.loads(row["messages_json"] or "[]")
+            if not msgs:
+                self._conn.execute("DELETE FROM chat_threads WHERE id = ?", (row["id"],))
+                self._conn.commit()
+                return None
+            self._conn.execute(
+                "UPDATE chat_threads SET archived = 1, updated_at = ? WHERE id = ?",
+                (ts, row["id"]),
+            )
+            self._conn.commit()
+            updated = self._conn.execute("SELECT * FROM chat_threads WHERE id = ?", (row["id"],)).fetchone()
+            return self._row_to_thread(updated) if updated else None
+
+    def clear_active_thread(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM chat_threads WHERE archived = 0")
             self._conn.commit()

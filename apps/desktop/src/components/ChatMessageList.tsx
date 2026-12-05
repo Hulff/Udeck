@@ -1,0 +1,610 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowDown,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Download,
+  Music2,
+  RefreshCw,
+  Search,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import type {
+  AlbumCandidate,
+  AppChatMessage,
+  ArtistCandidate,
+  ChatMessage,
+  IntentMode,
+  SearchResult,
+} from "@udeck/contracts";
+
+interface ChatMessageListProps {
+  messages: ChatMessage[];
+  busy: boolean;
+  onToggleStepCommand?: (messageId: string) => void;
+  expandedCommands: Record<string, boolean>;
+  onRetrySearch: (message: AppChatMessage) => void;
+  onShowAnyway: (message: AppChatMessage) => void;
+  onDownloadResult: (message: AppChatMessage, result: SearchResult) => void;
+  onReopenMessage: (message: AppChatMessage) => void;
+  onRetryLive: (message: AppChatMessage) => void;
+  onSelectAlbumArtist: (message: AppChatMessage, artistName: string) => void;
+  onToggleOtherAlbumTypes: (messageId: string) => void;
+  onSelectAlbumCandidate: (message: AppChatMessage, candidate: AlbumCandidate) => void;
+  onUpdateEmptyAlbumArtist: (messageId: string, artist: string) => void;
+  onRetryEmptyAlbumSearch: (message: AppChatMessage, artist: string) => void;
+  onSelectArtistCandidate: (message: AppChatMessage, artist: ArtistCandidate) => void;
+  onSelectLatestChoice: (message: AppChatMessage, kind: "release" | "tracks") => void;
+}
+
+const MODE_LABELS: Record<IntentMode, string> = {
+  track: "Música",
+  album: "Álbum",
+  latest: "Últimas",
+};
+
+function formatDuration(seconds: number | null) {
+  if (seconds === null) return "Duração desconhecida";
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function formatCandidateDate(cand: AlbumCandidate): string {
+  const val = (cand.first_release_date ?? "").trim();
+  if (val) {
+    const full = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (full) return `${full[3]}/${full[2]}/${full[1]}`;
+    const month = val.match(/^(\d{4})-(\d{2})$/);
+    if (month) return `${month[2]}/${month[1]}`;
+    const year = val.match(/^(\d{4})$/);
+    if (year) return year[1];
+  }
+  return cand.year ? String(cand.year) : "";
+}
+
+export function ChatMessageList({
+  messages,
+  busy,
+  expandedCommands,
+  onToggleStepCommand,
+  onRetrySearch,
+  onShowAnyway,
+  onDownloadResult,
+  onReopenMessage,
+  onRetryLive,
+  onSelectAlbumArtist,
+  onToggleOtherAlbumTypes,
+  onSelectAlbumCandidate,
+  onUpdateEmptyAlbumArtist,
+  onRetryEmptyAlbumSearch,
+  onSelectArtistCandidate,
+  onSelectLatestChoice,
+}: ChatMessageListProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [isNearBottom, setIsNearBottom] = useState(true);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const [albumArtistDrafts, setAlbumArtistDrafts] = useState<Record<string, string>>({});
+  const nearBottomRef = useRef(true);
+  const lastRenderedVersionRef = useRef("");
+
+  const virtualThreshold = 200;
+  const hiddenCount = !showAllHistory && messages.length > virtualThreshold ? messages.length - virtualThreshold : 0;
+  const visibleMessages = hiddenCount > 0 ? messages.slice(-virtualThreshold) : messages;
+
+  const latestPendingAppId = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role === "app" && m.status === "pending" && !m.collapsed) {
+        return m.id;
+      }
+    }
+    return null;
+  })();
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distance <= 80;
+    nearBottomRef.current = near;
+    setIsNearBottom(near);
+    if (near) setHasUnreadBelow(false);
+  };
+
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    const versionKey = messages
+      .map((m) =>
+        m.role === "user"
+          ? m.id
+          : `${m.id}:${m.status}:${m.collapsed}:${m.loading}:${m.results?.length ?? 0}:${m.albumCandidates?.length ?? 0}:${m.text}`,
+      )
+      .join("|");
+    if (versionKey === lastRenderedVersionRef.current) return;
+    const isInitialOrReset = lastRenderedVersionRef.current === "";
+    lastRenderedVersionRef.current = versionKey;
+
+    const el = scrollRef.current;
+    if (!el || !last) return;
+
+    if (nearBottomRef.current || isInitialOrReset) {
+      el.scrollTop = el.scrollHeight;
+      setHasUnreadBelow(false);
+    } else {
+      setHasUnreadBelow(true);
+    }
+  }, [messages]);
+
+  function scrollToBottom() {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    nearBottomRef.current = true;
+    setIsNearBottom(true);
+    setHasUnreadBelow(false);
+  }
+
+  return (
+    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        role="log"
+        aria-live="polite"
+        aria-label="Histórico da conversa"
+        data-testid="chat-message-list"
+        className="conversation has-results"
+      >
+        <div className="messages space-y-5 pb-4">
+          {hiddenCount > 0 && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                className="secondary-button min-h-[44px] text-[12px]"
+                onClick={() => setShowAllHistory(true)}
+              >
+                Mostrar {hiddenCount} mensagens anteriores
+              </button>
+            </div>
+          )}
+
+          {visibleMessages.map((msg) => {
+            if (msg.role === "user") {
+              return (
+                <div key={msg.id} className="grid justify-items-end gap-1" data-testid={`user-turn-${msg.id}`}>
+                  {msg.mode && (
+                    <span className="user-bubble-mode" data-testid="user-mode-label">
+                      {MODE_LABELS[msg.mode]}
+                    </span>
+                  )}
+                  <div className="user-bubble">{msg.text}</div>
+                </div>
+              );
+            }
+
+            const isLatestInteractive = msg.id === latestPendingAppId && !msg.collapsed && msg.status === "pending";
+
+            // Collapsed, confirmed, cancelled, expired, or non-latest turn -> one-line summary card
+            if (msg.collapsed || msg.status === "confirmed" || msg.status === "cancelled" || msg.status === "expired") {
+              const Icon =
+                msg.status === "confirmed"
+                  ? Check
+                  : msg.status === "cancelled"
+                    ? X
+                    : msg.status === "expired"
+                      ? Clock
+                      : ChevronRight;
+              const toneClass =
+                msg.status === "confirmed"
+                  ? "text-accent"
+                  : msg.status === "expired"
+                    ? "text-warning"
+                    : "text-text-muted";
+
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`turn-summary-${msg.id}`}
+                  className="flex items-center justify-between gap-3 rounded-[12px] border border-border bg-surface px-3.5 py-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Icon size={16} className={`shrink-0 ${toneClass}`} />
+                    <span className="text-[13px] text-text truncate">{msg.summary || msg.outcome || msg.text}</span>
+                  </div>
+                  {msg.canReopen && (msg.status === "pending" || msg.status === "expired") && (
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
+                      disabled={busy}
+                      onClick={() => onReopenMessage(msg)}
+                    >
+                      {msg.status === "expired" ? "Buscar de novo" : "Abrir de novo"}
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            // Failed, unsupported mode, or empty query prompt
+            if (msg.status === "failed") {
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`app-turn-${msg.id}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-2"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <TriangleAlert size={17} className="text-warning shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[14px] text-text m-0">
+                        {msg.unsupportedModeMessage || msg.errorMessage || msg.text}
+                      </p>
+                    </div>
+                  </div>
+                  {!msg.emptyQueryPrompt && !msg.unsupportedModeMessage && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] text-[12px]"
+                        disabled={busy}
+                        onClick={() => onRetrySearch(msg)}
+                      >
+                        Tentar de novo
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            // Loading state for pending turn
+            if (msg.loading) {
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`app-turn-${msg.id}`}
+                  className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5"
+                >
+                  <RefreshCw size={15} className="spin-icon text-accent shrink-0" />
+                  <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
+                </div>
+              );
+            }
+
+            // Album disambiguation inside active turn
+            if ((msg.albumCandidates?.length ?? 0) > 0 || (msg.albumOtherCandidates?.length ?? 0) > 0) {
+              const albums = msg.albumCandidates ?? [];
+              const others = msg.albumOtherCandidates ?? [];
+              const artists = msg.albumArtists ?? [];
+              return (
+                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="assistant-response pt-0 grid gap-3">
+                  {msg.command && (
+                    <div className="command-row">
+                      <div className="command-toggle">
+                        <code>&gt;_</code>
+                        <span>{msg.command}</span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
+                    <div>
+                      <h2 className="text-[16px] font-semibold text-text">Qual álbum você quer revisar?</h2>
+                      <p className="text-[12px] text-text-muted mt-0.5">
+                        Lista oficial via MusicBrainz. Nada será baixado antes de confirmar.
+                      </p>
+                    </div>
+                    {artists.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-2" aria-label="Filtrar por artista">
+                        <span className="text-[11px] text-text-muted uppercase tracking-[0.06em]">Artista:</span>
+                        {artists.map((artistName) => (
+                          <button
+                            key={artistName}
+                            type="button"
+                            className="min-h-[44px] px-3 rounded-full border border-border-strong bg-bg text-text text-[12px] hover:border-accent"
+                            disabled={!isLatestInteractive || busy}
+                            onClick={() => onSelectAlbumArtist(msg, artistName)}
+                          >
+                            {artistName}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="grid gap-2">
+                      {albums.map((cand) => (
+                        <article
+                          key={cand.id}
+                          className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
+                        >
+                          <div className="min-w-0">
+                            <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
+                            <span className="text-[12px] text-text-muted">
+                              {cand.artist}
+                              {formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} · {cand.primary_type}
+                              {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="primary-button shrink-0"
+                            disabled={!isLatestInteractive || busy}
+                            onClick={() => onSelectAlbumCandidate(msg, cand)}
+                          >
+                            Revisar faixas
+                          </button>
+                        </article>
+                      ))}
+                    </div>
+                    {others.length > 0 && (
+                      <div className="grid gap-2 pt-1">
+                        <button
+                          type="button"
+                          className="secondary-button justify-self-start min-h-[44px]"
+                          onClick={() => onToggleOtherAlbumTypes(msg.id)}
+                          aria-expanded={Boolean(msg.showOtherTypes)}
+                        >
+                          {msg.showOtherTypes
+                            ? "Ocultar outros tipos"
+                            : `Mostrar outros tipos (${others.length})`}
+                        </button>
+                        {msg.showOtherTypes &&
+                          others.map((cand) => (
+                            <article
+                              key={cand.id}
+                              className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
+                            >
+                              <div className="min-w-0">
+                                <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
+                                <span className="text-[12px] text-text-muted">
+                                  {cand.artist}
+                                  {formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} · {cand.primary_type}
+                                  {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="secondary-button shrink-0"
+                                disabled={!isLatestInteractive || busy}
+                                onClick={() => onSelectAlbumCandidate(msg, cand)}
+                              >
+                                Revisar faixas
+                              </button>
+                            </article>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            // Album empty state inside active turn
+            if (msg.mode === "album" && msg.albumCandidates?.length === 0 && !msg.results) {
+              const artistDraft = albumArtistDrafts[msg.id] ?? "";
+              return (
+                <form
+                  key={msg.id}
+                  data-testid={`app-turn-${msg.id}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onRetryEmptyAlbumSearch(msg, artistDraft);
+                  }}
+                >
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-text">Nenhum álbum encontrado</h2>
+                    <p className="text-[13px] text-text-muted mt-0.5">
+                      Não encontrei esse álbum para “{msg.normalizedQuery}”. Confira a grafia ou informe o artista.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      aria-label="Informar artista"
+                      placeholder="Nome do artista (ex: Polyphia)"
+                      value={artistDraft}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAlbumArtistDrafts((c) => ({ ...c, [msg.id]: val }));
+                        onUpdateEmptyAlbumArtist(msg.id, val);
+                      }}
+                      className="flex-1 min-w-[200px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px] placeholder:text-text-muted"
+                    />
+                    <button type="submit" className="primary-button min-h-[44px]" disabled={!isLatestInteractive || busy}>
+                      Tentar de novo
+                    </button>
+                  </div>
+                </form>
+              );
+            }
+
+            // Artist disambiguation for latest
+            if ((msg.artistCandidates?.length ?? 0) > 0) {
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`app-turn-${msg.id}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                >
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-text">Qual artista você quis dizer?</h2>
+                    <p className="text-[12px] text-text-muted mt-0.5">Selecione um artista para consultar os lançamentos.</p>
+                  </div>
+                  <div className="grid gap-2">
+                    {(msg.artistCandidates ?? []).map((artist) => (
+                      <button
+                        key={artist.id}
+                        type="button"
+                        disabled={!isLatestInteractive || busy}
+                        className="min-h-[44px] flex items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-bg px-3 py-2 text-left hover:border-accent"
+                        onClick={() => onSelectArtistCandidate(msg, artist)}
+                      >
+                        <span className="text-[14px] font-medium text-text">{artist.name}</span>
+                        <span className="text-[12px] text-text-muted">
+                          {[artist.country, artist.begin_year ? `desde ${artist.begin_year}` : null, artist.disambiguation]
+                            .filter(Boolean)
+                            .join(" · ") || "Artista"}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
+
+            if (msg.pendingLatestChoice) {
+              const choice = msg.pendingLatestChoice;
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`app-turn-${msg.id}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                >
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-text">{choice.artist.name}</h2>
+                    <p className="text-[13px] text-text-muted mt-0.5">Você prefere o último lançamento ou as últimas faixas?</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={!isLatestInteractive || busy}
+                      onClick={() => onSelectLatestChoice(msg, "release")}
+                    >
+                      Último lançamento
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={!isLatestInteractive || busy}
+                      onClick={() => onSelectLatestChoice(msg, "tracks")}
+                    >
+                      Últimas {choice.count ?? 5} faixas
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            // Track search results (bound to this turn's normalizedQuery & requestId)
+            const relevant = msg.results ?? [];
+            const fallbackResults = msg.showAnyway ? (msg.irrelevantResults ?? []) : [];
+            const shownResults = relevant.length > 0 ? relevant : fallbackResults;
+            const isCmdExpanded = Boolean(expandedCommands[msg.id]);
+
+            return (
+              <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="assistant-response pt-0">
+                <div className="command-row">
+                  <button
+                    type="button"
+                    className="command-toggle"
+                    aria-expanded={isCmdExpanded}
+                    onClick={() => onToggleStepCommand?.(msg.id)}
+                  >
+                    <code>&gt;_</code>
+                    <span>{msg.command || `Buscar ${shownResults.length} resultados para “${msg.normalizedQuery}”`}</span>
+                    {isCmdExpanded ? <ChevronDown /> : <ChevronRight />}
+                  </button>
+                  {isCmdExpanded && (
+                    <pre className="terminal">
+                      <span>$ ytsearch3:{msg.normalizedQuery} audio</span>
+                      {shownResults.map((result) => (
+                        <span key={result.id} className="terminal-line">
+                          ✓ {result.title} · {result.channel}
+                        </span>
+                      ))}
+                    </pre>
+                  )}
+                </div>
+
+                {shownResults.length === 0 ? (
+                  <div className="rounded-[12px] border border-border bg-surface p-4 mt-3 grid gap-3">
+                    <p className="text-[14px] text-text m-0">
+                      Não encontrei nada para “{msg.normalizedQuery}”. Confira a grafia ou tente outro termo.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="primary-button min-h-[44px]"
+                        disabled={!isLatestInteractive || busy}
+                        onClick={() => onRetrySearch(msg)}
+                      >
+                        Tentar de novo
+                      </button>
+                      {(msg.irrelevantResults?.length ?? 0) > 0 && !msg.showAnyway && (
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px]"
+                          disabled={!isLatestInteractive || busy}
+                          onClick={() => onShowAnyway(msg)}
+                        >
+                          Mostrar mesmo assim
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <p className="response-copy">Encontrei estas opções. Escolha uma para revisar o plano de download.</p>
+                    <div className="result-list">
+                      {shownResults.map((result, index) => (
+                        <article className="result-card" key={result.id}>
+                          <div className="cover">
+                            <Music2 size={19} />
+                            <span>0{index + 1}</span>
+                          </div>
+                          <div className="result-info">
+                            <h3>{result.title}</h3>
+                            <p>
+                              {result.channel} <span>·</span> {formatDuration(result.duration_sec)}
+                            </p>
+                            {result.similar_in_library && (
+                              <div className="similar">
+                                <Search size={13} /> Parecido na biblioteca: {result.similar_track_title}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="download-button"
+                            disabled={!isLatestInteractive || busy}
+                            onClick={() => onDownloadResult(msg, result)}
+                          >
+                            <Download size={16} /> Baixar
+                          </button>
+                        </article>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="quick-chip"
+                      disabled={!isLatestInteractive || busy}
+                      onClick={() => onRetryLive(msg)}
+                    >
+                      Nenhum destes · tentar ao vivo
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {!isNearBottom && (
+        <button
+          type="button"
+          data-testid="scroll-to-bottom"
+          aria-label="Ir para o fim"
+          onClick={scrollToBottom}
+          className="scroll-to-bottom-btn"
+        >
+          <ArrowDown size={18} />
+          <span>Ir para o fim</span>
+          {hasUnreadBelow && <span className="status-dot" data-testid="unread-dot" />}
+        </button>
+      )}
+    </div>
+  );
+}

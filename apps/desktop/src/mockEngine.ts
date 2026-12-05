@@ -1,45 +1,55 @@
-import type {
-  ActivityLogEntry,
-  AlbumConfirmResponse,
-  AlbumPlanResponse,
-  AlbumSearchResponse,
-  AlbumTrackItem,
-  AlbumTracksResponse,
-  ArtistLatestResponse,
-  ArtistSearchResponse,
-  DownloadFormat,
-  DownloadJob,
-  DuplicateAction,
-  DuplicateGroup,
-  IntentMode,
-  IntentProposal,
-  ModelStatus,
-  PlanCard,
-  SearchResult,
-  Track,
-  UdeckEngine,
+import {
+  normalizeText,
+  stripCommandWords,
+  type ActivityLogEntry,
+  type AlbumConfirmResponse,
+  type AlbumPlanResponse,
+  type AlbumSearchResponse,
+  type AlbumTrackItem,
+  type AlbumTracksResponse,
+  type ArtistLatestResponse,
+  type ArtistSearchResponse,
+  type ChatStateResponse,
+  type ChatThread,
+  type DownloadFormat,
+  type DownloadJob,
+  type DuplicateAction,
+  type DuplicateGroup,
+  type IntentMode,
+  type IntentProposal,
+  type ModelStatus,
+  type PersistedChatMessage,
+  type PlanCard,
+  type SearchResult,
+  type Track,
+  type UdeckEngine,
 } from "@udeck/contracts";
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
-  "search" | "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "listDuplicates" | "listActivity" |
+  "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "listDuplicates" | "listActivity" |
   "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp"
 > & {
+  search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean): Promise<SearchResult[]>;
   deleteDownloadJob(jobId: string): Promise<void>;
   clearDownloadLogs(): Promise<void>;
   refreshLibrary(): Promise<Track[]>;
   removeTrackFromIndex(trackId: string): Promise<void>;
-  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }): Promise<IntentProposal>;
+  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }, signal?: AbortSignal): Promise<IntentProposal>;
   recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void>;
-  searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number): Promise<AlbumSearchResponse>;
-  getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean): Promise<AlbumTracksResponse>;
-  searchArtists(q: string, refresh?: boolean): Promise<ArtistSearchResponse>;
-  getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks", includeLive?: boolean, refresh?: boolean): Promise<ArtistLatestResponse>;
+  searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number, signal?: AbortSignal): Promise<AlbumSearchResponse>;
+  getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean, signal?: AbortSignal): Promise<AlbumTracksResponse>;
+  searchArtists(q: string, refresh?: boolean, signal?: AbortSignal): Promise<ArtistSearchResponse>;
+  getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
   planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse>;
   confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat }): Promise<AlbumConfirmResponse>;
   cancelBatch(batchId: string): Promise<DownloadJob[]>;
   retryBatch(batchId: string): Promise<DownloadJob[]>;
   setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus>;
+  getChatState(): Promise<ChatStateResponse>;
+  saveActiveThread(input: { id: string; title: string; messages: PersistedChatMessage[] }): Promise<ChatThread>;
+  archiveActiveThread(): Promise<ChatThread | null>;
+  clearActiveThread(): Promise<void>;
 };
 
 const results: SearchResult[] = [
@@ -88,10 +98,50 @@ const activity: ActivityLogEntry[] = [
 let mockLlmIntentEnabled = false;
 const modelStatus: ModelStatus = { installed: false, loaded: false, model_name: "Qwen3 0.6B", gguf_size_mb: 378.3, ram_guard_multiplier: 2, required_free_ram_mb: 757, free_ram_mb: 0, can_load: false, target_ctx: 768, download_progress_pct: null, intent_llm_enabled: false };
 
+const DEMO_CHAT_STORAGE_KEY = "udeck.demo.chat.v1";
+
+function loadDemoChatState(): ChatStateResponse {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage?.getItem(DEMO_CHAT_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as ChatStateResponse;
+      if (parsed && ("active" in parsed) && Array.isArray(parsed.archived)) return parsed;
+    }
+  } catch { /* ignore storage errors */ }
+  return { active: null, archived: [] };
+}
+
+function saveDemoChatState(state: ChatStateResponse): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage?.setItem(DEMO_CHAT_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch { /* ignore storage errors */ }
+}
+
+function isMockGibberish(norm: string): boolean {
+  if (!norm) return true;
+  if (norm.includes("afokaos") || norm.includes("asdf")) return true;
+  return norm.split(" ").some((w) => /[bcdfghjklmnpqrstvwxyz]{4,}/i.test(w) || (w.length >= 10 && !/[aeiou]/.test(w)));
+}
+
 export const mockEngine: PrototypeEngine = {
-  async search(query) {
+  async search(query, limit = 3) {
     await Promise.resolve();
-    return results.map((result) => ({ ...result, title: result.title.replace("Under Pressure", query.trim() || "Under Pressure") }));
+    const cleaned = stripCommandWords(query) || query.trim();
+    const norm = normalizeText(cleaned);
+    if (isMockGibberish(norm)) {
+      return [
+        { id: `unrelated-1-${norm}`, title: "Chill Lofi Beats Audio", channel: "Ambient Hub", duration_sec: 185, url: "mock://unrelated-1", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+        { id: `unrelated-2-${norm}`, title: "Morning Rain Soundscape", channel: "Nature Sounds", duration_sec: 240, url: "mock://unrelated-2", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+        { id: `unrelated-3-${norm}`, title: "Top Instrumental Mix 2025", channel: "Mix Channel", duration_sec: 210, url: "mock://unrelated-3", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+      ].slice(0, limit);
+    }
+    return results.slice(0, limit).map((result, idx) => ({
+      ...result,
+      id: `mock-${norm}-${idx + 1}`,
+      title: result.title.replace("Under Pressure", cleaned || "Under Pressure"),
+    }));
   },
   async startDownload(input) {
     await Promise.resolve();
@@ -203,7 +253,11 @@ export const mockEngine: PrototypeEngine = {
       return { intent: "edit_selection", slots: { range: [1, Number(rangeMatch[1])] }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
     }
     if (mode === "track") {
-      return { intent: "search_track", slots: { track: raw }, source: "mode", mode, inferred_slots: [], needs_choice: [] };
+      const cleaned = stripCommandWords(raw);
+      if (!cleaned) {
+        return { intent: "other", slots: { track: null }, source: "mode", mode, inferred_slots: [], needs_choice: ["query"] };
+      }
+      return { intent: "search_track", slots: { track: cleaned }, source: "mode", mode, inferred_slots: [], needs_choice: [] };
     }
     if (mode === "album" || /[aá]lbum/i.test(raw)) {
       const cleaned = raw
@@ -235,7 +289,11 @@ export const mockEngine: PrototypeEngine = {
         needs_choice: count === 1 ? ["kind"] : [],
       };
     }
-    return { intent: "search_track", slots: { track: raw }, source: "default", mode, inferred_slots: [], needs_choice: [] };
+    const cleanedDefault = stripCommandWords(raw);
+    if (!cleanedDefault) {
+      return { intent: "other", slots: { track: null }, source: "default", mode, inferred_slots: [], needs_choice: ["query"] };
+    }
+    return { intent: "search_track", slots: { track: cleanedDefault }, source: "default", mode, inferred_slots: [], needs_choice: [] };
   },
   async recordIntentDiagnostic() { return undefined; },
   async searchAlbums(album, artist, _refresh = false, includeOtherTypes = false, limit = 5) {
@@ -383,6 +441,41 @@ export const mockEngine: PrototypeEngine = {
       }
     }
     return updated;
+  },
+  async getChatState() {
+    return loadDemoChatState();
+  },
+  async saveActiveThread(input) {
+    const state = loadDemoChatState();
+    const now = new Date().toISOString();
+    const active: ChatThread = {
+      id: input.id,
+      title: input.title || "Conversa",
+      archived: false,
+      created_at: state.active?.created_at ?? now,
+      updated_at: now,
+      messages: input.messages.slice(-200),
+    };
+    saveDemoChatState({ active, archived: state.archived });
+    return active;
+  },
+  async archiveActiveThread() {
+    const state = loadDemoChatState();
+    if (!state.active || state.active.messages.length === 0) {
+      saveDemoChatState({ active: null, archived: state.archived });
+      return null;
+    }
+    const archivedThread: ChatThread = {
+      ...state.active,
+      archived: true,
+      updated_at: new Date().toISOString(),
+    };
+    saveDemoChatState({ active: null, archived: [archivedThread, ...state.archived].slice(0, 50) });
+    return archivedThread;
+  },
+  async clearActiveThread() {
+    const state = loadDemoChatState();
+    saveDemoChatState({ active: null, archived: state.archived });
   },
   async retryBatch(batchId) {
     return mockJobs.filter((j) => j.album_batch_id === batchId);

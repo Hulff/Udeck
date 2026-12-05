@@ -91,6 +91,9 @@ class AppConfig:
     )
     llm_intent_timeout_sec: float = 8.0
     llm_intent_max_tokens: int = 180
+    search_relevance_threshold: float = field(default_factory=lambda: _env_float("UDECK_SEARCH_RELEVANCE_THRESHOLD", 55.0))
+    chat_max_messages: int = field(default_factory=lambda: _env_int("UDECK_CHAT_MAX_MESSAGES", 200))
+    chat_retention_days: int = field(default_factory=lambda: _env_int("UDECK_CHAT_RETENTION_DAYS", 30))
     allowed_origins: tuple[str, ...] = field(default_factory=_allowed_origins)
 
     @property

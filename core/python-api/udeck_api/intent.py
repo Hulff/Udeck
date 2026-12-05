@@ -35,7 +35,7 @@ class IntentProposal(BaseModel):
 
 
 _FILLER_PREFIX_RE = re.compile(
-    r"^(?:quero\s+baixar|quero\s+ouvir|baixa|baixar|baixe|download|tocar|por\s+favor|pfv)\s+",
+    r"^(?:i\s+want\s+to\s+download|please\s+download|quero\s+baixar|quero\s+ouvir|me\s+baixa|me\s+mostra|baixa|baixar|baixe|download|buscar|busca|procurar|procura|tocar|por\s+favor|pfv)(?:\s+|$)",
     re.IGNORECASE,
 )
 _ALBUM_PREFIX_RE = re.compile(
@@ -298,9 +298,18 @@ def parse_intent(
         )
 
     if mode == "track":
+        cleaned = _strip_fillers(raw)
+        if not cleaned:
+            return IntentProposal(
+                intent="other",
+                slots=IntentSlots(track=None),
+                source="mode",
+                mode=mode,
+                needs_choice=["query"],
+            )
         return IntentProposal(
             intent="search_track",
-            slots=IntentSlots(track=_strip_fillers(raw) or raw),
+            slots=IntentSlots(track=cleaned),
             source="mode",
             mode=mode,
         )
@@ -360,9 +369,18 @@ def parse_intent(
         )
 
     # (c) Default: plain track search with filler stripping
+    cleaned = _strip_fillers(raw)
+    if not cleaned:
+        return IntentProposal(
+            intent="other",
+            slots=IntentSlots(track=None),
+            source="default",
+            mode=mode,
+            needs_choice=["query"],
+        )
     return IntentProposal(
         intent="search_track",
-        slots=IntentSlots(track=_strip_fillers(raw) or raw),
+        slots=IntentSlots(track=cleaned),
         source="default",
         mode=mode,
     )

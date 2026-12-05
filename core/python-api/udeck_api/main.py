@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,6 +29,13 @@ from .trash import move_tracks_to_trash, purge_expired_trash, rename_track, undo
 class SearchRequest(BaseModel):
     query: str
     limit: int = Field(default=3, ge=1, le=10)
+    refresh: bool = False
+
+
+class ChatThreadSaveRequest(BaseModel):
+    id: str
+    title: str = "Conversa"
+    messages: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DownloadRequest(BaseModel):
@@ -151,6 +159,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     app = FastAPI(title="Udeck Local API", version="0.1.0")
     logger = logging.getLogger(__name__)
+    search_cache: dict[tuple[str, str, str, int], tuple[float, list[dict[str, Any]]]] = {}
+    search_cache_ttl_sec = 120.0
 
     @app.exception_handler(AlbumResolverError)
     async def album_resolver_error_handler(_request: Request, exc: AlbumResolverError) -> JSONResponse:
@@ -180,8 +190,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.post("/api/search")
     def api_search(body: SearchRequest) -> list[dict[str, Any]]:
+        norm_q = normalize_text(body.query)
+        cache_key = ("track", norm_q, "youtube", body.limit)
+        now = time.monotonic()
+        if not body.refresh and norm_q:
+            cached_entry = search_cache.get(cache_key)
+            if cached_entry is not None and (now - cached_entry[0]) <= search_cache_ttl_sec:
+                return [dict(item) for item in cached_entry[1]]
+
         reconcile_library(db, cfg.music_dir, cfg.trash_dir)
-        return search_youtube(
+        items = search_youtube(
             body.query,
             body.limit,
             db.list_tracks(include_missing=False),
@@ -190,6 +208,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             cookies_file=cfg.cookies_file,
             js_runtime=cfg.js_runtime,
         )
+        if norm_q and items:
+            search_cache[cache_key] = (now, [dict(item) for item in items])
+        return items
 
     @app.post("/api/downloads")
     async def api_start_download(body: DownloadRequest) -> dict[str, Any]:
@@ -612,6 +633,33 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def api_llm_unload() -> dict[str, str]:
         llm.unload()
         return {"status": "unloaded"}
+
+    @app.get("/api/chat/thread")
+    def api_get_chat_state() -> dict[str, Any]:
+        return {
+            "active": db.get_active_thread(),
+            "archived": db.list_archived_threads(),
+        }
+
+    @app.put("/api/chat/thread")
+    def api_save_chat_thread(body: ChatThreadSaveRequest) -> dict[str, Any]:
+        return db.save_active_thread(
+            thread_id=body.id,
+            title=body.title,
+            messages=body.messages,
+            max_messages=cfg.chat_max_messages,
+            retention_days=cfg.chat_retention_days,
+        )
+
+    @app.post("/api/chat/thread/archive")
+    def api_archive_chat_thread() -> dict[str, Any]:
+        archived = db.archive_active_thread()
+        return {"archived": archived}
+
+    @app.delete("/api/chat/thread")
+    def api_clear_chat_thread() -> dict[str, str]:
+        db.clear_active_thread()
+        return {"status": "cleared"}
 
     @app.post("/api/system/ytdlp-update")
     def api_ytdlp_update() -> dict[str, Any]:

@@ -3,8 +3,6 @@ import {
   AudioLines,
   ArrowUp,
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
   Download,
   History,
@@ -14,7 +12,6 @@ import {
   Pin,
   PinOff,
   RefreshCw,
-  Search,
   Settings,
   ShieldCheck,
   Trash2,
@@ -23,22 +20,31 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type {
-  ActivityLogEntry,
-  AlbumCandidate,
-  ArtistCandidate,
-  DownloadFormat,
-  DownloadJob,
-  DuplicateGroup,
-  IntentMode,
-  ModelStatus,
-  SearchResult,
-  Track,
-  PlanCard,
+import {
+  filterRelevantResults,
+  restorePersistedMessages,
+  sanitizeMessagesForPersistence,
+  stripCommandWords,
+  type ActivityLogEntry,
+  type AlbumCandidate,
+  type AppChatMessage,
+  type ArtistCandidate,
+  type ChatMessage,
+  type ChatThread,
+  type DownloadFormat,
+  type DownloadJob,
+  type DuplicateGroup,
+  type IntentMode,
+  type ModelStatus,
+  type PlanCard,
+  type SearchResult,
+  type Track,
+  type UserChatMessage,
 } from "@udeck/contracts";
 import { mockEngine, type PrototypeEngine } from "./mockEngine";
 import { HttpEngine } from "./engine/httpEngine";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
+import { ChatMessageList } from "./components/ChatMessageList";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
 import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
@@ -47,26 +53,40 @@ type Page = "chat" | "library" | "duplicates" | "history" | "settings";
 type EngineMode = "demo" | "api";
 type ConnectionState = "connecting" | "connected" | "disconnected";
 type ReviewPlan =
-  | { type: "download"; result: SearchResult }
-  | { type: "retry"; job: DownloadJob }
+  | { type: "download"; result: SearchResult; messageId?: string; requestId?: string }
+  | { type: "retry"; job: DownloadJob; messageId?: string; requestId?: string }
   | { type: "duplicates"; details: PlanCard }
   | { type: "remove_index"; track: Track }
-  | { type: "cancel_batch"; batchId: string; title: string; activeCount: number };
+  | { type: "cancel_batch"; batchId: string; title: string; activeCount: number }
+  | { type: "clear_chat" };
 type DownloadStreamState = "inactive" | "connecting" | "connected" | "disconnected";
 
-interface SessionExchange {
-  id: string;
-  prompt: string;
-  outcome: string;
-  timestamp: string;
+interface BoundAlbumPlanState extends AlbumPlanState {
+  messageId?: string;
+  requestId?: string;
 }
 
 export interface AppProps {
   initialEngineMode?: EngineMode;
   engineOverride?: PrototypeEngine;
+  implementedModes?: IntentMode[];
+  relevanceThreshold?: number;
 }
 
+const MODE_LABELS: Record<IntentMode, string> = {
+  track: "Música",
+  album: "Álbum",
+  latest: "Últimas",
+};
+
 const defaultHttpEngine = new HttpEngine({ baseUrl: "/local-api" });
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 function useIsWideDesktop(): boolean {
   const [wide, setWide] = useState(() => {
@@ -95,18 +115,45 @@ function useIsWideDesktop(): boolean {
   return wide;
 }
 
-export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}) {
+function summarizePendingAppMessage(msg: AppChatMessage, openAlbumPlan?: BoundAlbumPlanState | null): string {
+  if (openAlbumPlan && openAlbumPlan.messageId === msg.id) {
+    return `Plano pendente · ${openAlbumPlan.plan.title}`;
+  }
+  if (msg.planTitle) return `Plano pendente · ${msg.planTitle}`;
+  if ((msg.results?.length ?? 0) > 0) {
+    const count = msg.results!.length;
+    return `${count} ${count === 1 ? "resultado" : "resultados"} para “${msg.normalizedQuery}”`;
+  }
+  if ((msg.albumCandidates?.length ?? 0) > 0) {
+    return `${msg.albumCandidates!.length} álbuns para “${msg.normalizedQuery}”`;
+  }
+  if ((msg.artistCandidates?.length ?? 0) > 0) {
+    return `${msg.artistCandidates!.length} artistas para “${msg.normalizedQuery}”`;
+  }
+  if (msg.loading) {
+    return `Busca anterior · “${msg.normalizedQuery}”`;
+  }
+  return msg.summary || (msg.normalizedQuery ? `Conversa · “${msg.normalizedQuery}”` : "Conversa anterior");
+}
+
+export function App({
+  initialEngineMode = "api",
+  engineOverride,
+  implementedModes = ["track", "album", "latest"],
+  relevanceThreshold = 0.55,
+}: AppProps = {}) {
   const isWideDesktop = useIsWideDesktop();
   const [page, setPage] = useState<Page>("chat");
-  const [query, setQuery] = useState("");
-  const [submittedPrompt, setSubmittedPrompt] = useState("");
-  const [lastExchangeSummary, setLastExchangeSummary] = useState<string | null>(null);
-  const [sessionExchanges, setSessionExchanges] = useState<SessionExchange[]>([]);
-  const [results, setResults] = useState<SearchResult[]>([]);
+  const [draft, setDraft] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [archivedThreads, setArchivedThreads] = useState<ChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState(() => makeId("thread"));
+  const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({});
+  const [expandedArchivedId, setExpandedArchivedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [albumPlan, setAlbumPlan] = useState<BoundAlbumPlanState | null>(null);
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
   const [library, setLibrary] = useState<Track[]>([]);
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
@@ -116,37 +163,6 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
   const [inputMode, setInputMode] = useState<IntentMode | null>(null);
   const [modePinned, setModePinned] = useState(false);
   const [artistInput, setArtistInput] = useState("");
-  const [albumCandidates, setAlbumCandidates] = useState<AlbumCandidate[]>([]);
-  const [albumOtherCandidates, setAlbumOtherCandidates] = useState<AlbumCandidate[]>([]);
-  const [showOtherTypes, setShowOtherTypes] = useState(false);
-  const [albumEmptyState, setAlbumEmptyState] = useState<{ album: string; artist: string } | null>(null);
-  const [albumErrorState, setAlbumErrorState] = useState<{ message: string; retry: () => void } | null>(null);
-  const [albumArtists, setAlbumArtists] = useState<string[]>([]);
-  const [albumQueryText, setAlbumQueryText] = useState("");
-  const [artistCandidates, setArtistCandidates] = useState<ArtistCandidate[]>([]);
-  const [pendingLatestChoice, setPendingLatestChoice] = useState<{
-    artist: ArtistCandidate;
-    kind?: "release" | "tracks";
-    count?: number;
-    inferredSlots: string[];
-    proposalSource?: "mode" | "rules" | "llm" | "default";
-  } | null>(null);
-  const [latestPrefs, setLatestPrefs] = useState<{
-    kind?: "release" | "tracks";
-    count?: number;
-    inferredSlots: string[];
-    needsKindChoice: boolean;
-    proposalSource?: "mode" | "rules" | "llm" | "default";
-  }>({ inferredSlots: [], needsKindChoice: false });
-  const [albumPlan, setAlbumPlan] = useState<AlbumPlanState | null>(null);
-  const [intentSlotsHint, setIntentSlotsHint] = useState<{
-    exclude?: number[];
-    include?: number[];
-    range?: [number, number];
-    inferred?: string[];
-    diagId?: string;
-    source?: "mode" | "rules" | "llm" | "default";
-  }>({});
   const [liveEventsEnabled, setLiveEventsEnabled] = useState(true);
   const [streamState, setStreamState] = useState<DownloadStreamState>("inactive");
   const [streamRevision, setStreamRevision] = useState(0);
@@ -159,6 +175,8 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
   const [connection, setConnection] = useState<ConnectionState>(
     engineOverride || initialEngineMode === "demo" ? "connected" : "connecting",
   );
+  const [chatHydrationTick, setChatHydrationTick] = useState(0);
+
   const demoChosenRef = useRef(initialEngineMode === "demo");
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuWasOpenRef = useRef(false);
@@ -167,25 +185,23 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
   const dialogTitleRef = useRef<HTMLHeadingElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement>(null);
+  const isComposingRef = useRef(false);
+  const doubleSubmitRef = useRef<{ stamp: number; text: string }>({ stamp: 0, text: "" });
+  const inFlightControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const chatHydratedRef = useRef(false);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
   const pageRef = useRef<Page>(page);
   pageRef.current = page;
   const lastFocusRefreshRef = useRef<number>(0);
 
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultHttpEngine);
+  const implementedModeSet = new Set<IntentMode>(implementedModes);
 
   const downloadEntries = groupDownloadEntries(downloadJobs);
   const topLevelDownloadCount = downloadEntries.length;
   const activeDownloadCount = countActiveJobs(downloadJobs);
   const hasDownloads = downloadJobs.length > 0;
-  const hasConversationResults = Boolean(
-    results.length ||
-      albumCandidates.length ||
-      albumOtherCandidates.length ||
-      albumEmptyState ||
-      albumErrorState ||
-      artistCandidates.length ||
-      pendingLatestChoice,
-  );
 
   async function retryConnection(explicit = false) {
     if (explicit) demoChosenRef.current = false;
@@ -223,6 +239,53 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
     if (engineMode === "api" && connection !== "connected") return;
     void engine.getModelStatus().then(setModelStatus).catch(() => undefined);
   }, [engine, engineMode, connection]);
+
+  // Restore persisted chat thread & archived conversations
+  useEffect(() => {
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    chatHydratedRef.current = false;
+    void engine
+      .getChatState()
+      .then((state) => {
+        if (cancelled) return;
+        if (state.active && state.active.messages.length > 0 && messagesRef.current.length === 0) {
+          setMessages((current) => {
+            if (current.length > 0) return current;
+            return restorePersistedMessages(state.active!.messages);
+          });
+          setActiveThreadId(state.active.id);
+        }
+        setArchivedThreads(state.archived);
+        chatHydratedRef.current = true;
+        setChatHydrationTick((n) => n + 1);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          chatHydratedRef.current = true;
+          setChatHydrationTick((n) => n + 1);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, engineMode, connection]);
+
+  // Persist active thread compactly whenever messages update
+  useEffect(() => {
+    if (!chatHydratedRef.current) return;
+    if (engineMode === "api" && connection !== "connected") return;
+    if (messages.length === 0) return;
+    const firstUser = messages.find((m): m is UserChatMessage => m.role === "user");
+    const title = firstUser?.text.slice(0, 60) || "Conversa";
+    void engine
+      .saveActiveThread({
+        id: activeThreadId,
+        title,
+        messages: sanitizeMessagesForPersistence(messages),
+      })
+      .catch(() => undefined);
+  }, [messages, activeThreadId, engine, engineMode, connection, chatHydrationTick]);
 
   useEffect(() => {
     if (!liveEventsEnabled || (engineMode === "api" && connection !== "connected")) {
@@ -264,40 +327,32 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [downloadsDrawerOpen]);
 
-  function archiveActiveExchange(outcome: string) {
-    if (!submittedPrompt) return;
-    setSessionExchanges((current) => [
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        prompt: submittedPrompt,
-        outcome,
-        timestamp: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
-      },
-      ...current.slice(0, 29),
-    ]);
+  function updateAppMessage(
+    appMsgId: string,
+    requestId: string,
+    updater: (current: AppChatMessage) => AppChatMessage,
+  ) {
+    setMessages((current) =>
+      current.map((item) => {
+        if (item.id === appMsgId && item.role === "app" && item.requestId === requestId) {
+          return updater(item);
+        }
+        return item;
+      }),
+    );
   }
 
-  function resetChatToHome(summary: string | null = null, resetAll = false) {
-    setSubmittedPrompt("");
-    setResults([]);
-    setAlbumCandidates([]);
-    setAlbumOtherCandidates([]);
-    setShowOtherTypes(false);
-    setAlbumEmptyState(null);
-    setAlbumErrorState(null);
-    setAlbumArtists([]);
-    setArtistCandidates([]);
-    setPendingLatestChoice(null);
-    setPlan(null);
-    setAlbumPlan(null);
-    setExpanded(false);
-    setLastExchangeSummary(summary);
-    if (resetAll) {
-      setQuery("");
-      setArtistInput("");
-      setInputMode(null);
-      setModePinned(false);
+  function updateAppMessageById(appMsgId: string, updater: (current: AppChatMessage) => AppChatMessage) {
+    setMessages((current) =>
+      current.map((item) => (item.id === appMsgId && item.role === "app" ? updater(item) : item)),
+    );
+  }
+
+  function abortAllInFlight() {
+    for (const ctrl of inFlightControllersRef.current.values()) {
+      ctrl.abort();
     }
+    inFlightControllersRef.current.clear();
   }
 
   function chooseDemo() {
@@ -306,6 +361,8 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
   }
 
   function reportFailure(action: string, error: unknown, onRetry?: () => void) {
+    if (error instanceof DOMException && error.name === "AbortError") return;
+    if (error instanceof Error && error.name === "AbortError") return;
     const detail = error instanceof Error ? error.message : "Tente de novo.";
     if (engineMode === "api" && !engineOverride && error instanceof TypeError) {
       setConnection("disconnected");
@@ -341,7 +398,11 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
         setDupes(groups);
         setLibrary(tracks);
       }
-      if (targetPage === "history") setActivity(await engine.listActivity());
+      if (targetPage === "history") {
+        const [act, chatState] = await Promise.all([engine.listActivity(), engine.getChatState()]);
+        setActivity(act);
+        setArchivedThreads(chatState.archived);
+      }
       if (targetPage === "settings") setModelStatus(await engine.getModelStatus());
     } catch (error) {
       if (!silent) reportFailure(`Não foi possível atualizar ${targetPage}`, error, () => void refreshActivePage(targetPage));
@@ -374,6 +435,40 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
 
   async function confirmPlan() {
     if (!plan) return;
+    if (plan.type === "clear_chat") {
+      setBusy(true);
+      try {
+        abortAllInFlight();
+        await engine.clearActiveThread();
+        setMessages([]);
+        setActiveThreadId(makeId("thread"));
+        setPlan(null);
+        setAlbumPlan(null);
+        setPage("chat");
+        notify.info({ title: "Conversa limpa", description: "O histórico atual foi removido." });
+      } catch (error) {
+        reportFailure("Não foi possível limpar a conversa", error);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if ((plan.type === "download" || plan.type === "retry") && plan.messageId && plan.requestId) {
+      const targetMsg = messagesRef.current.find(
+        (m): m is AppChatMessage => m.id === plan.messageId && m.role === "app",
+      );
+      if (!targetMsg || targetMsg.requestId !== plan.requestId || targetMsg.status !== "pending") {
+        setPlan(null);
+        notify.info({
+          id: "plan:stale",
+          title: "Plano expirado",
+          description: "Este plano expirou. Abra novamente para confirmar.",
+        });
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       let summary = "Plano confirmado";
@@ -429,8 +524,20 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
           description: `${job.query} · ${job.format.toUpperCase()}`,
         });
       }
-      archiveActiveExchange(summary);
-      resetChatToHome(summary);
+
+      if ((plan.type === "download" || plan.type === "retry") && plan.messageId && plan.requestId) {
+        updateAppMessage(plan.messageId, plan.requestId, (msg) => ({
+          ...msg,
+          status: "confirmed",
+          collapsed: true,
+          canReopen: false,
+          summary,
+          outcome: summary,
+          results: undefined,
+          irrelevantResults: undefined,
+        }));
+      }
+      setPlan(null);
     } catch (error) {
       reportFailure("Algo deu errado", error, () => void confirmPlan());
     } finally {
@@ -439,8 +546,27 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
   }
 
   function cancelActivePlan() {
-    archiveActiveExchange("Plano cancelado");
-    resetChatToHome("Plano cancelado");
+    if (plan?.type === "clear_chat") {
+      setPlan(null);
+      return;
+    }
+    const targetMsgId = albumPlan?.messageId ?? (plan && (plan.type === "download" || plan.type === "retry") ? plan.messageId : undefined);
+    const targetReqId = albumPlan?.requestId ?? (plan && (plan.type === "download" || plan.type === "retry") ? plan.requestId : undefined);
+    if (targetMsgId && targetReqId) {
+      updateAppMessage(targetMsgId, targetReqId, (msg) => ({
+        ...msg,
+        status: "cancelled",
+        collapsed: true,
+        canReopen: false,
+        summary: "Plano cancelado",
+        outcome: "Plano cancelado",
+        results: undefined,
+        albumCandidates: undefined,
+        artistCandidates: undefined,
+      }));
+    }
+    setPlan(null);
+    setAlbumPlan(null);
   }
 
   async function cancelDownloadJob(job: DownloadJob) {
@@ -629,6 +755,8 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
   async function openAlbumPlan(
     candidate: AlbumCandidate,
     opts?: {
+      messageId?: string;
+      requestId?: string;
       releaseId?: string;
       include?: number[];
       exclude?: number[];
@@ -637,12 +765,13 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
       proposalSource?: "mode" | "rules" | "llm" | "default";
       albumOverride?: string;
       artistOverride?: string;
+      signal?: AbortSignal;
     },
   ) {
     setBusy(true);
     try {
       const [tracksRes, planRes] = await Promise.all([
-        engine.getAlbumTracks(candidate.id, opts?.releaseId),
+        engine.getAlbumTracks(candidate.id, opts?.releaseId, false, opts?.signal),
         engine.planAlbum({
           release_group_id: candidate.id,
           release_id: opts?.releaseId,
@@ -654,16 +783,25 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
           audio_format: preferredFormat,
         }),
       ]);
-      setAlbumCandidates([]);
-      setAlbumOtherCandidates([]);
-      setShowOtherTypes(false);
-      setAlbumEmptyState(null);
-      setAlbumErrorState(null);
-      setAlbumArtists([]);
-      setArtistCandidates([]);
-      setPendingLatestChoice(null);
+      if (opts?.messageId && opts?.requestId) {
+        updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          planKind: "album",
+          planTitle: planRes.title,
+          summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
+          canReopen: true,
+        }));
+        // Only pop the modal if this turn is still the active (non-collapsed) latest turn
+        const currentTurn = messagesRef.current.find((m) => m.id === opts.messageId);
+        if (currentTurn && currentTurn.role === "app" && (currentTurn.collapsed || currentTurn.requestId !== opts.requestId)) {
+          return;
+        }
+      }
       setAlbumPlan({
         mode: "album",
+        messageId: opts?.messageId,
+        requestId: opts?.requestId,
         plan: planRes,
         editions: tracksRes.editions,
         inferredSlots: opts?.inferredSlots ?? [],
@@ -684,26 +822,35 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
     count: number,
     inferredSlots: string[] = [],
     proposalSource?: "mode" | "rules" | "llm" | "default",
+    turnBinding?: { messageId: string; requestId: string; signal?: AbortSignal },
   ) {
     setBusy(true);
     try {
-      const latest = await engine.getArtistLatest(artist.id, count, kind, false);
+      const latest = await engine.getArtistLatest(artist.id, count, kind, false, false, turnBinding?.signal);
       const planRes = await engine.planAlbum({
         artist: latest.artist.name,
         title: latest.title,
         tracks: latest.tracks,
         audio_format: preferredFormat,
       });
-      setAlbumCandidates([]);
-      setAlbumOtherCandidates([]);
-      setShowOtherTypes(false);
-      setAlbumEmptyState(null);
-      setAlbumErrorState(null);
-      setAlbumArtists([]);
-      setArtistCandidates([]);
-      setPendingLatestChoice(null);
+      if (turnBinding) {
+        updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          planKind: "latest",
+          planTitle: planRes.title,
+          summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
+          canReopen: true,
+        }));
+        const currentTurn = messagesRef.current.find((m) => m.id === turnBinding.messageId);
+        if (currentTurn && currentTurn.role === "app" && (currentTurn.collapsed || currentTurn.requestId !== turnBinding.requestId)) {
+          return;
+        }
+      }
       setAlbumPlan({
         mode: "latest",
+        messageId: turnBinding?.messageId,
+        requestId: turnBinding?.requestId,
         plan: planRes,
         editions: [],
         inferredSlots,
@@ -720,14 +867,71 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
       reportFailure(
         "Não foi possível buscar os últimos lançamentos",
         error,
-        () => void openLatestPlan(artist, kind, count, inferredSlots, proposalSource),
+        () => void openLatestPlan(artist, kind, count, inferredSlots, proposalSource, turnBinding),
       );
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleAlbumFlow(
+  async function runTrackSearchForMessage(
+    appMsgId: string,
+    requestId: string,
+    normalizedQuery: string,
+    opts?: { refresh?: boolean; signal?: AbortSignal },
+  ) {
+    if (engineMode === "api" && connection !== "connected") {
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: "Busca indisponível: conecte a API local ou escolha a demonstração em Configurações.",
+      }));
+      return;
+    }
+
+    try {
+      const found = await engine.search(normalizedQuery, 3, opts?.signal, opts?.refresh);
+      const { relevant, irrelevant } = filterRelevantResults(normalizedQuery, found, relevanceThreshold);
+      const realCount = relevant.length;
+      const cmd = `Buscar ${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`;
+
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "pending",
+        normalizedQuery,
+        command: cmd,
+        results: relevant,
+        irrelevantResults: irrelevant,
+        showAnyway: false,
+        canReopen: true,
+        summary: msg.collapsed
+          ? `${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`
+          : msg.summary,
+      }));
+    } catch (error) {
+      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      const msgText = error instanceof Error ? error.message : "A busca falhou.";
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: msgText,
+      }));
+      reportFailure("A busca falhou", error, () => {
+        const nextReqId = makeId("req");
+        const ctrl = new AbortController();
+        inFlightControllersRef.current.set(nextReqId, ctrl);
+        updateAppMessageById(appMsgId, (m) => ({ ...m, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined }));
+        void runTrackSearchForMessage(appMsgId, nextReqId, normalizedQuery, { refresh: true, signal: ctrl.signal });
+      });
+    }
+  }
+
+  async function runAlbumFlowForMessage(
+    appMsgId: string,
+    requestId: string,
     albumText: string,
     artistText?: string,
     slotOverrides?: {
@@ -738,169 +942,208 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
       diagId?: string;
       source?: "mode" | "rules" | "llm" | "default";
       refresh?: boolean;
+      signal?: AbortSignal;
     },
   ) {
-    if (!albumText.trim()) return;
-    setBusy(true);
-    setResults([]);
-    setArtistCandidates([]);
-    setPendingLatestChoice(null);
-    setAlbumEmptyState(null);
-    setAlbumErrorState(null);
-    setShowOtherTypes(false);
-    setPage("chat");
     try {
       const effectiveArtist = artistText?.trim() || undefined;
-      const res = await engine.searchAlbums(albumText.trim(), effectiveArtist, Boolean(slotOverrides?.refresh), false, 5);
-      setAlbumQueryText(res.query.album || albumText.trim());
-      setAlbumArtists(res.artists);
-      if (slotOverrides) setIntentSlotsHint(slotOverrides);
+      const res = await engine.searchAlbums(
+        albumText.trim(),
+        effectiveArtist,
+        Boolean(slotOverrides?.refresh),
+        false,
+        5,
+        slotOverrides?.signal,
+      );
       const primary = res.candidates.slice(0, 5);
       const other = res.other_candidates ?? [];
-      if (primary.length === 0 && other.length === 0) {
-        setAlbumCandidates([]);
-        setAlbumOtherCandidates([]);
-        setAlbumEmptyState({ album: res.query.album || albumText.trim(), artist: effectiveArtist ?? "" });
-        return;
-      }
+      const cleanAlbum = res.query.album || albumText.trim();
+
       if (primary.length === 1 && other.length === 0 && res.can_auto_pick !== false) {
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          normalizedQuery: cleanAlbum,
+          command: `Buscar álbum “${cleanAlbum}” (1 candidato)`,
+          albumCandidates: primary,
+          albumOtherCandidates: [],
+          albumArtists: res.artists,
+          intentSlotsHint: slotOverrides,
+          planTitle: primary[0].title,
+          canReopen: true,
+        }));
         await openAlbumPlan(primary[0], {
+          messageId: appMsgId,
+          requestId,
           exclude: slotOverrides?.exclude,
           include: slotOverrides?.include,
           range: slotOverrides?.range,
           inferredSlots: slotOverrides?.inferred,
           proposalSource: slotOverrides?.source,
+          signal: slotOverrides?.signal,
         });
         return;
       }
-      setAlbumCandidates(primary);
-      setAlbumOtherCandidates(other);
-      if (primary.length === 0 && other.length > 0) {
-        setAlbumEmptyState({ album: res.query.album || albumText.trim(), artist: effectiveArtist ?? "" });
-      }
+
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        normalizedQuery: cleanAlbum,
+        command: `Buscar álbum “${cleanAlbum}” (${primary.length} ${primary.length === 1 ? "candidato" : "candidatos"})`,
+        albumCandidates: primary,
+        albumOtherCandidates: other,
+        albumArtists: res.artists,
+        showOtherTypes: false,
+        intentSlotsHint: slotOverrides,
+        canReopen: primary.length > 0 || other.length > 0,
+        summary: msg.collapsed
+          ? `${primary.length} álbuns para “${cleanAlbum}”`
+          : msg.summary,
+      }));
     } catch (error) {
-      setAlbumCandidates([]);
-      setAlbumOtherCandidates([]);
-      setAlbumEmptyState(null);
+      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
       const rawDetail = error instanceof Error ? error.message : "Não foi possível consultar o MusicBrainz.";
-      const friendlyMessage = /failed to fetch|networkerror|load failed/i.test(rawDetail)
-        ? "Serviço local indisponível. Tente de novo."
-        : rawDetail;
-      setAlbumErrorState({
-        message: friendlyMessage,
-        retry: () => void handleAlbumFlow(albumText, artistText, { ...slotOverrides, refresh: true }),
-      });
-      reportFailure(
-        "Falha ao buscar álbum",
-        error,
-        () => void handleAlbumFlow(albumText, artistText, { ...slotOverrides, refresh: true }),
-      );
-    } finally {
-      setBusy(false);
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: /failed to fetch|networkerror|load failed/i.test(rawDetail)
+          ? "Serviço local indisponível. Tente de novo."
+          : rawDetail,
+      }));
+      reportFailure("Falha ao buscar álbum", error);
     }
   }
 
-  async function handleLatestFlow(
+  async function runLatestFlowForMessage(
+    appMsgId: string,
+    requestId: string,
     artistText: string,
     kind: "release" | "tracks" | null | undefined,
     count: number | null | undefined,
     inferredSlots: string[],
     needsChoice: string[],
     proposalSource?: "mode" | "rules" | "llm" | "default",
+    signal?: AbortSignal,
   ) {
-    if (!artistText.trim()) return;
-    setBusy(true);
-    setResults([]);
-    setAlbumCandidates([]);
-    setAlbumArtists([]);
-    setPage("chat");
     try {
-      const res = await engine.searchArtists(artistText.trim());
+      const res = await engine.searchArtists(artistText.trim(), false, signal);
       if (res.artists.length === 0) {
-        setArtistCandidates([]);
-        setPendingLatestChoice(null);
-        notify.info({
-          id: "artist:not-found",
-          title: "Artista não encontrado",
-          description: "Confira a grafia ou busque a música diretamente.",
-        });
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "failed",
+          errorMessage: `Artista “${artistText.trim()}” não encontrado. Confira a grafia ou busque a música diretamente.`,
+        }));
         return;
       }
       const needsKindChoice = needsChoice.includes("kind") && !kind;
       const resolvedKind = kind ?? "release";
       const resolvedCount = count ?? 5;
-      setLatestPrefs({ kind: resolvedKind, count: resolvedCount, inferredSlots, needsKindChoice, proposalSource });
+
+      if (res.artists.length === 1 && !needsKindChoice) {
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          normalizedQuery: artistText.trim(),
+          command: `Últimos lançamentos de “${res.artists[0].name}”`,
+          artistCandidates: [],
+          pendingLatestChoice: null,
+          canReopen: true,
+        }));
+        await openLatestPlan(res.artists[0], resolvedKind, resolvedCount, inferredSlots, proposalSource, {
+          messageId: appMsgId,
+          requestId,
+          signal,
+        });
+        return;
+      }
+
       if (res.artists.length === 1) {
-        setArtistCandidates([]);
-        if (needsKindChoice) {
-          setPendingLatestChoice({
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          normalizedQuery: artistText.trim(),
+          artistCandidates: [],
+          pendingLatestChoice: {
             artist: res.artists[0],
             kind: resolvedKind,
             count: resolvedCount,
             inferredSlots,
             proposalSource,
-          });
-        } else {
-          await openLatestPlan(res.artists[0], resolvedKind, resolvedCount, inferredSlots, proposalSource);
-        }
+          },
+          canReopen: true,
+        }));
         return;
       }
-      setPendingLatestChoice(null);
-      setArtistCandidates(res.artists);
+
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        normalizedQuery: artistText.trim(),
+        artistCandidates: res.artists,
+        pendingLatestChoice: null,
+        planMeta: {
+          resolvedKind,
+          resolvedCount,
+          needsKindChoice,
+        },
+        intentSlotsHint: { inferred: inferredSlots, source: proposalSource },
+        canReopen: true,
+      }));
     } catch (error) {
-      reportFailure(
-        "Falha ao buscar artista",
-        error,
-        () => void handleLatestFlow(artistText, kind, count, inferredSlots, needsChoice, proposalSource),
-      );
-    } finally {
-      setBusy(false);
+      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: error instanceof Error ? error.message : "Falha ao buscar artista.",
+      }));
+      reportFailure("Falha ao buscar artista", error);
     }
   }
 
-  async function handleComposerSubmit(overrideText?: string, overrideMode?: IntentMode | null) {
-    const raw = (overrideText ?? query).trim();
-    if (!raw || busy) return;
-    if (engineMode === "api" && connection !== "connected") return;
-
-    const activeMode = overrideMode !== undefined ? overrideMode : inputMode;
-    const typedArtist = artistInput.trim();
-
-    if (submittedPrompt && (hasConversationResults || plan || albumPlan)) {
-      archiveActiveExchange("Substituída por novo pedido");
+  async function executeTurnForMessage(
+    appMsgId: string,
+    requestId: string,
+    raw: string,
+    activeMode: IntentMode | null,
+    typedArtist: string,
+    opts?: { refresh?: boolean; signal?: AbortSignal },
+  ) {
+    // 1. Check implemented mode before sending any search request
+    if (activeMode && !implementedModeSet.has(activeMode)) {
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        unsupportedModeMessage: `Modo ${MODE_LABELS[activeMode]} ainda não está disponível`,
+      }));
+      return;
     }
 
-    // Clear draft immediately, replace stale unconfirmed results/plans, reset mode chip unless pinned, and preserve focus.
-    setQuery("");
-    setArtistInput("");
-    setSubmittedPrompt(raw);
-    setLastExchangeSummary(null);
-    setResults([]);
-    setExpanded(false);
-    setAlbumCandidates([]);
-    setAlbumOtherCandidates([]);
-    setShowOtherTypes(false);
-    setAlbumEmptyState(null);
-    setAlbumErrorState(null);
-    setAlbumArtists([]);
-    setArtistCandidates([]);
-    setPendingLatestChoice(null);
-    setPlan(null);
-    setAlbumPlan(null);
-
-    if (!modePinned && overrideMode === undefined) {
-      setInputMode(null);
+    // 2. Strip command words before searching; ask user what to search if nothing remains
+    const stripped = stripCommandWords(raw);
+    if (!stripped) {
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        emptyQueryPrompt: true,
+        text: "O que você quer buscar? Digite o nome da música, álbum ou artista.",
+      }));
+      return;
     }
-    composerInputRef.current?.focus();
-    window.requestAnimationFrame(() => composerInputRef.current?.focus());
 
     try {
-      const proposal = await engine.parseIntent({
-        text: raw,
-        mode: activeMode,
-        has_active_plan: false,
-      });
-      const diagId = proposal.diagnostic_id;
+      const proposal = await engine.parseIntent(
+        {
+          text: raw,
+          mode: activeMode,
+          has_active_plan: false,
+        },
+        opts?.signal,
+      );
       if (proposal.fallback_notice) {
         notify.info({
           id: "intent:llm-fallback",
@@ -909,43 +1152,242 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
         });
       }
 
-      if (proposal.intent === "download_album" || activeMode === "album") {
-        const albumName = proposal.slots.album || raw;
+      if (proposal.intent === "other" && proposal.needs_choice.includes("query")) {
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "failed",
+          emptyQueryPrompt: true,
+          text: "O que você quer buscar? Digite o nome da música, álbum ou artista.",
+        }));
+        return;
+      }
+
+      const effectiveMode: IntentMode =
+        activeMode ??
+        (proposal.intent === "download_album"
+          ? "album"
+          : proposal.intent === "download_latest"
+            ? "latest"
+            : "track");
+
+      if (!implementedModeSet.has(effectiveMode)) {
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "failed",
+          unsupportedModeMessage: `Modo ${MODE_LABELS[effectiveMode]} ainda não está disponível`,
+        }));
+        return;
+      }
+
+      if (effectiveMode === "album") {
+        const albumName = proposal.slots.album || stripped;
         const rangeSlot =
           proposal.slots.range ??
           (proposal.slots.count ? ([1, proposal.slots.count] as [number, number]) : undefined);
-        await handleAlbumFlow(albumName, proposal.slots.artist ?? (typedArtist || undefined), {
+        await runAlbumFlowForMessage(appMsgId, requestId, albumName, proposal.slots.artist ?? (typedArtist || undefined), {
           exclude: proposal.slots.exclude ?? undefined,
           include: proposal.slots.include ?? undefined,
           range: rangeSlot,
           inferred: proposal.inferred_slots,
-          diagId,
+          diagId: proposal.diagnostic_id,
           source: proposal.source,
+          refresh: opts?.refresh,
+          signal: opts?.signal,
         });
         return;
       }
 
-      if (proposal.intent === "download_latest" || activeMode === "latest") {
-        const artistName = proposal.slots.artist || raw;
-        await handleLatestFlow(
+      if (effectiveMode === "latest") {
+        const artistName = proposal.slots.artist || stripped;
+        await runLatestFlowForMessage(
+          appMsgId,
+          requestId,
           artistName,
           proposal.slots.kind,
           proposal.slots.count,
           proposal.inferred_slots,
           proposal.needs_choice,
           proposal.source,
+          opts?.signal,
         );
         return;
       }
 
-      await search(proposal.slots.track || raw);
+      const normalizedTrackQuery = proposal.slots.track || stripped;
+      await runTrackSearchForMessage(appMsgId, requestId, normalizedTrackQuery, {
+        refresh: opts?.refresh,
+        signal: opts?.signal,
+      });
     } catch (error) {
-      reportFailure("Não foi possível interpretar o pedido", error, () => void handleComposerSubmit(raw, activeMode));
+      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: error instanceof Error ? error.message : "Não foi possível interpretar o pedido.",
+      }));
+      reportFailure("Não foi possível interpretar o pedido", error);
+    } finally {
+      inFlightControllersRef.current.delete(requestId);
     }
+  }
+
+  async function handleComposerSubmit(overrideText?: string, overrideMode?: IntentMode | null) {
+    if (isComposingRef.current) return;
+    const raw = (overrideText ?? draft).trim();
+    if (!raw) return;
+
+    const now = Date.now();
+    if (
+      overrideText === undefined &&
+      now - doubleSubmitRef.current.stamp < 250 &&
+      doubleSubmitRef.current.text === raw
+    ) {
+      return;
+    }
+    doubleSubmitRef.current = { stamp: now, text: raw };
+
+    const activeMode = overrideMode !== undefined ? overrideMode : inputMode;
+    const typedArtist = artistInput.trim();
+    const userMsgId = makeId("usr");
+    const appMsgId = makeId("app");
+    const requestId = makeId("req");
+    const ts = new Date().toISOString();
+    const initialNormalized = stripCommandWords(raw) || raw;
+
+    const controller = new AbortController();
+    inFlightControllersRef.current.set(requestId, controller);
+
+    const userMsg: UserChatMessage = {
+      id: userMsgId,
+      role: "user",
+      text: raw,
+      mode: activeMode,
+      timestamp: ts,
+    };
+
+    const pendingAppMsg: AppChatMessage = {
+      id: appMsgId,
+      role: "app",
+      requestId,
+      userMessageId: userMsgId,
+      text: `Buscando “${initialNormalized}”…`,
+      mode: activeMode ?? "track",
+      normalizedQuery: initialNormalized,
+      command: "",
+      timestamp: ts,
+      status: "pending",
+      collapsed: false,
+      loading: true,
+      summary: "",
+    };
+
+    // Snapshot open albumPlan before closing unconfirmed modals
+    const openAlbumSnapshot = albumPlan;
+
+    // Clear draft immediately, preserve focus, reset mode chip unless pinned
+    setDraft("");
+    setArtistInput("");
+    setPlan(null);
+    setAlbumPlan(null);
+    if (!modePinned && overrideMode === undefined) {
+      setInputMode(null);
+    }
+    setPage("chat");
+
+    // Collapse any older pending app cards to 1-line summaries and append the new turn
+    setMessages((current) => [
+      ...current.map((m) => {
+        if (m.role === "app" && m.status === "pending" && !m.collapsed) {
+          return {
+            ...m,
+            loading: false,
+            collapsed: true,
+            canReopen: Boolean(m.normalizedQuery || m.planTitle) && !m.emptyQueryPrompt && !m.unsupportedModeMessage,
+            summary: summarizePendingAppMessage(m, openAlbumSnapshot),
+          };
+        }
+        return m;
+      }),
+      userMsg,
+      pendingAppMsg,
+    ]);
+
+    composerInputRef.current?.focus();
+    window.requestAnimationFrame(() => composerInputRef.current?.focus());
+
+    await executeTurnForMessage(appMsgId, requestId, raw, activeMode, typedArtist, {
+      signal: controller.signal,
+    });
+  }
+
+  function handleReopenMessage(msg: AppChatMessage) {
+    const newReqId = makeId("req");
+    const ctrl = new AbortController();
+    inFlightControllersRef.current.set(newReqId, ctrl);
+
+    const userTurn = messagesRef.current.find(
+      (m): m is UserChatMessage => m.id === msg.userMessageId && m.role === "user",
+    );
+    const rawQuery = userTurn?.text || msg.normalizedQuery;
+    const modeToUse = userTurn?.mode ?? msg.mode;
+
+    setPlan(null);
+    setAlbumPlan(null);
+    setMessages((current) =>
+      current.map((item) => {
+        if (item.role === "app" && item.id === msg.id) {
+          return {
+            ...item,
+            requestId: newReqId,
+            status: "pending",
+            collapsed: false,
+            loading: true,
+            errorMessage: undefined,
+            results: undefined,
+            irrelevantResults: undefined,
+            albumCandidates: undefined,
+            artistCandidates: undefined,
+          };
+        }
+        if (item.role === "app" && item.status === "pending" && !item.collapsed) {
+          return {
+            ...item,
+            loading: false,
+            collapsed: true,
+            canReopen: Boolean(item.normalizedQuery || item.planTitle),
+            summary: summarizePendingAppMessage(item, albumPlan),
+          };
+        }
+        return item;
+      }),
+    );
+
+    void executeTurnForMessage(msg.id, newReqId, rawQuery, modeToUse, "", {
+      refresh: true,
+      signal: ctrl.signal,
+    });
   }
 
   async function confirmAlbumPlan() {
     if (!albumPlan) return;
+    if (albumPlan.messageId && albumPlan.requestId) {
+      const targetMsg = messagesRef.current.find(
+        (m): m is AppChatMessage => m.id === albumPlan.messageId && m.role === "app",
+      );
+      if (!targetMsg || targetMsg.requestId !== albumPlan.requestId || targetMsg.status !== "pending") {
+        setAlbumPlan(null);
+        notify.info({
+          id: "plan:stale-album",
+          title: "Plano expirado",
+          description: "Este plano expirou. Abra novamente para confirmar.",
+        });
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       const res = await engine.confirmAlbum({
@@ -960,8 +1402,19 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
           .slice(0, 40);
       });
       const summary = `Baixando ${res.album_title} · ${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"}`;
-      archiveActiveExchange(summary);
-      resetChatToHome(summary);
+      if (albumPlan.messageId && albumPlan.requestId) {
+        updateAppMessage(albumPlan.messageId, albumPlan.requestId, (msg) => ({
+          ...msg,
+          status: "confirmed",
+          collapsed: true,
+          canReopen: false,
+          summary,
+          outcome: summary,
+          albumCandidates: undefined,
+          artistCandidates: undefined,
+        }));
+      }
+      setAlbumPlan(null);
       notify.success({
         title: "Álbum na fila",
         description: `${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"} · ${res.album_title}`,
@@ -973,50 +1426,39 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
     }
   }
 
-  async function search(text: string) {
-    if (!text.trim()) return;
-    if (engineMode === "api" && connection !== "connected") {
-      notify.error({
-        id: "err:search-offline",
-        title: "Busca indisponível",
-        description: "Conecte a API local ou escolha a demonstração em Configurações.",
-        onRetry: () => void retryConnection(true),
-      });
-      return;
-    }
-    setPage("chat");
-    setBusy(true);
-    setSubmittedPrompt(text);
-    setLastExchangeSummary(null);
-    try {
-      const found = await engine.search(text);
-      setResults(found);
-      setExpanded(false);
-    } catch (error) {
-      reportFailure("A busca falhou", error, () => void search(text));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function startNewConversation() {
-    if (submittedPrompt && (hasConversationResults || plan || albumPlan)) {
-      archiveActiveExchange("Nova conversa");
-    }
+  async function startNewConversation() {
+    abortAllInFlight();
     setPage("chat");
     setMenuOpen(false);
-    resetChatToHome(null, true);
+    setPlan(null);
+    setAlbumPlan(null);
+    setDraft("");
+    setArtistInput("");
+    setInputMode(null);
+    setModePinned(false);
+    const hadMessages = messagesRef.current.length > 0;
+    setMessages([]);
+    setActiveThreadId(makeId("thread"));
     composerInputRef.current?.focus();
+
+    if (hadMessages && (engineMode === "demo" || connection === "connected")) {
+      try {
+        const archived = await engine.archiveActiveThread();
+        if (archived) {
+          setArchivedThreads((current) => [archived, ...current.filter((t) => t.id !== archived.id)]);
+        }
+      } catch { /* ignore archive errors */ }
+    }
   }
 
   async function navigate(next: Page) {
-    if (next === "chat" && page === "chat") {
-      startNewConversation();
+    if (next === "chat") {
+      setPage("chat");
+      setMenuOpen(false);
       return;
     }
     setPage(next);
     setMenuOpen(false);
-    if (next === "chat") return;
     if (engineMode === "api" && connection !== "connected") {
       notify.error({
         id: "err:nav-offline",
@@ -1034,7 +1476,11 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
         setDupes(groups);
         setLibrary(tracks);
       }
-      if (next === "history") setActivity(await engine.listActivity());
+      if (next === "history") {
+        const [act, chatState] = await Promise.all([engine.listActivity(), engine.getChatState()]);
+        setActivity(act);
+        setArchivedThreads(chatState.archived);
+      }
       if (next === "settings") setModelStatus(await engine.getModelStatus());
     } catch (error) {
       reportFailure(`Não foi possível abrir ${next}`, error);
@@ -1094,7 +1540,7 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
           href="#home"
           onClick={(e) => {
             e.preventDefault();
-            startNewConversation();
+            void startNewConversation();
           }}
         >
           <span className="brand-mark">
@@ -1112,7 +1558,7 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
               type="button"
               className={`nav-item ${page === item.id ? "active" : ""}`}
               aria-current={page === item.id ? "page" : undefined}
-              onClick={() => (item.id === "chat" ? startNewConversation() : void navigate(item.id))}
+              onClick={() => (item.id === "chat" ? void startNewConversation() : void navigate(item.id))}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -1198,19 +1644,9 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
           <div className="workspace-main">
             {page === "chat" && (
               <section className="chat-page" aria-label="Conversa">
-                <div className={`conversation ${hasConversationResults ? "has-results" : ""}`}>
-                  {!hasConversationResults ? (
+                {messages.length === 0 ? (
+                  <div className="conversation">
                     <div className="welcome">
-                      {lastExchangeSummary && (
-                        <div
-                          role="status"
-                          data-testid="exchange-summary"
-                          className="inline-flex items-center gap-2 rounded-full border border-border-strong bg-surface px-4 py-2 mb-5 text-[12px] text-text"
-                        >
-                          <Check size={14} className="text-accent shrink-0" />
-                          <span>{lastExchangeSummary}</span>
-                        </div>
-                      )}
                       <div className="welcome-icon">
                         <AudioLines size={27} />
                       </div>
@@ -1226,9 +1662,7 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            void handleComposerSubmit("baixar álbum Fear of the Dark de Iron Maiden", "album");
-                          }}
+                          onClick={() => void handleComposerSubmit("baixar álbum Fear of the Dark de Iron Maiden", "album")}
                         >
                           <span>ÁLBUM</span>
                           <small>“Álbum Fear of the Dark”</small>
@@ -1243,342 +1677,128 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                         </button>
                       </div>
                     </div>
-                  ) : results.length > 0 ? (
-                    <div className="messages">
-                      <div className="user-bubble">{submittedPrompt}</div>
-                      <div className="assistant-response">
-                        <div className="command-row">
-                          <button
-                            type="button"
-                            className="command-toggle"
-                            aria-expanded={expanded}
-                            onClick={() => setExpanded(!expanded)}
-                          >
-                            <code>&gt;_</code>
-                            <span>
-                              Buscar {results.length} resultados para “{submittedPrompt}”
-                            </span>
-                            {expanded ? <ChevronDown /> : <ChevronRight />}
-                          </button>
-                          {expanded && (
-                            <pre className="terminal">
-                              <span>$ ytsearch3:{submittedPrompt} audio</span>
-                              {results.map((result) => (
-                                <span key={result.id} className="terminal-line">
-                                  ✓ {result.title} · {result.channel}
-                                </span>
-                              ))}
-                            </pre>
-                          )}
-                        </div>
-                        <p className="response-copy">
-                          Encontrei estas opções. Escolha uma para revisar o plano de download.
-                        </p>
-                        <div className="result-list">
-                          {results.map((result, index) => (
-                            <article className="result-card" key={result.id}>
-                              <div className="cover">
-                                <Music2 size={19} />
-                                <span>0{index + 1}</span>
-                              </div>
-                              <div className="result-info">
-                                <h3>{result.title}</h3>
-                                <p>
-                                  {result.channel} <span>·</span> {formatDuration(result.duration_sec)}
-                                </p>
-                                {result.similar_in_library && (
-                                  <div className="similar">
-                                    <Search size={13} /> Parecido na biblioteca: {result.similar_track_title}
-                                  </div>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                className="download-button"
-                                onClick={() => setPlan({ type: "download", result })}
-                              >
-                                <Download size={16} /> Baixar
-                              </button>
-                            </article>
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          className="quick-chip"
-                          onClick={() => void handleComposerSubmit(`${submittedPrompt} ao vivo`, "track")}
-                        >
-                          Nenhum destes · tentar ao vivo
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="messages">
-                      <div className="user-bubble">{submittedPrompt}</div>
-                      {(albumCandidates.length > 0 || albumOtherCandidates.length > 0) && (
-                        <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
-                          <div>
-                            <h2 className="text-[16px] font-semibold text-text">Qual álbum você quer revisar?</h2>
-                            <p className="text-[12px] text-text-muted mt-0.5">
-                              Lista oficial via MusicBrainz. Nada será baixado antes de confirmar.
-                            </p>
-                          </div>
-                          {albumArtists.length > 1 && (
-                            <div className="flex flex-wrap items-center gap-2" aria-label="Filtrar por artista">
-                              <span className="text-[11px] text-text-muted uppercase tracking-[0.06em]">Artista:</span>
-                              {albumArtists.map((artistName) => (
-                                <button
-                                  key={artistName}
-                                  type="button"
-                                  className="min-h-[44px] px-3 rounded-full border border-border-strong bg-bg text-text text-[12px] hover:border-accent"
-                                  onClick={() => void handleAlbumFlow(albumQueryText, artistName, intentSlotsHint)}
-                                >
-                                  {artistName}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                          {albumCandidates.length > 0 && (
-                            <div className="grid gap-2">
-                              {albumCandidates.map((cand) => (
-                                <article
-                                  key={cand.id}
-                                  className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
-                                >
-                                  <div className="min-w-0">
-                                    <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
-                                    <span className="text-[12px] text-text-muted">
-                                      {cand.artist}
-                                      {formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} ·{" "}
-                                      {cand.primary_type}
-                                      {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    className="primary-button shrink-0"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void openAlbumPlan(cand, {
-                                        exclude: intentSlotsHint.exclude,
-                                        include: intentSlotsHint.include,
-                                        range: intentSlotsHint.range,
-                                        inferredSlots: intentSlotsHint.inferred,
-                                        proposalSource: intentSlotsHint.source,
-                                      })
-                                    }
-                                  >
-                                    Revisar faixas
-                                  </button>
-                                </article>
-                              ))}
-                            </div>
-                          )}
-                          {albumOtherCandidates.length > 0 && (
-                            <div className="grid gap-2 pt-1">
-                              <button
-                                type="button"
-                                className="secondary-button justify-self-start min-h-[44px]"
-                                onClick={() => setShowOtherTypes((current) => !current)}
-                                aria-expanded={showOtherTypes}
-                              >
-                                {showOtherTypes
-                                  ? "Ocultar outros tipos"
-                                  : `Mostrar outros tipos (${albumOtherCandidates.length})`}
-                              </button>
-                              {showOtherTypes &&
-                                albumOtherCandidates.map((cand) => (
-                                  <article
-                                    key={cand.id}
-                                    className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
-                                  >
-                                    <div className="min-w-0">
-                                      <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
-                                      <span className="text-[12px] text-text-muted">
-                                        {cand.artist}
-                                        {formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} ·{" "}
-                                        {cand.primary_type}
-                                        {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
-                                      </span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      className="secondary-button shrink-0"
-                                      disabled={busy}
-                                      onClick={() =>
-                                        void openAlbumPlan(cand, {
-                                          exclude: intentSlotsHint.exclude,
-                                          include: intentSlotsHint.include,
-                                          range: intentSlotsHint.range,
-                                          inferredSlots: intentSlotsHint.inferred,
-                                          proposalSource: intentSlotsHint.source,
-                                        })
-                                      }
-                                    >
-                                      Revisar faixas
-                                    </button>
-                                  </article>
-                                ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {albumErrorState && (
-                        <div className="rounded-[12px] border border-warning bg-surface p-4 grid gap-3" role="alert">
-                          <div className="flex items-start gap-2.5">
-                            <TriangleAlert size={18} className="text-warning shrink-0 mt-0.5" />
-                            <div>
-                              <h2 className="text-[15px] font-semibold text-text">Não foi possível buscar o álbum</h2>
-                              <p className="text-[13px] text-text-muted mt-0.5">{albumErrorState.message}</p>
-                            </div>
-                          </div>
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              className="secondary-button min-h-[44px]"
-                              disabled={busy}
-                              onClick={albumErrorState.retry}
-                            >
-                              Tentar de novo
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {albumEmptyState && !albumErrorState && (
-                        <form
-                          className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void handleAlbumFlow(albumEmptyState.album, albumEmptyState.artist, {
-                              ...intentSlotsHint,
-                              refresh: true,
-                            });
-                          }}
-                        >
-                          <div>
-                            <h2 className="text-[15px] font-semibold text-text">Nenhum álbum encontrado</h2>
-                            <p className="text-[13px] text-text-muted mt-0.5">
-                              Não encontrei esse álbum. Confira a grafia ou informe o artista.
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              aria-label="Informar artista"
-                              placeholder="Nome do artista (ex: Polyphia)"
-                              value={albumEmptyState.artist}
-                              onChange={(e) =>
-                                setAlbumEmptyState((current) =>
-                                  current ? { ...current, artist: e.target.value } : null,
-                                )
-                              }
-                              className="flex-1 min-w-[200px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px] placeholder:text-text-muted"
-                            />
-                            <button type="submit" className="primary-button min-h-[44px]" disabled={busy}>
-                              Tentar de novo
-                            </button>
-                          </div>
-                        </form>
-                      )}
-
-                      {artistCandidates.length > 0 && (
-                        <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
-                          <div>
-                            <h2 className="text-[16px] font-semibold text-text">Qual artista você quis dizer?</h2>
-                            <p className="text-[12px] text-text-muted mt-0.5">
-                              Selecione um artista para consultar os lançamentos.
-                            </p>
-                          </div>
-                          <div className="grid gap-2">
-                            {artistCandidates.map((artist) => (
-                              <button
-                                key={artist.id}
-                                type="button"
-                                className="min-h-[44px] flex items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-bg px-3 py-2 text-left hover:border-accent"
-                                onClick={() => {
-                                  setArtistCandidates([]);
-                                  if (latestPrefs.needsKindChoice) {
-                                    setPendingLatestChoice({
-                                      artist,
-                                      kind: latestPrefs.kind,
-                                      count: latestPrefs.count,
-                                      inferredSlots: latestPrefs.inferredSlots,
-                                      proposalSource: latestPrefs.proposalSource,
-                                    });
-                                  } else {
-                                    void openLatestPlan(
-                                      artist,
-                                      latestPrefs.kind ?? "release",
-                                      latestPrefs.count ?? 5,
-                                      latestPrefs.inferredSlots,
-                                      latestPrefs.proposalSource,
-                                    );
-                                  }
-                                }}
-                              >
-                                <span className="text-[14px] font-medium text-text">{artist.name}</span>
-                                <span className="text-[12px] text-text-muted">
-                                  {[
-                                    artist.country,
-                                    artist.begin_year ? `desde ${artist.begin_year}` : null,
-                                    artist.disambiguation,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ") || "Artista"}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {pendingLatestChoice && (
-                        <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
-                          <div>
-                            <h2 className="text-[16px] font-semibold text-text">{pendingLatestChoice.artist.name}</h2>
-                            <p className="text-[13px] text-text-muted mt-0.5">
-                              Você prefere o último lançamento ou as últimas faixas?
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              className="primary-button"
-                              disabled={busy}
-                              onClick={() =>
-                                void openLatestPlan(
-                                  pendingLatestChoice.artist,
-                                  "release",
-                                  pendingLatestChoice.count ?? 5,
-                                  pendingLatestChoice.inferredSlots,
-                                  pendingLatestChoice.proposalSource,
-                                )
-                              }
-                            >
-                              Último lançamento
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-button"
-                              disabled={busy}
-                              onClick={() =>
-                                void openLatestPlan(
-                                  pendingLatestChoice.artist,
-                                  "tracks",
-                                  pendingLatestChoice.count ?? 5,
-                                  pendingLatestChoice.inferredSlots,
-                                  pendingLatestChoice.proposalSource,
-                                )
-                              }
-                            >
-                              Últimas {pendingLatestChoice.count ?? 5} faixas
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <ChatMessageList
+                    messages={messages}
+                    busy={busy}
+                    expandedCommands={expandedCommands}
+                    onToggleStepCommand={(id) =>
+                      setExpandedCommands((current) => ({ ...current, [id]: !current[id] }))
+                    }
+                    onRetrySearch={(msg) => {
+                      const nextReqId = makeId("req");
+                      const ctrl = new AbortController();
+                      inFlightControllersRef.current.set(nextReqId, ctrl);
+                      updateAppMessageById(msg.id, (m) => ({
+                        ...m,
+                        requestId: nextReqId,
+                        status: "pending",
+                        loading: true,
+                        errorMessage: undefined,
+                      }));
+                      void executeTurnForMessage(msg.id, nextReqId, msg.normalizedQuery, msg.mode, "", {
+                        refresh: true,
+                        signal: ctrl.signal,
+                      });
+                    }}
+                    onShowAnyway={(msg) => {
+                      updateAppMessage(msg.id, msg.requestId, (m) => ({
+                        ...m,
+                        showAnyway: true,
+                      }));
+                    }}
+                    onDownloadResult={(msg, result) => {
+                      if (msg.status !== "pending" || msg.collapsed) return;
+                      setPlan({ type: "download", result, messageId: msg.id, requestId: msg.requestId });
+                    }}
+                    onReopenMessage={handleReopenMessage}
+                    onRetryLive={(msg) => {
+                      void handleComposerSubmit(`${msg.normalizedQuery} ao vivo`, "track");
+                    }}
+                    onSelectAlbumArtist={(msg, artistName) => {
+                      const nextReqId = makeId("req");
+                      const ctrl = new AbortController();
+                      inFlightControllersRef.current.set(nextReqId, ctrl);
+                      updateAppMessageById(msg.id, (m) => ({
+                        ...m,
+                        requestId: nextReqId,
+                        loading: true,
+                      }));
+                      void runAlbumFlowForMessage(msg.id, nextReqId, msg.normalizedQuery, artistName, {
+                        ...msg.intentSlotsHint,
+                        signal: ctrl.signal,
+                      });
+                    }}
+                    onToggleOtherAlbumTypes={(msgId) => {
+                      updateAppMessageById(msgId, (m) => ({ ...m, showOtherTypes: !m.showOtherTypes }));
+                    }}
+                    onSelectAlbumCandidate={(msg, cand) => {
+                      if (msg.status !== "pending" || msg.collapsed) return;
+                      void openAlbumPlan(cand, {
+                        messageId: msg.id,
+                        requestId: msg.requestId,
+                        exclude: msg.intentSlotsHint?.exclude,
+                        include: msg.intentSlotsHint?.include,
+                        range: msg.intentSlotsHint?.range,
+                        inferredSlots: msg.intentSlotsHint?.inferred,
+                        proposalSource: msg.intentSlotsHint?.source,
+                      });
+                    }}
+                    onUpdateEmptyAlbumArtist={() => undefined}
+                    onRetryEmptyAlbumSearch={(msg, artist) => {
+                      const nextReqId = makeId("req");
+                      const ctrl = new AbortController();
+                      inFlightControllersRef.current.set(nextReqId, ctrl);
+                      updateAppMessageById(msg.id, (m) => ({
+                        ...m,
+                        requestId: nextReqId,
+                        loading: true,
+                      }));
+                      void runAlbumFlowForMessage(msg.id, nextReqId, msg.normalizedQuery, artist, {
+                        ...msg.intentSlotsHint,
+                        refresh: true,
+                        signal: ctrl.signal,
+                      });
+                    }}
+                    onSelectArtistCandidate={(msg, artist) => {
+                      if (msg.status !== "pending" || msg.collapsed) return;
+                      const needsKindChoice = Boolean(msg.planMeta?.needsKindChoice);
+                      const resolvedKind = (msg.planMeta?.resolvedKind as "release" | "tracks" | undefined) ?? "release";
+                      const resolvedCount = Number(msg.planMeta?.resolvedCount ?? 5);
+                      if (needsKindChoice) {
+                        updateAppMessage(msg.id, msg.requestId, (m) => ({
+                          ...m,
+                          artistCandidates: [],
+                          pendingLatestChoice: {
+                            artist,
+                            kind: resolvedKind,
+                            count: resolvedCount,
+                            inferredSlots: m.intentSlotsHint?.inferred ?? [],
+                            proposalSource: m.intentSlotsHint?.source,
+                          },
+                        }));
+                      } else {
+                        void openLatestPlan(
+                          artist,
+                          resolvedKind,
+                          resolvedCount,
+                          msg.intentSlotsHint?.inferred ?? [],
+                          msg.intentSlotsHint?.source,
+                          { messageId: msg.id, requestId: msg.requestId },
+                        );
+                      }
+                    }}
+                    onSelectLatestChoice={(msg, kind) => {
+                      if (!msg.pendingLatestChoice || msg.status !== "pending" || msg.collapsed) return;
+                      const c = msg.pendingLatestChoice;
+                      void openLatestPlan(c.artist, kind, c.count ?? 5, c.inferredSlots, c.proposalSource, {
+                        messageId: msg.id,
+                        requestId: msg.requestId,
+                      });
+                    }}
+                  />
+                )}
 
                 <div className="composer-wrap">
                   <form
@@ -1598,8 +1818,19 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                             ? "Nome do artista (ex: Polyphia)…"
                             : "Busque uma música, álbum ou novidades de um artista…"
                       }
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      value={draft}
+                      onCompositionStart={() => {
+                        isComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        isComposingRef.current = false;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && (e.nativeEvent.isComposing || isComposingRef.current)) {
+                          e.preventDefault();
+                        }
+                      }}
+                      onChange={(e) => setDraft(e.target.value)}
                     />
                     {inputMode === "album" && (
                       <input
@@ -1685,9 +1916,9 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                       <button
                         className="send-button"
                         aria-label="Buscar"
-                        disabled={busy || !query.trim() || (engineMode === "api" && connection !== "connected")}
+                        disabled={!draft.trim() || (engineMode === "api" && connection !== "connected")}
                       >
-                        {busy ? <span className="spinner" /> : <ArrowUp size={19} />}
+                        <ArrowUp size={19} />
                       </button>
                     </div>
                   </form>
@@ -1881,18 +2112,37 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                         </button>
                       ))}
                     </div>
-                    {sessionExchanges.length > 0 && (
-                      <div className="history-group mb-6" data-testid="session-exchanges-history">
-                        <h3>Conversas desta sessão</h3>
-                        {sessionExchanges.map((ex) => (
-                          <HistoryRow
-                            key={ex.id}
-                            icon={<MessageSquarePlus />}
-                            title={ex.prompt}
-                            detail={ex.outcome}
-                            time={ex.timestamp}
-                          />
-                        ))}
+                    {archivedThreads.length > 0 && (
+                      <div className="history-group mb-6" data-testid="archived-threads-history">
+                        <h3>Conversas arquivadas</h3>
+                        {archivedThreads.map((thread) => {
+                          const open = expandedArchivedId === thread.id;
+                          return (
+                            <div key={thread.id} className="border-b border-border py-2">
+                              <button
+                                type="button"
+                                className="w-full min-h-[44px] flex items-center justify-between gap-3 text-left"
+                                aria-expanded={open}
+                                onClick={() => setExpandedArchivedId(open ? null : thread.id)}
+                              >
+                                <span className="text-[13px] font-medium text-text truncate">{thread.title}</span>
+                                <span className="text-[11px] text-text-muted shrink-0">
+                                  {thread.messages.length} {thread.messages.length === 1 ? "mensagem" : "mensagens"}
+                                </span>
+                              </button>
+                              {open && (
+                                <div className="grid gap-1.5 pt-2 pl-3 border-l border-border">
+                                  {thread.messages.map((m) => (
+                                    <div key={m.id} className="text-[12px] text-text-muted">
+                                      <strong className="text-text">{m.role === "user" ? "Você:" : "Udeck:"}</strong>{" "}
+                                      <span>{m.role === "user" ? m.text : (m.summary || m.outcome || m.text)}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                     <div className="history-group">
@@ -2065,6 +2315,20 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                     </div>
                     <div className="settings-card">
                       <div>
+                        <strong>Limpar conversa</strong>
+                        <span>Remove as mensagens da conversa ativa neste dispositivo.</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px]"
+                        disabled={busy || messages.length === 0}
+                        onClick={() => setPlan({ type: "clear_chat" })}
+                      >
+                        Limpar conversa
+                      </button>
+                    </div>
+                    <div className="settings-card">
+                      <div>
                         <strong>Formato preferido</strong>
                         <span>Formato de áudio para downloads futuros.</span>
                       </div>
@@ -2171,9 +2435,11 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                     ? "REMOVER DO ÍNDICE"
                     : plan.type === "cancel_batch"
                       ? "CANCELAR LOTE"
-                      : plan.type === "retry"
-                        ? "NOVA TENTATIVA"
-                        : "DOWNLOAD"}
+                      : plan.type === "clear_chat"
+                        ? "LIMPAR CONVERSA"
+                        : plan.type === "retry"
+                          ? "NOVA TENTATIVA"
+                          : "DOWNLOAD"}
               </span>
               <button type="button" className="icon-button" aria-label="Cancelar" onClick={cancelActivePlan} disabled={busy}>
                 <X />
@@ -2186,9 +2452,11 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                   ? "Remover do índice"
                   : plan.type === "cancel_batch"
                     ? "Confirmar cancelamento do lote"
-                    : plan.type === "retry"
-                      ? "Confirmar nova tentativa"
-                      : "Confirmar download"}
+                    : plan.type === "clear_chat"
+                      ? "Confirmar limpeza da conversa"
+                      : plan.type === "retry"
+                        ? "Confirmar nova tentativa"
+                        : "Confirmar download"}
             </h2>
             <p>
               {plan.type === "duplicates"
@@ -2199,13 +2467,15 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                   ? "O registro será removido da biblioteca local. O histórico e os arquivos no disco não serão alterados."
                   : plan.type === "cancel_batch"
                     ? `Os ${plan.activeCount} downloads pendentes ou ativos deste lote serão cancelados. As faixas já concluídas permanecem na biblioteca.`
-                    : plan.type === "retry"
-                      ? engineMode === "demo"
-                        ? "Uma nova tarefa simulada será criada para este item."
-                        : "Uma nova tarefa será criada para repetir este download após sua confirmação."
-                      : engineMode === "demo"
-                        ? "Este item será adicionado a uma fila de download simulada."
-                        : "Este item será solicitado para download e adicionado à fila local."}
+                    : plan.type === "clear_chat"
+                      ? "Todas as mensagens da conversa atual serão removidas deste dispositivo. Seus arquivos e downloads não serão afetados."
+                      : plan.type === "retry"
+                        ? engineMode === "demo"
+                          ? "Uma nova tarefa simulada será criada para este item."
+                          : "Uma nova tarefa será criada para repetir este download após sua confirmação."
+                        : engineMode === "demo"
+                          ? "Este item será adicionado a uma fila de download simulada."
+                          : "Este item será solicitado para download e adicionado à fila local."}
             </p>
             <div className="plan-item">
               <Music2 size={19} />
@@ -2216,9 +2486,11 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                     ? `${plan.track.title}${plan.track.artist ? ` — ${plan.track.artist}` : ""}`
                     : plan.type === "cancel_batch"
                       ? `${plan.title} · ${plan.activeCount} faixas em andamento`
-                      : plan.type === "retry"
-                        ? `${plan.job.query} · ${plan.job.format.toUpperCase()}`
-                        : plan.result.title}
+                      : plan.type === "clear_chat"
+                        ? `${messages.length} mensagens na conversa atual`
+                        : plan.type === "retry"
+                          ? `${plan.job.query} · ${plan.job.format.toUpperCase()}`
+                          : plan.result.title}
               </span>
             </div>
             <div className="plan-footer">
@@ -2234,9 +2506,11 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                       ? "Remover do índice"
                       : plan.type === "cancel_batch"
                         ? "Confirmar cancelamento"
-                        : plan.type === "retry"
-                          ? "Confirmar nova tentativa"
-                          : "Confirmar download"}
+                        : plan.type === "clear_chat"
+                          ? "Limpar conversa"
+                          : plan.type === "retry"
+                            ? "Confirmar nova tentativa"
+                            : "Confirmar download"}
               </button>
             </div>
             <small className="simulated-note">
@@ -2264,37 +2538,74 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
                 secondary_types: [],
                 score: 100,
               },
-              { releaseId, inferredSlots: albumPlan.inferredSlots, proposalSource: albumPlan.proposalSource },
+              {
+                messageId: albumPlan.messageId,
+                requestId: albumPlan.requestId,
+                releaseId,
+                inferredSlots: albumPlan.inferredSlots,
+                proposalSource: albumPlan.proposalSource,
+              },
             );
           }}
           onUpdateSlots={(patch) => {
-            if (intentSlotsHint.diagId) {
-              void engine.recordIntentDiagnostic(intentSlotsHint.diagId, patch).catch(() => undefined);
+            if (albumPlan.messageId) {
+              const target = messagesRef.current.find(
+                (m): m is AppChatMessage => m.id === albumPlan.messageId && m.role === "app",
+              );
+              if (target?.intentSlotsHint?.diagId) {
+                void engine.recordIntentDiagnostic(target.intentSlotsHint.diagId, patch).catch(() => undefined);
+              }
+              if (albumPlan.mode === "album") {
+                void runAlbumFlowForMessage(
+                  albumPlan.messageId,
+                  albumPlan.requestId ?? makeId("req"),
+                  patch.album ?? albumPlan.plan.title,
+                  patch.artist ?? albumPlan.plan.artist,
+                );
+                return;
+              }
+              const nextKind = patch.latestKind ?? albumPlan.latestKind ?? "release";
+              const nextCount =
+                nextKind === "release"
+                  ? 1
+                  : patch.latestCount ?? (albumPlan.latestKind === "tracks" ? albumPlan.latestCount ?? 5 : 5);
+              if (patch.artist && patch.artist !== albumPlan.plan.artist) {
+                void runLatestFlowForMessage(
+                  albumPlan.messageId,
+                  albumPlan.requestId ?? makeId("req"),
+                  patch.artist,
+                  nextKind,
+                  nextCount,
+                  [],
+                  [],
+                  albumPlan.proposalSource,
+                );
+                return;
+              }
+              const targetArtist = albumPlan.artistInfo ?? {
+                id: "",
+                name: patch.artist ?? albumPlan.plan.artist,
+                country: null,
+                begin_year: null,
+              };
+              if (!targetArtist.id) {
+                void runLatestFlowForMessage(
+                  albumPlan.messageId,
+                  albumPlan.requestId ?? makeId("req"),
+                  targetArtist.name,
+                  nextKind,
+                  nextCount,
+                  [],
+                  [],
+                  albumPlan.proposalSource,
+                );
+                return;
+              }
+              void openLatestPlan(targetArtist, nextKind, nextCount, [], albumPlan.proposalSource, {
+                messageId: albumPlan.messageId,
+                requestId: albumPlan.requestId ?? "",
+              });
             }
-            if (albumPlan.mode === "album") {
-              void handleAlbumFlow(patch.album ?? albumPlan.plan.title, patch.artist ?? albumPlan.plan.artist);
-              return;
-            }
-            const nextKind = patch.latestKind ?? albumPlan.latestKind ?? "release";
-            const nextCount =
-              nextKind === "release"
-                ? 1
-                : patch.latestCount ?? (albumPlan.latestKind === "tracks" ? albumPlan.latestCount ?? 5 : 5);
-            if (patch.artist && patch.artist !== albumPlan.plan.artist) {
-              void handleLatestFlow(patch.artist, nextKind, nextCount, [], [], albumPlan.proposalSource);
-              return;
-            }
-            const targetArtist = albumPlan.artistInfo ?? {
-              id: "",
-              name: patch.artist ?? albumPlan.plan.artist,
-              country: null,
-              begin_year: null,
-            };
-            if (!targetArtist.id) {
-              void handleLatestFlow(targetArtist.name, nextKind, nextCount, [], [], albumPlan.proposalSource);
-              return;
-            }
-            void openLatestPlan(targetArtist, nextKind, nextCount, [], albumPlan.proposalSource);
           }}
           onToggleTrack={(position, checked) => {
             setAlbumPlan((current) => {
@@ -2369,7 +2680,7 @@ export function App({ initialEngineMode = "api", engineOverride }: AppProps = {}
           }}
           onYoutubeFallback={(q) => {
             setAlbumPlan(null);
-            void search(q);
+            void handleComposerSubmit(q, "track");
           }}
           onConfirm={() => void confirmAlbumPlan()}
           onClose={cancelActivePlan}
@@ -2484,22 +2795,4 @@ function downloadCreatedAt(job: DownloadJob) {
   return typeof job.created_at === "number" ? job.created_at * 1000 : new Date(job.created_at).getTime();
 }
 
-function formatCandidateDate(cand: AlbumCandidate): string {
-  const val = (cand.first_release_date ?? "").trim();
-  if (val) {
-    const full = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (full) return `${full[3]}/${full[2]}/${full[1]}`;
-    const month = val.match(/^(\d{4})-(\d{2})$/);
-    if (month) return `${month[2]}/${month[1]}`;
-    const year = val.match(/^(\d{4})$/);
-    if (year) return year[1];
-  }
-  return cand.year ? String(cand.year) : "";
-}
-
-function formatDuration(seconds: number | null) {
-  if (seconds === null) return "Duração desconhecida";
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-export { PageHeading };
+export { PageHeading, MODE_LABELS };

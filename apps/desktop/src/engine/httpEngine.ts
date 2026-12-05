@@ -7,6 +7,8 @@ import {
   ArtistLatestResponseSchema,
   ArtistSearchResponseSchema,
   AskRouteResultSchema,
+  ChatStateResponseSchema,
+  ChatThreadSchema,
   CommandStepLogSchema,
   DownloadJobSchema,
   DuplicateGroupSchema,
@@ -16,6 +18,7 @@ import {
   PlanCardSchema,
   SearchResultSchema,
   TrackSchema,
+  normalizeText,
   type ActivityLogEntry,
   type AlbumConfirmResponse,
   type AlbumPlanResponse,
@@ -25,6 +28,8 @@ import {
   type ArtistSearchResponse,
   type AskRouteResult,
   type ChatFilter,
+  type ChatStateResponse,
+  type ChatThread,
   type CommandStepLog,
   type DownloadFormat,
   type DownloadJob,
@@ -34,6 +39,7 @@ import {
   type IntentProposal,
   type LlmDuplicateVerdict,
   type ModelStatus,
+  type PersistedChatMessage,
   type PlanCard,
   type SearchResult,
   type Track,
@@ -55,6 +61,7 @@ export class HttpEngine implements UdeckEngine {
   private readonly baseUrl: string;
   private readonly authorization?: string;
   private readonly request: typeof fetch;
+  private readonly searchCache = new Map<string, { expiresAt: number; data: SearchResult[] }>();
 
   constructor(options: HttpEngineOptions) {
     if (options.baseUrl === "/local-api") {
@@ -100,9 +107,22 @@ export class HttpEngine implements UdeckEngine {
     return response.json() as Promise<T>;
   }
 
-  async search(query: string, limit = 3): Promise<SearchResult[]> {
-    const rows = await this.call<unknown>("/api/search", { method: "POST", body: JSON.stringify({ query, limit }) });
-    return SearchResultSchema.array().parse(rows);
+  async search(query: string, limit = 3, signal?: AbortSignal, refresh = false): Promise<SearchResult[]> {
+    const cacheKey = `track:${normalizeText(query)}:api:${limit}`;
+    if (!refresh) {
+      const cached = this.searchCache.get(cacheKey);
+      if (cached && Date.now() < cached.expiresAt) {
+        return cached.data;
+      }
+    }
+    const rows = await this.call<unknown>("/api/search", {
+      method: "POST",
+      body: JSON.stringify({ query, limit, refresh }),
+      signal,
+    });
+    const parsed = SearchResultSchema.array().parse(rows);
+    this.searchCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: parsed });
+    return parsed;
   }
 
   async startDownload(input: { query: string; source_url: string; title?: string; artist?: string; format?: DownloadFormat }): Promise<DownloadJob> {
@@ -258,9 +278,12 @@ export class HttpEngine implements UdeckEngine {
     return CommandStepLogSchema.parse(await this.call("/api/system/ytdlp-update", { method: "POST" }));
   }
 
-  async parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }): Promise<IntentProposal> {
+  async parseIntent(
+    input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean },
+    signal?: AbortSignal,
+  ): Promise<IntentProposal> {
     return IntentProposalSchema.parse(
-      await this.call("/api/intent/parse", { method: "POST", body: JSON.stringify(input) }),
+      await this.call("/api/intent/parse", { method: "POST", body: JSON.stringify(input), signal }),
     );
   }
 
@@ -277,28 +300,34 @@ export class HttpEngine implements UdeckEngine {
     refresh = false,
     includeOtherTypes = false,
     limit = 5,
+    signal?: AbortSignal,
   ): Promise<AlbumSearchResponse> {
     const params = new URLSearchParams({ album, limit: String(limit) });
     if (artist?.trim()) params.set("artist", artist.trim());
     if (includeOtherTypes) params.set("include_other_types", "true");
     if (refresh) params.set("refresh", "true");
-    return AlbumSearchResponseSchema.parse(await this.call(`/api/albums/search?${params}`));
+    return AlbumSearchResponseSchema.parse(await this.call(`/api/albums/search?${params}`, { signal }));
   }
 
-  async getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh = false): Promise<AlbumTracksResponse> {
+  async getAlbumTracks(
+    releaseGroupId: string,
+    releaseId?: string,
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<AlbumTracksResponse> {
     const params = new URLSearchParams();
     if (releaseId?.trim()) params.set("release_id", releaseId.trim());
     if (refresh) params.set("refresh", "true");
     const qs = params.size ? `?${params}` : "";
     return AlbumTracksResponseSchema.parse(
-      await this.call(`/api/albums/${encodeURIComponent(releaseGroupId)}/tracks${qs}`),
+      await this.call(`/api/albums/${encodeURIComponent(releaseGroupId)}/tracks${qs}`, { signal }),
     );
   }
 
-  async searchArtists(q: string, refresh = false): Promise<ArtistSearchResponse> {
+  async searchArtists(q: string, refresh = false, signal?: AbortSignal): Promise<ArtistSearchResponse> {
     const params = new URLSearchParams({ q });
     if (refresh) params.set("refresh", "true");
-    return ArtistSearchResponseSchema.parse(await this.call(`/api/artists/search?${params}`));
+    return ArtistSearchResponseSchema.parse(await this.call(`/api/artists/search?${params}`, { signal }));
   }
 
   async getArtistLatest(
@@ -307,13 +336,33 @@ export class HttpEngine implements UdeckEngine {
     kind: "release" | "tracks" = "release",
     includeLive = false,
     refresh = false,
+    signal?: AbortSignal,
   ): Promise<ArtistLatestResponse> {
     const params = new URLSearchParams({ count: String(count), kind });
     if (includeLive) params.set("include_live", "true");
     if (refresh) params.set("refresh", "true");
     return ArtistLatestResponseSchema.parse(
-      await this.call(`/api/artists/${encodeURIComponent(artistId)}/latest?${params}`),
+      await this.call(`/api/artists/${encodeURIComponent(artistId)}/latest?${params}`, { signal }),
     );
+  }
+
+  async getChatState(): Promise<ChatStateResponse> {
+    return ChatStateResponseSchema.parse(await this.call("/api/chat/thread"));
+  }
+
+  async saveActiveThread(input: { id: string; title: string; messages: PersistedChatMessage[] }): Promise<ChatThread> {
+    return ChatThreadSchema.parse(
+      await this.call("/api/chat/thread", { method: "PUT", body: JSON.stringify(input) }),
+    );
+  }
+
+  async archiveActiveThread(): Promise<ChatThread | null> {
+    const res = await this.call<{ archived: unknown }>("/api/chat/thread/archive", { method: "POST" });
+    return res.archived ? ChatThreadSchema.parse(res.archived) : null;
+  }
+
+  async clearActiveThread(): Promise<void> {
+    await this.call("/api/chat/thread", { method: "DELETE" });
   }
 
   async planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse> {
