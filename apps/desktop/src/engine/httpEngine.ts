@@ -71,11 +71,15 @@ export class HttpEngine implements UdeckEngine {
     if (!response.ok) {
       const body = await response.text();
       let detail = body || response.statusText;
+      if (response.status >= 500 && body.trimStart().startsWith("<")) {
+        detail = "Serviço local indisponível. Tente de novo.";
+      }
       try {
-        const parsed = JSON.parse(body) as { detail?: unknown };
+        const parsed = JSON.parse(body) as { detail?: unknown; message?: unknown };
         if (typeof parsed.detail === "string") detail = parsed.detail;
+        else if (typeof parsed.message === "string") detail = parsed.message;
       } catch { /* Keep the response body as the useful error. */ }
-      throw new Error(`Udeck API ${response.status}: ${detail}`);
+      throw new Error(detail);
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;

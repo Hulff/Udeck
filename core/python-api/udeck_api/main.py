@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import logging
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -100,6 +103,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     llm = LlmRuntime(cfg)
 
     app = FastAPI(title="Udeck Local API", version="0.1.0")
+    logger = logging.getLogger(__name__)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"code": "internal_error", "message": "Algo deu errado. Tente de novo."},
+        )
+
     app.add_middleware(LocalSecurityMiddleware, config=cfg)
     app.state.config = cfg
     app.state.db = db
@@ -234,7 +247,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         try:
             for act in payload["actions"]:
                 track = db.get_track(act["track_id"])
-                if not track or track.get("status") == "missing" or not Path(track["path"]).is_file():
+                if not track:
+                    raise HTTPException(status_code=404, detail="Faixa não encontrada. Atualize a biblioteca.")
+                if track.get("status") == "missing" or not Path(track["path"]).is_file():
                     raise HTTPException(
                         status_code=409,
                         detail="Arquivo não encontrado no disco. Atualize a biblioteca ou remova do índice.",

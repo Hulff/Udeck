@@ -6,8 +6,9 @@
     "test:phase0": "python3 -m unittest discover -s benchmarks/tests -v",
     "test:tokens": "node --test packages/tokens/test/tokens.test.mjs",
     "test:contracts": "pnpm --filter @udeck/contracts typecheck && pnpm --filter @udeck/contracts test",
+    "lint:python": "core/python-api/.venv/bin/ruff check core/python-api",
     "test:python": "core/python-api/.venv/bin/pytest core/python-api/tests -v",
-    "test:all": "pnpm test:phase0 && pnpm test:tokens && pnpm test:contracts && pnpm test:python",
+    "test:all": "pnpm lint:python && pnpm test:phase0 && pnpm test:tokens && pnpm test:contracts && pnpm test:python",
     "bench:rules": "python3 benchmarks/run_benchmark.py --mode rules"
   }
 }

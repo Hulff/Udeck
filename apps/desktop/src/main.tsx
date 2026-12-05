@@ -1,10 +1,12 @@
+/// <reference types="vite/client" />
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AudioLines, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Download, History, Library, MessageSquarePlus, Music2, RefreshCw, Search, Settings, ShieldCheck, Trash2, TriangleAlert, Undo2, X, Zap } from "lucide-react";
 import type { ActivityLogEntry, DownloadFormat, DownloadJob, DuplicateGroup, ModelStatus, SearchResult, Track, PlanCard } from "@udeck/contracts";
 import { mockEngine } from "./mockEngine";
 import { HttpEngine } from "./engine/httpEngine";
-import { Toaster, type ToastItem } from "./components/Toaster";
+import { Toaster } from "./components/Toaster";
+import { notify } from "./lib/notify";
 import "./styles.css";
 
 type Page = "chat" | "history" | "library" | "duplicates" | "settings";
@@ -24,8 +26,6 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const nextToastIdRef = useRef(1);
   const [expanded, setExpanded] = useState(false);
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
   const [library, setLibrary] = useState<Track[]>([]);
@@ -107,50 +107,35 @@ function App() {
     return mockEngine.subscribeDownloads(receiveJob);
   }, [engineMode, connection, streamRevision]);
 
-  function dismissToast(id: string) {
-    setToasts((current) => current.filter((item) => item.id !== id));
-  }
-
-  function pushToast(input: Omit<ToastItem, "id">) {
-    const id = `toast-${nextToastIdRef.current++}`;
-    setToasts((current) => {
-      if (input.groupKey === "download-queued") {
-        const queued = current.filter((item) => item.groupKey === "download-queued");
-        if (queued.length >= 2) {
-          const totalCount = queued.reduce((sum, item) => sum + (item.count ?? 1), 0) + 1;
-          const others = current.filter((item) => item.groupKey !== "download-queued");
-          const collapsed: ToastItem = {
-            id,
-            kind: "success",
-            title: `${totalCount} downloads na fila`,
-            description: input.description,
-            groupKey: "download-queued",
-            count: totalCount,
-          };
-          return [...others, collapsed].slice(-3);
-        }
-      }
-      return [...current, { ...input, id, count: 1 }].slice(-3);
-    });
-  }
-
   function chooseDemo() {
     demoChosenRef.current = true;
     setEngineMode("demo");
   }
 
   function reportFailure(action: string, error: unknown, onRetry?: () => void) {
-    const detail = error instanceof Error ? error.message : "falha desconhecida";
+    const detail = error instanceof Error ? error.message : "Tente de novo.";
     if (engineMode === "api" && error instanceof TypeError) {
       setConnection("disconnected");
       setConnectionMessage("API local desconectada: não foi possível alcançar o serviço.");
     }
     if (/track not found|faixa não encontrada/i.test(detail)) {
       void refreshActivePage(pageRef.current, true);
-      pushToast({ kind: "error", title: "Biblioteca atualizada", description: "A faixa não existe mais.", onRetry });
+      notify.info({
+        id: "library:refreshed-missing",
+        title: "Biblioteca atualizada",
+        description: "A faixa não existe mais.",
+      });
       return;
     }
-    pushToast({ kind: "error", title: action, description: detail, onRetry });
+    const cleanDescription = /failed to fetch|networkerror|load failed/i.test(detail)
+      ? "Serviço local indisponível. Tente de novo."
+      : detail;
+    notify.error({
+      id: `err:${action}`,
+      title: action,
+      description: cleanDescription,
+      onRetry,
+    });
   }
 
   async function refreshActivePage(targetPage: Page = pageRef.current, silent = false) {
@@ -200,42 +185,36 @@ function App() {
       if (plan.type === "duplicates") {
         await engine.applyDuplicatesPlan(plan.details.plan_id);
         await refreshActivePage("duplicates", true);
-        pushToast({
-          kind: "success",
+        notify.success({
           title: "Movido para .trash",
           description: engineMode === "demo" ? "Item movido na demonstração." : "Item movido para .trash.",
         });
       } else if (plan.type === "remove_index") {
         await engine.removeTrackFromIndex(plan.track.id);
         setLibrary((current) => current.filter((item) => item.id !== plan.track.id));
-        pushToast({
-          kind: "success",
+        notify.success({
           title: "Removida do índice",
           description: plan.track.title,
         });
       } else if (plan.type === "retry") {
         const job = await engine.retryDownload(plan.job.job_id);
         setDownloadJobs((current) => [job, ...current.filter((item) => item.job_id !== job.job_id)].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a)).slice(0, 20));
-        pushToast({
-          kind: "success",
+        notify.success({
           title: "Na fila",
           description: `${job.query} · ${job.format.toUpperCase()}`,
-          groupKey: "download-queued",
         });
       } else {
         const job = await engine.startDownload({ query: plan.result.title, source_url: plan.result.url, title: plan.result.title, format: preferredFormat });
         setDownloadJobs((current) => [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 20));
-        pushToast({
-          kind: "success",
+        notify.success({
           title: "Na fila",
           description: `${job.query} · ${job.format.toUpperCase()}`,
-          groupKey: "download-queued",
         });
       }
       setPlan(null);
       setPage("chat");
     } catch (error) {
-      reportFailure("A ação não foi concluída", error, () => void confirmPlan());
+      reportFailure("Algo deu errado", error, () => void confirmPlan());
     } finally {
       setBusy(false);
     }
@@ -366,7 +345,7 @@ function App() {
   async function search(text = query) {
     if (!text.trim()) return;
     if (engineMode === "api" && connection !== "connected") {
-      pushToast({ kind: "error", title: "Busca indisponível", description: "Conecte a API local ou escolha a demonstração.", onRetry: () => void retryConnection(true) });
+      notify.error({ id: "err:search-offline", title: "Busca indisponível", description: "Conecte a API local ou escolha a demonstração.", onRetry: () => void retryConnection(true) });
       return;
     }
     setPage("chat"); setBusy(true); setQuery(text);
@@ -384,7 +363,7 @@ function App() {
     setPage(next); setMenuOpen(false);
     if (next === "chat") return;
     if (engineMode === "api" && connection !== "connected") {
-      pushToast({ kind: "error", title: "API local desconectada", description: "Reconecte ou escolha a demonstração.", onRetry: () => void retryConnection(true) });
+      notify.error({ id: "err:nav-offline", title: "API local desconectada", description: "Reconecte ou escolha a demonstração.", onRetry: () => void retryConnection(true) });
       return;
     }
     setBusy(true);
@@ -456,10 +435,10 @@ function App() {
         return <section className="content-page"><PageHeading kicker="SUA COLEÇÃO" title="Biblioteca" description="Músicas registradas na biblioteca local." onRefresh={() => void refreshActivePage("library")} refreshing={refreshing}/><div className="empty-panel"><Library/><h2>{presentCount ? `${presentCount} ${presentCount === 1 ? "faixa" : "faixas"}` : "Biblioteca vazia"}</h2><p>{engineMode === "demo" ? "Dados de demonstração." : "Leitura local; nenhum arquivo foi alterado."}</p>{library.map((track) => { const isMissing = track.status === "missing"; return <article className={`library-row ${isMissing ? "missing" : ""}`} key={track.id}><div className="cover small">{isMissing ? <TriangleAlert size={16} className="missing-icon"/> : <Music2/>}</div><div className="library-row-copy"><strong>{track.title}</strong><span>{track.artist || "Artista desconhecido"}{track.album ? ` · ${track.album}` : ""}</span>{isMissing && <span className="missing-label">Arquivo não encontrado</span>}</div>{isMissing ? <div className="missing-actions"><button type="button" className="secondary-button" onClick={() => void search(`${track.artist} ${track.title}`.trim())}>Baixar de novo</button><button type="button" className="secondary-button" onClick={() => setPlan({ type: "remove_index", track })}>Remover do índice</button></div> : <span className="format-tag">{track.codec}</span>}</article>; })}</div></section>;
       })()}
       {page === "duplicates" && <section className="content-page"><PageHeading kicker="REVISÃO ASSISTIDA" title="Duplicados" description="Compare as cópias. Você decide o que acontece." onRefresh={() => void refreshActivePage("duplicates")} refreshing={refreshing}/>{dupes.length === 0 && <div className="empty-panel"><Copy/><h2>Nenhum grupo de duplicados</h2><p>Não encontramos grupos para revisar.</p></div>}{dupes.map((group) => <div key={group.group_id}><div className="duplicate-toolbar"><span>1 grupo · confiança: {group.confidence_tier === "high" ? "alta" : "possível"}{group.llm_verdict ? ` (${group.llm_verdict.confidence.toFixed(2)})` : ""}</span><span className="tier">SINAIS: {group.signals.join(" · ")}</span></div><div className="duplicate-grid">{group.copies.map((copy) => { const keep = copy.index === group.rule_winner_index; const path = copy.track_id ? library.find((track) => track.id === copy.track_id)?.path : undefined; return <article key={`${group.group_id}-${copy.index}`} className={`duplicate-card ${keep ? "winner" : "candidate"}`}><div className="duplicate-label">{keep ? <><Check size={15}/> MANTER</> : <><Trash2 size={15}/> CANDIDATA À LIXEIRA</>}</div><div className="dupe-art"><Music2 size={25}/></div><h3>{copy.title} — {copy.artist}</h3><p>{path ?? `Cópia ${copy.index + 1} · caminho local disponível no plano`}</p><div className="dupe-meta"><span>{copy.codec} · {copy.bitrate_kbps} kbps</span><span>{(copy.file_size_bytes / 1_000_000).toFixed(1)} MB</span></div></article>; })}</div><div className="verdict"><span className="verdict-icon"><Zap size={17}/></span><div><strong>Vencedora pelas regras determinísticas</strong><p>{group.llm_verdict?.reason ?? "Sem sugestão do modelo."} A sugestão não executa nenhuma ação.</p></div></div><div className="action-checks"><label><input type="checkbox" checked={trashSelected} onChange={(event) => setTrashSelected(event.target.checked)}/> Mover a cópia candidata para .trash</label><small>Reversível por 30 dias · nada é apagado</small><button className="primary-button" disabled={!trashSelected || busy || !group.suggested_trash_indices.length} onClick={() => void prepareDuplicatePlan(group)}>Revisar plano</button></div></div>)}</section>}
-      {page === "history" && <section className="content-page"><PageHeading kicker="ATIVIDADE LOCAL" title="Histórico" description="Acompanhe ações locais e reverta quando necessário." onRefresh={() => void refreshActivePage("history")} refreshing={refreshing}/><div className="filter-row" role="group" aria-label="Filtrar histórico">{["Tudo", "Downloads", "Limpeza", "Edições"].map((item) => <button key={item} className={filter === item ? "selected" : ""} aria-pressed={filter === item} onClick={() => setFilter(item)}>{item}</button>)}</div><div className="history-group"><h3>Atividade recente</h3>{activity.filter((entry) => filter === "Tudo" || (filter === "Downloads" && entry.action === "download") || (filter === "Limpeza" && ["move_to_trash", "cleanup"].includes(entry.action)) || (filter === "Edições" && ["rename", "write_tags", "embed_cover"].includes(entry.action))).map((entry) => <HistoryRow key={entry.id} icon={entry.action === "download" ? <Download/> : entry.action === "move_to_trash" || entry.action === "cleanup" ? <Trash2/> : <Undo2/>} title={activityTitle(entry)} detail={entry.undone ? "Ação desfeita" : activityDetail(entry, engineMode === "demo")} time={formatTime(entry.created_at)} undo={entry.action !== "download" && !entry.undone ? () => { void engine.undoActivity(entry.id).then((undoneEntry) => { setActivity((current) => current.map((item) => item.id === undoneEntry.id ? undoneEntry : item)); pushToast({ kind: "success", title: "Ação desfeita", description: engineMode === "demo" ? "Registro revertido na demonstração." : "Registro revertido." }); }).catch((error: unknown) => reportFailure("Não foi possível desfazer", error)); } : undefined}/>)}</div></section>}
-      {page === "settings" && <section className="content-page"><PageHeading kicker="PREFERÊNCIAS" title="Configurações" description="Preferências do cliente desktop."/><div className="settings-card"><div><strong>Modo de conversa</strong><span>Quick Mode está ativo. O modelo local é opcional.</span></div><span className="setting-pill"><Zap size={14}/> Quick Mode</span></div><div className="settings-card"><div><strong>Formato preferido</strong><span>Formato de áudio para downloads futuros.</span></div><select aria-label="Formato preferido" value={preferredFormat} onChange={(event) => setPreferredFormat(event.target.value as DownloadFormat)}><option value="m4a">M4A · recomendado</option><option value="opus">Opus</option><option value="mp3">MP3</option></select></div><div className="settings-card"><div><strong>Modelo local</strong><span>{modelStatus ? `${modelStatus.model_name} · ${modelStatus.installed ? "instalado" : "não instalado"}` : "Status indisponível"}</span></div><span className="format-tag">{modelStatus?.loaded ? "carregado" : "descarregado"}</span></div><div className="settings-card"><div><strong>yt-dlp</strong><span>Atualize o componente de busca local.</span></div><button className="secondary-button" disabled={busy} onClick={() => { setBusy(true); void engine.updateYtdlp().then((result) => pushToast({ kind: "success", title: "yt-dlp atualizado", description: result.output_lines[0] ?? "Atualização concluída." })).catch((error: unknown) => reportFailure("Falha ao atualizar yt-dlp", error)).finally(() => setBusy(false)); }}>Verificar atualização</button></div><div className="settings-note"><ShieldCheck/><p>{engineMode === "demo" ? "A demonstração usa dados simulados e não altera arquivos." : "As operações usam a API local. Confirme cada plano antes de baixar ou alterar arquivos."}</p></div></section>}
+      {page === "history" && <section className="content-page"><PageHeading kicker="ATIVIDADE LOCAL" title="Histórico" description="Acompanhe ações locais e reverta quando necessário." onRefresh={() => void refreshActivePage("history")} refreshing={refreshing}/><div className="filter-row" role="group" aria-label="Filtrar histórico">{["Tudo", "Downloads", "Limpeza", "Edições"].map((item) => <button key={item} className={filter === item ? "selected" : ""} aria-pressed={filter === item} onClick={() => setFilter(item)}>{item}</button>)}</div><div className="history-group"><h3>Atividade recente</h3>{activity.filter((entry) => filter === "Tudo" || (filter === "Downloads" && entry.action === "download") || (filter === "Limpeza" && ["move_to_trash", "cleanup"].includes(entry.action)) || (filter === "Edições" && ["rename", "write_tags", "embed_cover"].includes(entry.action))).map((entry) => <HistoryRow key={entry.id} icon={entry.action === "download" ? <Download/> : entry.action === "move_to_trash" || entry.action === "cleanup" ? <Trash2/> : <Undo2/>} title={activityTitle(entry)} detail={entry.undone ? "Ação desfeita" : activityDetail(entry, engineMode === "demo")} time={formatTime(entry.created_at)} undo={entry.action !== "download" && !entry.undone ? () => { void engine.undoActivity(entry.id).then((undoneEntry) => { setActivity((current) => current.map((item) => item.id === undoneEntry.id ? undoneEntry : item)); notify.success({ title: "Ação desfeita", description: engineMode === "demo" ? "Registro revertido na demonstração." : "Registro revertido." }); }).catch((error: unknown) => reportFailure("Não foi possível desfazer", error)); } : undefined}/>)}</div></section>}
+      {page === "settings" && <section className="content-page"><PageHeading kicker="PREFERÊNCIAS" title="Configurações" description="Preferências do cliente desktop."/><div className="settings-card"><div><strong>Modo de conversa</strong><span>Quick Mode está ativo. O modelo local é opcional.</span></div><span className="setting-pill"><Zap size={14}/> Quick Mode</span></div><div className="settings-card"><div><strong>Formato preferido</strong><span>Formato de áudio para downloads futuros.</span></div><select aria-label="Formato preferido" value={preferredFormat} onChange={(event) => setPreferredFormat(event.target.value as DownloadFormat)}><option value="m4a">M4A · recomendado</option><option value="opus">Opus</option><option value="mp3">MP3</option></select></div><div className="settings-card"><div><strong>Modelo local</strong><span>{modelStatus ? `${modelStatus.model_name} · ${modelStatus.installed ? "instalado" : "não instalado"}` : "Status indisponível"}</span></div><span className="format-tag">{modelStatus?.loaded ? "carregado" : "descarregado"}</span></div><div className="settings-card"><div><strong>yt-dlp</strong><span>Atualize o componente de busca local.</span></div><button className="secondary-button" disabled={busy} onClick={() => { setBusy(true); void engine.updateYtdlp().then((result) => notify.success({ title: "yt-dlp atualizado", description: result.output_lines[0] ?? "Atualização concluída." })).catch((error: unknown) => reportFailure("Falha ao atualizar yt-dlp", error)).finally(() => setBusy(false)); }}>Verificar atualização</button></div><div className="settings-note"><ShieldCheck/><p>{engineMode === "demo" ? "A demonstração usa dados simulados e não altera arquivos." : "As operações usam a API local. Confirme cada plano antes de baixar ou alterar arquivos."}</p></div></section>}
     </main>
-    <Toaster toasts={toasts} onDismiss={dismissToast} />
+    <Toaster />
     {plan && <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setPlan(null); }}><section ref={dialogRef} tabIndex={-1} className="plan-card" role="dialog" aria-modal="true" aria-labelledby="plan-title"><div className="plan-heading"><span>PLANO · {plan.type === "duplicates" ? "MOVER PARA .TRASH" : plan.type === "remove_index" ? "REMOVER DO ÍNDICE" : plan.type === "retry" ? "NOVA TENTATIVA" : "DOWNLOAD"}</span><button className="icon-button" aria-label="Cancelar" onClick={() => setPlan(null)} disabled={busy}><X/></button></div><h2 ref={dialogTitleRef} tabIndex={-1} id="plan-title">{plan.type === "duplicates" ? "Revisar limpeza" : plan.type === "remove_index" ? "Remover do índice" : plan.type === "retry" ? "Confirmar nova tentativa" : "Confirmar download"}</h2><p>{plan.type === "duplicates" ? engineMode === "demo" ? "A cópia selecionada será movida para a .trash simulada." : "O arquivo listado será movido para .trash e poderá ser restaurado durante o prazo de retenção." : plan.type === "remove_index" ? "O registro será removido da biblioteca local. O histórico e os arquivos no disco não serão alterados." : plan.type === "retry" ? engineMode === "demo" ? "Uma nova tarefa simulada será criada para este item." : "Uma nova tarefa será criada para repetir este download após sua confirmação." : engineMode === "demo" ? "Este item será adicionado a uma fila de download simulada." : "Este item será solicitado para download e adicionado à fila local."}</p><div className="plan-item"><Music2 size={19}/><span>{plan.type === "duplicates" ? plan.details.items.join(", ") : plan.type === "remove_index" ? `${plan.track.title}${plan.track.artist ? ` — ${plan.track.artist}` : ""}` : plan.type === "retry" ? `${plan.job.query} · ${plan.job.format.toUpperCase()}` : plan.result.title}</span></div><div className="plan-footer"><button className="secondary-button" onClick={() => setPlan(null)} disabled={busy}>Cancelar</button><button className="primary-button" onClick={() => void confirmPlan()} disabled={busy}>{busy ? "Processando…" : plan.type === "duplicates" ? "Confirmar plano" : plan.type === "remove_index" ? "Remover do índice" : plan.type === "retry" ? "Confirmar nova tentativa" : "Confirmar download"}</button></div><small className="simulated-note">{engineMode === "demo" ? "Demonstração · nenhuma ação real será executada" : "A ação só ocorre após sua confirmação"}</small></section></div>}
   </div>;
 }
@@ -514,4 +493,56 @@ function streamStatusLabel(status: DownloadStreamState) {
 }
 function formatDuration(seconds: number | null) { if (seconds === null) return "Duração desconhecida"; return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`; }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App/></React.StrictMode>);
+function DevToastsPage() {
+  const [openDialog, setOpenDialog] = useState(false);
+  return (
+    <div className="app-shell">
+      <main className="main-area">
+        <header className="topbar">
+          <span className="topbar-note"><ShieldCheck size={15}/> Seus arquivos ficam no dispositivo</span>
+        </header>
+        <section className="content-page">
+          <PageHeading kicker="DEV" title="Preview de notificações" description="Validação visual do Toaster no canto superior direito." />
+          <div className="filter-row" style={{ flexWrap: "wrap" }}>
+            <button type="button" className="primary-button" onClick={() => notify.success({ title: "Na fila", description: "Polyphia - DEVIL GET BEHIND ME (Visualizer) · M4A" })}>
+              Sucesso
+            </button>
+            <button type="button" className="secondary-button" onClick={() => notify.error({
+              id: "err:duplicates:apply",
+              title: "Algo deu errado",
+              description: "Não foi possível aplicar o plano. Tente de novo.",
+              onRetry: async () => { await new Promise((r) => setTimeout(r, 600)); },
+            })}>
+              Erro (dedup)
+            </button>
+            <button type="button" className="secondary-button" onClick={() => notify.info({ id: "info:queued", title: "Já está na fila", description: "Under Pressure (2017 Remaster)" })}>
+              Info
+            </button>
+            <button type="button" className="secondary-button" onClick={() => setOpenDialog(true)}>
+              Abrir diálogo
+            </button>
+          </div>
+          {openDialog && (
+            <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpenDialog(false); }}>
+              <section className="plan-card" role="dialog" aria-modal="true" aria-labelledby="dev-plan-title">
+                <div className="plan-heading">
+                  <span>PLANO · MOVER PARA .TRASH</span>
+                  <button type="button" className="icon-button" aria-label="Cancelar" onClick={() => setOpenDialog(false)}><X/></button>
+                </div>
+                <h2 id="dev-plan-title">Revisar limpeza</h2>
+                <p>Diálogo de teste para validar z-index acima do backdrop.</p>
+                <div className="plan-footer">
+                  <button type="button" className="secondary-button" onClick={() => setOpenDialog(false)}>Fechar</button>
+                </div>
+              </section>
+            </div>
+          )}
+        </section>
+      </main>
+      <Toaster />
+    </div>
+  );
+}
+
+const isDevToastsRoute = import.meta.env.DEV && window.location.pathname === "/dev/toasts";
+createRoot(document.getElementById("root")!).render(<React.StrictMode>{isDevToastsRoute ? <DevToastsPage/> : <App/>}</React.StrictMode>);

@@ -1,29 +1,11 @@
-import { useEffect, useRef } from "react";
-import { CircleCheck, TriangleAlert, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CircleCheck, Info, TriangleAlert, X } from "lucide-react";
+import { notify, type ToastItem } from "../lib/notify";
 
-export type ToastKind = "success" | "error";
-
-export interface ToastItem {
-  id: string;
-  kind: ToastKind;
-  title: string;
-  description?: string;
-  groupKey?: string;
-  count?: number;
-  retryLabel?: string;
-  onRetry?: () => void;
-}
-
-interface ToasterProps {
-  toasts: ToastItem[];
-  onDismiss: (id: string) => void;
-}
-
-const AUTO_DISMISS_MS = 4000;
-
-function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: string) => void }) {
+function ToastCard({ toast }: { toast: ToastItem }) {
   const timerRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
+  const [retrying, setRetrying] = useState(false);
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -34,14 +16,14 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
 
   const startTimer = () => {
     clearTimer();
-    if (pausedRef.current) return;
-    timerRef.current = window.setTimeout(() => onDismiss(toast.id), AUTO_DISMISS_MS);
+    if (pausedRef.current || retrying) return;
+    timerRef.current = window.setTimeout(() => notify.dismiss(toast.id), toast.durationMs);
   };
 
   useEffect(() => {
     startTimer();
     return clearTimer;
-  }, [toast.id, toast.count, toast.title, toast.description]);
+  }, [toast.id, toast.updatedAt, toast.durationMs, retrying]);
 
   const handlePause = () => {
     pausedRef.current = true;
@@ -53,10 +35,25 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
     startTimer();
   };
 
+  const handleRetry = async () => {
+    if (!toast.onRetry || retrying) return;
+    setRetrying(true);
+    clearTimer();
+    try {
+      await toast.onRetry();
+      notify.dismiss(toast.id);
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const Icon = toast.kind === "error" ? TriangleAlert : toast.kind === "info" ? Info : CircleCheck;
+
   return (
     <div
       className={`toast-card ${toast.kind}`}
       role={toast.kind === "error" ? "alert" : "status"}
+      tabIndex={-1}
       onMouseEnter={handlePause}
       onMouseLeave={handleResume}
       onFocus={handlePause}
@@ -65,9 +62,16 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
           handleResume();
         }
       }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          event.preventDefault();
+          notify.dismiss(toast.id);
+        }
+      }}
     >
       <span className="toast-icon" aria-hidden="true">
-        {toast.kind === "error" ? <TriangleAlert size={17} /> : <CircleCheck size={17} />}
+        <Icon size={18} />
       </span>
       <div className="toast-body">
         <strong className="toast-title">{toast.title}</strong>
@@ -76,24 +80,23 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
             {toast.description}
           </p>
         )}
+        {toast.kind === "error" && toast.onRetry && (
+          <button
+            type="button"
+            className="toast-retry"
+            disabled={retrying}
+            aria-busy={retrying}
+            onClick={() => void handleRetry()}
+          >
+            {retrying ? "Tentando…" : (toast.retryLabel ?? "Tentar de novo")}
+          </button>
+        )}
       </div>
-      {toast.kind === "error" && toast.onRetry && (
-        <button
-          type="button"
-          className="secondary-button toast-retry"
-          onClick={() => {
-            onDismiss(toast.id);
-            toast.onRetry?.();
-          }}
-        >
-          {toast.retryLabel ?? "Tentar de novo"}
-        </button>
-      )}
       <button
         type="button"
         className="toast-dismiss"
         aria-label="Fechar notificação"
-        onClick={() => onDismiss(toast.id)}
+        onClick={() => notify.dismiss(toast.id)}
       >
         <X size={16} />
       </button>
@@ -101,23 +104,27 @@ function ToastCard({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: str
   );
 }
 
-export function Toaster({ toasts, onDismiss }: ToasterProps) {
+export function Toaster() {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  useEffect(() => notify.subscribe(setToasts), []);
+
   useEffect(() => {
     if (toasts.length === 0) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (document.querySelector('[role="dialog"]')) return;
       const latest = toasts[toasts.length - 1];
-      if (latest) onDismiss(latest.id);
+      if (latest) notify.dismiss(latest.id);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toasts, onDismiss]);
+  }, [toasts]);
 
   return (
     <div className="toast-region" aria-live="polite" aria-relevant="additions text">
       {toasts.map((toast) => (
-        <ToastCard key={toast.id} toast={toast} onDismiss={onDismiss} />
+        <ToastCard key={toast.id} toast={toast} />
       ))}
     </div>
   );

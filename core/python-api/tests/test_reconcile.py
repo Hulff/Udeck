@@ -129,3 +129,111 @@ def test_reconcile_indexes_manually_added_file_and_removes_index_entry(tmp_path:
     assert del_res.status_code == 200
     assert client.get("/api/library", headers=headers).json() == []
     assert client.delete(f"/api/library/{track_id}", headers=headers).status_code == 404
+
+
+def test_apply_duplicates_happy_path_missing_file_unknown_id_and_500_handler(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    db = app.state.db
+
+    winner_file = cfg.music_dir / "Song (FLAC).flac"
+    loser_file = cfg.music_dir / "Song (MP3).mp3"
+    winner_file.write_bytes(b"flac-data")
+    loser_file.write_bytes(b"mp3-data")
+
+    db.upsert_track({
+        "id": "win-1",
+        "path": str(winner_file),
+        "title": "Song",
+        "artist": "Artist",
+        "codec": "flac",
+        "bitrate_kbps": 900,
+        "duration_sec": 200,
+        "file_size_bytes": 9,
+    })
+    db.upsert_track({
+        "id": "lose-1",
+        "path": str(loser_file),
+        "title": "Song",
+        "artist": "Artist",
+        "codec": "mp3",
+        "bitrate_kbps": 128,
+        "duration_sec": 200,
+        "file_size_bytes": 8,
+    })
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        groups = client.get("/api/duplicates", headers=headers).json()
+        assert len(groups) == 1
+        grp = groups[0]
+
+        # 1. Happy path: move candidate to .trash, winner stays
+        plan_res = client.post(
+            "/api/duplicates/plan",
+            json={
+                "group_id": grp["group_id"],
+                "actions": [{"type": "move_to_trash", "target_index": 1, "artist": "Artist", "title": "Song"}],
+            },
+            headers=headers,
+        )
+        assert plan_res.status_code == 200
+        apply_res = client.post(
+            "/api/duplicates/apply",
+            json={"plan_id": plan_res.json()["plan_id"]},
+            headers=headers,
+        )
+        assert apply_res.status_code == 200
+        assert winner_file.is_file()
+        assert not loser_file.exists()
+        assert list(cfg.trash_dir.glob("Song (MP3)__*"))
+
+        # 2. Missing file: candidate deleted manually before apply -> 409 friendly pt-BR message
+        loser2 = cfg.music_dir / "Song (OPUS).opus"
+        loser2.write_bytes(b"opus-data")
+        db.upsert_track({
+            "id": "lose-2",
+            "path": str(loser2),
+            "title": "Song",
+            "artist": "Artist",
+            "codec": "opus",
+            "bitrate_kbps": 96,
+            "duration_sec": 200,
+            "file_size_bytes": 9,
+        })
+        grp2 = client.get("/api/duplicates", headers=headers).json()[0]
+        plan2 = client.post(
+            "/api/duplicates/plan",
+            json={
+                "group_id": grp2["group_id"],
+                "actions": [{"type": "move_to_trash", "target_index": 1, "artist": "Artist", "title": "Song"}],
+            },
+            headers=headers,
+        ).json()
+        loser2.unlink()
+        missing_res = client.post("/api/duplicates/apply", json={"plan_id": plan2["plan_id"]}, headers=headers)
+        assert missing_res.status_code == 409
+        assert "Arquivo não encontrado" in missing_res.json()["detail"]
+
+        # 3. Unknown track ID -> 404 "Faixa não encontrada. Atualize a biblioteca."
+        from udeck_api.security import create_plan
+
+        unknown_plan = create_plan(
+            db,
+            "duplicates_apply",
+            "Plano",
+            ["missing"],
+            {"actions": [{"type": "move_to_trash", "target_index": 1, "track_id": "does-not-exist", "artist": "A", "title": "B"}]},
+        )
+        unknown_res = client.post("/api/duplicates/apply", json={"plan_id": unknown_plan["plan_id"]}, headers=headers)
+        assert unknown_res.status_code == 404
+        assert unknown_res.json()["detail"] == "Faixa não encontrada. Atualize a biblioteca."
+
+        # 4. Global 500 exception handler returns stable JSON shape
+        monkeypatch.setattr("udeck_api.main.find_duplicate_groups", lambda _db: (_ for _ in ()).throw(RuntimeError("boom")))
+        err_res = client.get("/api/duplicates", headers=headers)
+        assert err_res.status_code == 500
+        assert err_res.json() == {"code": "internal_error", "message": "Algo deu errado. Tente de novo."}

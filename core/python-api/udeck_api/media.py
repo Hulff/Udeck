@@ -190,8 +190,6 @@ def search_youtube(
     _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
     _apply_js_runtime_opts(opts, js_runtime=js_runtime)
     full_query = f"{query.strip()} audio".strip()
-    if on_event:
-        on_event({"stage": "resolving", "progress": None, "speed": None, "eta": None})
     with YoutubeDL(opts) as ydl:
         info = _run_ydl_extract(ydl, f"ytsearch{limit}:{full_query}", download=False, collector=collector)
 

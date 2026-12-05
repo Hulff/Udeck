@@ -17,5 +17,16 @@ dependencies = [
   "rapidfuzz>=3.10.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.8.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

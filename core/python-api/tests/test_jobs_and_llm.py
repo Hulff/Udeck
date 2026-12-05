@@ -1,7 +1,6 @@
 """Tests for download job cancel/retry lifecycle, RAM guard, SHA-256, and LLM fallback."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import sys
 from pathlib import Path
@@ -12,7 +11,7 @@ API_ROOT = Path(__file__).resolve().parents[1]
 if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
-from udeck_api import llm_runtime, media  # noqa: E402
+from udeck_api import llm_runtime  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
 
