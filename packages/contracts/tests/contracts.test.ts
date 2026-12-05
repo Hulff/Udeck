@@ -5,6 +5,14 @@ import {
   TrackSchema,
   DownloadJobSchema,
   LlmDuplicateVerdictSchema,
+  ChatSessionSchema,
+  ChatSessionMessageSchema,
+  ChatListParamsSchema,
+  ChatListResponseSchema,
+  ChatDetailSchema,
+  ChatSessionJsonSchema,
+  ChatMessageJsonSchema,
+  generateChatTitle,
   normalizeText,
   cleanTitleNoise,
   detectIsLive,
@@ -129,5 +137,132 @@ describe("Contracts & Rules Parity Tests", () => {
       ],
     };
     expect(() => LlmDuplicateVerdictSchema.parse(tooManyActions)).toThrow();
+  });
+
+  it("validates chat session & message Zod schemas and JSON Schema 2020-12 exports", () => {
+    const session = {
+      id: "chat-1",
+      title: "Legião Urbana - Eduardo e Mônica",
+      createdAt: "2026-12-05T05:00:00.000Z",
+      updatedAt: "2026-12-05T05:01:00.000Z",
+      messageCount: 2,
+    };
+    expect(ChatSessionSchema.parse(session)).toEqual(session);
+    expect(() =>
+      ChatSessionSchema.parse({ ...session, messageCount: -1 })
+    ).toThrow();
+    expect(() => ChatSessionSchema.parse({ ...session, id: "" })).toThrow();
+
+    const userMsg = {
+      id: "msg-1",
+      chatId: "chat-1",
+      role: "user" as const,
+      content: "quero baixar Legião Urbana - Eduardo e Mônica",
+      createdAt: "2026-12-05T05:00:00.000Z",
+    };
+    const appMsg = {
+      id: "msg-2",
+      chatId: "chat-1",
+      role: "app" as const,
+      content: "Encontrei 3 resultados para Legião Urbana.",
+      createdAt: "2026-12-05T05:01:00.000Z",
+    };
+    expect(ChatSessionMessageSchema.parse(userMsg)).toEqual(userMsg);
+    expect(ChatSessionMessageSchema.parse(appMsg)).toEqual(appMsg);
+    expect(() =>
+      ChatSessionMessageSchema.parse({ ...userMsg, role: "assistant" })
+    ).toThrow();
+
+    expect(ChatListParamsSchema.parse({ limit: 20, cursor: null })).toEqual({
+      limit: 20,
+      cursor: null,
+    });
+    expect(
+      ChatListResponseSchema.parse({
+        items: [session],
+        nextCursor: null,
+        total: 1,
+      })
+    ).toEqual({
+      items: [session],
+      nextCursor: null,
+      total: 1,
+    });
+    expect(
+      ChatDetailSchema.parse({
+        session,
+        messages: [userMsg, appMsg],
+      })
+    ).toEqual({
+      session,
+      messages: [userMsg, appMsg],
+    });
+
+    expect(ChatSessionJsonSchema.$schema).toBe(
+      "https://json-schema.org/draft/2020-12/schema"
+    );
+    expect(ChatSessionJsonSchema.type).toBe("object");
+    expect(ChatSessionJsonSchema.additionalProperties).toBe(false);
+    expect(ChatSessionJsonSchema.required).toEqual([
+      "id",
+      "title",
+      "createdAt",
+      "updatedAt",
+      "messageCount",
+    ]);
+    expect(Object.keys(ChatSessionJsonSchema.properties)).toEqual([
+      "id",
+      "title",
+      "createdAt",
+      "updatedAt",
+      "messageCount",
+    ]);
+    expect(ChatSessionJsonSchema.properties.messageCount).toEqual({
+      type: "integer",
+      minimum: 0,
+    });
+
+    expect(ChatMessageJsonSchema.$schema).toBe(
+      "https://json-schema.org/draft/2020-12/schema"
+    );
+    expect(ChatMessageJsonSchema.type).toBe("object");
+    expect(ChatMessageJsonSchema.additionalProperties).toBe(false);
+    expect(ChatMessageJsonSchema.required).toEqual([
+      "id",
+      "chatId",
+      "role",
+      "content",
+      "createdAt",
+    ]);
+    expect(Object.keys(ChatMessageJsonSchema.properties)).toEqual([
+      "id",
+      "chatId",
+      "role",
+      "content",
+      "createdAt",
+    ]);
+    expect(ChatMessageJsonSchema.properties.role).toEqual({
+      type: "string",
+      enum: ["user", "app"],
+    });
+  });
+
+  it("generates deterministic chat titles matching fixtures", () => {
+    const fixturePath = path.resolve(
+      import.meta.dirname,
+      "../fixtures/chat_titles.json"
+    );
+    const data = JSON.parse(fs.readFileSync(fixturePath, "utf-8")) as Array<{
+      input: string;
+      expected_title: string;
+    }>;
+
+    expect(data).toHaveLength(10);
+    for (const item of data) {
+      const generated = generateChatTitle(item.input);
+      expect(generated, item.input).toBe(item.expected_title);
+      expect(generated.length).toBeLessThanOrEqual(40);
+      expect(generated.length).toBeGreaterThan(0);
+    }
   });
 });

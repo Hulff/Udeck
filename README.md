@@ -82,3 +82,7 @@ Optional YouTube cookies & JS runtime for `yt-dlp` (if YouTube requests bot veri
 - `UDECK_YTDLP_COOKIES_FROM_BROWSER` — browser name and optional profile (e.g. `firefox` or `firefox:default`)
 - `UDECK_YTDLP_COOKIES_FILE` — path to a Netscape-format `cookies.txt` file (takes priority over `UDECK_YTDLP_COOKIES_FROM_BROWSER`)
 - `UDECK_YTDLP_JS_RUNTIME` — JS runtime for `yt-dlp[default]` (e.g. `deno`, `deno:/usr/bin/deno`, or `node`; uses `yt-dlp` default when unset)
+
+### Library Endpoint (`GET /api/library`)
+- Query parameters: `q`, repeated `artists`, `albums`, `formats` (`m4a` | `opus` | `mp3`), `status` (`all` | `present` | `duplicates` | `missing` | `incomplete_tags`), `added_from`, `added_to`, `duration_min`, `duration_max`, `sort` (`recent` | `title` | `artist` | `album` | `duration` | `size`), `order` (`asc` | `desc`), `limit` (`1..500`), `cursor`, and `include_facets=true`.
+- When structured params or `include_facets=true` are passed, returns `{ items, filtered_count, total_count, total_duration_sec, next_cursor, facets }` with `status=missing` excluded from default results and counters unless `status=missing` is selected.

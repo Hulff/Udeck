@@ -15,13 +15,13 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
-  TriangleAlert,
   Undo2,
   X,
   Zap,
 } from "lucide-react";
 import {
   filterRelevantResults,
+  generateChatTitle,
   restorePersistedMessages,
   sanitizeMessagesForPersistence,
   stripCommandWords,
@@ -30,6 +30,7 @@ import {
   type AppChatMessage,
   type ArtistCandidate,
   type ChatMessage,
+  type ChatSession,
   type ChatThread,
   type DownloadFormat,
   type DownloadJob,
@@ -45,7 +46,9 @@ import { mockEngine, type PrototypeEngine } from "./mockEngine";
 import { HttpEngine } from "./engine/httpEngine";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
 import { ChatMessageList } from "./components/ChatMessageList";
+import { ChatSidebarSection } from "./components/ChatSidebarSection";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
+import { LibraryView } from "./components/LibraryView";
 import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
 
@@ -136,6 +139,30 @@ function summarizePendingAppMessage(msg: AppChatMessage, openAlbumPlan?: BoundAl
   return msg.summary || (msg.normalizedQuery ? `Conversa · “${msg.normalizedQuery}”` : "Conversa anterior");
 }
 
+function parseLocationState(): { page: Page; chatId: string | null } {
+  if (typeof window === "undefined") return { page: "chat", chatId: null };
+  const hash = window.location.hash.replace(/^#/, "");
+  if (hash === "library" || hash === "duplicates" || hash === "history" || hash === "settings") {
+    return { page: hash, chatId: null };
+  }
+  const match = window.location.pathname.match(/^\/chat\/([^/]+)\/?$/);
+  if (match) {
+    try {
+      return { page: "chat", chatId: decodeURIComponent(match[1]) };
+    } catch {
+      return { page: "chat", chatId: match[1] };
+    }
+  }
+  return { page: "chat", chatId: null };
+}
+
+function pushChatUrl(chatId: string | null, replace = false): void {
+  if (typeof window === "undefined") return;
+  const targetPath = chatId ? `/chat/${encodeURIComponent(chatId)}` : "/chat";
+  if (window.location.pathname === targetPath && !window.location.hash) return;
+  window.history[replace ? "replaceState" : "pushState"]({ page: "chat", chatId }, "", targetPath);
+}
+
 export function App({
   initialEngineMode = "api",
   engineOverride,
@@ -143,7 +170,10 @@ export function App({
   relevanceThreshold = 0.55,
 }: AppProps = {}) {
   const isWideDesktop = useIsWideDesktop();
-  const [page, setPage] = useState<Page>("chat");
+  const [page, setPage] = useState<Page>(() => parseLocationState().page);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [recentChats, setRecentChats] = useState<ChatSession[]>([]);
+  const [totalChats, setTotalChats] = useState(0);
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [archivedThreads, setArchivedThreads] = useState<ChatThread[]>([]);
@@ -156,6 +186,7 @@ export function App({
   const [albumPlan, setAlbumPlan] = useState<BoundAlbumPlanState | null>(null);
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
   const [library, setLibrary] = useState<Track[]>([]);
+  const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);
   const [jobActionId, setJobActionId] = useState<string | null>(null);
@@ -189,6 +220,11 @@ export function App({
   const doubleSubmitRef = useRef<{ stamp: number; text: string }>({ stamp: 0, text: "" });
   const inFlightControllersRef = useRef<Map<string, AbortController>>(new Map());
   const chatHydratedRef = useRef(false);
+  const shouldPersistChatRef = useRef(false);
+  const initialRouteChatIdRef = useRef<string | null>(parseLocationState().chatId);
+  const activeChatIdRef = useRef<string | null>(activeChatId);
+  activeChatIdRef.current = activeChatId;
+  const creatingChatPromiseRef = useRef<Promise<string | null> | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
   const pageRef = useRef<Page>(page);
@@ -240,23 +276,86 @@ export function App({
     void engine.getModelStatus().then(setModelStatus).catch(() => undefined);
   }, [engine, engineMode, connection]);
 
-  // Restore persisted chat thread & archived conversations
+  async function refreshRecentChats() {
+    if (engineMode === "api" && connection !== "connected") return;
+    try {
+      const res = await engine.listChats({ limit: 8 });
+      setRecentChats(res.items);
+      setTotalChats(res.total);
+    } catch {
+      /* keep existing recents */
+    }
+  }
+
+  function restoreChatMessagesFromDetail(
+    detail: NonNullable<Awaited<ReturnType<PrototypeEngine["getChat"]>>>,
+  ): ChatMessage[] {
+    if (detail.threadMessages && detail.threadMessages.length > 0) {
+      return restorePersistedMessages(detail.threadMessages);
+    }
+    return detail.messages.map((m) =>
+      m.role === "user"
+        ? ({
+            id: m.id,
+            role: "user",
+            text: m.content,
+            mode: null,
+            timestamp: m.createdAt,
+          } satisfies UserChatMessage)
+        : ({
+            id: m.id,
+            role: "app",
+            requestId: m.id,
+            userMessageId: "",
+            text: m.content,
+            mode: null,
+            normalizedQuery: "",
+            command: "",
+            timestamp: m.createdAt,
+            status: "confirmed",
+            collapsed: true,
+            summary: m.content,
+            outcome: m.content,
+            canReopen: false,
+          } satisfies AppChatMessage),
+    );
+  }
+
+  // Restore recent chats list, archived threads, and /chat/:id on mount
   useEffect(() => {
     if (engineMode === "api" && connection !== "connected") return;
     let cancelled = false;
     chatHydratedRef.current = false;
-    void engine
-      .getChatState()
-      .then((state) => {
+    const initialChatId = initialRouteChatIdRef.current;
+
+    void Promise.all([
+      engine.listChats({ limit: 8 }).catch(() => ({ items: [], nextCursor: null, total: 0 })),
+      engine.getChatState().catch(() => ({ active: null, archived: [] })),
+      initialChatId ? engine.getChat(initialChatId).catch(() => null) : Promise.resolve(null),
+    ])
+      .then(([chatsRes, chatState, detail]) => {
         if (cancelled) return;
-        if (state.active && state.active.messages.length > 0 && messagesRef.current.length === 0) {
-          setMessages((current) => {
-            if (current.length > 0) return current;
-            return restorePersistedMessages(state.active!.messages);
-          });
-          setActiveThreadId(state.active.id);
+        setRecentChats(chatsRes.items);
+        setTotalChats(chatsRes.total);
+        setArchivedThreads(chatState.archived);
+
+        if (initialChatId) {
+          initialRouteChatIdRef.current = null;
+          if (detail) {
+            if (messagesRef.current.length === 0 && activeChatIdRef.current === null) {
+              shouldPersistChatRef.current = false;
+              activeChatIdRef.current = detail.session.id;
+              setActiveChatId(detail.session.id);
+              setActiveThreadId(detail.session.id);
+              setMessages(restoreChatMessagesFromDetail(detail));
+            }
+          } else if (messagesRef.current.length === 0 && activeChatIdRef.current === null) {
+            activeChatIdRef.current = null;
+            setActiveChatId(null);
+            setMessages([]);
+            pushChatUrl(null, true);
+          }
         }
-        setArchivedThreads(state.archived);
         chatHydratedRef.current = true;
         setChatHydrationTick((n) => n + 1);
       })
@@ -271,21 +370,30 @@ export function App({
     };
   }, [engine, engineMode, connection]);
 
-  // Persist active thread compactly whenever messages update
+  // Persist active thread and active chat session compactly whenever messages update
   useEffect(() => {
-    if (!chatHydratedRef.current) return;
+    if (!chatHydratedRef.current || !shouldPersistChatRef.current) return;
     if (engineMode === "api" && connection !== "connected") return;
     if (messages.length === 0) return;
     const firstUser = messages.find((m): m is UserChatMessage => m.role === "user");
-    const title = firstUser?.text.slice(0, 60) || "Conversa";
+    const title = firstUser ? generateChatTitle(firstUser.text) : "Conversa";
+    const persisted = sanitizeMessagesForPersistence(messages);
     void engine
       .saveActiveThread({
         id: activeThreadId,
         title,
-        messages: sanitizeMessagesForPersistence(messages),
+        messages: persisted,
       })
       .catch(() => undefined);
-  }, [messages, activeThreadId, engine, engineMode, connection, chatHydrationTick]);
+
+    const chatId = activeChatIdRef.current;
+    if (chatId && engine.saveChatMessages) {
+      void engine
+        .saveChatMessages(chatId, persisted, title)
+        .then(() => refreshRecentChats())
+        .catch(() => undefined);
+    }
+  }, [messages, activeChatId, activeThreadId, engine, engineMode, connection, chatHydrationTick]);
 
   useEffect(() => {
     if (!liveEventsEnabled || (engineMode === "api" && connection !== "connected")) {
@@ -298,8 +406,11 @@ export function App({
         const rest = current.filter((item) => item.job_id !== job.job_id);
         return [job, ...rest].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a)).slice(0, 40);
       });
-      if (job.status === "done" && pageRef.current !== "chat") {
-        void refreshActivePage(pageRef.current, true);
+      if (job.status === "done") {
+        setLibraryRefreshSignal((n) => n + 1);
+        if (pageRef.current !== "chat") {
+          void refreshActivePage(pageRef.current, true);
+        }
       }
     };
     if (engineOverride) {
@@ -332,6 +443,7 @@ export function App({
     requestId: string,
     updater: (current: AppChatMessage) => AppChatMessage,
   ) {
+    shouldPersistChatRef.current = true;
     setMessages((current) =>
       current.map((item) => {
         if (item.id === appMsgId && item.role === "app" && item.requestId === requestId) {
@@ -343,6 +455,7 @@ export function App({
   }
 
   function updateAppMessageById(appMsgId: string, updater: (current: AppChatMessage) => AppChatMessage) {
+    shouldPersistChatRef.current = true;
     setMessages((current) =>
       current.map((item) => (item.id === appMsgId && item.role === "app" ? updater(item) : item)),
     );
@@ -392,7 +505,10 @@ export function App({
     if (engineMode === "api" && connection !== "connected") return;
     if (!silent) setRefreshing(true);
     try {
-      if (targetPage === "library") setLibrary(await engine.refreshLibrary());
+      if (targetPage === "library") {
+        setLibrary(await engine.refreshLibrary());
+        setLibraryRefreshSignal((n) => n + 1);
+      }
       if (targetPage === "duplicates") {
         const [groups, tracks] = await Promise.all([engine.listDuplicates(), engine.listLibrary()]);
         setDupes(groups);
@@ -439,12 +555,21 @@ export function App({
       setBusy(true);
       try {
         abortAllInFlight();
+        const chatToDelete = activeChatIdRef.current;
         await engine.clearActiveThread();
+        if (chatToDelete) {
+          await engine.deleteChat(chatToDelete).catch(() => undefined);
+        }
+        activeChatIdRef.current = null;
+        setActiveChatId(null);
+        shouldPersistChatRef.current = false;
         setMessages([]);
         setActiveThreadId(makeId("thread"));
         setPlan(null);
         setAlbumPlan(null);
         setPage("chat");
+        pushChatUrl(null);
+        void refreshRecentChats();
         notify.info({ title: "Conversa limpa", description: "O histórico atual foi removido." });
       } catch (error) {
         reportFailure("Não foi possível limpar a conversa", error);
@@ -475,6 +600,7 @@ export function App({
       if (plan.type === "duplicates") {
         await engine.applyDuplicatesPlan(plan.details.plan_id);
         await refreshActivePage("duplicates", true);
+        setLibraryRefreshSignal((n) => n + 1);
         summary = "Limpeza aplicada · movido para .trash";
         notify.success({
           title: "Movido para .trash",
@@ -483,6 +609,7 @@ export function App({
       } else if (plan.type === "remove_index") {
         await engine.removeTrackFromIndex(plan.track.id);
         setLibrary((current) => current.filter((item) => item.id !== plan.track.id));
+        setLibraryRefreshSignal((n) => n + 1);
         summary = `Removida do índice · ${plan.track.title}`;
         notify.success({
           title: "Removida do índice",
@@ -1296,6 +1423,7 @@ export function App({
       setInputMode(null);
     }
     setPage("chat");
+    shouldPersistChatRef.current = true;
 
     // Collapse any older pending app cards to 1-line summaries and append the new turn
     setMessages((current) => [
@@ -1318,6 +1446,33 @@ export function App({
     composerInputRef.current?.focus();
     window.requestAnimationFrame(() => composerInputRef.current?.focus());
 
+    if (!activeChatIdRef.current && !creatingChatPromiseRef.current) {
+      const generatedTitle = generateChatTitle(raw);
+      creatingChatPromiseRef.current = engine
+        .createChat({ title: generatedTitle, firstMessage: raw })
+        .then(async (session) => {
+          if (activeChatIdRef.current === null && messagesRef.current.length > 0) {
+            activeChatIdRef.current = session.id;
+            setActiveChatId(session.id);
+            setActiveThreadId(session.id);
+            pushChatUrl(session.id);
+            if (engine.saveChatMessages) {
+              await engine.saveChatMessages(
+                session.id,
+                sanitizeMessagesForPersistence(messagesRef.current),
+                generatedTitle,
+              );
+            }
+            void refreshRecentChats();
+          }
+          return session.id;
+        })
+        .catch(() => null)
+        .finally(() => {
+          creatingChatPromiseRef.current = null;
+        });
+    }
+
     await executeTurnForMessage(appMsgId, requestId, raw, activeMode, typedArtist, {
       signal: controller.signal,
     });
@@ -1336,6 +1491,7 @@ export function App({
 
     setPlan(null);
     setAlbumPlan(null);
+    shouldPersistChatRef.current = true;
     setMessages((current) =>
       current.map((item) => {
         if (item.role === "app" && item.id === msg.id) {
@@ -1426,7 +1582,7 @@ export function App({
     }
   }
 
-  async function startNewConversation() {
+  async function startNewConversation(opts?: { skipPushState?: boolean }) {
     abortAllInFlight();
     setPage("chat");
     setMenuOpen(false);
@@ -1436,9 +1592,16 @@ export function App({
     setArtistInput("");
     setInputMode(null);
     setModePinned(false);
+    creatingChatPromiseRef.current = null;
     const hadMessages = messagesRef.current.length > 0;
+    shouldPersistChatRef.current = false;
+    activeChatIdRef.current = null;
+    setActiveChatId(null);
     setMessages([]);
     setActiveThreadId(makeId("thread"));
+    if (!opts?.skipPushState) {
+      pushChatUrl(null);
+    }
     composerInputRef.current?.focus();
 
     if (hadMessages && (engineMode === "demo" || connection === "connected")) {
@@ -1451,10 +1614,80 @@ export function App({
     }
   }
 
-  async function navigate(next: Page) {
+  async function openExistingChat(chatId: string, opts?: { skipPushState?: boolean }) {
+    abortAllInFlight();
+    setPage("chat");
+    setMenuOpen(false);
+    setPlan(null);
+    setAlbumPlan(null);
+    setDraft("");
+    setArtistInput("");
+    creatingChatPromiseRef.current = null;
+    shouldPersistChatRef.current = false;
+    activeChatIdRef.current = chatId;
+    setActiveChatId(chatId);
+    setActiveThreadId(chatId);
+    if (!opts?.skipPushState) {
+      pushChatUrl(chatId);
+    }
+    try {
+      const detail = await engine.getChat(chatId);
+      if (activeChatIdRef.current !== chatId) return;
+      if (!detail) {
+        activeChatIdRef.current = null;
+        setActiveChatId(null);
+        setMessages([]);
+        pushChatUrl(null, true);
+        notify.info({ title: "Conversa não encontrada" });
+        return;
+      }
+      setMessages(restoreChatMessagesFromDetail(detail));
+    } catch (error) {
+      reportFailure("Não foi possível abrir a conversa", error);
+    }
+  }
+
+  async function handleRenameChat(chatId: string, newTitle: string) {
+    try {
+      const updated = await engine.renameChat(chatId, newTitle);
+      setRecentChats((current) => current.map((item) => (item.id === chatId ? updated : item)));
+      void refreshRecentChats();
+      notify.success({ title: "Conversa renomeada", description: updated.title });
+    } catch (error) {
+      reportFailure("Não foi possível renomear a conversa", error);
+    }
+  }
+
+  async function handleDeleteChat(chatId: string) {
+    try {
+      await engine.deleteChat(chatId);
+      setRecentChats((current) => current.filter((item) => item.id !== chatId));
+      setTotalChats((count) => Math.max(0, count - 1));
+      if (activeChatIdRef.current === chatId) {
+        abortAllInFlight();
+        shouldPersistChatRef.current = false;
+        activeChatIdRef.current = null;
+        setActiveChatId(null);
+        setMessages([]);
+        setPlan(null);
+        setAlbumPlan(null);
+        setPage("chat");
+        pushChatUrl(null);
+      }
+      void refreshRecentChats();
+      notify.info({ title: "Conversa excluída" });
+    } catch (error) {
+      reportFailure("Não foi possível excluir a conversa", error);
+    }
+  }
+
+  async function navigate(next: Page, opts?: { skipPushState?: boolean }) {
     if (next === "chat") {
       setPage("chat");
       setMenuOpen(false);
+      if (!opts?.skipPushState) {
+        pushChatUrl(activeChatIdRef.current);
+      }
       return;
     }
     setPage(next);
@@ -1489,6 +1722,37 @@ export function App({
     }
   }
 
+  const popStateHandlersRef = useRef({
+    navigate,
+    openExistingChat,
+    startNewConversation,
+  });
+  popStateHandlersRef.current = {
+    navigate,
+    openExistingChat,
+    startNewConversation,
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseLocationState();
+      setMenuOpen(false);
+      setPlan(null);
+      setAlbumPlan(null);
+      if (next.page !== "chat") {
+        void popStateHandlersRef.current.navigate(next.page, { skipPushState: true });
+        return;
+      }
+      if (next.chatId) {
+        void popStateHandlersRef.current.openExistingChat(next.chatId, { skipPushState: true });
+        return;
+      }
+      void popStateHandlersRef.current.startNewConversation({ skipPushState: true });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   useEffect(() => {
     const onFocus = () => {
       if (pageRef.current === "chat") return;
@@ -1502,7 +1766,6 @@ export function App({
   }, [engineMode, connection]);
 
   const destinations: { id: Page; label: string; icon: React.ReactNode; count?: string }[] = [
-    { id: "chat", label: "Nova conversa", icon: <MessageSquarePlus /> },
     { id: "history", label: "Histórico", icon: <History /> },
     { id: "library", label: "Biblioteca", icon: <Library /> },
     { id: "duplicates", label: "Duplicados", icon: <Copy />, count: dupes.length > 0 ? String(dupes.length) : undefined },
@@ -1552,13 +1815,22 @@ export function App({
           <span /> {engineMode === "demo" ? "Demonstração · dados simulados" : "Protótipo · API local"}
         </div>
         <nav id="primary-navigation" aria-label="Navegação principal">
+          <button
+            type="button"
+            className="primary-button sidebar-new-chat-btn"
+            aria-current={page === "chat" && activeChatId === null ? "page" : undefined}
+            onClick={() => void startNewConversation()}
+          >
+            <MessageSquarePlus size={18} />
+            <span>Nova conversa</span>
+          </button>
           {destinations.map((item) => (
             <button
               key={item.id}
               type="button"
               className={`nav-item ${page === item.id ? "active" : ""}`}
               aria-current={page === item.id ? "page" : undefined}
-              onClick={() => (item.id === "chat" ? void startNewConversation() : void navigate(item.id))}
+              onClick={() => void navigate(item.id)}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -1582,6 +1854,19 @@ export function App({
             </button>
           )}
         </nav>
+        <ChatSidebarSection
+          chats={recentChats}
+          totalChats={totalChats}
+          activeChatId={activeChatId}
+          isChatPage={page === "chat"}
+          onSelectChat={(chatId) => void openExistingChat(chatId)}
+          onRenameChat={handleRenameChat}
+          onDeleteChat={handleDeleteChat}
+          onLoadAllChats={async () => {
+            const res = await engine.listChats({ limit: 200 });
+            return res.items;
+          }}
+        />
         <div className="sidebar-bottom">
           <button
             type="button"
@@ -1933,67 +2218,27 @@ export function App({
 
             {page !== "chat" && (
               <div className="content-scroll">
-                {page === "library" && (() => {
-                  const presentCount = library.filter((track) => track.status !== "missing").length;
-                  return (
-                    <section className="content-page">
-                      <PageHeading
-                        kicker="SUA COLEÇÃO"
-                        title="Biblioteca"
-                        description="Músicas registradas na biblioteca local."
-                        onRefresh={() => void refreshActivePage("library")}
-                        refreshing={refreshing}
-                      />
-                      <div className="empty-panel">
-                        <Library />
-                        <h2>
-                          {presentCount
-                            ? `${presentCount} ${presentCount === 1 ? "faixa" : "faixas"}`
-                            : "Biblioteca vazia"}
-                        </h2>
-                        <p>{engineMode === "demo" ? "Dados de demonstração." : "Leitura local; nenhum arquivo foi alterado."}</p>
-                        {library.map((track) => {
-                          const isMissing = track.status === "missing";
-                          return (
-                            <article className={`library-row ${isMissing ? "missing" : ""}`} key={track.id}>
-                              <div className="cover small">
-                                {isMissing ? <TriangleAlert size={16} className="missing-icon" /> : <Music2 />}
-                              </div>
-                              <div className="library-row-copy">
-                                <strong>{track.title}</strong>
-                                <span>
-                                  {track.artist || "Artista desconhecido"}
-                                  {track.album ? ` · ${track.album}` : ""}
-                                </span>
-                                {isMissing && <span className="missing-label">Arquivo não encontrado</span>}
-                              </div>
-                              {isMissing ? (
-                                <div className="missing-actions">
-                                  <button
-                                    type="button"
-                                    className="secondary-button"
-                                    onClick={() => void handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track")}
-                                  >
-                                    Baixar de novo
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="secondary-button"
-                                    onClick={() => setPlan({ type: "remove_index", track })}
-                                  >
-                                    Remover do índice
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="format-tag">{track.codec}</span>
-                              )}
-                            </article>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  );
-                })()}
+                {page === "library" && (
+                  <section className="content-page">
+                    <PageHeading
+                      kicker="SUA COLEÇÃO"
+                      title="Biblioteca"
+                      description="Músicas registradas na biblioteca local."
+                      onRefresh={() => void refreshActivePage("library")}
+                      refreshing={refreshing}
+                    />
+                    <LibraryView
+                      engineMode={engineMode === "demo" ? "demo" : "local"}
+                      refreshSignal={libraryRefreshSignal}
+                      queryLibrary={(flt, opts) => engine.queryLibrary(flt, opts)}
+                      onRedownloadMissing={(track) =>
+                        void handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track")
+                      }
+                      onRequestRemoveMissing={(track) => setPlan({ type: "remove_index", track })}
+                      onTracksLoaded={setLibrary}
+                    />
+                  </section>
+                )}
 
                 {page === "duplicates" && (
                   <section className="content-page">
@@ -2179,6 +2424,7 @@ export function App({
                                         setActivity((current) =>
                                           current.map((item) => (item.id === undoneEntry.id ? undoneEntry : item)),
                                         );
+                                        setLibraryRefreshSignal((n) => n + 1);
                                         notify.success({
                                           title: "Ação desfeita",
                                           description:

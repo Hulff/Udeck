@@ -1,0 +1,42 @@
+[
+  {
+    "input": "   \n\t  ",
+    "expected_title": "Nova conversa"
+  },
+  {
+    "input": "quero baixar por favor!!!",
+    "expected_title": "Nova conversa"
+  },
+  {
+    "input": "quero baixar Tim Maia - Gostava Tanto de Você",
+    "expected_title": "Tim Maia - Gostava Tanto de Você"
+  },
+  {
+    "input": "  baixe:   Legião Urbana   -   Eduardo e Mônica  ",
+    "expected_title": "Legião Urbana - Eduardo e Mônica"
+  },
+  {
+    "input": "download   Daft Punk — Random Access Memories",
+    "expected_title": "Daft Punk — Random Access Memories"
+  },
+  {
+    "input": "me baixa Elis Regina - Águas de Março, por favor!!",
+    "expected_title": "Elis Regina - Águas de Março"
+  },
+  {
+    "input": "toca Chico Buarque - Construção",
+    "expected_title": "Chico Buarque - Construção"
+  },
+  {
+    "input": "quero baixar R.E.M.",
+    "expected_title": "R.E.M."
+  },
+  {
+    "input": "quero baixar Jorge Ben Jor - A Tábua de Esmeralda (Álbum Completo Remasterizado)",
+    "expected_title": "Jorge Ben Jor - A Tábua de Esmeralda"
+  },
+  {
+    "input": "baixar SupercalifragilisticexpialidociousExtraLongSingleWord",
+    "expected_title": "SupercalifragilisticexpialidociousExtraL"
+  }
+]

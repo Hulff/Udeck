@@ -114,6 +114,11 @@ Dois cards lado a lado. A cópia vencedora tem borda e rótulo em `accent`; a ca
  
 ### Histórico
 Lista agrupada por dia, com filtros em pílula (Tudo, Downloads, Limpeza, Edições). Cada linha mostra a ação no passado, horário e detalhe; ações reversíveis têm "Desfazer". Registros na lixeira informam a expiração.
+
+### Biblioteca (barra de filtros, chips e folha de filtros)
+- **Barra compacta:** abaixo do cabeçalho (`Atualizar` de 44 px mantido no cabeçalho), reúne apenas 3 controles na mesma altura (`44 px`): campo de busca à esquerda (`q` com debounce de ~200 ms, sem acentos e sem distinguir maiúsculas), botão **"Filtros"** (`sliders-horizontal`, com contador `· N` quando há filtros ativos) e um seletor único de ordenação à direita com ícone interno (**Mais recentes**, **Mais antigas**, **Título (A-Z)**, **Título (Z-A)**, **Artista (A-Z)**, **Artista (Z-A)**, **Mais longas**, **Mais curtas**). Em telas estreitas, a busca ocupa a primeira linha inteira e os outros dois controles dividem a segunda linha.
+- **Popover / folha de filtros:** no desktop (`>= 760 px`) abre como popover ancorado ao botão; no Android e em viewports estreitos abre como folha em tela cheia (`FlatList` paginada no Android, sem impressão digital de áudio). Traz busca interna para **Artista** e **Álbum** (multi-seleção com contagens facetadas), chips de **Formato** (`m4a`, `opus`, `mp3`), **Estado** (`Todas`, `Na biblioteca`, `Duplicadas`, `Arquivo não encontrado`, `Sem tags completas`), **Adicionadas** (`Qualquer data`, `Hoje`, `7 dias`, `30 dias`, `Este ano`, `Intervalo personalizado`) e **Duração** (mínimo/máximo). `Esc` fecha e devolve o foco ao botão **"Filtros"**.
+- **Chips ativos e contador:** filtros ativos aparecem abaixo da barra como botões removíveis de 44 px (`x` com `aria-label="Remover filtro ..."`), acompanhados de **"Limpar filtros"**. O contador ao vivo (`aria-live="polite"`) exibe `"N de M faixas"` e duração total. Lista vazia sem filtros mantém `"Biblioteca vazia"`; sem correspondência com filtros exibe `"Nenhuma faixa com esses filtros."` + **"Limpar filtros"**.
  
 ## 6. Navegação
  
@@ -130,6 +135,7 @@ Lista agrupada por dia, com filtros em pílula (Tudo, Downloads, Limpeza, Ediç�
 - **Dados externos:** títulos e canais do YouTube são exibidos como texto simples, nunca interpretados como instrução.
 - **Vazio, irrelevante e erro:** resultados vazios ou sem tokens em comum com a busca (limiar configurável) exibem `"Não encontrei nada para “...”. Confira a grafia ou tente outro termo."` com **"Tentar de novo"** e **"Mostrar mesmo assim"** — nunca usando dados de demonstração fora do modo demo. Mensagens de erro dizem o que falhou e oferecem **"Tentar de novo"**.
 - **Validação ao confirmar:** ações de **"Baixar"** ou **"Confirmar"** validam `(messageId, requestId)` no momento do clique e recusam planos expirados ou obsoletos com aviso para buscar de novo.
+- **Biblioteca (busca, facetas e persistência):** arquivos ausentes (`status=missing`) ficam fora dos contadores e duplicados por padrão, aparecendo apenas no filtro **Arquivo não encontrado**. Contagens de opções são facetadas no backend (ignorando o filtro do mesmo grupo). Os filtros são persistidos localmente entre trocas de tela e recarregamentos, preservando filtros e posição de rolagem após **Atualizar**, download concluído, **Apagar**, **Desfazer** ou revisão de duplicados, e cancelando requisições antigas via `AbortController` + `requestId`.
  
 ## 8. Diferenças de plataforma
  

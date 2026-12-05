@@ -13,12 +13,14 @@ import {
   DownloadJobSchema,
   DuplicateGroupSchema,
   IntentProposalSchema,
+  LibraryQueryResultSchema,
   LlmDuplicateVerdictSchema,
   ModelStatusSchema,
   PlanCardSchema,
   SearchResultSchema,
   TrackSchema,
   normalizeText,
+  resolveAddedDateBounds,
   type ActivityLogEntry,
   type AlbumConfirmResponse,
   type AlbumPlanResponse,
@@ -27,7 +29,10 @@ import {
   type ArtistLatestResponse,
   type ArtistSearchResponse,
   type AskRouteResult,
+  type ChatDetail,
   type ChatFilter,
+  type ChatListResponse,
+  type ChatSession,
   type ChatStateResponse,
   type ChatThread,
   type CommandStepLog,
@@ -37,6 +42,8 @@ import {
   type DuplicateGroup,
   type IntentMode,
   type IntentProposal,
+  type LibraryFilters,
+  type LibraryQueryResult,
   type LlmDuplicateVerdict,
   type ModelStatus,
   type PersistedChatMessage,
@@ -45,6 +52,7 @@ import {
   type Track,
   type UdeckEngine,
 } from "@udeck/contracts";
+import { mockEngine } from "../mockEngine";
 
 export interface HttpEngineOptions {
   /** Loopback URL reported by the desktop host, or the local Vite proxy path. */
@@ -197,6 +205,49 @@ export class HttpEngine implements UdeckEngine {
     if (query) params.set("q", query);
     const rows = await this.call<unknown>(`/api/library${params.size ? `?${params}` : ""}`);
     return TrackSchema.array().parse(rows);
+  }
+
+  async queryLibrary(
+    filters: Partial<LibraryFilters> = {},
+    options: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<LibraryQueryResult> {
+    const params = new URLSearchParams();
+    params.set("include_facets", "true");
+    if (filters.q?.trim()) params.set("q", filters.q.trim());
+    for (const artist of filters.artists ?? []) {
+      if (artist) params.append("artists", artist);
+    }
+    for (const album of filters.albums ?? []) {
+      if (album) params.append("albums", album);
+    }
+    for (const fmt of filters.formats ?? []) {
+      params.append("formats", fmt);
+    }
+    if (filters.status && filters.status !== "all") params.set("status", filters.status);
+    if (filters.addedPreset && filters.addedPreset !== "all") {
+      const { fromSec, toSec } = resolveAddedDateBounds({
+        addedPreset: filters.addedPreset,
+        addedFrom: filters.addedFrom ?? "",
+        addedTo: filters.addedTo ?? "",
+      });
+      if (fromSec !== null) params.set("added_from", String(fromSec));
+      if (toSec !== null) params.set("added_to", String(toSec));
+    }
+    if (filters.durationMin !== undefined && filters.durationMin !== null) {
+      params.set("duration_min", String(filters.durationMin));
+    }
+    if (filters.durationMax !== undefined && filters.durationMax !== null) {
+      params.set("duration_max", String(filters.durationMax));
+    }
+    if (filters.sort) params.set("sort", filters.sort);
+    if (filters.order) params.set("order", filters.order);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.cursor) params.set("cursor", options.cursor);
+
+    const payload = await this.call<unknown>(`/api/library?${params.toString()}`, {
+      signal: options.signal,
+    });
+    return LibraryQueryResultSchema.parse(payload);
   }
 
   async scanLibrary(): Promise<{ scanned: number; added: number; removed: number }> {
@@ -393,5 +444,29 @@ export class HttpEngine implements UdeckEngine {
       method: "POST",
     });
     return DownloadJobSchema.array().parse(res.jobs);
+  }
+
+  async listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse> {
+    return mockEngine.listChats(params);
+  }
+
+  async createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession> {
+    return mockEngine.createChat(input);
+  }
+
+  async getChat(id: string): Promise<ChatDetail | null> {
+    return mockEngine.getChat(id);
+  }
+
+  async renameChat(id: string, title: string): Promise<ChatSession> {
+    return mockEngine.renameChat(id, title);
+  }
+
+  async deleteChat(id: string): Promise<void> {
+    return mockEngine.deleteChat(id);
+  }
+
+  async saveChatMessages(chatId: string, messages: PersistedChatMessage[], title?: string): Promise<ChatSession | null> {
+    return mockEngine.saveChatMessages?.(chatId, messages, title) ?? null;
   }
 }

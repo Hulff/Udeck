@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
@@ -18,6 +18,7 @@ from .config import AppConfig
 from .db import Database
 from .intent import is_plausible_plain_track_search, parse_intent
 from .jobs import JobManager
+from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
 from .media import search_youtube, update_ytdlp
 from .rules import normalize_text
@@ -505,8 +506,68 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return {"album_batch_id": batch_id, "jobs": retried}
 
     @app.get("/api/library")
-    def api_list_library(q: str = "") -> list[dict[str, Any]]:
-        return db.list_tracks(q)
+    def api_list_library(
+        q: str = "",
+        artists: list[str] | None = Query(default=None),
+        albums: list[str] | None = Query(default=None),
+        formats: list[str] | None = Query(default=None),
+        status: str | None = None,
+        added_from: str | None = None,
+        added_to: str | None = None,
+        duration_min: int | None = None,
+        duration_max: int | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        include_facets: bool = False,
+    ) -> Any:
+        has_structured_params = any(
+            v is not None
+            for v in (
+                artists,
+                albums,
+                formats,
+                status,
+                added_from,
+                added_to,
+                duration_min,
+                duration_max,
+                sort,
+                order,
+                limit,
+                cursor,
+            )
+        )
+        if not include_facets and not has_structured_params:
+            return db.list_tracks(q)
+
+        dup_ids = {
+            str(copy["track_id"])
+            for grp in find_duplicate_groups(db)
+            for copy in grp.get("copies", [])
+            if copy.get("track_id")
+        }
+        try:
+            return query_library_tracks(
+                db.list_tracks(include_missing=True),
+                q=q,
+                artists=artists,
+                albums=albums,
+                formats=formats,
+                status=status,
+                added_from=added_from,
+                added_to=added_to,
+                duration_min=duration_min,
+                duration_max=duration_max,
+                sort=sort,
+                order=order,
+                limit=limit,
+                cursor=cursor,
+                duplicate_track_ids=dup_ids,
+            )
+        except LibraryQueryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/library/scan")
     def api_scan_library() -> dict[str, int]:

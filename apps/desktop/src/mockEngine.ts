@@ -1,4 +1,7 @@
 import {
+  DEFAULT_CHAT_TITLE,
+  filterAndSortLibraryTracks,
+  generateChatTitle,
   normalizeText,
   stripCommandWords,
   type ActivityLogEntry,
@@ -9,6 +12,10 @@ import {
   type AlbumTracksResponse,
   type ArtistLatestResponse,
   type ArtistSearchResponse,
+  type ChatDetail,
+  type ChatListResponse,
+  type ChatSession,
+  type ChatSessionMessage,
   type ChatStateResponse,
   type ChatThread,
   type DownloadFormat,
@@ -17,6 +24,8 @@ import {
   type DuplicateGroup,
   type IntentMode,
   type IntentProposal,
+  type LibraryFilters,
+  type LibraryQueryResult,
   type ModelStatus,
   type PersistedChatMessage,
   type PlanCard,
@@ -27,8 +36,9 @@ import {
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
-  "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "listDuplicates" | "listActivity" |
-  "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp"
+  "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
+  "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp" |
+  "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat"
 > & {
   search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean): Promise<SearchResult[]>;
   deleteDownloadJob(jobId: string): Promise<void>;
@@ -50,6 +60,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   saveActiveThread(input: { id: string; title: string; messages: PersistedChatMessage[] }): Promise<ChatThread>;
   archiveActiveThread(): Promise<ChatThread | null>;
   clearActiveThread(): Promise<void>;
+  saveChatMessages?(chatId: string, messages: PersistedChatMessage[], title?: string): Promise<ChatSession | null>;
 };
 
 const results: SearchResult[] = [
@@ -99,6 +110,217 @@ let mockLlmIntentEnabled = false;
 const modelStatus: ModelStatus = { installed: false, loaded: false, model_name: "Qwen3 0.6B", gguf_size_mb: 378.3, ram_guard_multiplier: 2, required_free_ram_mb: 757, free_ram_mb: 0, can_load: false, target_ctx: 768, download_progress_pct: null, intent_llm_enabled: false };
 
 const DEMO_CHAT_STORAGE_KEY = "udeck.demo.chat.v1";
+const DEMO_CHAT_SESSIONS_STORAGE_KEY = "udeck.demo.chatSessions.v1";
+
+interface StoredMockChatSession {
+  session: ChatSession;
+  messages: ChatSessionMessage[];
+  threadMessages?: PersistedChatMessage[];
+}
+
+function makeSeededChatSessions(): StoredMockChatSession[] {
+  const seeds: Array<{
+    id: string;
+    title: string;
+    userText: string;
+    appSummary: string;
+    mode: IntentMode;
+    normalizedQuery: string;
+    command: string;
+    planKind?: PersistedChatMessage["planKind"];
+    planTitle?: string;
+    createdAt: string;
+    updatedAt: string;
+  }> = [
+    {
+      id: "demo-chat-under-pressure",
+      title: "Under Pressure Queen",
+      userText: "Under Pressure Queen",
+      appSummary: "Baixando Under Pressure (Remastered)",
+      mode: "track",
+      normalizedQuery: "Under Pressure Queen",
+      command: "Buscar 3 resultados para “Under Pressure Queen”",
+      planKind: "download",
+      planTitle: "Under Pressure (Remastered)",
+      createdAt: "2026-12-05T02:08:00.000Z",
+      updatedAt: "2026-12-05T02:10:00.000Z",
+    },
+    {
+      id: "demo-chat-fear-of-the-dark",
+      title: "Álbum Fear of the Dark",
+      userText: "Baixar álbum Fear of the Dark de Iron Maiden",
+      appSummary: "Baixando Fear of the Dark · 12 faixas",
+      mode: "album",
+      normalizedQuery: "Fear of the Dark",
+      command: "Buscar álbum “Fear of the Dark” (1 candidato)",
+      planKind: "album",
+      planTitle: "Fear of the Dark",
+      createdAt: "2026-12-05T01:40:00.000Z",
+      updatedAt: "2026-12-05T01:45:00.000Z",
+    },
+    {
+      id: "demo-chat-polyphia-latest",
+      title: "Últimas do Polyphia",
+      userText: "Últimas do Polyphia",
+      appSummary: "Baixando Remember That You Will Die · 2 faixas",
+      mode: "latest",
+      normalizedQuery: "Polyphia",
+      command: "Últimos lançamentos de “Polyphia”",
+      planKind: "latest",
+      planTitle: "Remember That You Will Die",
+      createdAt: "2026-12-04T22:25:00.000Z",
+      updatedAt: "2026-12-04T22:30:00.000Z",
+    },
+    {
+      id: "demo-chat-daft-punk",
+      title: "Daft Punk Random Access Memories",
+      userText: "Daft Punk Random Access Memories",
+      appSummary: "Baixando Random Access Memories · 13 faixas",
+      mode: "album",
+      normalizedQuery: "Random Access Memories",
+      command: "Buscar álbum “Random Access Memories” (1 candidato)",
+      planKind: "album",
+      planTitle: "Random Access Memories",
+      createdAt: "2026-12-04T18:10:00.000Z",
+      updatedAt: "2026-12-04T18:15:00.000Z",
+    },
+    {
+      id: "demo-chat-tom-jobim",
+      title: "Tom Jobim Águas de Março",
+      userText: "Tom Jobim Águas de Março",
+      appSummary: "Baixando Águas de Março — Tom Jobim",
+      mode: "track",
+      normalizedQuery: "Tom Jobim Águas de Março",
+      command: "Buscar 3 resultados para “Tom Jobim Águas de Março”",
+      planKind: "download",
+      planTitle: "Águas de Março — Tom Jobim",
+      createdAt: "2026-12-03T14:55:00.000Z",
+      updatedAt: "2026-12-03T15:00:00.000Z",
+    },
+  ];
+
+  return seeds.map((seed) => {
+    const userMsgId = `${seed.id}-u1`;
+    const appMsgId = `${seed.id}-a1`;
+    const messages: ChatSessionMessage[] = [
+      { id: userMsgId, chatId: seed.id, role: "user", content: seed.userText, createdAt: seed.createdAt },
+      { id: appMsgId, chatId: seed.id, role: "app", content: seed.appSummary, createdAt: seed.updatedAt },
+    ];
+    const threadMessages: PersistedChatMessage[] = [
+      { id: userMsgId, role: "user", text: seed.userText, mode: seed.mode, timestamp: seed.createdAt },
+      {
+        id: appMsgId,
+        role: "app",
+        requestId: `${seed.id}-req1`,
+        userMessageId: userMsgId,
+        text: seed.appSummary,
+        mode: seed.mode,
+        normalizedQuery: seed.normalizedQuery,
+        command: seed.command,
+        timestamp: seed.updatedAt,
+        status: "confirmed",
+        collapsed: true,
+        summary: seed.appSummary,
+        outcome: seed.appSummary,
+        planKind: seed.planKind,
+        planTitle: seed.planTitle,
+        canReopen: true,
+      },
+    ];
+    return {
+      session: {
+        id: seed.id,
+        title: seed.title,
+        createdAt: seed.createdAt,
+        updatedAt: seed.updatedAt,
+        messageCount: messages.length,
+      },
+      messages,
+      threadMessages,
+    };
+  });
+}
+
+let inMemorySessionFallback: StoredMockChatSession[] | null = null;
+
+function hasLocalStorage(): boolean {
+  try {
+    return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  } catch {
+    return false;
+  }
+}
+
+function loadDemoChatSessions(): StoredMockChatSession[] {
+  if (hasLocalStorage()) {
+    try {
+      const raw = window.localStorage.getItem(DEMO_CHAT_SESSIONS_STORAGE_KEY);
+      if (raw === null) {
+        const seeded = makeSeededChatSessions();
+        window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(seeded));
+        return seeded;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed as StoredMockChatSession[];
+      }
+    } catch { /* ignore storage errors */ }
+  }
+  if (inMemorySessionFallback === null) {
+    inMemorySessionFallback = makeSeededChatSessions();
+  }
+  return inMemorySessionFallback;
+}
+
+function saveDemoChatSessions(sessions: StoredMockChatSession[]): void {
+  if (hasLocalStorage()) {
+    try {
+      window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+      return;
+    } catch { /* ignore storage errors */ }
+  }
+  inMemorySessionFallback = sessions;
+}
+
+/** Reset mock chat sessions store (re-seeds by default, or leaves empty when seed=false). */
+export function resetMockChatSessions(seed = true): void {
+  const next = seed ? makeSeededChatSessions() : [];
+  if (hasLocalStorage()) {
+    try {
+      if (seed) {
+        window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(next));
+      } else {
+        window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, "[]");
+      }
+    } catch { /* ignore storage errors */ }
+  }
+  inMemorySessionFallback = next;
+}
+
+function makeSessionId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function sortStoredSessionsDesc(entries: StoredMockChatSession[]): StoredMockChatSession[] {
+  return [...entries].sort((a, b) => {
+    const diff = Date.parse(b.session.updatedAt) - Date.parse(a.session.updatedAt);
+    if (diff !== 0) return diff;
+    return a.session.id.localeCompare(b.session.id);
+  });
+}
+
+function toSessionMessages(chatId: string, persisted: PersistedChatMessage[]): ChatSessionMessage[] {
+  return persisted.map((m) => ({
+    id: m.id,
+    chatId,
+    role: m.role,
+    content: m.role === "user" ? m.text : (m.summary || m.outcome || m.text),
+    createdAt: m.timestamp,
+  }));
+}
 
 function loadDemoChatState(): ChatStateResponse {
   try {
@@ -195,6 +417,25 @@ export const mockEngine: PrototypeEngine = {
   },
   async listLibrary(query = "") {
     return library.filter((track) => `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(query.toLowerCase()));
+  },
+  async queryLibrary(
+    filters: Partial<LibraryFilters> = {},
+    options: { cursor?: string | null; limit?: number; signal?: AbortSignal } = {}
+  ): Promise<LibraryQueryResult> {
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const dupIds = new Set<string>();
+    for (const grp of duplicateGroups) {
+      for (const copy of grp.copies) {
+        if (copy.track_id) dupIds.add(copy.track_id);
+      }
+    }
+    return filterAndSortLibraryTracks(library, filters, {
+      duplicateTrackIds: dupIds,
+      cursor: options.cursor,
+      limit: options.limit,
+    });
   },
   async refreshLibrary() {
     return [...library];
@@ -476,6 +717,108 @@ export const mockEngine: PrototypeEngine = {
   async clearActiveThread() {
     const state = loadDemoChatState();
     saveDemoChatState({ active: null, archived: state.archived });
+  },
+  async listChats(params = {}): Promise<ChatListResponse> {
+    const sorted = sortStoredSessionsDesc(loadDemoChatSessions());
+    const total = sorted.length;
+    const limit = Math.max(1, Math.min(200, params.limit ?? 50));
+    let startIndex = 0;
+    if (params.cursor) {
+      if (params.cursor.startsWith("offset:")) {
+        const parsedOffset = Number(params.cursor.slice("offset:".length));
+        if (Number.isFinite(parsedOffset) && parsedOffset >= 0) {
+          startIndex = parsedOffset;
+        }
+      } else {
+        const idx = sorted.findIndex((entry) => entry.session.id === params.cursor);
+        if (idx >= 0) startIndex = idx + 1;
+      }
+    }
+    const endIndex = Math.min(total, startIndex + limit);
+    const items = sorted.slice(startIndex, endIndex).map((entry) => ({ ...entry.session }));
+    const nextCursor = endIndex < total ? `offset:${endIndex}` : null;
+    return { items, nextCursor, total };
+  },
+  async createChat(input = {}): Promise<ChatSession> {
+    const existing = loadDemoChatSessions();
+    const now = new Date().toISOString();
+    const id = makeSessionId("chat");
+    const firstMsgText = input.firstMessage?.trim() ?? "";
+    const resolvedTitle =
+      input.title?.trim() || (firstMsgText ? generateChatTitle(firstMsgText) : DEFAULT_CHAT_TITLE);
+
+    const messages: ChatSessionMessage[] = [];
+    const threadMessages: PersistedChatMessage[] = [];
+    if (firstMsgText) {
+      const msgId = makeSessionId("usr");
+      messages.push({ id: msgId, chatId: id, role: "user", content: firstMsgText, createdAt: now });
+      threadMessages.push({ id: msgId, role: "user", text: firstMsgText, mode: null, timestamp: now });
+    }
+
+    const session: ChatSession = {
+      id,
+      title: resolvedTitle,
+      createdAt: now,
+      updatedAt: now,
+      messageCount: messages.length,
+    };
+    saveDemoChatSessions([{ session, messages, threadMessages }, ...existing]);
+    return { ...session };
+  },
+  async getChat(id: string): Promise<ChatDetail | null> {
+    const entry = loadDemoChatSessions().find((item) => item.session.id === id);
+    if (!entry) return null;
+    return {
+      session: { ...entry.session },
+      messages: entry.messages.map((m) => ({ ...m })),
+      threadMessages: entry.threadMessages ? entry.threadMessages.map((m) => ({ ...m })) : undefined,
+    };
+  },
+  async renameChat(id: string, title: string): Promise<ChatSession> {
+    const trimmed = title.trim();
+    if (!trimmed) throw new Error("O título da conversa não pode ficar vazio.");
+    const entries = loadDemoChatSessions();
+    const idx = entries.findIndex((item) => item.session.id === id);
+    if (idx < 0) throw new Error("Conversa não encontrada.");
+    const updatedSession: ChatSession = {
+      ...entries[idx].session,
+      title: trimmed,
+    };
+    const next = [...entries];
+    next[idx] = { ...entries[idx], session: updatedSession };
+    saveDemoChatSessions(next);
+    return { ...updatedSession };
+  },
+  async deleteChat(id: string): Promise<void> {
+    const entries = loadDemoChatSessions();
+    const next = entries.filter((item) => item.session.id !== id);
+    saveDemoChatSessions(next);
+  },
+  async saveChatMessages(chatId: string, persisted: PersistedChatMessage[], title?: string): Promise<ChatSession | null> {
+    const entries = loadDemoChatSessions();
+    const idx = entries.findIndex((item) => item.session.id === chatId);
+    if (idx < 0) return null;
+    const capped = persisted.slice(-200);
+    const now = new Date().toISOString();
+    const current = entries[idx];
+    const nextTitle =
+      title?.trim() && current.session.title === DEFAULT_CHAT_TITLE
+        ? title.trim()
+        : current.session.title;
+    const updatedSession: ChatSession = {
+      ...current.session,
+      title: nextTitle,
+      updatedAt: now,
+      messageCount: capped.length,
+    };
+    const next = [...entries];
+    next[idx] = {
+      session: updatedSession,
+      messages: toSessionMessages(chatId, capped),
+      threadMessages: capped,
+    };
+    saveDemoChatSessions(next);
+    return { ...updatedSession };
   },
   async retryBatch(batchId) {
     return mockJobs.filter((j) => j.album_batch_id === batchId);

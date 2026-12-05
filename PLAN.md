@@ -78,6 +78,26 @@ Udeck/
 - **3.2 `LocalNativeEngine`:** `expo-sqlite`, `youtubedl-android` (m4a + ffmpeg tags/covers + auto-update), MediaStore/SAF (`DocumentFile`) same-tree `.trash` + two-step cross-volume logging, `llama.rn` (0.6B on 4-6 GB RAM, 1.7B on 8 GB+, RAM guard + pre-download unload), TS duplicate rules enforcing no `high` tier without Chromaprint.
 - **3.3 Standalone APK:** Verified on device with parity tests green.
 
+
+### Chat Sessions (new, Phase 1.1 / 1.3 / 2.3)
+
+- **1.1 contracts:** add `ChatSession` (`id`, `title`, `createdAt`, `updatedAt`, `messageCount`)
+  and `ChatMessage` (`id`, `chatId`, `role`, `content`, `createdAt`, optional `planCard`) to
+  `packages/contracts` (Zod + JSON Schema). Extend `UdeckEngine` with `listChats`, `createChat`,
+  `getChat`, `renameChat`, `deleteChat`. Add parity fixtures for title generation.
+- **1.3 python-api:** SQLite tables `chats` and `chat_messages`; endpoints `GET/POST /chats`,
+  `GET/PATCH/DELETE /chats/{id}`. A chat is persisted only when the first message is sent
+  (no empty chats). Android reuses the same schema via `expo-sqlite` in `LocalNativeEngine`.
+- **Title rule (zero LLM default):** deterministic title from the first user message (cleaned,
+  max ~40 chars, same normalization as query cleanup). If Ask mode is on, an optional background
+  LLM title may replace it; on any failure keep the deterministic one.
+- **2.3 UI:** sidebar "Nova conversa" becomes a primary action (creates a draft chat and shows the
+  welcome screen) followed by a "Recentes" list (last ~8 by `updatedAt`, active item highlighted,
+  rename/delete on hover menu, "Ver todas" opens a searchable full list). Routes: `/chat` (new draft)
+  and `/chat/:id` (existing). Sidebar item "Histórico" (undo log) is renamed "Atividade".
+- **Not in scope:** chat export, pinning, cross-device sync.
+
+
 ## Local Prerequisites
 
 - **Already installed:** Python 3.14.10, Node v24.22.3, pnpm 12.23.0, Cargo/Rust 1.100.0, ffmpeg/ffprobe n9.1, Java 17.

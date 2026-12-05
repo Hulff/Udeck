@@ -325,11 +325,11 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(musicChip).toHaveAttribute("aria-pressed", "false");
 
     await waitFor(() => expect(screen.getByText("Under Pressure Official Audio")).toBeInTheDocument());
-    expect(screen.getByText("Under Pressure")).toBeInTheDocument();
+    expect(screen.getByText("Under Pressure", { selector: ".user-bubble" })).toBeInTheDocument();
 
     // Typing a new draft MUST NOT mutate the submitted .user-bubble
     fireEvent.change(input, { target: { value: "Master of Puppets" } });
-    expect(screen.getByText("Under Pressure")).toBeInTheDocument();
+    expect(screen.getByText("Under Pressure", { selector: ".user-bubble" })).toBeInTheDocument();
     expect(screen.queryByText("Master of Puppets", { selector: ".user-bubble" })).not.toBeInTheDocument();
 
     // Pin mode chip, send new prompt -> previous unconfirmed results collapse in-thread & mode stays pinned

@@ -13,6 +13,12 @@ import type {
   ModelStatus,
   AskRouteResult,
 } from "./schemas.js";
+import type { LibraryFilters, LibraryQueryResult } from "./libraryFilter.js";
+import type {
+  ChatDetail,
+  ChatListResponse,
+  ChatSession,
+} from "./chatSessions.js";
 
 export interface UdeckEngine {
   search(query: string, limit?: number): Promise<SearchResult[]>;
@@ -27,6 +33,10 @@ export interface UdeckEngine {
   retryDownload(jobId: string): Promise<DownloadJob>;
   subscribeDownloads(onEvent: (job: DownloadJob) => void): () => void;
   listLibrary(query?: string): Promise<Track[]>;
+  queryLibrary(
+    filters?: Partial<LibraryFilters>,
+    options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
+  ): Promise<LibraryQueryResult>;
   scanLibrary(): Promise<{ scanned: number; added: number; removed: number }>;
   listDuplicates(): Promise<DuplicateGroup[]>;
   requestDuplicateVerdict(groupId: string): Promise<LlmDuplicateVerdict | null>;
@@ -56,4 +66,9 @@ export interface UdeckEngine {
   getModelStatus(): Promise<ModelStatus>;
   unloadModel(): Promise<void>;
   updateYtdlp(): Promise<CommandStepLog>;
+  listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse>;
+  createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession>;
+  getChat(id: string): Promise<ChatDetail | null>;
+  renameChat(id: string, title: string): Promise<ChatSession>;
+  deleteChat(id: string): Promise<void>;
 }
