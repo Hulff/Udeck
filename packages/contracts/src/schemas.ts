@@ -224,6 +224,7 @@ export const ModelStatusSchema = z.object({
   can_load: z.boolean(),
   target_ctx: z.literal(768),
   download_progress_pct: z.number().nullable(),
+  intent_llm_enabled: z.boolean().optional(),
 });
 export type ModelStatus = z.infer<typeof ModelStatusSchema>;
 
@@ -249,6 +250,7 @@ export const IntentProposalSchema = z.object({
   mode: IntentModeSchema.nullable().optional(),
   inferred_slots: z.array(z.string()).default([]),
   needs_choice: z.array(z.string()).default([]),
+  fallback_notice: z.string().nullable().optional(),
   diagnostic_id: z.string().optional(),
 });
 export type IntentProposal = z.infer<typeof IntentProposalSchema>;

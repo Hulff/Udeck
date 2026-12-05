@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import AppConfig
+from .intent import IntentProposal, IntentSlots
 from .rules import clean_title_noise, normalize_text
 
 PATH_LEAK_RE = re.compile(r"(~/[^\s\"']+|/[a-zA-Z0-9_.\-/]+|[a-zA-Z]:\\[^\s\"']+|\brm\s+-rf\b)", re.IGNORECASE)
@@ -203,13 +204,21 @@ class LlmRuntime:
         st = self.status()
         return st["can_load"] or self.loaded
 
-    def _call_task(self, task: str, user_text: str) -> dict[str, Any] | None:
+    def _call_task_with_status(
+        self,
+        task: str,
+        user_text: str,
+        *,
+        timeout: float = 15.0,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
         if not self._can_invoke_llm():
-            return None
+            return None, "unavailable"
         prompt_path = self.config.llm_assets_dir / "prompts" / f"{task}.json"
         grammar_path = self.config.llm_assets_dir / "grammars" / f"{task}.gbnf"
         if not prompt_path.exists() or not grammar_path.exists():
-            return None
+            return None, "unavailable"
 
         prompt_cfg = json.loads(prompt_path.read_text(encoding="utf-8"))
         grammar_text = grammar_path.read_text(encoding="utf-8")
@@ -219,10 +228,14 @@ class LlmRuntime:
             messages.append({"role": "assistant", "content": ex["assistant"]})
         messages.append({"role": "user", "content": f"{user_text} /no_think"})
 
+        defaults = prompt_cfg.get("defaults") or {}
+        eff_temp = defaults.get("temperature", 0.1) if temperature is None else temperature
+        eff_max_tokens = defaults.get("max_tokens", 200) if max_tokens is None else max_tokens
+
         payload = {
             "messages": messages,
-            "temperature": prompt_cfg["defaults"].get("temperature", 0.1),
-            "max_tokens": prompt_cfg["defaults"].get("max_tokens", 200),
+            "temperature": eff_temp,
+            "max_tokens": eff_max_tokens,
             "grammar": grammar_text,
             "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": False},
@@ -233,17 +246,152 @@ class LlmRuntime:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
             content = body["choices"][0]["message"]["content"]
             if "</think>" in content:
                 content = content.split("</think>", 1)[1]
             parsed = json.loads(content.strip())
+            if not isinstance(parsed, dict):
+                return None, "invalid"
             self.loaded = True
             self.last_used_at = time.time()
-            return parsed if isinstance(parsed, dict) else None
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, ValueError):
-            return None
+            return parsed, None
+        except TimeoutError:
+            return None, "timeout"
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), TimeoutError):
+                return None, "timeout"
+            return None, "unavailable"
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
+            return None, "invalid"
+
+    def _call_task(self, task: str, user_text: str) -> dict[str, Any] | None:
+        parsed, _ = self._call_task_with_status(task, user_text)
+        return parsed
+
+    def parse_album_intent(
+        self,
+        text: str,
+        *,
+        has_active_plan: bool = False,
+    ) -> tuple[IntentProposal | None, str | None]:
+        raw, err = self._call_task_with_status(
+            "album_intent",
+            f"{text} (has_active_plan={str(has_active_plan).lower()})",
+            timeout=self.config.llm_intent_timeout_sec,
+            temperature=0.0,
+            max_tokens=self.config.llm_intent_max_tokens,
+        )
+        if raw is None:
+            return None, err
+
+        intent = raw.get("intent")
+        if intent not in ("search_track", "download_album", "download_latest", "edit_selection", "other"):
+            return None, "invalid"
+        slots_raw = raw.get("slots")
+        if not isinstance(slots_raw, dict):
+            return None, "invalid"
+
+        def _clean_str(val: Any) -> str | None:
+            if not isinstance(val, str):
+                return None
+            cleaned = sanitize_untrusted_text(val)
+            return cleaned or None
+
+        def _clean_int_list(val: Any) -> list[int] | None:
+            if not isinstance(val, list):
+                return None
+            nums: list[int] = []
+            seen: set[int] = set()
+            for item in val[:20]:
+                if isinstance(item, int) and not isinstance(item, bool) and 1 <= item <= 99 and item not in seen:
+                    seen.add(item)
+                    nums.append(item)
+            return nums or None
+
+        track = _clean_str(slots_raw.get("track"))
+        album = _clean_str(slots_raw.get("album"))
+        artist = _clean_str(slots_raw.get("artist"))
+
+        raw_count = slots_raw.get("count")
+        count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) and 1 <= raw_count <= 25 else None
+
+        raw_kind = slots_raw.get("kind")
+        kind = raw_kind if raw_kind in ("tracks", "release") else None
+
+        include = _clean_int_list(slots_raw.get("include"))
+        exclude = _clean_int_list(slots_raw.get("exclude"))
+
+        raw_range = slots_raw.get("range")
+        track_range: tuple[int, int] | None = None
+        if isinstance(raw_range, (list, tuple)) and len(raw_range) == 2:
+            r0, r1 = raw_range[0], raw_range[1]
+            if (
+                isinstance(r0, int)
+                and not isinstance(r0, bool)
+                and isinstance(r1, int)
+                and not isinstance(r1, bool)
+                and 1 <= r0 <= 99
+                and 1 <= r1 <= 99
+            ):
+                track_range = (min(r0, r1), max(r0, r1))
+
+        if intent == "edit_selection" and not has_active_plan:
+            return None, "invalid"
+        if intent == "download_album" and not album:
+            return None, "invalid"
+        if intent == "download_latest" and not artist:
+            return None, "invalid"
+        if intent == "other":
+            return None, "invalid"
+        if intent == "search_track" and not track:
+            track = sanitize_untrusted_text(text) or None
+            if not track:
+                return None, "invalid"
+
+        inferred_slots: list[str] = []
+        needs_choice: list[str] = []
+        if intent == "download_album":
+            if artist:
+                inferred_slots.append("artist")
+            else:
+                needs_choice.append("artist")
+        elif intent == "download_latest":
+            if kind:
+                inferred_slots.append("kind")
+            else:
+                kind = "release"
+                inferred_slots.append("kind")
+                needs_choice.append("kind")
+            if count is not None:
+                inferred_slots.append("count")
+            elif kind == "release":
+                count = 1
+            else:
+                count = 5
+                inferred_slots.append("count")
+
+        return (
+            IntentProposal(
+                intent=intent,
+                slots=IntentSlots(
+                    track=track,
+                    album=album,
+                    artist=artist,
+                    count=count,
+                    kind=kind,
+                    include=include,
+                    exclude=exclude,
+                    range=track_range,
+                ),
+                source="llm",
+                mode=None,
+                inferred_slots=inferred_slots,
+                needs_choice=needs_choice,
+            ),
+            None,
+        )
 
     def parse_query(self, text: str) -> dict[str, Any]:
         raw = self._call_task("parse_query", text)

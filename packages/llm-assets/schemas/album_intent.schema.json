@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "intent": {
+      "type": "string",
+      "enum": [
+        "search_track",
+        "download_album",
+        "download_latest",
+        "edit_selection",
+        "other"
+      ]
+    },
+    "slots": {
+      "type": "object",
+      "properties": {
+        "track": { "type": ["string", "null"] },
+        "album": { "type": ["string", "null"] },
+        "artist": { "type": ["string", "null"] },
+        "count": { "type": ["integer", "null"], "minimum": 1, "maximum": 25 },
+        "kind": { "type": ["string", "null"], "enum": ["tracks", "release", null] },
+        "include": {
+          "type": ["array", "null"],
+          "items": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "maxItems": 20
+        },
+        "exclude": {
+          "type": ["array", "null"],
+          "items": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "maxItems": 20
+        },
+        "range": {
+          "type": ["array", "null"],
+          "items": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": ["track", "album", "artist", "count", "kind", "include", "exclude", "range"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["intent", "slots"],
+  "additionalProperties": false
+}

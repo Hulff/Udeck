@@ -15,7 +15,7 @@ from sse_starlette.sse import EventSourceResponse
 from .albums import AlbumResolverError, MusicBrainzClient, apply_track_selection
 from .config import AppConfig
 from .db import Database
-from .intent import parse_intent
+from .intent import is_plausible_plain_track_search, parse_intent
 from .jobs import JobManager
 from .llm_runtime import LlmRuntime
 from .media import search_youtube, update_ytdlp
@@ -67,6 +67,10 @@ class ParseQueryRequest(BaseModel):
 class AskRouteRequest(BaseModel):
     text: str
     context: dict[str, Any] = Field(default_factory=dict)
+
+
+class LlmSettingsRequest(BaseModel):
+    intent_llm_enabled: bool
 
 
 class UndoRequest(BaseModel):
@@ -240,9 +244,37 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return {"job_id": job_id, "lines": jobs.get_job_logs(job_id)}
 
+    def _is_llm_intent_enabled() -> bool:
+        val = db.get_setting("llm_intent_enabled")
+        if val == "1":
+            return True
+        if val == "0":
+            return False
+        return cfg.llm_intent_enabled
+
     @app.post("/api/intent/parse")
     def api_parse_intent(body: IntentParseRequest) -> dict[str, Any]:
         proposal = parse_intent(body.text, mode=body.mode, has_active_plan=body.has_active_plan)
+        if (
+            body.mode is None
+            and proposal.source == "default"
+            and _is_llm_intent_enabled()
+            and not is_plausible_plain_track_search(body.text, has_active_plan=body.has_active_plan)
+        ):
+            llm_proposal, err_reason = llm.parse_album_intent(
+                body.text,
+                has_active_plan=body.has_active_plan,
+            )
+            if llm_proposal is not None:
+                proposal = llm_proposal
+            else:
+                if err_reason == "timeout":
+                    proposal.fallback_notice = "O modelo local demorou demais; buscando como música."
+                elif err_reason == "invalid":
+                    proposal.fallback_notice = "Não foi possível usar a sugestão do modelo; buscando como música."
+                else:
+                    proposal.fallback_notice = "Modelo local indisponível; buscando como música."
+
         if cfg.diagnostic_intent_log:
             logger.info(
                 "intent_parse mode=%s intent=%s source=%s album=%r artist=%r",
@@ -253,7 +285,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 proposal.slots.artist,
             )
         res = proposal.model_dump()
-        if cfg.diagnostic_intent_log and proposal.source == "default":
+        if cfg.diagnostic_intent_log and proposal.source in ("default", "llm"):
             res["diagnostic_id"] = db.insert_intent_diagnostic(
                 raw_text=body.text,
                 mode=body.mode,
@@ -569,7 +601,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.get("/api/llm/status")
     def api_llm_status() -> dict[str, Any]:
-        return llm.status()
+        return {**llm.status(), "intent_llm_enabled": _is_llm_intent_enabled()}
+
+    @app.post("/api/llm/settings")
+    def api_llm_settings(body: LlmSettingsRequest) -> dict[str, Any]:
+        db.set_setting("llm_intent_enabled", "1" if body.intent_llm_enabled else "0")
+        return {**llm.status(), "intent_llm_enabled": body.intent_llm_enabled}
 
     @app.post("/api/llm/unload")
     def api_llm_unload() -> dict[str, str]:

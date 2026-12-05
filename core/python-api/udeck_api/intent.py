@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .rules import normalize_text
+
 
 class IntentSlots(BaseModel):
     """Unified nullable slots shared by deterministic rules and optional local LLM."""
@@ -29,6 +31,7 @@ class IntentProposal(BaseModel):
     mode: Literal["track", "album", "latest"] | None = None
     inferred_slots: list[str] = Field(default_factory=list)
     needs_choice: list[str] = Field(default_factory=list)
+    fallback_notice: str | None = None
 
 
 _FILLER_PREFIX_RE = re.compile(
@@ -152,6 +155,106 @@ def _match_edit_selection(text: str) -> IntentProposal | None:
     return None
 
 
+_EDIT_PLAN_TOKENS = {
+    "menos",
+    "tirando",
+    "exceto",
+    "except",
+    "sem",
+    "pula",
+    "skip",
+    "metade",
+    "ultima",
+    "ultimas",
+    "primeira",
+    "primeiras",
+    "todas",
+    "so",
+    "apenas",
+    "only",
+}
+_COMPLEX_INTENT_TOKENS = {
+    "disco",
+    "cd",
+    "ep",
+    "album",
+    "inteiro",
+    "completo",
+    "todas",
+    "tudo",
+    "faixas",
+    "recem",
+    "recente",
+    "recent",
+    "novo",
+    "nova",
+    "novas",
+    "novos",
+    "lancou",
+    "lancamento",
+    "lancamentos",
+    "ultimo",
+    "ultima",
+    "ultimos",
+    "ultimas",
+    "latest",
+    "newest",
+    "dropped",
+    "whole",
+    "entire",
+    "full",
+    "discografia",
+    "deluxe",
+    "remaster",
+    "exceto",
+    "except",
+    "menos",
+    "tirando",
+    "pula",
+    "skip",
+    "metade",
+}
+_CONVERSATIONAL_TRIGGERS = (
+    "bota",
+    "coloca",
+    "pega",
+    "manda",
+    "queria",
+    "gostaria",
+    "pode",
+    "consegue",
+    "aquele",
+    "aquela",
+    "me traz",
+    "me passa",
+    "get me",
+    "grab",
+    "give me",
+    "i want",
+    "can you",
+)
+
+
+def is_plausible_plain_track_search(text: str, has_active_plan: bool = False) -> bool:
+    """Return True when text looks like a plain track query or empty input (skip optional LLM)."""
+    norm = normalize_text(text)
+    if not norm:
+        return True
+    words = norm.split()
+    word_set = set(words)
+
+    if has_active_plan and ((word_set & _EDIT_PLAN_TOKENS) or any(ch.isdigit() for ch in norm)):
+        return False
+
+    if word_set & _COMPLEX_INTENT_TOKENS:
+        return False
+
+    if len(words) >= 6 and any(phrase in norm for phrase in _CONVERSATIONAL_TRIGGERS):
+        return False
+
+    return True
+
+
 def parse_intent(
     text: str,
     mode: Literal["track", "album", "latest"] | None = None,
@@ -208,11 +311,6 @@ def parse_intent(
         if edit is not None:
             edit.mode = mode
             return edit
-
-    edit = _match_edit_selection(raw)
-    if edit is not None:
-        edit.mode = mode
-        return edit
 
     m_album = _ALBUM_RULE_RE.match(raw)
     if m_album:

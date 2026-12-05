@@ -28,7 +28,7 @@ Guidelines for coding agents working in the Udeck repository.
 
 ## Album & Latest Flows (v1.1)
 
-- Intent parsing: `POST /api/intent/parse` (schema-aligned across mode chips, deterministic rules, and future Phase 4 optional LLM). Diagnostic corrections via `POST /api/intent/diagnostic/{id}`.
+- Intent parsing: `POST /api/intent/parse` (mode chips -> deterministic rules -> optional gated local LLM via `album_intent` task in `packages/llm-assets`, off by default and toggled via `POST /api/llm/settings`). Diagnostic corrections via `POST /api/intent/diagnostic/{id}`.
 - Albums & Artists (MusicBrainz): `GET /api/albums/search`, `GET /api/albums/{release_group_id}/tracks`, `GET /api/artists/search`, `GET /api/artists/{artist_id}/latest`.
 - Album / Latest Planning & Batch Execution: `POST /api/albums/plan` -> `POST /api/albums/confirm` -> `POST /api/batches/{batch_id}/cancel` / `POST /api/batches/{batch_id}/retry`.
 - Fallthrough diagnostic report: `core/python-api/.venv/bin/python core/python-api/scripts/intent_fallthrough_report.py`.

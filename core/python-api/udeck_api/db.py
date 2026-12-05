@@ -91,6 +91,12 @@ class Database:
                 corrected_slots_json TEXT,
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             """
         )
         track_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(tracks)").fetchall()}
@@ -504,3 +510,26 @@ class Database:
             d["corrected_slots"] = json.loads(raw_corr) if raw_corr else None
             results.append(d)
         return results
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str, now: int | None = None) -> None:
+        ts = int(now if now is not None else time.time())
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (key, value, ts),
+            )
+            self._conn.commit()

@@ -1,0 +1,235 @@
+"""Tests for Phase 4 optional local LLM intent interpretation (album_intent assets, gates, fallbacks, and settings)."""
+from __future__ import annotations
+
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+API_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = API_ROOT.parent.parent
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
+
+from udeck_api import llm_runtime  # noqa: E402
+from udeck_api.config import AppConfig  # noqa: E402
+from udeck_api.intent import is_plausible_plain_track_search  # noqa: E402
+from udeck_api.main import create_app  # noqa: E402
+
+
+class _FakeHttpResponse:
+    def __init__(self, body: dict) -> None:
+        self._raw = json.dumps(body).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _FakeHttpResponse:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+
+def _make_llm_app(tmp_path: Path, *, enabled_env: bool = False, with_model: bool = True) -> tuple[AppConfig, object]:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    if with_model:
+        (model_dir / "Qwen3-1.7B-Q4_K_M.gguf").write_bytes(b"0" * (1024 * 1024))
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        model_dir=model_dir,
+        model_filename="Qwen3-1.7B-Q4_K_M.gguf",
+        llm_intent_enabled=enabled_env,
+        diagnostic_intent_log=True,
+    )
+    return cfg, create_app(cfg)
+
+
+def test_album_intent_assets_contract() -> None:
+    assets_dir = REPO_ROOT / "packages" / "llm-assets"
+    gbnf = (assets_dir / "grammars" / "album_intent.gbnf").read_text(encoding="utf-8").strip()
+    assert gbnf.startswith('root ::= "{"')
+    for forbidden in ('"path"', '"filepath"', '"output_path"', '"tracks"'):
+        assert forbidden not in gbnf.lower()
+
+    prompt = json.loads((assets_dir / "prompts" / "album_intent.json").read_text(encoding="utf-8"))
+    defaults = prompt["defaults"]
+    assert defaults["temperature"] == 0.0
+    assert defaults["no_think"] is True
+    assert defaults["max_tokens"] <= 200
+    assert defaults["timeout_sec"] == 8
+    assert "untrusted" in prompt["system"].lower()
+    assert len(prompt["few_shot"]) >= 2
+    for ex in prompt["few_shot"]:
+        parsed = json.loads(ex["assistant"])
+        assert parsed["intent"] in ("search_track", "download_album", "download_latest", "edit_selection", "other")
+        assert isinstance(parsed["slots"], dict)
+
+    schema = json.loads((assets_dir / "schemas" / "album_intent.schema.json").read_text(encoding="utf-8"))
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["slots"]["additionalProperties"] is False
+    assert "tracks" not in schema["properties"]
+    assert "tracks" not in schema["properties"]["slots"]["properties"]
+
+
+def test_llm_gate_skips_when_off_mode_rule_or_plain_track(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+
+    def fail_urlopen(*_args, **_kwargs):
+        calls.append("called")
+        raise AssertionError("LLM must not be invoked when gated")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_urlopen)
+    monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+
+    # 1. Plain track search heuristic sanity checks
+    assert is_plausible_plain_track_search("Under Pressure Queen") is True
+    assert is_plausible_plain_track_search("Polyphia Playing God") is True
+    assert is_plausible_plain_track_search("coloca aquele disco do Iron Maiden") is False
+    assert is_plausible_plain_track_search("deixa tudo menos a terceira", has_active_plan=True) is False
+
+    # 2. Setting OFF by default -> never calls LLM even on conversational request
+    _cfg, app = _make_llm_app(tmp_path, enabled_env=False)
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        st = client.get("/api/llm/status", headers=headers).json()
+        assert st["intent_llm_enabled"] is False
+
+        r_off = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden por favor", "has_active_plan": False},
+            headers=headers,
+        )
+        assert r_off.status_code == 200
+        assert r_off.json()["source"] == "default"
+        assert r_off.json()["intent"] == "search_track"
+
+        # Enable setting, but explicit mode / matching rule / plain track must STILL skip LLM
+        assert client.post("/api/llm/settings", json={"intent_llm_enabled": True}, headers=headers).json()["intent_llm_enabled"] is True
+
+        r_mode = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden", "mode": "track"},
+            headers=headers,
+        )
+        assert r_mode.json()["source"] == "mode"
+
+        r_rule = client.post(
+            "/api/intent/parse",
+            json={"text": "baixar álbum Fear of the Dark de Iron Maiden"},
+            headers=headers,
+        )
+        assert r_rule.json()["source"] == "rules"
+
+        r_plain = client.post(
+            "/api/intent/parse",
+            json={"text": "Under Pressure Queen"},
+            headers=headers,
+        )
+        assert r_plain.json()["source"] == "default"
+        assert r_plain.json()["fallback_notice"] is None
+
+    assert calls == []
+
+
+def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path: Path, monkeypatch) -> None:
+    captured_requests: list[tuple[dict, float]] = []
+
+    def fake_urlopen(req, timeout=15):
+        payload = json.loads(req.data.decode("utf-8"))
+        captured_requests.append((payload, float(timeout)))
+        assistant_json = {
+            "intent": "download_album",
+            "slots": {
+                "track": None,
+                "album": "Fear of the Dark ~/secret/path rm -rf /tmp",
+                "artist": "Iron Maiden",
+                "count": None,
+                "kind": None,
+                "include": None,
+                "exclude": [3, 7],
+                "range": None,
+            },
+        }
+        return _FakeHttpResponse(
+            {"choices": [{"message": {"content": f"<think>internal</think>\n{json.dumps(assistant_json)}"}}]}
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+
+    _cfg, app = _make_llm_app(tmp_path)
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_llm_enabled": True}, headers=headers)
+        res = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden pulando a 3 e a 7", "has_active_plan": False},
+            headers=headers,
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["intent"] == "download_album"
+        assert body["source"] == "llm"
+        assert body["slots"]["album"] == "Fear of the Dark"
+        assert body["slots"]["artist"] == "Iron Maiden"
+        assert body["slots"]["exclude"] == [3, 7]
+        assert body.get("diagnostic_id")
+        # Nothing auto-downloaded before Confirmar
+        assert client.get("/api/downloads", headers=headers).json() == []
+
+    assert len(captured_requests) == 1
+    sent_payload, sent_timeout = captured_requests[0]
+    assert sent_timeout == 8.0
+    assert sent_payload["temperature"] == 0.0
+    assert sent_payload["max_tokens"] == 180
+    assert sent_payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert sent_payload["messages"][-1]["content"].endswith("/no_think")
+
+
+def test_llm_fallbacks_on_timeout_invalid_json_ram_guard_and_settings_persistence(tmp_path: Path, monkeypatch) -> None:
+    cfg, app = _make_llm_app(tmp_path)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_llm_enabled": True}, headers=headers)
+
+        # Case 1: Timeout -> clean fallback to search_track
+        monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+        monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("timed out")))
+        r_to = client.post("/api/intent/parse", json={"text": "bota aquele disco novo do Gojira"}, headers=headers)
+        assert r_to.status_code == 200
+        assert r_to.json()["intent"] == "search_track"
+        assert r_to.json()["source"] == "default"
+        assert "demorou" in r_to.json()["fallback_notice"]
+
+        # Case 2: Invalid / schema-violating JSON -> clean fallback
+        monkeypatch.setattr(
+            urllib.request,
+            "urlopen",
+            lambda *_a, **_kw: _FakeHttpResponse({"choices": [{"message": {"content": '{"intent":"edit_selection","slots":{"exclude":[2]}}'}}]}),
+        )
+        r_inv = client.post("/api/intent/parse", json={"text": "bota aquele disco novo do Gojira", "has_active_plan": False}, headers=headers)
+        assert r_inv.status_code == 200
+        assert r_inv.json()["intent"] == "search_track"
+        assert r_inv.json()["source"] == "default"
+        assert "sugestão do modelo" in r_inv.json()["fallback_notice"]
+
+        # Case 3: Unloaded model + insufficient RAM -> skips network call and falls back
+        client.post("/api/llm/unload", headers=headers)
+        monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 0.5)
+        r_ram = client.post("/api/intent/parse", json={"text": "bota aquele disco novo do Gojira"}, headers=headers)
+        assert r_ram.status_code == 200
+        assert r_ram.json()["intent"] == "search_track"
+        assert "indisponível" in r_ram.json()["fallback_notice"]
+
+    # Reload app against same SQLite DB -> setting persists
+    reloaded = create_app(cfg)
+    with TestClient(reloaded) as client2:
+        assert client2.get("/api/llm/status", headers=headers).json()["intent_llm_enabled"] is True
+        assert client2.post("/api/llm/settings", json={"intent_llm_enabled": False}, headers=headers).json()["intent_llm_enabled"] is False

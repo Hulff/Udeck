@@ -1,0 +1,25 @@
+root ::= "{" ws "\"intent\"" ws ":" ws intent ws "," ws "\"slots\"" ws ":" ws slots-obj ws "}"
+
+intent ::= "\"search_track\"" | "\"download_album\"" | "\"download_latest\"" | "\"edit_selection\"" | "\"other\""
+
+slots-obj ::= "{" ws "\"track\"" ws ":" ws str-or-null ws "," ws "\"album\"" ws ":" ws str-or-null ws "," ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"count\"" ws ":" ws pos-int-or-null ws "," ws "\"kind\"" ws ":" ws kind-or-null ws "," ws "\"include\"" ws ":" ws int-array-or-null ws "," ws "\"exclude\"" ws ":" ws int-array-or-null ws "," ws "\"range\"" ws ":" ws int-pair-or-null ws "}"
+
+kind-or-null ::= "\"tracks\"" | "\"release\"" | "null"
+
+str-or-null ::= string | "null"
+
+pos-int ::= [1-9] [0-9]?
+
+pos-int-or-null ::= pos-int | "null"
+
+int-array ::= "[" ws pos-int (ws "," ws pos-int)* ws "]"
+
+int-array-or-null ::= int-array | "null"
+
+int-pair ::= "[" ws pos-int ws "," ws pos-int ws "]"
+
+int-pair-or-null ::= int-pair | "null"
+
+ws ::= ""
+
+string ::= "\"" ([^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""

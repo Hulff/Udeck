@@ -75,6 +75,8 @@ Environment variables (`UDECK_*`):
 - `UDECK_MUSICBRAINZ_CACHE_TTL_SEC` — SQLite cache TTL for MusicBrainz lookups (default `604800` / 7 days)
 - `UDECK_BATCH_CONCURRENCY` — concurrent workers for album/latest batches (default `2`)
 - `UDECK_DIAGNOSTIC_INTENT_LOG` — enable (`1`) local logging of intent fallthrough / manual corrections for `scripts/intent_fallthrough_report.py`
+- `UDECK_LLM_INTENT_ENABLED` — enable (`1`) optional local LLM intent interpretation fallback on desktop when rules do not match and input is not a plain track search (default off; also persisted via `POST /api/llm/settings` and the Desktop Settings toggle)
+- `UDECK_ALBUM_FUZZY_THRESHOLD` — minimum normalized title similarity threshold for MusicBrainz artist release-group matching (default `70.0`)
 
 Optional YouTube cookies & JS runtime for `yt-dlp` (if YouTube requests bot verification or JS challenge solving):
 - `UDECK_YTDLP_COOKIES_FROM_BROWSER` — browser name and optional profile (e.g. `firefox` or `firefox:default`)
