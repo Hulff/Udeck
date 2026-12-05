@@ -38,5 +38,6 @@ spikes/*/node_modules/
 .env
 .env.*
 !.env.example
+cookies.txt
 
 *gradle/

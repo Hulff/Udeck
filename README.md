@@ -67,3 +67,8 @@ Individual suites:
 ```bash
 core/python-api/.venv/bin/python -m udeck_api --port 0
 ```
+
+Optional YouTube cookies & JS runtime for `yt-dlp` (if YouTube requests bot verification or JS challenge solving):
+- `UDECK_YTDLP_COOKIES_FROM_BROWSER` — browser name and optional profile (e.g. `firefox` or `firefox:default`)
+- `UDECK_YTDLP_COOKIES_FILE` — path to a Netscape-format `cookies.txt` file (takes priority over `UDECK_YTDLP_COOKIES_FROM_BROWSER`)
+- `UDECK_YTDLP_JS_RUNTIME` — JS runtime for `yt-dlp[default]` (e.g. `deno`, `deno:/usr/bin/deno`, or `node`; uses `yt-dlp` default when unset)
