@@ -60,13 +60,21 @@ Individual suites:
 - `pnpm test:phase0` — Phase 0 datasets, GBNF/prompt checks, and baseline rules (`10` tests)
 - `pnpm test:tokens` — `@udeck/tokens` parity across JSON, Tailwind v4 CSS, and NativeWind preset (`3` tests)
 - `pnpm test:contracts` — `@udeck/contracts` `tsc --noEmit` + Vitest parity fixtures (`4` tests)
-- `pnpm test:python` — `core/python-api` parity, security, `.trash`/undo/purge, SSE, and LLM guardrails (`11` tests)
+- `pnpm test:python` — `core/python-api` tests (library, duplicates, `.trash`/undo/purge, SSE, albums, intent & batch downloads)
+- `pnpm lint:python` — `ruff check core/python-api` (pyflakes/unused names/imports)
+- `pnpm --filter @udeck/desktop build` — TypeScript check + Vite/Tailwind v4 desktop bundle
 
 ### Run Local Python API Sidecar
 
 ```bash
 core/python-api/.venv/bin/python -m udeck_api --port 0
 ```
+
+Environment variables (`UDECK_*`):
+- `UDECK_MUSICBRAINZ_USER_AGENT` — identified User-Agent sent to MusicBrainz WS v2 (`Udeck/1.1 (...)`)
+- `UDECK_MUSICBRAINZ_CACHE_TTL_SEC` — SQLite cache TTL for MusicBrainz lookups (default `604800` / 7 days)
+- `UDECK_BATCH_CONCURRENCY` — concurrent workers for album/latest batches (default `2`)
+- `UDECK_DIAGNOSTIC_INTENT_LOG` — enable (`1`) local logging of intent fallthrough / manual corrections for `scripts/intent_fallthrough_report.py`
 
 Optional YouTube cookies & JS runtime for `yt-dlp` (if YouTube requests bot verification or JS challenge solving):
 - `UDECK_YTDLP_COOKIES_FROM_BROWSER` — browser name and optional profile (e.g. `firefox` or `firefox:default`)

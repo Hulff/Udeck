@@ -2,6 +2,9 @@
 node_modules/
 pnpm-debug.log*
 .pnpm-store/
+.vite/
+coverage/
+*.tsbuildinfo
 
 # Python
 __pycache__/
@@ -10,6 +13,10 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 *.egg-info/
 dist/
 build/
@@ -19,6 +26,7 @@ target/
 
 # Expo / Android
 .expo/
+.gradle/
 apps/android/android/
 apps/android/ios/
 spikes/*/android/
@@ -39,5 +47,10 @@ spikes/*/node_modules/
 .env.*
 !.env.example
 cookies.txt
+*.cookies.txt
+*.part
+*.ytdl
 
-*gradle/
+# OS
+.DS_Store
+Thumbs.db

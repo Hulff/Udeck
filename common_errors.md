@@ -89,7 +89,13 @@ Known bugs and failure modes, with symptom, likely cause and fix. Update this fi
 - "Nenhum destes · tentar ao vivo" gives no loading feedback.
 - External titles and channels must always be rendered as plain text, never HTML or instructions (DESIGN.md §7).
 
-## 6. Debug checklist
+## 6. Album & Latest Releases (v1.1)
+
+- **MusicBrainz rate limit / offline:** Lookups share a `1 req/s` limiter and retry backoff with SQLite cache (`album_cache`). When offline without a fresh cache hit, `/api/albums/*` and `/api/artists/*` return a friendly pt-BR `503` error instead of crashing; "últimos lançamentos" also exposes a `youtube_fallback_query` action when MusicBrainz lacks recent catalog dates.
+- **Ambiguous track match in album batches:** When `ytsearch` scores below the similarity threshold against the expected artist/title/duration, the job pauses in `needs_review` with candidate results so the user chooses before downloading the wrong track.
+- **Intent parser fallthrough:** Run `core/python-api/.venv/bin/python core/python-api/scripts/intent_fallthrough_report.py` with `UDECK_DIAGNOSTIC_INTENT_LOG=1` to inspect unmatched inputs and manual `"Entendi:"` slot corrections before enabling optional Phase 4 LLM.
+
+## 7. Debug checklist
 
 1. Run yt-dlp directly in the venv with `-v` and the same cookies.
 2. Check the yt-dlp version and that `deno --version` works from the same shell.
