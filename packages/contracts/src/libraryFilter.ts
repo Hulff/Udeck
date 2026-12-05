@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TrackSchema, type Track } from "./schemas.js";
+import { deriveTrackTagsComplete } from "./libraryMetadata.js";
 
 export const LibraryFormatSchema = z.enum(["m4a", "opus", "mp3"]);
 export type LibraryFormat = z.infer<typeof LibraryFormatSchema>;
@@ -40,6 +41,8 @@ export const LibraryFiltersSchema = z.object({
   q: z.string().default(""),
   artists: z.array(z.string()).default([]),
   albums: z.array(z.string()).default([]),
+  genres: z.array(z.string()).default([]),
+  labels: z.array(z.string()).default([]),
   formats: z.array(LibraryFormatSchema).default([]),
   status: LibraryStatusFilterSchema.default("all"),
   addedPreset: LibraryAddedPresetSchema.default("all"),
@@ -47,6 +50,8 @@ export const LibraryFiltersSchema = z.object({
   addedTo: z.string().default(""),
   durationMin: z.number().int().min(0).nullable().default(null),
   durationMax: z.number().int().min(0).nullable().default(null),
+  yearMin: z.number().int().min(1900).nullable().default(null),
+  yearMax: z.number().int().min(1900).nullable().default(null),
   sort: LibrarySortKeySchema.default("recent"),
   order: LibrarySortOrderSchema.default("desc"),
 });
@@ -56,6 +61,8 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   q: "",
   artists: [],
   albums: [],
+  genres: [],
+  labels: [],
   formats: [],
   status: "all",
   addedPreset: "all",
@@ -63,6 +70,8 @@ export const DEFAULT_LIBRARY_FILTERS: LibraryFilters = {
   addedTo: "",
   durationMin: null,
   durationMax: null,
+  yearMin: null,
+  yearMax: null,
   sort: "recent",
   order: "desc",
 };
@@ -76,6 +85,8 @@ export type LibraryFacetOption = z.infer<typeof LibraryFacetOptionSchema>;
 export const LibraryFacetsSchema = z.object({
   artists: z.array(LibraryFacetOptionSchema),
   albums: z.array(LibraryFacetOptionSchema),
+  genres: z.array(LibraryFacetOptionSchema).default([]),
+  labels: z.array(LibraryFacetOptionSchema).default([]),
   formats: z.array(LibraryFacetOptionSchema),
   statuses: z.array(LibraryFacetOptionSchema),
 });
@@ -114,13 +125,11 @@ export function normalizeTrackFormat(track: Pick<Track, "codec" | "path">): Libr
   return null;
 }
 
-export function trackHasCompleteTags(track: Pick<Track, "title" | "artist" | "album">): boolean {
-  const title = (track.title || "").trim();
-  const artist = (track.artist || "").trim();
-  const album = (track.album || "").trim();
-  if (!title || !artist || !album) return false;
-  if (normalizeLibraryText(artist) === "artista desconhecido") return false;
-  return true;
+export function trackHasCompleteTags(
+  track: Pick<Track, "title" | "artist" | "album" | "year" | "has_cover" | "coverRef" | "tagsComplete">
+): boolean {
+  if (typeof track.tagsComplete === "boolean") return track.tagsComplete;
+  return deriveTrackTagsComplete(track);
 }
 
 export function parseTrackTimestampSec(createdAt: number | string): number {
@@ -183,11 +192,15 @@ export function hasActiveLibraryFilters(filters: LibraryFilters): boolean {
     filters.q.trim().length > 0 ||
     filters.artists.length > 0 ||
     filters.albums.length > 0 ||
+    filters.genres.length > 0 ||
+    filters.labels.length > 0 ||
     filters.formats.length > 0 ||
     filters.status !== "all" ||
     filters.addedPreset !== "all" ||
     filters.durationMin !== null ||
-    filters.durationMax !== null
+    filters.durationMax !== null ||
+    filters.yearMin !== null ||
+    filters.yearMax !== null
   );
 }
 
@@ -195,10 +208,13 @@ export function countActiveLibraryFilterGroups(filters: LibraryFilters): number 
   let count = 0;
   if (filters.artists.length > 0) count += 1;
   if (filters.albums.length > 0) count += 1;
+  if (filters.genres.length > 0) count += 1;
+  if (filters.labels.length > 0) count += 1;
   if (filters.formats.length > 0) count += 1;
   if (filters.status !== "all") count += 1;
   if (filters.addedPreset !== "all") count += 1;
   if (filters.durationMin !== null || filters.durationMax !== null) count += 1;
+  if (filters.yearMin !== null || filters.yearMax !== null) count += 1;
   return count;
 }
 
@@ -223,10 +239,10 @@ export function filterAndSortLibraryTracks(
 
   const matchesNonStatus = (
     track: Track,
-    skip?: "q" | "artists" | "albums" | "formats"
+    skip?: "q" | "artists" | "albums" | "genres" | "labels" | "formats"
   ): boolean => {
     if (skip !== "q" && normQuery) {
-      const hay = normalizeLibraryText(`${track.title} ${track.artist} ${track.album}`);
+      const hay = normalizeLibraryText(`${track.title} ${track.artist} ${track.album} ${track.genre ?? ""}`);
       if (!hay.includes(normQuery)) return false;
     }
     if (skip !== "artists" && filters.artists.length > 0) {
@@ -234,6 +250,13 @@ export function filterAndSortLibraryTracks(
     }
     if (skip !== "albums" && filters.albums.length > 0) {
       if (!filters.albums.includes(track.album || "")) return false;
+    }
+    if (skip !== "genres" && filters.genres.length > 0) {
+      if (!filters.genres.includes(track.genre || "")) return false;
+    }
+    if (skip !== "labels" && filters.labels.length > 0) {
+      const trackLabels = track.labels ?? [];
+      if (!filters.labels.some((lbl) => trackLabels.includes(lbl))) return false;
     }
     if (skip !== "formats" && filters.formats.length > 0) {
       const fmt = normalizeTrackFormat(track);
@@ -246,6 +269,8 @@ export function filterAndSortLibraryTracks(
     }
     if (filters.durationMin !== null && track.duration_sec < filters.durationMin) return false;
     if (filters.durationMax !== null && track.duration_sec > filters.durationMax) return false;
+    if (filters.yearMin !== null && (!track.year || track.year < filters.yearMin)) return false;
+    if (filters.yearMax !== null && (!track.year || track.year > filters.yearMax)) return false;
     return true;
   };
 
@@ -261,6 +286,8 @@ export function filterAndSortLibraryTracks(
 
   const artistCounts = new Map<string, number>();
   const albumCounts = new Map<string, number>();
+  const genreCounts = new Map<string, number>();
+  const labelCounts = new Map<string, number>();
   const formatCounts = new Map<LibraryFormat, number>([
     ["m4a", 0],
     ["opus", 0],
@@ -276,6 +303,15 @@ export function filterAndSortLibraryTracks(
     if (matchesNonStatus(track, "albums")) {
       const key = track.album || "";
       if (key) albumCounts.set(key, (albumCounts.get(key) ?? 0) + 1);
+    }
+    if (matchesNonStatus(track, "genres")) {
+      const key = track.genre || "";
+      if (key) genreCounts.set(key, (genreCounts.get(key) ?? 0) + 1);
+    }
+    if (matchesNonStatus(track, "labels")) {
+      for (const lbl of track.labels ?? []) {
+        if (lbl) labelCounts.set(lbl, (labelCounts.get(lbl) ?? 0) + 1);
+      }
     }
     if (matchesNonStatus(track, "formats")) {
       const fmt = normalizeTrackFormat(track);
@@ -353,6 +389,12 @@ export function filterAndSortLibraryTracks(
         .map(([value, count]) => ({ value, count }))
         .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
       albums: [...albumCounts.entries()]
+        .map(([value, count]) => ({ value, count }))
+        .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
+      genres: [...genreCounts.entries()]
+        .map(([value, count]) => ({ value, count }))
+        .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
+      labels: [...labelCounts.entries()]
         .map(([value, count]) => ({ value, count }))
         .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)),
       formats: (["m4a", "opus", "mp3"] as const).map((value) => ({

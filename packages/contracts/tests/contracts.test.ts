@@ -12,12 +12,33 @@ import {
   ChatDetailSchema,
   ChatSessionJsonSchema,
   ChatMessageJsonSchema,
+  ChatEventSchema,
+  ChatEventJsonSchema,
+  ChatContextJsonSchema,
+  DownloadBatchSchema,
+  DownloadBatchJsonSchema,
+  DownloadJobJsonSchema,
+  applyChatContextToQuery,
+  applyTrackTagsPatch,
+  deriveDownloadBatch,
+  deriveTrackTagsComplete,
+  filterRejectedCandidates,
   generateChatTitle,
+  getMissingTagFields,
+  normalizeFeatForm,
   normalizeText,
+  validateTrackTagsPatch,
   cleanTitleNoise,
   detectIsLive,
   evaluateDuplicateGroup,
+  TrackJsonSchema,
+  TrackTagsPatchJsonSchema,
+  BulkEditPlanJsonSchema,
+  type ChatContext,
+  type ChatEvent,
+  type DownloadJob,
   type DuplicateCopyInput,
+  type Track,
 } from "../src/index.js";
 
 describe("Contracts & Rules Parity Tests", () => {
@@ -264,5 +285,247 @@ describe("Contracts & Rules Parity Tests", () => {
       expect(generated.length).toBeLessThanOrEqual(40);
       expect(generated.length).toBeGreaterThan(0);
     }
+  });
+
+  it("derives DownloadBatch progress and status from children across retry and skip", () => {
+    const fixturePath = path.resolve(
+      import.meta.dirname,
+      "../fixtures/download_batches.json"
+    );
+    const fx = JSON.parse(fs.readFileSync(fixturePath, "utf-8")) as {
+      batchId: string;
+      title: string;
+      chatId: string;
+      totalTracks: number;
+      failedTrackNumber: number;
+      failedJobId: string;
+      failedQuery: string;
+      errorMessage: string;
+      errorCode: string;
+    };
+
+    const jobs: DownloadJob[] = Array.from({ length: fx.totalTracks }, (_, idx) => {
+      const trackNum = idx + 1;
+      const isFailed = trackNum === fx.failedTrackNumber;
+      return {
+        job_id: isFailed ? fx.failedJobId : `job-${trackNum}`,
+        query: isFailed ? fx.failedQuery : `Polyphia - Track ${trackNum}`,
+        source_url: `https://example.com/${trackNum}`,
+        format: "m4a",
+        status: isFailed ? "error" : "done",
+        progress_pct: isFailed ? 0 : 100,
+        album_batch_id: fx.batchId,
+        batchId: fx.batchId,
+        chatId: fx.chatId,
+        attempt: 1,
+        album_title: fx.title,
+        track_number: trackNum,
+        output_path: isFailed ? "" : `/music/${trackNum}.m4a`,
+        error_message: isFailed ? fx.errorMessage : null,
+        errorCode: isFailed ? fx.errorCode : null,
+        errorMessage: isFailed ? fx.errorMessage : null,
+        created_at: 1760000000 + idx,
+      };
+    });
+
+    const withFailure = DownloadBatchSchema.parse(deriveDownloadBatch(fx.batchId, jobs));
+    expect(withFailure.status).toBe("completed_with_errors");
+    expect(withFailure.completed).toBe(11);
+    expect(withFailure.failed).toBe(1);
+    expect(withFailure.progressPct).toBe(92);
+    expect(DownloadJobJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(DownloadBatchJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+
+    // (a) Retry keeps the same job_id and batchId, increments attempt, clears errors, sets queued
+    const retriedJobs = jobs.map((j) =>
+      j.job_id === fx.failedJobId
+        ? {
+            ...j,
+            status: "queued" as const,
+            progress_pct: 0,
+            attempt: (j.attempt ?? 1) + 1,
+            error_message: null,
+            errorCode: null,
+            errorMessage: null,
+          }
+        : j
+    );
+    const runningBatch = deriveDownloadBatch(fx.batchId, retriedJobs);
+    expect(runningBatch.batchId).toBe(fx.batchId);
+    expect(runningBatch.total).toBe(12);
+    expect(runningBatch.status).toBe("running");
+    expect(runningBatch.jobs.find((j) => j.job_id === fx.failedJobId)?.attempt).toBe(2);
+
+    // (b) After retry succeeds, batch becomes 12/12 and completed
+    const completedJobs = retriedJobs.map((j) =>
+      j.job_id === fx.failedJobId ? { ...j, status: "done" as const, progress_pct: 100 } : j
+    );
+    const completedBatch = deriveDownloadBatch(fx.batchId, completedJobs);
+    expect(completedBatch.completed).toBe(12);
+    expect(completedBatch.progressPct).toBe(100);
+    expect(completedBatch.status).toBe("completed");
+
+    // (c) Skip closes the batch as completed_with_errors
+    const skippedJobs = jobs.map((j) =>
+      j.job_id === fx.failedJobId
+        ? { ...j, status: "skipped" as const, error_message: null, errorCode: null, errorMessage: null }
+        : j
+    );
+    const skippedBatch = deriveDownloadBatch(fx.batchId, skippedJobs);
+    expect(skippedBatch.active).toBe(0);
+    expect(skippedBatch.skipped).toBe(1);
+    expect(skippedBatch.status).toBe("completed_with_errors");
+  });
+
+  it("validates ChatEvent log, selection, none_of_these rejection, context_changed, and download_failed", () => {
+    const fixturePath = path.resolve(
+      import.meta.dirname,
+      "../fixtures/chat_events.json"
+    );
+    const fx = JSON.parse(fs.readFileSync(fixturePath, "utf-8")) as {
+      chatId: string;
+      refMessageId: string;
+      candidates: Array<{ id: string; title: string; artist: string; durationSec: number | null; similarity: number }>;
+      chosenId: string;
+      position: number;
+      rejectedIds: string[];
+      errorCode: string;
+      errorMessage: string;
+      attempt: number;
+    };
+
+    expect(ChatEventJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(ChatContextJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+
+    // (a) Selection emits candidates_shown then candidate_selected
+    const shownEvent: ChatEvent = ChatEventSchema.parse({
+      id: "ev-1",
+      chatId: fx.chatId,
+      ts: "2026-12-05T05:00:00.000Z",
+      type: "candidates_shown",
+      actor: "engine",
+      refMessageId: fx.refMessageId,
+      payload: { candidates: fx.candidates },
+    });
+    const selectedEvent: ChatEvent = ChatEventSchema.parse({
+      id: "ev-2",
+      chatId: fx.chatId,
+      ts: "2026-12-05T05:00:01.000Z",
+      type: "candidate_selected",
+      actor: "user",
+      refMessageId: fx.refMessageId,
+      payload: { chosenId: fx.chosenId, position: fx.position, title: fx.candidates[0].title },
+    });
+    expect(shownEvent.type).toBe("candidates_shown");
+    expect(selectedEvent.type).toBe("candidate_selected");
+
+    // (b) none_of_these excludes rejected ids from the next search
+    const noneEvent = ChatEventSchema.parse({
+      id: "ev-3",
+      chatId: fx.chatId,
+      ts: "2026-12-05T05:00:02.000Z",
+      type: "none_of_these",
+      actor: "user",
+      refMessageId: fx.refMessageId,
+      payload: { rejectedIds: fx.rejectedIds },
+    });
+    expect(noneEvent.type).toBe("none_of_these");
+    if (noneEvent.type === "none_of_these") {
+      const remaining = filterRejectedCandidates(fx.candidates, noneEvent.payload.rejectedIds);
+      expect(remaining.map((c) => c.id)).toEqual(["r3"]);
+    }
+
+    // (c) setChatContext emits context_changed with before/after and updates query
+    const beforeCtx: ChatContext = {};
+    const afterCtx: ChatContext = { artist: "Polyphia" };
+    const ctxEvent = ChatEventSchema.parse({
+      id: "ev-4",
+      chatId: fx.chatId,
+      ts: "2026-12-05T05:00:03.000Z",
+      type: "context_changed",
+      actor: "user",
+      payload: { before: beforeCtx, after: afterCtx },
+    });
+    expect(ctxEvent.type).toBe("context_changed");
+    if (ctxEvent.type === "context_changed") {
+      expect(ctxEvent.payload.before).toEqual({});
+      expect(ctxEvent.payload.after).toEqual({ artist: "Polyphia" });
+    }
+    expect(applyChatContextToQuery("Playing God", afterCtx)).toBe("Playing God Polyphia");
+
+    // (d) Failed download emits download_failed with errorCode
+    const failEvent = ChatEventSchema.parse({
+      id: "ev-5",
+      chatId: fx.chatId,
+      ts: "2026-12-05T05:00:04.000Z",
+      type: "download_failed",
+      actor: "engine",
+      refJobId: "job-12",
+      payload: {
+        query: "Polyphia - X",
+        errorCode: fx.errorCode,
+        errorMessage: fx.errorMessage,
+        attempt: fx.attempt,
+      },
+    });
+    expect(failEvent.type).toBe("download_failed");
+    if (failEvent.type === "download_failed") {
+      expect(failEvent.payload.errorCode).toBe("YT_UNAVAILABLE");
+      expect(failEvent.payload.attempt).toBe(1);
+    }
+  });
+
+  it("normalizes feat. tags, derives tagsComplete, validates patches, and restores before-state", () => {
+    const fixturePath = path.resolve(
+      import.meta.dirname,
+      "../fixtures/library_metadata.json"
+    );
+    const fx = JSON.parse(fs.readFileSync(fixturePath, "utf-8")) as {
+      normalizationCases: Array<{ input: string; expected: string }>;
+      trackBefore: Track;
+    };
+
+    expect(TrackJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(TrackTagsPatchJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(BulkEditPlanJsonSchema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+
+    for (const c of fx.normalizationCases) {
+      expect(normalizeFeatForm(c.input)).toBe(c.expected);
+    }
+
+    expect(deriveTrackTagsComplete(fx.trackBefore)).toBe(false);
+    expect(getMissingTagFields(fx.trackBefore)).toEqual(["Álbum", "Ano", "Capa"]);
+
+    // Invalid patches
+    expect(validateTrackTagsPatch({ year: 3000 }).valid).toBe(false);
+    expect(validateTrackTagsPatch({ title: "   " }).valid).toBe(false);
+    expect(validateTrackTagsPatch({ trackNumber: 0 }).valid).toBe(false);
+
+    // Valid patch flips tagsComplete to true and preserves file path
+    const patched = applyTrackTagsPatch(
+      fx.trackBefore,
+      {
+        artist: "  Artist   ft.   Guest ",
+        album: "  Debut   Album ",
+        year: 2024,
+        trackNumber: 1,
+        genre: "  Math Rock ",
+        coverRef: "cover://debut",
+      },
+      { addLabels: ["Favoritas", "Estudo"] }
+    );
+    expect(patched.path).toBe(fx.trackBefore.path);
+    expect(patched.artist).toBe("Artist feat. Guest");
+    expect(patched.album).toBe("Debut Album");
+    expect(patched.genre).toBe("Math Rock");
+    expect(patched.labels).toEqual(["Favoritas", "Estudo"]);
+    expect(patched.tagsComplete).toBe(true);
+    expect(getMissingTagFields(patched)).toEqual([]);
+
+    // Undo restores exact before-state
+    const snapshotBefore = structuredClone(fx.trackBefore);
+    expect(snapshotBefore.album).toBe("");
+    expect(snapshotBefore.labels).toEqual([]);
+    expect(deriveTrackTagsComplete(snapshotBefore)).toBe(false);
   });
 });

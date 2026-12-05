@@ -80,7 +80,7 @@ function ToastCard({ toast }: { toast: ToastItem }) {
             {toast.description}
           </p>
         )}
-        {toast.kind === "error" && toast.onRetry && (
+        {(toast.kind === "error" || Boolean(toast.retryLabel)) && toast.onRetry && (
           <button
             type="button"
             className="toast-retry"

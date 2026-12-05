@@ -1,9 +1,16 @@
 import {
+  applyChatContextToQuery,
+  applyTrackTagsPatch,
+  ChatEventSchema,
   DEFAULT_CHAT_TITLE,
+  deriveTrackTagsComplete,
   filterAndSortLibraryTracks,
+  filterRejectedCandidates,
   generateChatTitle,
+  MAX_CHAT_SESSIONS,
   normalizeText,
   stripCommandWords,
+  validateTrackTagsPatch,
   type ActivityLogEntry,
   type AlbumConfirmResponse,
   type AlbumPlanResponse,
@@ -12,7 +19,11 @@ import {
   type AlbumTracksResponse,
   type ArtistLatestResponse,
   type ArtistSearchResponse,
+  type BulkEditPlan,
+  type ChatContext,
   type ChatDetail,
+  type ChatEvent,
+  type ChatEventsResponse,
   type ChatListResponse,
   type ChatSession,
   type ChatSessionMessage,
@@ -26,21 +37,26 @@ import {
   type IntentProposal,
   type LibraryFilters,
   type LibraryQueryResult,
+  type MetadataSuggestField,
   type ModelStatus,
   type PersistedChatMessage,
   type PlanCard,
   type SearchResult,
   type Track,
+  type TrackTagsPatch,
   type UdeckEngine,
 } from "@udeck/contracts";
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
-  "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
+  "startDownload" | "cancelDownload" | "retryDownload" | "retryJob" | "retryFailed" | "skipJob" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
   "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp" |
-  "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat"
+  "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat" | "listChatEvents" | "setChatContext" |
+  "updateTrackTags" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
-  search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean): Promise<SearchResult[]>;
+  search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean, chatId?: string | null): Promise<SearchResult[]>;
+  recordCandidateSelected?(chatId: string, candidate: SearchResult, position: number, refMessageId?: string): Promise<ChatEvent>;
+  rejectCandidates?(chatId: string, rejectedIds: string[], refMessageId?: string, query?: string): Promise<ChatEvent>;
   deleteDownloadJob(jobId: string): Promise<void>;
   clearDownloadLogs(): Promise<void>;
   refreshLibrary(): Promise<Track[]>;
@@ -52,7 +68,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   searchArtists(q: string, refresh?: boolean, signal?: AbortSignal): Promise<ArtistSearchResponse>;
   getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
   planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse>;
-  confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat }): Promise<AlbumConfirmResponse>;
+  confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat; chat_id?: string | null }): Promise<AlbumConfirmResponse>;
   cancelBatch(batchId: string): Promise<DownloadJob[]>;
   retryBatch(batchId: string): Promise<DownloadJob[]>;
   setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus>;
@@ -70,8 +86,8 @@ const results: SearchResult[] = [
 ];
 
 const library: Track[] = [
-  { id: "track-dreams", path: "Music/Fleetwood Mac/Dreams.m4a", title: "Dreams", artist: "Fleetwood Mac", album: "Rumours", duration_sec: 257, bitrate_kbps: 256, codec: "AAC", file_size_bytes: 8_400_000, has_cover: true, fingerprint: "mock-fingerprint-1", is_live: false, created_at: "2026-12-04T14:32:00Z" },
-  { id: "track-pressure", path: "Music/Queen/Under Pressure.opus", title: "Under Pressure", artist: "Queen, David Bowie", album: "Hot Space", duration_sec: 248, bitrate_kbps: 160, codec: "Opus", file_size_bytes: 6_200_000, has_cover: true, fingerprint: "mock-fingerprint-2", is_live: false, created_at: "2026-12-04T11:46:00Z" },
+  { id: "track-dreams", path: "Music/Fleetwood Mac/Dreams.m4a", title: "Dreams", artist: "Fleetwood Mac", album: "Rumours", album_artist: "Fleetwood Mac", albumArtist: "Fleetwood Mac", track_number: 2, trackNumber: 2, year: 1977, genre: "Soft Rock", labels: ["Clássicos"], tagsComplete: true, duration_sec: 257, bitrate_kbps: 256, codec: "AAC", file_size_bytes: 8_400_000, has_cover: true, fingerprint: "mock-fingerprint-1", is_live: false, created_at: "2026-12-04T14:32:00Z" },
+  { id: "track-pressure", path: "Music/Queen/Under Pressure.opus", title: "Under Pressure", artist: "Queen feat. David Bowie", album: "Hot Space", album_artist: "Queen", albumArtist: "Queen", track_number: 11, trackNumber: 11, year: 1982, genre: "Rock", labels: ["Clássicos", "Favoritas"], tagsComplete: true, duration_sec: 248, bitrate_kbps: 160, codec: "Opus", file_size_bytes: 6_200_000, has_cover: true, fingerprint: "mock-fingerprint-2", is_live: false, created_at: "2026-12-04T11:46:00Z" },
 ];
 
 const duplicateGroups: DuplicateGroup[] = [{
@@ -111,6 +127,72 @@ const modelStatus: ModelStatus = { installed: false, loaded: false, model_name: 
 
 const DEMO_CHAT_STORAGE_KEY = "udeck.demo.chat.v1";
 const DEMO_CHAT_SESSIONS_STORAGE_KEY = "udeck.demo.chatSessions.v1";
+const DEMO_CHAT_EVENTS_STORAGE_KEY = "udeck.demo.chatEvents.v1";
+const DEMO_CHAT_CONTEXTS_STORAGE_KEY = "udeck.demo.chatContexts.v1";
+
+let inMemoryEventsFallback: ChatEvent[] = [];
+let inMemoryContextsFallback: Record<string, ChatContext> = {};
+let nextMockEventId = 1;
+
+function loadDemoChatEvents(): ChatEvent[] {
+  if (hasLocalStorage()) {
+    try {
+      const raw = window.localStorage.getItem(DEMO_CHAT_EVENTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) return parsed as ChatEvent[];
+      }
+      return [];
+    } catch { /* ignore */ }
+  }
+  return inMemoryEventsFallback;
+}
+
+function saveDemoChatEvents(events: ChatEvent[]): void {
+  if (hasLocalStorage()) {
+    try {
+      window.localStorage.setItem(DEMO_CHAT_EVENTS_STORAGE_KEY, JSON.stringify(events));
+      return;
+    } catch { /* ignore */ }
+  }
+  inMemoryEventsFallback = events;
+}
+
+function loadDemoChatContexts(): Record<string, ChatContext> {
+  if (hasLocalStorage()) {
+    try {
+      const raw = window.localStorage.getItem(DEMO_CHAT_CONTEXTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === "object") return parsed as Record<string, ChatContext>;
+      }
+      return {};
+    } catch { /* ignore */ }
+  }
+  return inMemoryContextsFallback;
+}
+
+function saveDemoChatContexts(contexts: Record<string, ChatContext>): void {
+  if (hasLocalStorage()) {
+    try {
+      window.localStorage.setItem(DEMO_CHAT_CONTEXTS_STORAGE_KEY, JSON.stringify(contexts));
+      return;
+    } catch { /* ignore */ }
+  }
+  inMemoryContextsFallback = contexts;
+}
+
+function appendDemoChatEvent(event: Omit<ChatEvent, "id" | "ts">): ChatEvent {
+  const full = ChatEventSchema.parse({
+    ...event,
+    id: `ev-${Date.now()}-${nextMockEventId++}`,
+    ts: new Date().toISOString(),
+  });
+  const all = loadDemoChatEvents();
+  all.push(full);
+  saveDemoChatEvents(all);
+  return full;
+}
 
 interface StoredMockChatSession {
   session: ChatSession;
@@ -273,13 +355,31 @@ function loadDemoChatSessions(): StoredMockChatSession[] {
 }
 
 function saveDemoChatSessions(sessions: StoredMockChatSession[]): void {
+  const sorted = [...sessions].sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt));
+  const kept = sorted.slice(0, MAX_CHAT_SESSIONS);
+  const droppedIds = new Set(sorted.slice(MAX_CHAT_SESSIONS).map((s) => s.session.id));
+
+  if (droppedIds.size > 0) {
+    const remainingEvents = loadDemoChatEvents().filter((ev) => !droppedIds.has(ev.chatId));
+    saveDemoChatEvents(remainingEvents);
+    const contexts = loadDemoChatContexts();
+    let ctxChanged = false;
+    for (const id of droppedIds) {
+      if (id in contexts) {
+        delete contexts[id];
+        ctxChanged = true;
+      }
+    }
+    if (ctxChanged) saveDemoChatContexts(contexts);
+  }
+
   if (hasLocalStorage()) {
     try {
-      window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+      window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(kept));
       return;
     } catch { /* ignore storage errors */ }
   }
-  inMemorySessionFallback = sessions;
+  inMemorySessionFallback = kept;
 }
 
 /** Reset mock chat sessions store (re-seeds by default, or leaves empty when seed=false). */
@@ -348,28 +448,77 @@ function isMockGibberish(norm: string): boolean {
 }
 
 export const mockEngine: PrototypeEngine = {
-  async search(query, limit = 3) {
+  async search(query, limit = 3, signal, _refresh = false, chatId = null) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
     await Promise.resolve();
-    const cleaned = stripCommandWords(query) || query.trim();
+    const ctx = chatId ? (loadDemoChatContexts()[chatId] ?? {}) : {};
+    const effectiveQuery = applyChatContextToQuery(query, ctx);
+    const cleaned = stripCommandWords(effectiveQuery) || effectiveQuery.trim();
     const norm = normalizeText(cleaned);
+
+    const rejectedIds = new Set<string>();
+    if (chatId) {
+      for (const ev of loadDemoChatEvents()) {
+        if (ev.chatId === chatId && ev.type === "none_of_these") {
+          for (const id of ev.payload.rejectedIds) rejectedIds.add(id);
+        }
+      }
+    }
+
+    let rawItems: SearchResult[];
     if (isMockGibberish(norm)) {
-      return [
+      rawItems = [
         { id: `unrelated-1-${norm}`, title: "Chill Lofi Beats Audio", channel: "Ambient Hub", duration_sec: 185, url: "mock://unrelated-1", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
         { id: `unrelated-2-${norm}`, title: "Morning Rain Soundscape", channel: "Nature Sounds", duration_sec: 240, url: "mock://unrelated-2", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
         { id: `unrelated-3-${norm}`, title: "Top Instrumental Mix 2025", channel: "Mix Channel", duration_sec: 210, url: "mock://unrelated-3", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
-      ].slice(0, limit);
+      ];
+    } else {
+      const baseList: SearchResult[] = [
+        ...results,
+        { id: "r4", title: "Under Pressure (Acoustic Studio)", channel: ctx.artist?.trim() || "Archive Acoustic", duration_sec: 236, url: "mock://acoustic", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+        { id: "r5", title: "Under Pressure (Vinyl Rip)", channel: ctx.artist?.trim() || "Vinyl Club", duration_sec: 249, url: "mock://vinyl", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+      ];
+      rawItems = baseList.map((result) => ({
+        ...result,
+        id: result.id,
+        channel: ctx.artist?.trim() ? ctx.artist.trim() : result.channel,
+        title: result.title.replace("Under Pressure", cleaned || "Under Pressure"),
+      }));
     }
-    return results.slice(0, limit).map((result, idx) => ({
-      ...result,
-      id: `mock-${norm}-${idx + 1}`,
-      title: result.title.replace("Under Pressure", cleaned || "Under Pressure"),
-    }));
+
+    const filtered = filterRejectedCandidates(rawItems, rejectedIds).slice(0, limit);
+    if (chatId) {
+      appendDemoChatEvent({
+        chatId,
+        type: "search_performed",
+        actor: "user",
+        payload: { query: effectiveQuery, normalizedQuery: norm, mode: "track" },
+      });
+      appendDemoChatEvent({
+        chatId,
+        type: "candidates_shown",
+        actor: "engine",
+        payload: {
+          candidates: filtered.slice(0, 3).map((item, idx) => ({
+            id: item.id,
+            title: item.title,
+            artist: item.channel,
+            durationSec: item.duration_sec,
+            similarity: Math.max(0.5, Number((0.95 - idx * 0.08).toFixed(2))),
+          })),
+        },
+      });
+    }
+    return filtered;
   },
   async startDownload(input) {
     await Promise.resolve();
     const createdAt = new Date().toISOString();
     activity.unshift({ id: `mock-download-${activity.length}`, action: "download", targets: [input.title ?? input.query], before_state: {}, created_at: createdAt, expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(), undone: false });
     const shouldDemonstrateFailure = input.query.toLocaleLowerCase("pt-BR").includes("falha simulada");
+    const errMsg = shouldDemonstrateFailure ? "Falha simulada para demonstrar a nova tentativa." : null;
     const job: DownloadJob = {
       job_id: `mock-job-${nextMockJobId++}`,
       query: input.query,
@@ -377,12 +526,41 @@ export const mockEngine: PrototypeEngine = {
       format: input.format ?? "m4a",
       status: shouldDemonstrateFailure ? "error" : "queued",
       progress_pct: 0,
+      album_batch_id: input.batchId ?? null,
+      batchId: input.batchId ?? null,
+      chatId: input.chatId ?? null,
+      attempt: 1,
       output_path: `Music/${input.title ?? input.query}`,
-      error_message: shouldDemonstrateFailure ? "Falha simulada para demonstrar a nova tentativa." : null,
+      error_message: errMsg,
+      errorCode: shouldDemonstrateFailure ? "SIMULATED_ERROR" : null,
+      errorMessage: errMsg,
       created_at: createdAt,
     };
     mockJobs.unshift(job);
     emitMockJob(job);
+    if (job.chatId) {
+      appendDemoChatEvent({
+        chatId: job.chatId,
+        type: "download_queued",
+        actor: "engine",
+        refJobId: job.job_id,
+        payload: { query: job.query, format: job.format, attempt: job.attempt ?? 1 },
+      });
+      if (shouldDemonstrateFailure) {
+        appendDemoChatEvent({
+          chatId: job.chatId,
+          type: "download_failed",
+          actor: "engine",
+          refJobId: job.job_id,
+          payload: {
+            query: job.query,
+            errorCode: "SIMULATED_ERROR",
+            errorMessage: errMsg ?? "Falha simulada",
+            attempt: job.attempt ?? 1,
+          },
+        });
+      }
+    }
     return job;
   },
   async cancelDownload(jobId) {
@@ -391,15 +569,96 @@ export const mockEngine: PrototypeEngine = {
     const canceled = { ...job, status: "canceled" as const, error_message: "Canceled in demo" };
     mockJobs[mockJobs.indexOf(job)] = canceled;
     emitMockJob(canceled);
+    if (canceled.chatId) {
+      appendDemoChatEvent({
+        chatId: canceled.chatId,
+        type: "download_cancelled",
+        actor: "user",
+        refJobId: canceled.job_id,
+        payload: { query: canceled.query },
+      });
+    }
     return canceled;
   },
+  async retryJob(jobId) {
+    const idx = mockJobs.findIndex((item) => item.job_id === jobId);
+    if (idx < 0) throw new Error("Unknown mock download job");
+    const current = mockJobs[idx];
+    const retried: DownloadJob = {
+      ...current,
+      status: "queued",
+      stage: "queued",
+      progress_pct: 0,
+      progress: 0,
+      attempt: (current.attempt ?? 1) + 1,
+      output_path: "",
+      error_message: null,
+      errorCode: null,
+      errorMessage: null,
+    };
+    mockJobs[idx] = retried;
+    emitMockJob(retried);
+    if (retried.chatId) {
+      appendDemoChatEvent({
+        chatId: retried.chatId,
+        type: "download_retried",
+        actor: "user",
+        refJobId: retried.job_id,
+        payload: { query: retried.query, attempt: retried.attempt ?? 2 },
+      });
+    }
+    setTimeout(() => {
+      const latestIdx = mockJobs.findIndex((item) => item.job_id === jobId);
+      if (latestIdx < 0 || mockJobs[latestIdx].status !== "queued") return;
+      const doneJob: DownloadJob = {
+        ...mockJobs[latestIdx],
+        status: "done",
+        stage: "done",
+        progress_pct: 100,
+        progress: 100,
+        output_path: `Music/${mockJobs[latestIdx].query}.${mockJobs[latestIdx].format}`,
+      };
+      mockJobs[latestIdx] = doneJob;
+      emitMockJob(doneJob);
+      if (doneJob.chatId) {
+        appendDemoChatEvent({
+          chatId: doneJob.chatId,
+          type: "download_completed",
+          actor: "engine",
+          refJobId: doneJob.job_id,
+          payload: { query: doneJob.query, relativePath: doneJob.output_path },
+        });
+      }
+    }, 60);
+    return retried;
+  },
   async retryDownload(jobId) {
-    const job = mockJobs.find((item) => item.job_id === jobId);
-    if (!job) throw new Error("Unknown mock download job");
-    const retry: DownloadJob = { ...job, job_id: `mock-job-${nextMockJobId++}`, status: "queued", progress_pct: 0, output_path: "", error_message: null, created_at: new Date().toISOString() };
-    mockJobs.unshift(retry);
-    emitMockJob(retry);
-    return retry;
+    return this.retryJob(jobId);
+  },
+  async retryFailed(batchId) {
+    const failed = mockJobs.filter(
+      (j) => (j.batchId ?? j.album_batch_id) === batchId && ["error", "failed", "needs_review"].includes(j.status)
+    );
+    for (const j of failed) {
+      await this.retryJob(j.job_id);
+    }
+    return mockJobs.filter((j) => (j.batchId ?? j.album_batch_id) === batchId);
+  },
+  async skipJob(jobId) {
+    const idx = mockJobs.findIndex((item) => item.job_id === jobId);
+    if (idx < 0) throw new Error("Unknown mock download job");
+    const current = mockJobs[idx];
+    const skipped: DownloadJob = {
+      ...current,
+      status: "skipped",
+      stage: "skipped",
+      error_message: null,
+      errorCode: null,
+      errorMessage: null,
+    };
+    mockJobs[idx] = skipped;
+    emitMockJob(skipped);
+    return skipped;
   },
   async deleteDownloadJob(jobId) {
     const index = mockJobs.findIndex((item) => item.job_id === jobId && ["done", "error", "canceled"].includes(item.status));
@@ -450,6 +709,15 @@ export const mockEngine: PrototypeEngine = {
     const index = activity.findIndex((item) => item.id === activityId && !item.undone);
     const entry = activity[index];
     if (!entry) throw new Error("Unknown mock activity ID");
+    if (entry.action === "write_tags" && Array.isArray(entry.before_state?.tracks)) {
+      const beforeTracks = entry.before_state.tracks as Track[];
+      for (const prev of beforeTracks) {
+        const libIdx = library.findIndex((t) => t.id === prev.id);
+        if (libIdx >= 0) {
+          library[libIdx] = { ...prev, tagsComplete: deriveTrackTagsComplete(prev) };
+        }
+      }
+    }
     const undoneEntry = { ...entry, undone: true };
     activity[index] = undoneEntry;
     return undoneEntry;
@@ -657,6 +925,9 @@ export const mockEngine: PrototypeEngine = {
         progress_pct: idx === 0 ? 100 : 45,
         progress: idx === 0 ? 100 : 45,
         album_batch_id: batchId,
+        batchId,
+        chatId: input.chat_id ?? null,
+        attempt: 1,
         album_title: plan.title,
         album_artist: plan.artist,
         track_number: t.track_number,
@@ -821,6 +1092,153 @@ export const mockEngine: PrototypeEngine = {
     return { ...updatedSession };
   },
   async retryBatch(batchId) {
-    return mockJobs.filter((j) => j.album_batch_id === batchId);
+    return this.retryFailed(batchId);
+  },
+  async listChatEvents(chatId: string, cursor?: string | null): Promise<ChatEventsResponse> {
+    const all = loadDemoChatEvents()
+      .filter((ev) => ev.chatId === chatId)
+      .sort((a, b) => a.ts.localeCompare(b.ts));
+    const offset = cursor ? Math.max(0, Number.parseInt(cursor, 10) || 0) : 0;
+    const limit = 200;
+    const items = all.slice(offset, offset + limit);
+    const nextCursor = offset + items.length < all.length ? String(offset + items.length) : null;
+    const context = loadDemoChatContexts()[chatId] ?? {};
+    return { items, nextCursor, context };
+  },
+  async setChatContext(chatId: string, ctx: ChatContext): Promise<ChatContext> {
+    const contexts = loadDemoChatContexts();
+    const before = contexts[chatId] ?? {};
+    const after: ChatContext = {
+      ...(ctx.artist?.trim() ? { artist: ctx.artist.trim() } : {}),
+      ...(ctx.album?.trim() ? { album: ctx.album.trim() } : {}),
+      ...(ctx.year ? { year: ctx.year } : {}),
+      ...(ctx.preferLive !== undefined && ctx.preferLive !== null ? { preferLive: ctx.preferLive } : {}),
+    };
+    contexts[chatId] = after;
+    saveDemoChatContexts(contexts);
+    appendDemoChatEvent({
+      chatId,
+      type: "context_changed",
+      actor: "user",
+      payload: { before, after },
+    });
+    return after;
+  },
+  async recordCandidateSelected(chatId: string, candidate: SearchResult, position: number, refMessageId?: string) {
+    return appendDemoChatEvent({
+      chatId,
+      type: "candidate_selected",
+      actor: "user",
+      refMessageId,
+      payload: { chosenId: candidate.id, position, title: candidate.title },
+    });
+  },
+  async rejectCandidates(chatId: string, rejectedIds: string[], refMessageId?: string, query?: string) {
+    const ev = appendDemoChatEvent({
+      chatId,
+      type: "none_of_these",
+      actor: "user",
+      refMessageId,
+      payload: { rejectedIds },
+    });
+    if (query) {
+      appendDemoChatEvent({
+        chatId,
+        type: "search_refined",
+        actor: "engine",
+        refMessageId,
+        payload: { query, excludedCount: rejectedIds.length },
+      });
+    }
+    return ev;
+  },
+  async updateTrackTags(id: string, patch: TrackTagsPatch): Promise<Track> {
+    const validation = validateTrackTagsPatch(patch);
+    if (!validation.valid) {
+      const firstErr = Object.values(validation.errors)[0] ?? "Dados inválidos.";
+      throw new Error(firstErr);
+    }
+    const idx = library.findIndex((t) => t.id === id);
+    if (idx < 0) throw new Error("Faixa não encontrada.");
+    const before = structuredClone(library[idx]);
+    const updated = applyTrackTagsPatch(before, patch);
+    library[idx] = updated;
+
+    const now = new Date().toISOString();
+    const actId = `mock-tags-${Date.now()}-${nextMockEventId++}`;
+    activity.unshift({
+      id: actId,
+      action: "write_tags",
+      targets: [updated.title],
+      before_state: { tracks: [before] },
+      created_at: now,
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      undone: false,
+    });
+    return { ...updated };
+  },
+  async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {
+    const validation = validateTrackTagsPatch(plan.patch);
+    if (!validation.valid) {
+      const firstErr = Object.values(validation.errors)[0] ?? "Dados inválidos.";
+      throw new Error(firstErr);
+    }
+    const beforeSnapshots: Track[] = [];
+    const updatedTracks: Track[] = [];
+    for (const id of plan.trackIds) {
+      const idx = library.findIndex((t) => t.id === id);
+      if (idx < 0) continue;
+      const before = structuredClone(library[idx]);
+      beforeSnapshots.push(before);
+      const updated = applyTrackTagsPatch(before, plan.patch, {
+        addLabels: plan.addLabels,
+        removeLabels: plan.removeLabels,
+      });
+      library[idx] = updated;
+      updatedTracks.push({ ...updated });
+    }
+    const now = new Date().toISOString();
+    const activityId = `mock-bulk-tags-${Date.now()}-${nextMockEventId++}`;
+    activity.unshift({
+      id: activityId,
+      action: "write_tags",
+      targets: updatedTracks.map((t) => t.title),
+      before_state: { tracks: beforeSnapshots },
+      created_at: now,
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      undone: false,
+    });
+    return { updated: updatedTracks, activityId };
+  },
+  async listLabels(): Promise<string[]> {
+    const set = new Set<string>();
+    for (const t of library) {
+      for (const lbl of t.labels ?? []) {
+        if (lbl.trim()) set.add(lbl.trim());
+      }
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  },
+  async suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]> {
+    const pool = new Set<string>();
+    for (const t of library) {
+      if (field === "artist" && t.artist) pool.add(t.artist);
+      if (field === "album" && t.album) pool.add(t.album);
+      if (field === "genre" && t.genre) pool.add(t.genre);
+      if (field === "label") {
+        for (const l of t.labels ?? []) pool.add(l);
+      }
+    }
+    if (field === "genre") {
+      for (const g of ["Rock", "Pop", "Jazz", "MPB", "Eletrônica", "Math Rock", "Soft Rock"]) pool.add(g);
+    }
+    if (field === "label") {
+      for (const l of ["Favoritas", "Clássicos", "Ao vivo", "Estudo"]) pool.add(l);
+    }
+    const normQ = normalizeText(query);
+    return [...pool]
+      .filter((item) => !normQ || normalizeText(item).includes(normQ))
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 10);
   },
 };

@@ -98,6 +98,73 @@ Udeck/
 - **Not in scope:** chat export, pinning, cross-device sync.
 
 
+### Download batches, retry and chat decisions (Phase 1.1 / 1.3 / 2.3)
+
+- **Invariant:** a retry never creates a new top-level job. It re-queues the *same* job
+  (same `jobId`, same `batchId`), increments `attempt`, and clears the error.
+- **Batch state is derived, never stored:** `completed/total`, progress % and batch status
+  are computed from the children. A batch is `completed` when all children are `completed`,
+  `completed_with_errors` when the rest are `failed`/`skipped`, `running` otherwise.
+- **1.1 contracts:** `DownloadJob` gets `batchId`, `chatId`, `attempt`, `errorCode`,
+  `errorMessage`. Add `DownloadBatch` (derived view). Add parity fixtures for batch status
+  derivation and retry-keeps-batch.
+- **1.3 python-api / mock engine:** `retry_job(jobId)` and `retry_failed(batchId)` reuse
+  existing jobs. Add `skip_job(jobId)` (marks `skipped`, closes the batch).
+- **Downloads panel = read-only status:** progress, cancel while running, "Ver detalhes" (log).
+  No "Apagar" and no "Repetir falhas" there.
+- **Decisions live in the chat:** when a batch finishes, the chat receives a result message
+  ("11 de 12 baixadas. 1 falhou: <faixa> (<motivo>)") with actions: "Tentar novamente",
+  "Ignorar", "Buscar outra versão". Deleting downloaded files is a destructive action:
+  it goes through a Plan Card confirmation, moves to `.trash`, and is logged for undo.
+- **Dependency:** requires the Chat Sessions work (`chatId` on messages).
+
+### Chat event log (Phase 1.1 / 1.3 / 2.3)
+
+- **Principle:** the chat keeps an append-only `ChatEvent` log. Messages and cards are rendered
+  from events; nothing is overwritten. Events store ids and relative paths only, never absolute
+  paths (same leak rule as the LLM sanitizer).
+- **1.1 contracts:** add `ChatEvent` { id, chatId, ts, type, actor (`user`|`system`|`engine`),
+  payload (discriminated union by type), refMessageId?, refJobId? } and `ChatContext`
+  { artist?, album?, year?, preferLive? }. Types:
+  `search_performed`, `candidates_shown`, `candidate_selected`, `none_of_these`,
+  `search_refined`, `context_changed`, `similarity_warning` (+ `acknowledged`),
+  `already_in_library`, `plan_proposed`, `plan_confirmed`, `plan_cancelled`,
+  `download_queued|started|completed|failed|retried|skipped|cancelled`, `batch_summary`,
+  `tags_edited`, `file_trashed`, `undo_applied`, `mode_changed`, `llm_fallback`.
+- **Snapshots:** `candidates_shown` stores the 3 candidates (id, title, artist, duration,
+  similarity) so the card can be re-rendered later; `candidate_selected` stores the chosen id
+  and position; `none_of_these` stores the rejected ids, excluded from the next search.
+- **Errors:** failure events keep `errorCode`, `errorMessage` and `attempt`.
+- **Chat context:** `ChatContext` is stored on the chat and applied to search queries in that
+  chat only. Every change emits `context_changed` with before/after.
+- **1.3 / mock engine:** `chat_events` table (indexed by chatId, ts); `listChatEvents(chatId,
+  cursor)`; engine actions emit events as a side effect. Optional retention: keep events for
+  the life of the chat.
+- **2.3 UI:** selected candidate stays visible and marked; each result message has a collapsed
+  "Ver atividade" timeline with the events; failures show the reason in the chat;
+
+
+  ### Library metadata editing (Phase 1.1 / 1.3 / 2.3)
+
+- **Two kinds of metadata:** (a) file tags (title, artist, albumArtist, album, year, trackNumber,
+  genre, cover) written into the file; (b) library labels (free-form, user-defined), stored only
+  in the DB and never written to the file.
+- **1.1 contracts:** `Track` gets `genre`, `year`, `trackNumber`, `albumArtist`, `labels: string[]`,
+  `tagsComplete: boolean` (derived). Add `TrackTagsPatch` (partial file tags) and
+  `BulkEditPlan` { trackIds, patch, addLabels?, removeLabels? }. Engine interface:
+  `updateTrackTags(id, patch)`, `bulkUpdateTags(plan)`, `listLabels()`, `suggestMetadata(field, query)`
+  (values already in the library, for autocomplete). Fixtures: tag normalization (trim, case,
+  "feat." handling) and `tagsComplete` derivation.
+- **1.3 python-api (planned, not now):** `PATCH /tracks/{id}/tags`, `POST /tracks/bulk-tags`.
+  Writes via `mutagen`, then re-reads the file to confirm. Before-state snapshot goes into
+  `activity_log` so Undo restores the previous tags. A failed write leaves file and DB unchanged.
+  Android: tag writing through ffmpeg in `LocalNativeEngine` (to be validated in a spike).
+- **Rules:** edits never rename or move files; bulk edits above 1 track go through a Plan Card
+  showing a before/after diff; a bulk edit is one undo entry; the cover can be replaced
+  but not removed silently.
+- **2.3 UI:** "Editar" per track (drawer) and multi-select with a bulk edit bar. Filter panel gains
+  Gênero, Ano and Etiquetas. The "Sem tags completas" filter links directly to the editor.
+- **Events:** emits `tags_edited` (already in the chat event types) with before/after.
 ## Local Prerequisites
 
 - **Already installed:** Python 3.14.10, Node v24.22.3, pnpm 12.23.0, Cargo/Rust 1.100.0, ffmpeg/ffprobe n9.1, Java 17.

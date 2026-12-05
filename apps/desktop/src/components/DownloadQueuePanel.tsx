@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import type { DownloadJob, SearchResult } from "@udeck/contracts";
+import { deriveDownloadBatch, getJobBatchId, getJobErrorMessage, type DownloadJob } from "@udeck/contracts";
 
 export type GroupedDownloadEntry =
   | { type: "single"; job: DownloadJob }
@@ -23,14 +23,15 @@ export function groupDownloadEntries(jobs: DownloadJob[]): GroupedDownloadEntry[
   const batches = new Map<string, DownloadJob[]>();
   const orderedEntries: GroupedDownloadEntry[] = [];
   for (const job of jobs) {
-    if (job.album_batch_id) {
-      const existing = batches.get(job.album_batch_id);
+    const batchId = getJobBatchId(job);
+    if (batchId) {
+      const existing = batches.get(batchId);
       if (existing) {
         existing.push(job);
       } else {
         const list = [job];
-        batches.set(job.album_batch_id, list);
-        orderedEntries.push({ type: "batch", batchId: job.album_batch_id, jobs: list });
+        batches.set(batchId, list);
+        orderedEntries.push({ type: "batch", batchId, jobs: list });
       }
     } else {
       orderedEntries.push({ type: "single", job });
@@ -59,11 +60,7 @@ interface DownloadQueuePanelProps {
   onCloseDrawer?: () => void;
   onClearLogs: () => void;
   onCancelJob: (job: DownloadJob) => void;
-  onRetryJob: (job: DownloadJob) => void;
-  onDeleteJob: (job: DownloadJob) => void;
   onRequestCancelBatch: (batchId: string, title: string, activeCount: number) => void;
-  onRetryBatch: (batchId: string) => void;
-  onPickReviewCandidate: (job: DownloadJob, candidate: SearchResult) => void;
   onCopyText: (label: string, text: string, id: string, setter: (v: string | null) => void) => void;
 }
 
@@ -80,6 +77,7 @@ function downloadStatusLabel(status: DownloadJob["status"]) {
     failed: "Falhou",
     needs_review: "Revisar faixa",
     canceled: "Cancelado",
+    skipped: "Ignorado",
   };
   return labels[status] ?? status;
 }
@@ -106,17 +104,11 @@ export function DownloadQueuePanel({
   onCloseDrawer,
   onClearLogs,
   onCancelJob,
-  onRetryJob,
-  onDeleteJob,
   onRequestCancelBatch,
-  onRetryBatch,
-  onPickReviewCandidate,
   onCopyText,
 }: DownloadQueuePanelProps) {
-  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedBatches, setExpandedBatches] = useState<Record<string, boolean>>({});
-  const [copiedErrorId, setCopiedErrorId] = useState<string | null>(null);
   const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
   if (jobs.length === 0) {
@@ -127,7 +119,6 @@ export function DownloadQueuePanel({
   const topLevelCount = orderedEntries.length;
 
   const renderSingleCard = (job: DownloadJob) => {
-    const isErrorExpanded = Boolean(expandedErrors[job.job_id]);
     const isFailed = job.status === "error" || job.status === "failed" || job.status === "needs_review";
     const logLines = job.log_tail ?? [];
     const isLogExpanded = expandedLogs[job.job_id] ?? (isFailed && logLines.length > 0);
@@ -136,7 +127,7 @@ export function DownloadQueuePanel({
     const pct = Math.round(job.progress ?? job.progress_pct);
     const speedText = formatSpeed(job.speed);
     const etaText = formatEta(job.eta);
-    const candidates = job.needs_review_candidates ?? [];
+    const shortError = getJobErrorMessage(job);
 
     return (
       <article className="download-job" key={job.job_id}>
@@ -162,48 +153,8 @@ export function DownloadQueuePanel({
           >
             <span style={isIndeterminate ? undefined : { width: `${pct}%` }} />
           </div>
-          {job.error_message && (
-            <div className="job-error-wrap">
-              <p className={`job-error ${isErrorExpanded ? "expanded" : "clamped"}`}>{job.error_message}</p>
-              <div className="job-error-actions">
-                <button
-                  type="button"
-                  className="text-link-button"
-                  onClick={() => setExpandedErrors((current) => ({ ...current, [job.job_id]: !isErrorExpanded }))}
-                  aria-expanded={isErrorExpanded}
-                >
-                  {isErrorExpanded ? "Recolher" : "Expandir"}
-                </button>
-                <button
-                  type="button"
-                  className="text-link-button"
-                  onClick={() => onCopyText("erro", job.error_message ?? "", job.job_id, setCopiedErrorId)}
-                >
-                  {copiedErrorId === job.job_id ? "Copiado" : "Copiar"}
-                </button>
-              </div>
-            </div>
-          )}
-          {job.status === "needs_review" && candidates.length > 0 && (
-            <div className="mt-2 grid gap-1.5">
-              {candidates.slice(0, 3).map((cand) => (
-                <div
-                  key={cand.id}
-                  className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-bg px-2.5 py-1.5 text-[12px]"
-                >
-                  <span className="min-w-0 truncate text-text-muted" title={cand.title}>
-                    {cand.title} · {cand.channel}
-                  </span>
-                  <button
-                    type="button"
-                    className="secondary-button shrink-0 text-[12px]"
-                    onClick={() => onPickReviewCandidate(job, cand)}
-                  >
-                    Baixar esta
-                  </button>
-                </div>
-              ))}
-            </div>
+          {shortError && (
+            <p className="job-error clamped">{shortError}</p>
           )}
           {logLines.length > 0 && (
             <div className="job-log-wrap">
@@ -248,8 +199,8 @@ export function DownloadQueuePanel({
             </div>
           )}
         </div>
-        <div className="download-job-actions">
-          {["queued", "resolving", "downloading", "converting", "tagging", "indexing"].includes(job.status) && (
+        {["queued", "resolving", "downloading", "converting", "tagging", "indexing"].includes(job.status) && (
+          <div className="download-job-actions">
             <button
               className="secondary-button"
               onClick={() => onCancelJob(job)}
@@ -258,28 +209,8 @@ export function DownloadQueuePanel({
             >
               {jobActionId === job.job_id ? "Aguarde…" : "Cancelar"}
             </button>
-          )}
-          {(job.status === "error" || job.status === "failed") && (
-            <button
-              className="secondary-button"
-              onClick={() => onRetryJob(job)}
-              disabled={hasOpenPlan}
-              aria-label={`Repetir download de ${job.query}`}
-            >
-              Repetir
-            </button>
-          )}
-          {["done", "error", "failed", "needs_review", "canceled"].includes(job.status) && (
-            <button
-              className="secondary-button"
-              onClick={() => onDeleteJob(job)}
-              disabled={jobActionId === job.job_id || hasOpenPlan}
-              aria-label={`Apagar log de ${job.query}`}
-            >
-              Apagar
-            </button>
-          )}
-        </div>
+          </div>
+        )}
       </article>
     );
   };
@@ -295,7 +226,7 @@ export function DownloadQueuePanel({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {jobs.some((job) => ["done", "error", "failed", "needs_review", "canceled"].includes(job.status)) && (
+          {jobs.some((job) => ["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(job.status)) && (
             <button type="button" className="secondary-button min-h-[44px] px-3 text-[12px]" onClick={onClearLogs} disabled={busy || hasOpenPlan}>
               Limpar
             </button>
@@ -316,12 +247,8 @@ export function DownloadQueuePanel({
         {orderedEntries.map((entry) => {
           if (entry.type === "single") return renderSingleCard(entry.job);
           const { batchId, jobs: batchJobs } = entry;
-          const title = batchJobs[0]?.album_title || "Lote de álbum";
-          const doneCount = batchJobs.filter((j) => j.status === "done").length;
-          const activeCount = countActiveJobs(batchJobs);
-          const failedCount = batchJobs.filter((j) => ["error", "failed", "needs_review"].includes(j.status)).length;
-          const canceledCount = batchJobs.filter((j) => j.status === "canceled").length;
-          const avgPct = Math.round(batchJobs.reduce((s, j) => s + (j.progress ?? j.progress_pct), 0) / batchJobs.length);
+          const derived = deriveDownloadBatch(batchId, batchJobs);
+          const { title, completed: doneCount, active: activeCount, failed: failedCount, skipped: skippedCount, progressPct: avgPct } = derived;
           const isOpen = expandedBatches[batchId] ?? failedCount > 0;
 
           return (
@@ -337,7 +264,7 @@ export function DownloadQueuePanel({
                       <span className="text-accent">Concluídas: {doneCount}/{batchJobs.length}</span>
                       {activeCount > 0 && <span>· Em andamento: {activeCount}</span>}
                       {failedCount > 0 && <span className="text-warning">· Falhas: {failedCount}</span>}
-                      {canceledCount > 0 && <span>· Canceladas: {canceledCount}</span>}
+                      {skippedCount > 0 && <span>· Ignoradas/Canceladas: {skippedCount}</span>}
                     </div>
                   </div>
                   <button
@@ -353,28 +280,16 @@ export function DownloadQueuePanel({
                 <div className="job-progress my-0" role="progressbar" aria-label={`Progresso de ${title}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={avgPct}>
                   <span style={{ width: `${avgPct}%` }} />
                 </div>
-                {(activeCount > 0 || failedCount > 0) && (
+                {activeCount > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
-                    {activeCount > 0 && (
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px] px-3 text-[12px]"
-                        disabled={hasOpenPlan}
-                        onClick={() => onRequestCancelBatch(batchId, title, activeCount)}
-                      >
-                        Cancelar lote
-                      </button>
-                    )}
-                    {failedCount > 0 && (
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px] px-3 text-[12px]"
-                        disabled={busy || hasOpenPlan}
-                        onClick={() => onRetryBatch(batchId)}
-                      >
-                        Repetir falhas ({failedCount})
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-3 text-[12px]"
+                      disabled={hasOpenPlan}
+                      onClick={() => onRequestCancelBatch(batchId, title, activeCount)}
+                    >
+                      Cancelar lote
+                    </button>
                   </div>
                 )}
               </div>

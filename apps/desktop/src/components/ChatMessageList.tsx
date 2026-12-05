@@ -12,13 +12,15 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import type {
-  AlbumCandidate,
-  AppChatMessage,
-  ArtistCandidate,
-  ChatMessage,
-  IntentMode,
-  SearchResult,
+import {
+  formatChatEventPtBr,
+  type AlbumCandidate,
+  type AppChatMessage,
+  type ArtistCandidate,
+  type ChatEvent,
+  type ChatMessage,
+  type IntentMode,
+  type SearchResult,
 } from "@udeck/contracts";
 
 interface ChatMessageListProps {
@@ -38,6 +40,12 @@ interface ChatMessageListProps {
   onRetryEmptyAlbumSearch: (message: AppChatMessage, artist: string) => void;
   onSelectArtistCandidate: (message: AppChatMessage, artist: ArtistCandidate) => void;
   onSelectLatestChoice: (message: AppChatMessage, kind: "release" | "tracks") => void;
+  onRetryBatchFailed?: (batchId: string, messageId: string) => void;
+  onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
+  onSearchAnotherVersion?: (query: string) => void;
+  chatEvents?: ChatEvent[];
+  onPinArtist?: (artist: string) => void;
+  onRejectCandidates?: (message: AppChatMessage, results: SearchResult[]) => void;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -81,7 +89,14 @@ export function ChatMessageList({
   onRetryEmptyAlbumSearch,
   onSelectArtistCandidate,
   onSelectLatestChoice,
+  onRetryBatchFailed,
+  onSkipBatchFailed,
+  onSearchAnotherVersion,
+  chatEvents = [],
+  onPinArtist,
+  onRejectCandidates,
 }: ChatMessageListProps) {
+  const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
@@ -187,6 +202,60 @@ export function ChatMessageList({
 
             const isLatestInteractive = msg.id === latestPendingAppId && !msg.collapsed && msg.status === "pending";
 
+            // Batch outcome message in chat (updated in place on retry / skip)
+            if (msg.batchOutcome) {
+              const outcome = msg.batchOutcome;
+              const hasFailures = outcome.status === "completed_with_errors" && outcome.failedJobs.length > 0;
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`batch-outcome-${outcome.batchId}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                >
+                  <div className="grid gap-1">
+                    <span className="text-[11px] uppercase tracking-[0.06em] text-text-muted">
+                      {outcome.title}
+                    </span>
+                    <p className="text-[13px] text-text leading-relaxed">{msg.text}</p>
+                  </div>
+                  {hasFailures && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="primary-button min-h-[44px] px-4 text-[13px]"
+                        disabled={busy}
+                        onClick={() => onRetryBatchFailed?.(outcome.batchId, msg.id)}
+                      >
+                        Tentar novamente
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] px-4 text-[13px]"
+                        disabled={busy}
+                        onClick={() =>
+                          onSkipBatchFailed?.(
+                            outcome.batchId,
+                            outcome.failedJobs.map((j) => j.jobId),
+                            msg.id
+                          )
+                        }
+                      >
+                        Ignorar
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] px-4 text-[13px]"
+                        disabled={busy}
+                        onClick={() => onSearchAnotherVersion?.(outcome.failedJobs[0].query)}
+                      >
+                        Buscar outra versão
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             // Collapsed, confirmed, cancelled, expired, or non-latest turn -> one-line summary card
             if (msg.collapsed || msg.status === "confirmed" || msg.status === "cancelled" || msg.status === "expired") {
               const Icon =
@@ -203,26 +272,80 @@ export function ChatMessageList({
                   : msg.status === "expired"
                     ? "text-warning"
                     : "text-text-muted";
+              const chosenResults = msg.chosenCandidateId ? (msg.results ?? []) : [];
+              const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
+              const isActOpen = Boolean(expandedActivities[msg.id]);
 
               return (
-                <div
-                  key={msg.id}
-                  data-testid={`turn-summary-${msg.id}`}
-                  className="flex items-center justify-between gap-3 rounded-[12px] border border-border bg-surface px-3.5 py-2.5"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Icon size={16} className={`shrink-0 ${toneClass}`} />
-                    <span className="text-[13px] text-text truncate">{msg.summary || msg.outcome || msg.text}</span>
+                <div key={msg.id} data-testid={`turn-summary-${msg.id}`} className="grid gap-2">
+                  <div className="flex items-center justify-between gap-3 rounded-[12px] border border-border bg-surface px-3.5 py-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Icon size={16} className={`shrink-0 ${toneClass}`} />
+                      <span className="text-[13px] text-text truncate">{msg.summary || msg.outcome || msg.text}</span>
+                    </div>
+                    {msg.canReopen && (msg.status === "pending" || msg.status === "expired") && (
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
+                        disabled={busy}
+                        onClick={() => onReopenMessage(msg)}
+                      >
+                        {msg.status === "expired" ? "Buscar de novo" : "Abrir de novo"}
+                      </button>
+                    )}
                   </div>
-                  {msg.canReopen && (msg.status === "pending" || msg.status === "expired") && (
-                    <button
-                      type="button"
-                      className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
-                      disabled={busy}
-                      onClick={() => onReopenMessage(msg)}
-                    >
-                      {msg.status === "expired" ? "Buscar de novo" : "Abrir de novo"}
-                    </button>
+                  {chosenResults.length > 0 && (
+                    <div className="grid gap-1.5 pl-3 border-l border-border" data-testid={`selected-options-${msg.id}`}>
+                      {chosenResults.map((cand) => {
+                        const isChosen = cand.id === msg.chosenCandidateId;
+                        return (
+                          <div
+                            key={cand.id}
+                            className={`flex items-center justify-between gap-2 rounded-[8px] border px-3 py-1.5 text-[12px] ${
+                              isChosen
+                                ? "border-accent bg-surface text-text"
+                                : "border-border bg-bg text-text-muted opacity-60"
+                            }`}
+                          >
+                            <span className="truncate">
+                              {cand.title} · {cand.channel}
+                            </span>
+                            <span className={isChosen ? "text-accent font-semibold shrink-0" : "shrink-0"}>
+                              {isChosen ? "Escolhida" : "Não escolhida"}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {msgEvents.length > 0 && (
+                    <div className="grid gap-1">
+                      <button
+                        type="button"
+                        className="command-toggle"
+                        aria-expanded={isActOpen}
+                        onClick={() => setExpandedActivities((c) => ({ ...c, [msg.id]: !isActOpen }))}
+                      >
+                        <Clock size={13} />
+                        <span>Ver atividade ({msgEvents.length})</span>
+                        {isActOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      </button>
+                      {isActOpen && (
+                        <ul className="rounded-[10px] border border-border bg-surface p-3 grid gap-1.5 text-[12px] list-none m-0">
+                          {msgEvents.map((ev) => {
+                            const formatted = formatChatEventPtBr(ev);
+                            const time = new Date(ev.ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+                            return (
+                              <li key={ev.id} className="flex items-start gap-2 text-text-muted">
+                                <span className="font-mono text-[11px] shrink-0">{time}</span>
+                                <span className="text-text">{formatted.label}</span>
+                                {formatted.detail && <span className="text-text-muted">— {formatted.detail}</span>}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
                   )}
                 </div>
               );
@@ -565,25 +688,73 @@ export function ChatMessageList({
                               </div>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            className="download-button"
-                            disabled={!isLatestInteractive || busy}
-                            onClick={() => onDownloadResult(msg, result)}
-                          >
-                            <Download size={16} /> Baixar
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {result.channel && onPinArtist && (
+                              <button
+                                type="button"
+                                className="secondary-button min-h-[44px] px-2.5 text-[12px]"
+                                disabled={!isLatestInteractive || busy}
+                                onClick={() => onPinArtist(result.channel)}
+                              >
+                                Fixar artista
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="download-button"
+                              disabled={!isLatestInteractive || busy}
+                              onClick={() => onDownloadResult(msg, result)}
+                            >
+                              <Download size={16} /> Baixar
+                            </button>
+                          </div>
                         </article>
                       ))}
                     </div>
-                    <button
-                      type="button"
-                      className="quick-chip"
-                      disabled={!isLatestInteractive || busy}
-                      onClick={() => onRetryLive(msg)}
-                    >
-                      Nenhum destes · tentar ao vivo
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="quick-chip"
+                        disabled={!isLatestInteractive || busy}
+                        onClick={() => (onRejectCandidates ? onRejectCandidates(msg, shownResults) : onRetryLive(msg))}
+                      >
+                        Nenhum destes · tentar ao vivo
+                      </button>
+                      {(() => {
+                        const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
+                        if (msgEvents.length === 0) return null;
+                        const isActOpen = Boolean(expandedActivities[msg.id]);
+                        return (
+                          <button
+                            type="button"
+                            className="command-toggle"
+                            aria-expanded={isActOpen}
+                            onClick={() => setExpandedActivities((c) => ({ ...c, [msg.id]: !isActOpen }))}
+                          >
+                            <Clock size={13} />
+                            <span>Ver atividade ({msgEvents.length})</span>
+                            {isActOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                        );
+                      })()}
+                    </div>
+                    {expandedActivities[msg.id] && (
+                      <ul className="rounded-[10px] border border-border bg-surface p-3 grid gap-1.5 text-[12px] list-none m-0 mt-2">
+                        {chatEvents
+                          .filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id)
+                          .map((ev) => {
+                            const formatted = formatChatEventPtBr(ev);
+                            const time = new Date(ev.ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+                            return (
+                              <li key={ev.id} className="flex items-start gap-2 text-text-muted">
+                                <span className="font-mono text-[11px] shrink-0">{time}</span>
+                                <span className="text-text">{formatted.label}</span>
+                                {formatted.detail && <span className="text-text-muted">— {formatted.detail}</span>}
+                              </li>
+                            );
+                          })}
+                      </ul>
+                    )}
                   </>
                 )}
               </div>

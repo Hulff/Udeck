@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_LIBRARY_FILTERS,
   countActiveLibraryFilterGroups,
+  getMissingTagFields,
   hasActiveLibraryFilters,
   normalizeLibraryText,
+  type BulkEditPlan,
   type LibraryAddedPreset,
   type LibraryFacets,
   type LibraryFilters,
@@ -12,16 +14,20 @@ import {
   type LibrarySortKey,
   type LibrarySortOrder,
   type LibraryStatusFilter,
+  type MetadataSuggestField,
   type Track,
+  type TrackTagsPatch,
 } from "@udeck/contracts";
 import {
   ArrowUpDown,
   Library,
   Music2,
+  Pencil,
   SlidersHorizontal,
   TriangleAlert,
   X,
 } from "lucide-react";
+import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
 
 const STORAGE_KEY = "udeck.library.filters.v1";
 
@@ -124,6 +130,9 @@ export interface LibraryViewProps {
     filters?: Partial<LibraryFilters>,
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
   ) => Promise<LibraryQueryResult>;
+  suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
+  onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
+  onRequestBulkEditPlan: (plan: BulkEditPlan, tracks: Track[]) => void;
   onRedownloadMissing: (track: Track) => void;
   onRequestRemoveMissing: (track: Track) => void;
   onTracksLoaded?: (tracks: Track[]) => void;
@@ -132,6 +141,8 @@ export interface LibraryViewProps {
 const EMPTY_FACETS: LibraryFacets = {
   artists: [],
   albums: [],
+  genres: [],
+  labels: [],
   formats: [
     { value: "m4a", count: 0 },
     { value: "opus", count: 0 },
@@ -144,6 +155,9 @@ export function LibraryView({
   engineMode,
   refreshSignal,
   queryLibrary,
+  suggestMetadata,
+  onSaveTrackTags,
+  onRequestBulkEditPlan,
   onRedownloadMissing,
   onRequestRemoveMissing,
   onTracksLoaded,
@@ -164,6 +178,8 @@ export function LibraryView({
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
   const [artistQuery, setArtistQuery] = useState<string>("");
   const [albumQuery, setAlbumQuery] = useState<string>("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
 
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -299,6 +315,43 @@ export function LibraryView({
     }));
   };
 
+  const toggleGenre = (genre: string) => {
+    setFilters((prev) => ({
+      ...prev,
+      genres: prev.genres.includes(genre)
+        ? prev.genres.filter((g) => g !== genre)
+        : [...prev.genres, genre],
+    }));
+  };
+
+  const toggleLabel = (label: string) => {
+    setFilters((prev) => ({
+      ...prev,
+      labels: prev.labels.includes(label)
+        ? prev.labels.filter((l) => l !== label)
+        : [...prev.labels, label],
+    }));
+  };
+
+  const toggleSelectTrack = (trackId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(trackId) ? prev.filter((id) => id !== trackId) : [...prev, trackId]
+    );
+  };
+
+  const allFilteredSelected =
+    result.items.length > 0 && result.items.every((t) => selectedIds.includes(t.id));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const visibleSet = new Set(result.items.map((t) => t.id));
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      const merged = new Set([...selectedIds, ...result.items.map((t) => t.id)]);
+      setSelectedIds([...merged]);
+    }
+  };
+
   const filteredArtistOptions = useMemo(() => {
     const norm = normalizeLibraryText(artistQuery);
     const list = result.facets.artists;
@@ -386,6 +439,34 @@ export function LibraryView({
         label: `Duração: ${minLabel} – ${maxLabel}`,
         ariaLabel: "Remover filtro duração",
         onRemove: () => setFilters((prev) => ({ ...prev, durationMin: null, durationMax: null })),
+      });
+    }
+    for (const genre of filters.genres) {
+      chips.push({
+        key: `genre:${genre}`,
+        label: `Gênero: ${genre}`,
+        ariaLabel: `Remover filtro gênero ${genre}`,
+        onRemove: () =>
+          setFilters((prev) => ({ ...prev, genres: prev.genres.filter((g) => g !== genre) })),
+      });
+    }
+    for (const lbl of filters.labels) {
+      chips.push({
+        key: `label:${lbl}`,
+        label: `Etiqueta: ${lbl}`,
+        ariaLabel: `Remover filtro etiqueta ${lbl}`,
+        onRemove: () =>
+          setFilters((prev) => ({ ...prev, labels: prev.labels.filter((l) => l !== lbl) })),
+      });
+    }
+    if (filters.yearMin !== null || filters.yearMax !== null) {
+      const minY = filters.yearMin ?? "…";
+      const maxY = filters.yearMax ?? "…";
+      chips.push({
+        key: "year",
+        label: `Ano: ${minY} – ${maxY}`,
+        ariaLabel: "Remover filtro ano",
+        onRemove: () => setFilters((prev) => ({ ...prev, yearMin: null, yearMax: null })),
       });
     }
     return chips;
@@ -662,6 +743,88 @@ export function LibraryView({
                   )}
                 </div>
               </section>
+
+              <section className="filter-section">
+                <span className="filter-section-title">Gênero</span>
+                <div className="facet-checkbox-list">
+                  {(result.facets.genres ?? []).length === 0 ? (
+                    <span className="facet-empty">Nenhum gênero disponível</span>
+                  ) : (
+                    (result.facets.genres ?? []).map((opt) => (
+                      <label key={opt.value} className="facet-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={filters.genres.includes(opt.value)}
+                          onChange={() => toggleGenre(opt.value)}
+                        />
+                        <span className="facet-label">{opt.value}</span>
+                        <span className="facet-count">{opt.count}</span>
+                      </label>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              <section className="filter-section">
+                <span className="filter-section-title">Ano</span>
+                <div className="filter-range-row">
+                  <label>
+                    <span>Mínimo</span>
+                    <input
+                      type="number"
+                      min={1900}
+                      placeholder="1900"
+                      aria-label="Ano mínimo"
+                      value={filters.yearMin ?? ""}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        setFilters((prev) => ({
+                          ...prev,
+                          yearMin: val === "" ? null : Number.parseInt(val, 10) || null,
+                        }));
+                      }}
+                    />
+                  </label>
+                  <label>
+                    <span>Máximo</span>
+                    <input
+                      type="number"
+                      min={1900}
+                      placeholder="Atual"
+                      aria-label="Ano máximo"
+                      value={filters.yearMax ?? ""}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        setFilters((prev) => ({
+                          ...prev,
+                          yearMax: val === "" ? null : Number.parseInt(val, 10) || null,
+                        }));
+                      }}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="filter-section">
+                <span className="filter-section-title">Etiquetas</span>
+                <div className="facet-checkbox-list">
+                  {(result.facets.labels ?? []).length === 0 ? (
+                    <span className="facet-empty">Nenhuma etiqueta disponível</span>
+                  ) : (
+                    (result.facets.labels ?? []).map((opt) => (
+                      <label key={opt.value} className="facet-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={filters.labels.includes(opt.value)}
+                          onChange={() => toggleLabel(opt.value)}
+                        />
+                        <span className="facet-label">{opt.value}</span>
+                        <span className="facet-count">{opt.count}</span>
+                      </label>
+                    ))
+                  )}
+                </div>
+              </section>
             </div>
 
             <div className="popover-footer">
@@ -709,14 +872,60 @@ export function LibraryView({
       )}
 
       <div className="library-counter-row" aria-live="polite" aria-busy={loading}>
-        <strong>
-          {totalLabel}
-          {durationLabel ? ` · ${durationLabel}` : ""}
-        </strong>
+        <div className="flex flex-wrap items-center gap-3">
+          <strong>
+            {totalLabel}
+            {durationLabel ? ` · ${durationLabel}` : ""}
+          </strong>
+          {result.items.length > 0 && (
+            <label className="inline-flex items-center gap-2 text-[12px] text-text-muted cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={allFilteredSelected}
+                onChange={toggleSelectAllFiltered}
+              />
+              <span>Selecionar todas as filtradas</span>
+            </label>
+          )}
+          {filters.status === "incomplete_tags" && result.items.length > 0 && (
+            <button
+              type="button"
+              className="secondary-button min-h-[44px] px-3 text-[12px]"
+              onClick={() => setEditingTracks(result.items)}
+            >
+              Editar faltantes ({result.items.length})
+            </button>
+          )}
+        </div>
         <span>
           {engineMode === "demo" ? "Dados de demonstração." : "Leitura local; nenhum arquivo foi alterado."}
         </span>
       </div>
+
+      {selectedIds.length > 0 && (
+        <div className="library-bulk-bar" role="region" aria-label="Ações em lote">
+          <strong className="text-[13px] text-text">{selectedIds.length} selecionadas</strong>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="primary-button min-h-[44px] px-4 text-[13px]"
+              onClick={() => {
+                const chosen = result.items.filter((t) => selectedIds.includes(t.id));
+                if (chosen.length > 0) setEditingTracks(chosen);
+              }}
+            >
+              Editar selecionadas
+            </button>
+            <button
+              type="button"
+              className="secondary-button min-h-[44px] px-3 text-[13px]"
+              onClick={() => setSelectedIds([])}
+            >
+              Limpar seleção
+            </button>
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="empty-panel" role="alert">
@@ -749,8 +958,18 @@ export function LibraryView({
         <div className="library-list">
           {result.items.map((track) => {
             const isMissing = track.status === "missing";
+            const isSelected = selectedIds.includes(track.id);
+            const missingFields = filters.status === "incomplete_tags" ? getMissingTagFields(track) : [];
             return (
               <article className={`library-row ${isMissing ? "missing" : ""}`} key={track.id}>
+                <label className="inline-grid place-items-center min-w-[44px] min-h-[44px] cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label={`Selecionar ${track.title}`}
+                    checked={isSelected}
+                    onChange={() => toggleSelectTrack(track.id)}
+                  />
+                </label>
                 <div className="cover small">
                   {isMissing ? <TriangleAlert size={16} className="missing-icon" /> : <Music2 />}
                 </div>
@@ -759,8 +978,28 @@ export function LibraryView({
                   <span>
                     {track.artist || "Artista desconhecido"}
                     {track.album ? ` · ${track.album}` : ""}
+                    {track.genre ? ` · ${track.genre}` : ""}
+                    {track.year ? ` · ${track.year}` : ""}
                     {track.duration_sec > 0 ? ` · ${formatTrackDuration(track.duration_sec)}` : ""}
                   </span>
+                  {(track.labels?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-0.5">
+                      {(track.labels ?? []).map((lbl) => (
+                        <span key={lbl} className="text-[11px] px-2 py-0.5 rounded-full border border-border bg-bg text-text-muted">
+                          {lbl}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {missingFields.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-0.5" aria-label={`Campos ausentes em ${track.title}`}>
+                      {missingFields.map((field) => (
+                        <span key={field} className="text-[11px] px-2 py-0.5 rounded-full border border-warning text-warning">
+                          Falta: {field}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {isMissing && <span className="missing-label">Arquivo não encontrado</span>}
                 </div>
                 {isMissing ? (
@@ -781,7 +1020,18 @@ export function LibraryView({
                     </button>
                   </div>
                 ) : (
-                  <span className="format-tag">{track.codec}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="format-tag">{track.codec}</span>
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-3 inline-flex items-center gap-1.5 text-[12px]"
+                      aria-label={`Editar ${track.title}`}
+                      onClick={() => setEditingTracks([track])}
+                    >
+                      <Pencil size={14} />
+                      <span>Editar</span>
+                    </button>
+                  </div>
                 )}
               </article>
             );
@@ -799,6 +1049,19 @@ export function LibraryView({
             </div>
           )}
         </div>
+      )}
+
+      {editingTracks && editingTracks.length > 0 && (
+        <TrackTagEditorDrawer
+          tracks={editingTracks}
+          suggestMetadata={suggestMetadata}
+          onClose={() => setEditingTracks(null)}
+          onSaveSingle={onSaveTrackTags}
+          onRequestBulkConfirm={(plan, targetTracks) => {
+            setEditingTracks(null);
+            onRequestBulkEditPlan(plan, targetTracks);
+          }}
+        />
       )}
     </div>
   );

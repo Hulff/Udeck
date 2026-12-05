@@ -1,0 +1,29 @@
+{
+  "normalizationCases": [
+    { "input": "  Queen   featuring   David Bowie  ", "expected": "Queen feat. David Bowie" },
+    { "input": "Polyphia (ft.   Steve Vai)", "expected": "Polyphia (feat. Steve Vai)" },
+    { "input": "  Under   Pressure   (FT   Bowie) ", "expected": "Under Pressure (feat. Bowie)" },
+    { "input": "Caetano   Veloso", "expected": "Caetano Veloso" }
+  ],
+  "trackBefore": {
+    "id": "tx-1",
+    "path": "Music/Unknown/Track.mp3",
+    "title": "Track One",
+    "artist": "Artist   ft.   Guest",
+    "album": "",
+    "albumArtist": "",
+    "year": null,
+    "trackNumber": null,
+    "genre": "",
+    "labels": [],
+    "duration_sec": 200,
+    "bitrate_kbps": 192,
+    "codec": "mp3",
+    "file_size_bytes": 4800000,
+    "has_cover": false,
+    "fingerprint": null,
+    "is_live": false,
+    "status": "present",
+    "created_at": 1760000000
+  }
+}

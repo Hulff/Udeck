@@ -299,11 +299,13 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "Confirmar cancelamento" }));
     await waitFor(() => expect(cancelBatchSpy).toHaveBeenCalledWith("batch-a"));
 
-    // Emitting one failed job shows "Repetir falhas (1)"
+    // Emitting one failed job shows short error reason in read-only Downloads panel (no Repetir falhas / Apagar)
     emitJob({ ...batchJobs[3], status: "error", error_message: "Falha de rede" });
     await waitFor(() => {
-      expect(within(rail).getByRole("button", { name: "Repetir falhas (1)" })).toBeInTheDocument();
+      expect(within(rail).getByText("Falha de rede")).toBeInTheDocument();
     });
+    expect(within(rail).queryByRole("button", { name: /Repetir falhas/i })).not.toBeInTheDocument();
+    expect(within(rail).queryByRole("button", { name: /^Apagar/i })).not.toBeInTheDocument();
   });
 
   it("clears draft immediately on send, keeps focus, resets unpinned mode chip, does not mutate previous bubble on draft edit, and collapses previous results in-thread", async () => {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { PersistedChatMessageSchema, stripCommandWords } from "./chatThread.js";
 
 export const DEFAULT_CHAT_TITLE = "Nova conversa";
+export const MAX_CHAT_SESSIONS = 5;
 const MAX_CHAT_TITLE_LENGTH = 40;
 
 export const ChatSessionRoleSchema = z.enum(["user", "app"]);

@@ -1,0 +1,11 @@
+{
+  "batchId": "batch-be-not-afraid",
+  "title": "BE NOT AFRAID",
+  "chatId": "chat-polyphia",
+  "totalTracks": 12,
+  "failedTrackNumber": 12,
+  "failedJobId": "job-12",
+  "failedQuery": "Polyphia - X",
+  "errorMessage": "Indisponível no YouTube",
+  "errorCode": "YT_UNAVAILABLE"
+}

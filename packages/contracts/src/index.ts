@@ -4,3 +4,6 @@ export * from "./rules.js";
 export * from "./chatThread.js";
 export * from "./chatSessions.js";
 export * from "./libraryFilter.js";
+export * from "./downloadBatch.js";
+export * from "./chatEvents.js";
+export * from "./libraryMetadata.js";

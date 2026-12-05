@@ -200,11 +200,28 @@ describe("Sidebar recent chats list, URL routing, and management", () => {
     expect(getStoredSessionTitles()).not.toContain("Under Pressure Queen");
   });
 
+  it("caps history at 5 chats and auto-deletes the oldest when a 6th chat is created", async () => {
+    render(<App initialEngineMode="demo" />);
+    const recents = getRecentsSection();
+    await within(recents).findByText("Tom Jobim Águas de Março");
+    expect(within(recents).getAllByRole("listitem")).toHaveLength(5);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "quero baixar Legião Urbana Tempo Perdido" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await within(recents).findByText("Legião Urbana Tempo Perdido");
+    expect(within(recents).getAllByRole("listitem")).toHaveLength(5);
+    expect(within(recents).queryByText("Tom Jobim Águas de Março")).not.toBeInTheDocument();
+    expect(getStoredSessionTitles()).toHaveLength(5);
+    expect(getStoredSessionTitles()).not.toContain("Tom Jobim Águas de Março");
+  });
+
   it("opens the Ver todas modal and filters chats via its search input", async () => {
-    const seededEntries = Array.from({ length: 10 }, (_, idx) => {
+    const seededEntries = Array.from({ length: 5 }, (_, idx) => {
       const num = idx + 1;
       const padded = String(num).padStart(2, "0");
-      const title = num === 10 ? "Últimas do Polyphia" : `Conversa de Música ${padded}`;
+      const title = num === 5 ? "Últimas do Polyphia" : `Conversa de Música ${padded}`;
       const ts = new Date(Date.UTC(2026, 11, 5, 10, 10 - idx)).toISOString();
       const id = `seed-chat-${num}`;
       return {
@@ -227,8 +244,7 @@ describe("Sidebar recent chats list, URL routing, and management", () => {
 
     const recents = getRecentsSection();
     const seeAllBtn = await within(recents).findByRole("button", { name: "Ver todas" });
-    // Sidebar shows at most 8 items while modal shows all 10
-    expect(within(recents).getAllByRole("listitem")).toHaveLength(8);
+    expect(within(recents).getAllByRole("listitem")).toHaveLength(5);
 
     fireEvent.click(seeAllBtn);
 
@@ -237,7 +253,7 @@ describe("Sidebar recent chats list, URL routing, and management", () => {
       expect(within(modal).getByText("Últimas do Polyphia")).toBeInTheDocument();
     });
     expect(within(modal).getByText("Conversa de Música 01")).toBeInTheDocument();
-    expect(within(modal).getByText("Conversa de Música 09")).toBeInTheDocument();
+    expect(within(modal).getByText("Conversa de Música 04")).toBeInTheDocument();
 
     const searchInput = within(modal).getByLabelText("Buscar conversas");
     fireEvent.change(searchInput, { target: { value: "polyphia" } });

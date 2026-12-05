@@ -1,0 +1,15 @@
+{
+  "chatId": "chat-events-fx",
+  "refMessageId": "msg-1",
+  "candidates": [
+    { "id": "r1", "title": "Playing God", "artist": "Polyphia", "durationSec": 205, "similarity": 0.96 },
+    { "id": "r2", "title": "Playing God (Live)", "artist": "Polyphia", "durationSec": 212, "similarity": 0.88 },
+    { "id": "r3", "title": "G.O.A.T.", "artist": "Polyphia", "durationSec": 215, "similarity": 0.81 }
+  ],
+  "chosenId": "r1",
+  "position": 0,
+  "rejectedIds": ["r1", "r2"],
+  "errorCode": "YT_UNAVAILABLE",
+  "errorMessage": "Indisponível no YouTube",
+  "attempt": 1
+}

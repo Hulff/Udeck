@@ -57,6 +57,17 @@ export interface AppLatestChoice {
   proposalSource?: "mode" | "rules" | "llm" | "default";
 }
 
+export interface AppBatchOutcome {
+  batchId: string;
+  title: string;
+  status: "running" | "completed" | "completed_with_errors";
+  total: number;
+  completed: number;
+  failed: number;
+  skipped: number;
+  failedJobs: Array<{ jobId: string; query: string; errorMessage: string }>;
+}
+
 export interface AppChatMessage {
   id: string;
   role: "app";
@@ -89,6 +100,8 @@ export interface AppChatMessage {
   planMeta?: Record<string, string | number | boolean | null>;
   intentSlotsHint?: AppIntentSlotsHint;
   canReopen?: boolean;
+  chosenCandidateId?: string;
+  batchOutcome?: AppBatchOutcome;
 }
 
 export type ChatMessage = UserChatMessage | AppChatMessage;
@@ -112,6 +125,7 @@ export const PersistedChatMessageSchema = z.object({
   planKind: ChatPlanKindSchema.optional(),
   planTitle: z.string().optional(),
   canReopen: z.boolean().optional(),
+  chosenCandidateId: z.string().optional(),
 });
 export type PersistedChatMessage = z.infer<typeof PersistedChatMessageSchema>;
 

@@ -1,0 +1,138 @@
+import { z } from "zod";
+import { DownloadJobSchema, type DownloadJob } from "./schemas.js";
+
+export const DownloadBatchStatusSchema = z.enum([
+  "running",
+  "completed",
+  "completed_with_errors",
+]);
+export type DownloadBatchStatus = z.infer<typeof DownloadBatchStatusSchema>;
+
+export const DownloadBatchSchema = z.object({
+  batchId: z.string(),
+  title: z.string(),
+  chatId: z.string().nullable().optional(),
+  status: DownloadBatchStatusSchema,
+  total: z.number().int().min(0),
+  completed: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  skipped: z.number().int().min(0),
+  active: z.number().int().min(0),
+  progressPct: z.number().min(0).max(100),
+  jobs: z.array(DownloadJobSchema),
+});
+export type DownloadBatch = z.infer<typeof DownloadBatchSchema>;
+
+export const DownloadJobJsonSchema = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  title: "DownloadJob",
+  type: "object",
+  required: ["job_id", "query", "source_url", "format", "status", "progress_pct", "output_path", "error_message", "created_at"],
+  properties: {
+    job_id: { type: "string" },
+    query: { type: "string" },
+    source_url: { type: "string" },
+    format: { type: "string", enum: ["m4a", "opus", "mp3"] },
+    status: {
+      type: "string",
+      enum: [
+        "queued",
+        "resolving",
+        "downloading",
+        "converting",
+        "tagging",
+        "indexing",
+        "done",
+        "error",
+        "failed",
+        "needs_review",
+        "canceled",
+        "skipped",
+      ],
+    },
+    progress_pct: { type: "number", minimum: 0, maximum: 100 },
+    batchId: { type: ["string", "null"] },
+    album_batch_id: { type: ["string", "null"] },
+    chatId: { type: ["string", "null"] },
+    attempt: { type: "integer", minimum: 1 },
+    output_path: { type: "string" },
+    error_message: { type: ["string", "null"] },
+    errorCode: { type: ["string", "null"] },
+    errorMessage: { type: ["string", "null"] },
+    created_at: { type: ["integer", "string"] },
+  },
+} as const;
+
+export const DownloadBatchJsonSchema = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  title: "DownloadBatch",
+  type: "object",
+  required: ["batchId", "title", "status", "total", "completed", "failed", "skipped", "active", "progressPct", "jobs"],
+  properties: {
+    batchId: { type: "string" },
+    title: { type: "string" },
+    chatId: { type: ["string", "null"] },
+    status: { type: "string", enum: ["running", "completed", "completed_with_errors"] },
+    total: { type: "integer", minimum: 0 },
+    completed: { type: "integer", minimum: 0 },
+    failed: { type: "integer", minimum: 0 },
+    skipped: { type: "integer", minimum: 0 },
+    active: { type: "integer", minimum: 0 },
+    progressPct: { type: "number", minimum: 0, maximum: 100 },
+    jobs: { type: "array", items: DownloadJobJsonSchema },
+  },
+} as const;
+
+const ACTIVE_STATUSES = new Set([
+  "queued",
+  "resolving",
+  "downloading",
+  "converting",
+  "tagging",
+  "indexing",
+]);
+
+const FAILED_STATUSES = new Set(["error", "failed", "needs_review"]);
+const SKIPPED_STATUSES = new Set(["skipped", "canceled"]);
+
+export function getJobBatchId(job: Pick<DownloadJob, "batchId" | "album_batch_id">): string | null {
+  return job.batchId ?? job.album_batch_id ?? null;
+}
+
+export function getJobErrorMessage(job: Pick<DownloadJob, "errorMessage" | "error_message">): string | null {
+  return job.errorMessage ?? job.error_message ?? null;
+}
+
+export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): DownloadBatch {
+  const children = jobs.filter((j) => getJobBatchId(j) === batchId);
+  const total = children.length;
+  const completed = children.filter((j) => j.status === "done").length;
+  const failed = children.filter((j) => FAILED_STATUSES.has(j.status)).length;
+  const skipped = children.filter((j) => SKIPPED_STATUSES.has(j.status)).length;
+  const active = children.filter((j) => ACTIVE_STATUSES.has(j.status)).length;
+
+  let status: DownloadBatchStatus = "running";
+  if (total > 0 && completed === total) {
+    status = "completed";
+  } else if (active === 0 && (failed > 0 || skipped > 0)) {
+    status = "completed_with_errors";
+  }
+
+  const progressPct = total === 0 ? 0 : Math.round((completed / total) * 100);
+  const title = children[0]?.album_title || "Lote de álbum";
+  const chatId = children.find((j) => j.chatId)?.chatId ?? null;
+
+  return {
+    batchId,
+    title,
+    chatId,
+    status,
+    total,
+    completed,
+    failed,
+    skipped,
+    active,
+    progressPct,
+    jobs: children,
+  };
+}

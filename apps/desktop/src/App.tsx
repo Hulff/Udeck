@@ -20,15 +20,23 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  applyChatContextToQuery,
+  deriveDownloadBatch,
   filterRelevantResults,
   generateChatTitle,
+  getJobBatchId,
+  getJobErrorMessage,
   restorePersistedMessages,
   sanitizeMessagesForPersistence,
   stripCommandWords,
   type ActivityLogEntry,
   type AlbumCandidate,
+  type AppBatchOutcome,
   type AppChatMessage,
   type ArtistCandidate,
+  type BulkEditPlan,
+  type ChatContext,
+  type ChatEvent,
   type ChatMessage,
   type ChatSession,
   type ChatThread,
@@ -40,6 +48,7 @@ import {
   type PlanCard,
   type SearchResult,
   type Track,
+  type TrackTagsPatch,
   type UserChatMessage,
 } from "@udeck/contracts";
 import { mockEngine, type PrototypeEngine } from "./mockEngine";
@@ -61,7 +70,8 @@ type ReviewPlan =
   | { type: "duplicates"; details: PlanCard }
   | { type: "remove_index"; track: Track }
   | { type: "cancel_batch"; batchId: string; title: string; activeCount: number }
-  | { type: "clear_chat" };
+  | { type: "clear_chat" }
+  | { type: "bulk_edit"; bulkPlan: BulkEditPlan; tracks: Track[] };
 type DownloadStreamState = "inactive" | "connecting" | "connected" | "disconnected";
 
 interface BoundAlbumPlanState extends AlbumPlanState {
@@ -176,6 +186,8 @@ export function App({
   const [totalChats, setTotalChats] = useState(0);
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatEvents, setChatEvents] = useState<ChatEvent[]>([]);
+  const [chatContext, setChatContext] = useState<ChatContext>({});
   const [archivedThreads, setArchivedThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState(() => makeId("thread"));
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({});
@@ -227,6 +239,9 @@ export function App({
   const creatingChatPromiseRef = useRef<Promise<string | null> | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
+  const chatContextRef = useRef<ChatContext>(chatContext);
+  chatContextRef.current = chatContext;
+  const reportedBatchSignaturesRef = useRef<Map<string, string>>(new Map());
   const pageRef = useRef<Page>(page);
   pageRef.current = page;
   const lastFocusRefreshRef = useRef<number>(0);
@@ -321,6 +336,96 @@ export function App({
     );
   }
 
+  // Watch downloadJobs and post/update batch outcome messages in the originating chat
+  useEffect(() => {
+    const batchIds = new Set<string>();
+    for (const job of downloadJobs) {
+      const bId = getJobBatchId(job);
+      if (bId) batchIds.add(bId);
+    }
+    if (batchIds.size === 0) return;
+
+    for (const batchId of batchIds) {
+      const derived = deriveDownloadBatch(batchId, downloadJobs);
+      if (derived.status === "running") continue;
+
+      const failedJobs = derived.jobs
+        .filter((j) => ["error", "failed", "needs_review"].includes(j.status))
+        .map((j) => ({
+          jobId: j.job_id,
+          query: j.query,
+          errorMessage: getJobErrorMessage(j) || "Erro desconhecido",
+        }));
+
+      const sig = `${derived.status}:${derived.completed}:${derived.failed}:${derived.skipped}`;
+      if (reportedBatchSignaturesRef.current.get(batchId) === sig) continue;
+      reportedBatchSignaturesRef.current.set(batchId, sig);
+
+      let outcomeText: string;
+      if (derived.status === "completed") {
+        outcomeText = `${derived.completed} de ${derived.total} baixadas.`;
+      } else if (failedJobs.length > 0) {
+        const verb = failedJobs.length === 1 ? "falhou" : "falharam";
+        const detail = failedJobs.map((f) => `${f.query} (motivo: ${f.errorMessage})`).join("; ");
+        outcomeText = `${derived.completed} de ${derived.total} baixadas. ${failedJobs.length} ${verb}: ${detail}.`;
+      } else {
+        const noun = derived.skipped === 1 ? "ignorada" : "ignoradas";
+        outcomeText = `${derived.completed} de ${derived.total} baixadas (${derived.skipped} ${noun}).`;
+      }
+
+      const outcome: AppBatchOutcome = {
+        batchId,
+        title: derived.title,
+        status: derived.status,
+        total: derived.total,
+        completed: derived.completed,
+        failed: derived.failed,
+        skipped: derived.skipped,
+        failedJobs,
+      };
+
+      const targetChatId = derived.chatId;
+      const matchesActive = targetChatId === null || targetChatId === activeChatIdRef.current;
+      if (!matchesActive) continue;
+
+      setMessages((current) => {
+        const existingIdx = current.findIndex(
+          (m): m is AppChatMessage => m.role === "app" && m.batchOutcome?.batchId === batchId,
+        );
+        if (existingIdx >= 0) {
+          const next = [...current];
+          const prevMsg = next[existingIdx] as AppChatMessage;
+          next[existingIdx] = {
+            ...prevMsg,
+            text: outcomeText,
+            summary: outcomeText,
+            outcome: outcomeText,
+            status: derived.status === "completed" ? "confirmed" : "failed",
+            batchOutcome: outcome,
+          };
+          return next;
+        }
+        const newMsg: AppChatMessage = {
+          id: makeId("batch-msg"),
+          role: "app",
+          requestId: makeId("req"),
+          userMessageId: "",
+          text: outcomeText,
+          mode: "album",
+          normalizedQuery: derived.title,
+          command: "",
+          timestamp: new Date().toISOString(),
+          status: derived.status === "completed" ? "confirmed" : "failed",
+          collapsed: false,
+          summary: outcomeText,
+          outcome: outcomeText,
+          batchOutcome: outcome,
+        };
+        return [...current, newMsg];
+      });
+    }
+  }, [downloadJobs]);
+
   // Restore recent chats list, archived threads, and /chat/:id on mount
   useEffect(() => {
     if (engineMode === "api" && connection !== "connected") return;
@@ -332,8 +437,9 @@ export function App({
       engine.listChats({ limit: 8 }).catch(() => ({ items: [], nextCursor: null, total: 0 })),
       engine.getChatState().catch(() => ({ active: null, archived: [] })),
       initialChatId ? engine.getChat(initialChatId).catch(() => null) : Promise.resolve(null),
+      initialChatId ? engine.listChatEvents(initialChatId).catch(() => null) : Promise.resolve(null),
     ])
-      .then(([chatsRes, chatState, detail]) => {
+      .then(([chatsRes, chatState, detail, eventsRes]) => {
         if (cancelled) return;
         setRecentChats(chatsRes.items);
         setTotalChats(chatsRes.total);
@@ -348,6 +454,10 @@ export function App({
               setActiveChatId(detail.session.id);
               setActiveThreadId(detail.session.id);
               setMessages(restoreChatMessagesFromDetail(detail));
+              if (eventsRes) {
+                setChatEvents(eventsRes.items);
+                setChatContext(eventsRes.context);
+              }
             }
           } else if (messagesRef.current.length === 0 && activeChatIdRef.current === null) {
             activeChatIdRef.current = null;
@@ -549,6 +659,28 @@ export function App({
     }
   }
 
+  async function handleSaveTrackTags(trackId: string, patch: TrackTagsPatch) {
+    const updated = await engine.updateTrackTags(trackId, patch);
+    setLibrary((current) => current.map((t) => (t.id === updated.id ? updated : t)));
+    setLibraryRefreshSignal((n) => n + 1);
+    const acts = await engine.listActivity().catch(() => []);
+    const latest = acts[0];
+    notify.success({
+      title: "Tags atualizadas",
+      description: updated.title,
+      ...(latest && latest.action === "write_tags" && !latest.undone
+        ? {
+            retryLabel: "Desfazer",
+            onRetry: async () => {
+              await engine.undoActivity(latest.id);
+              setLibraryRefreshSignal((n) => n + 1);
+              notify.info({ title: "Edição desfeita", description: updated.title });
+            },
+          }
+        : {}),
+    });
+  }
+
   async function confirmPlan() {
     if (!plan) return;
     if (plan.type === "clear_chat") {
@@ -615,6 +747,22 @@ export function App({
           title: "Removida do índice",
           description: plan.track.title,
         });
+      } else if (plan.type === "bulk_edit") {
+        const res = await engine.bulkUpdateTags(plan.bulkPlan);
+        const byId = new Map(res.updated.map((t) => [t.id, t]));
+        setLibrary((current) => current.map((t) => byId.get(t.id) ?? t));
+        setLibraryRefreshSignal((n) => n + 1);
+        summary = `Tags atualizadas em ${res.updated.length} faixas`;
+        notify.success({
+          title: "Tags atualizadas em lote",
+          description: `${res.updated.length} faixas editadas.`,
+          retryLabel: "Desfazer",
+          onRetry: async () => {
+            await engine.undoActivity(res.activityId);
+            setLibraryRefreshSignal((n) => n + 1);
+            notify.info({ title: "Edição em lote desfeita" });
+          },
+        });
       } else if (plan.type === "cancel_batch") {
         const updated = await engine.cancelBatch(plan.batchId);
         setDownloadJobs((current) => {
@@ -641,6 +789,7 @@ export function App({
           source_url: plan.result.url,
           title: plan.result.title,
           format: preferredFormat,
+          chatId: activeChatIdRef.current,
         });
         setDownloadJobs((current) =>
           [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
@@ -653,6 +802,16 @@ export function App({
       }
 
       if ((plan.type === "download" || plan.type === "retry") && plan.messageId && plan.requestId) {
+        const chosenPos =
+          plan.type === "download"
+            ? (messagesRef.current
+                .find((m): m is AppChatMessage => m.id === plan.messageId && m.role === "app")
+                ?.results?.findIndex((r) => r.id === plan.result.id) ?? 0)
+            : 0;
+        if (plan.type === "download" && activeChatIdRef.current) {
+          await engine.recordCandidateSelected?.(activeChatIdRef.current, plan.result, Math.max(0, chosenPos), plan.messageId);
+          void refreshChatEvents(activeChatIdRef.current);
+        }
         updateAppMessage(plan.messageId, plan.requestId, (msg) => ({
           ...msg,
           status: "confirmed",
@@ -660,7 +819,8 @@ export function App({
           canReopen: false,
           summary,
           outcome: summary,
-          results: undefined,
+          chosenCandidateId: plan.type === "download" ? plan.result.id : msg.chosenCandidateId,
+          results: plan.type === "download" ? msg.results : undefined,
           irrelevantResults: undefined,
         }));
       }
@@ -712,18 +872,6 @@ export function App({
     }
   }
 
-  async function deleteDownloadJob(job: DownloadJob) {
-    setJobActionId(job.job_id);
-    try {
-      await engine.deleteDownloadJob(job.job_id);
-      setDownloadJobs((current) => current.filter((item) => item.job_id !== job.job_id));
-    } catch (error) {
-      reportFailure("Não foi possível apagar o log de download", error, () => void deleteDownloadJob(job));
-    } finally {
-      setJobActionId(null);
-    }
-  }
-
   async function copyText(label: string, text: string, id: string, setter: (value: string | null) => void) {
     if (!text || !navigator.clipboard) return;
     try {
@@ -735,10 +883,17 @@ export function App({
     }
   }
 
-  async function retryBatchJobs(batchId: string) {
+  async function retryBatchJobs(batchId: string, messageId?: string) {
+    if (messageId) {
+      updateAppMessageById(messageId, (msg) => ({
+        ...msg,
+        text: "Tentando novamente...",
+        batchOutcome: msg.batchOutcome ? { ...msg.batchOutcome, status: "running" } : msg.batchOutcome,
+      }));
+    }
     setBusy(true);
     try {
-      const updated = await engine.retryBatch(batchId);
+      const updated = await engine.retryFailed(batchId);
       setDownloadJobs((current) => {
         const updatedIds = new Set(updated.map((j) => j.job_id));
         return [...updated, ...current.filter((j) => !updatedIds.has(j.job_id))]
@@ -750,7 +905,30 @@ export function App({
         description: `${updated.length} ${updated.length === 1 ? "item" : "itens"} em fila.`,
       });
     } catch (error) {
-      reportFailure("Não foi possível repetir as falhas", error, () => void retryBatchJobs(batchId));
+      reportFailure("Não foi possível repetir as falhas", error, () => void retryBatchJobs(batchId, messageId));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function skipBatchJobs(batchId: string, jobIds: string[], messageId?: string) {
+    setBusy(true);
+    try {
+      const skippedList = await Promise.all(jobIds.map((id) => engine.skipJob(id)));
+      setDownloadJobs((current) => {
+        const byId = new Map(skippedList.map((j) => [j.job_id, j]));
+        return current.map((j) => byId.get(j.job_id) ?? j);
+      });
+      if (messageId) {
+        updateAppMessageById(messageId, (msg) => ({
+          ...msg,
+          batchOutcome: msg.batchOutcome
+            ? { ...msg.batchOutcome, failed: 0, failedJobs: [], skipped: msg.batchOutcome.skipped + skippedList.length }
+            : msg.batchOutcome,
+        }));
+      }
+    } catch (error) {
+      reportFailure("Não foi possível ignorar as faixas", error, () => void skipBatchJobs(batchId, jobIds, messageId));
     } finally {
       setBusy(false);
     }
@@ -1018,8 +1196,10 @@ export function App({
     }
 
     try {
-      const found = await engine.search(normalizedQuery, 3, opts?.signal, opts?.refresh);
-      const { relevant, irrelevant } = filterRelevantResults(normalizedQuery, found, relevanceThreshold);
+      const effectiveQuery = applyChatContextToQuery(normalizedQuery, chatContextRef.current);
+      const found = await engine.search(normalizedQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
+      if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
+      const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
       const cmd = `Buscar ${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`;
 
@@ -1550,6 +1730,7 @@ export function App({
         plan_id: albumPlan.plan.plan_id,
         selected_positions: albumPlan.selectedPositions,
         audio_format: preferredFormat,
+        chat_id: activeChatIdRef.current,
       });
       setDownloadJobs((current) => {
         const ids = new Set(res.jobs.map((j) => j.job_id));
@@ -1592,6 +1773,8 @@ export function App({
     setArtistInput("");
     setInputMode(null);
     setModePinned(false);
+    setChatEvents([]);
+    setChatContext({});
     creatingChatPromiseRef.current = null;
     const hadMessages = messagesRef.current.length > 0;
     shouldPersistChatRef.current = false;
@@ -1614,6 +1797,57 @@ export function App({
     }
   }
 
+  async function refreshChatEvents(chatId: string | null) {
+    if (!chatId) return;
+    try {
+      const res = await engine.listChatEvents(chatId);
+      if (activeChatIdRef.current === chatId) {
+        setChatEvents(res.items);
+        setChatContext(res.context);
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function updateChatContext(nextCtx: ChatContext) {
+    const chatId = activeChatIdRef.current;
+    setChatContext(nextCtx);
+    if (!chatId) return;
+    try {
+      const saved = await engine.setChatContext(chatId, nextCtx);
+      setChatContext(saved);
+      void refreshChatEvents(chatId);
+    } catch (error) {
+      reportFailure("Não foi possível atualizar o contexto", error);
+    }
+  }
+
+  async function handleRejectCandidates(msg: AppChatMessage, shownResults: SearchResult[]) {
+    const chatId = activeChatIdRef.current;
+    if (chatId && shownResults.length > 0) {
+      await engine.rejectCandidates?.(
+        chatId,
+        shownResults.map((r) => r.id),
+        msg.id,
+        msg.normalizedQuery,
+      );
+      void refreshChatEvents(chatId);
+    }
+    const nextReqId = makeId("req");
+    const ctrl = new AbortController();
+    inFlightControllersRef.current.set(nextReqId, ctrl);
+    updateAppMessageById(msg.id, (m) => ({
+      ...m,
+      requestId: nextReqId,
+      status: "pending",
+      loading: true,
+      errorMessage: undefined,
+    }));
+    await executeTurnForMessage(msg.id, nextReqId, msg.normalizedQuery, msg.mode, "", {
+      refresh: true,
+      signal: ctrl.signal,
+    });
+  }
+
   async function openExistingChat(chatId: string, opts?: { skipPushState?: boolean }) {
     abortAllInFlight();
     setPage("chat");
@@ -1631,17 +1865,26 @@ export function App({
       pushChatUrl(chatId);
     }
     try {
-      const detail = await engine.getChat(chatId);
+      const [detail, eventsRes] = await Promise.all([
+        engine.getChat(chatId),
+        engine.listChatEvents(chatId).catch(() => null),
+      ]);
       if (activeChatIdRef.current !== chatId) return;
       if (!detail) {
         activeChatIdRef.current = null;
         setActiveChatId(null);
         setMessages([]);
+        setChatEvents([]);
+        setChatContext({});
         pushChatUrl(null, true);
-        notify.info({ title: "Conversa não encontrada" });
         return;
       }
+      shouldPersistChatRef.current = false;
       setMessages(restoreChatMessagesFromDetail(detail));
+      if (eventsRes) {
+        setChatEvents(eventsRes.items);
+        setChatContext(eventsRes.context);
+      }
     } catch (error) {
       reportFailure("Não foi possível abrir a conversa", error);
     }
@@ -1778,12 +2021,8 @@ export function App({
     jobActionId,
     onClearLogs: () => void clearDownloadLogs(),
     onCancelJob: (job: DownloadJob) => void cancelDownloadJob(job),
-    onRetryJob: (job: DownloadJob) => setPlan({ type: "retry", job }),
-    onDeleteJob: (job: DownloadJob) => void deleteDownloadJob(job),
     onRequestCancelBatch: (batchId: string, title: string, activeCount: number) =>
       setPlan({ type: "cancel_batch", batchId, title, activeCount }),
-    onRetryBatch: (batchId: string) => void retryBatchJobs(batchId),
-    onPickReviewCandidate: (_job: DownloadJob, candidate: SearchResult) => setPlan({ type: "download", result: candidate }),
     onCopyText: (label: string, text: string, id: string, setter: (value: string | null) => void) =>
       void copyText(label, text, id, setter),
   };
@@ -2082,10 +2321,42 @@ export function App({
                         requestId: msg.requestId,
                       });
                     }}
+                    onRetryBatchFailed={(batchId, msgId) => void retryBatchJobs(batchId, msgId)}
+                    onSkipBatchFailed={(batchId, jobIds, msgId) => void skipBatchJobs(batchId, jobIds, msgId)}
+                    onSearchAnotherVersion={(q) => void handleComposerSubmit(q, "track")}
+                    chatEvents={chatEvents}
+                    onPinArtist={(artist) => void updateChatContext({ ...chatContextRef.current, artist })}
+                    onRejectCandidates={(msg, shown) => void handleRejectCandidates(msg, shown)}
                   />
                 )}
 
                 <div className="composer-wrap">
+                  {(chatContext.artist || chatContext.album || chatContext.year || chatContext.preferLive) && (
+                    <div className="flex flex-wrap items-center gap-2 mb-2" aria-label="Contexto da conversa">
+                      {chatContext.artist && (
+                        <button
+                          type="button"
+                          className="active-filter-chip"
+                          aria-label={`Remover contexto artista ${chatContext.artist}`}
+                          onClick={() => void updateChatContext({ ...chatContext, artist: null })}
+                        >
+                          <span>Artista: {chatContext.artist}</span>
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                      {chatContext.album && (
+                        <button
+                          type="button"
+                          className="active-filter-chip"
+                          aria-label={`Remover contexto álbum ${chatContext.album}`}
+                          onClick={() => void updateChatContext({ ...chatContext, album: null })}
+                        >
+                          <span>Álbum: {chatContext.album}</span>
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <form
                     className="composer"
                     onSubmit={(e) => {
@@ -2231,6 +2502,9 @@ export function App({
                       engineMode={engineMode === "demo" ? "demo" : "local"}
                       refreshSignal={libraryRefreshSignal}
                       queryLibrary={(flt, opts) => engine.queryLibrary(flt, opts)}
+                      suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
+                      onSaveTrackTags={handleSaveTrackTags}
+                      onRequestBulkEditPlan={(bulkPlan, tracks) => setPlan({ type: "bulk_edit", bulkPlan, tracks })}
                       onRedownloadMissing={(track) =>
                         void handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track")
                       }
@@ -2683,9 +2957,11 @@ export function App({
                       ? "CANCELAR LOTE"
                       : plan.type === "clear_chat"
                         ? "LIMPAR CONVERSA"
-                        : plan.type === "retry"
-                          ? "NOVA TENTATIVA"
-                          : "DOWNLOAD"}
+                        : plan.type === "bulk_edit"
+                          ? "EDITAR TAGS EM LOTE"
+                          : plan.type === "retry"
+                            ? "NOVA TENTATIVA"
+                            : "DOWNLOAD"}
               </span>
               <button type="button" className="icon-button" aria-label="Cancelar" onClick={cancelActivePlan} disabled={busy}>
                 <X />
@@ -2700,9 +2976,11 @@ export function App({
                     ? "Confirmar cancelamento do lote"
                     : plan.type === "clear_chat"
                       ? "Confirmar limpeza da conversa"
-                      : plan.type === "retry"
-                        ? "Confirmar nova tentativa"
-                        : "Confirmar download"}
+                      : plan.type === "bulk_edit"
+                        ? `Editar ${plan.tracks.length} faixas`
+                        : plan.type === "retry"
+                          ? "Confirmar nova tentativa"
+                          : "Confirmar download"}
             </h2>
             <p>
               {plan.type === "duplicates"
@@ -2715,30 +2993,55 @@ export function App({
                     ? `Os ${plan.activeCount} downloads pendentes ou ativos deste lote serão cancelados. As faixas já concluídas permanecem na biblioteca.`
                     : plan.type === "clear_chat"
                       ? "Todas as mensagens da conversa atual serão removidas deste dispositivo. Seus arquivos e downloads não serão afetados."
-                      : plan.type === "retry"
-                        ? engineMode === "demo"
-                          ? "Uma nova tarefa simulada será criada para este item."
-                          : "Uma nova tarefa será criada para repetir este download após sua confirmação."
-                        : engineMode === "demo"
-                          ? "Este item será adicionado a uma fila de download simulada."
-                          : "Este item será solicitado para download e adicionado à fila local."}
-            </p>
-            <div className="plan-item">
-              <Music2 size={19} />
-              <span>
-                {plan.type === "duplicates"
-                  ? plan.details.items.join(", ")
-                  : plan.type === "remove_index"
-                    ? `${plan.track.title}${plan.track.artist ? ` — ${plan.track.artist}` : ""}`
-                    : plan.type === "cancel_batch"
-                      ? `${plan.title} · ${plan.activeCount} faixas em andamento`
-                      : plan.type === "clear_chat"
-                        ? `${messages.length} mensagens na conversa atual`
+                      : plan.type === "bulk_edit"
+                        ? "As alterações abaixo serão aplicadas sem mover ou renomear arquivos. Você poderá desfazer em uma única ação."
                         : plan.type === "retry"
-                          ? `${plan.job.query} · ${plan.job.format.toUpperCase()}`
-                          : plan.result.title}
-              </span>
-            </div>
+                          ? engineMode === "demo"
+                            ? "Uma nova tarefa simulada será criada para este item."
+                            : "Uma nova tarefa será criada para repetir este download após sua confirmação."
+                          : engineMode === "demo"
+                            ? "Este item será adicionado a uma fila de download simulada."
+                            : "Este item será solicitado para download e adicionado à fila local."}
+            </p>
+            {plan.type === "bulk_edit" ? (
+              <div className="grid gap-1.5 my-3 max-h-[220px] overflow-y-auto" data-testid="bulk-edit-diff">
+                {plan.tracks.slice(0, 5).map((t) => {
+                  const p = plan.bulkPlan.patch;
+                  const changes: string[] = [];
+                  if (p.artist !== undefined) changes.push(`Artista: ${t.artist || "—"} → ${p.artist || "—"}`);
+                  if (p.album !== undefined) changes.push(`Álbum: ${t.album || "—"} → ${p.album || "—"}`);
+                  if (p.genre !== undefined) changes.push(`Gênero: ${t.genre || "—"} → ${p.genre || "—"}`);
+                  if (p.year !== undefined) changes.push(`Ano: ${t.year ?? "—"} → ${p.year ?? "—"}`);
+                  if (plan.bulkPlan.addLabels?.length) changes.push(`+ Etiquetas: ${plan.bulkPlan.addLabels.join(", ")}`);
+                  return (
+                    <div key={t.id} className="rounded-[8px] border border-border bg-bg px-3 py-2 text-[12px]">
+                      <strong className="text-text block truncate">{t.title}</strong>
+                      <span className="text-text-muted">{changes.join(" · ") || "Sem alterações"}</span>
+                    </div>
+                  );
+                })}
+                {plan.tracks.length > 5 && (
+                  <span className="text-[12px] text-text-muted px-1">e mais {plan.tracks.length - 5}</span>
+                )}
+              </div>
+            ) : (
+              <div className="plan-item">
+                <Music2 size={19} />
+                <span>
+                  {plan.type === "duplicates"
+                    ? plan.details.items.join(", ")
+                    : plan.type === "remove_index"
+                      ? `${plan.track.title}${plan.track.artist ? ` — ${plan.track.artist}` : ""}`
+                      : plan.type === "cancel_batch"
+                        ? `${plan.title} · ${plan.activeCount} faixas em andamento`
+                        : plan.type === "clear_chat"
+                          ? `${messages.length} mensagens na conversa atual`
+                          : plan.type === "retry"
+                            ? `${plan.job.query} · ${plan.job.format.toUpperCase()}`
+                            : plan.result.title}
+                </span>
+              </div>
+            )}
             <div className="plan-footer">
               <button type="button" className="secondary-button" onClick={cancelActivePlan} disabled={busy}>
                 Cancelar
@@ -2754,9 +3057,11 @@ export function App({
                         ? "Confirmar cancelamento"
                         : plan.type === "clear_chat"
                           ? "Limpar conversa"
-                          : plan.type === "retry"
-                            ? "Confirmar nova tentativa"
-                            : "Confirmar download"}
+                          : plan.type === "bulk_edit"
+                            ? "Aplicar alterações"
+                            : plan.type === "retry"
+                              ? "Confirmar nova tentativa"
+                              : "Confirmar download"}
               </button>
             </div>
             <small className="simulated-note">

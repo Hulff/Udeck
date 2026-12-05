@@ -29,8 +29,13 @@ import {
   type ArtistLatestResponse,
   type ArtistSearchResponse,
   type AskRouteResult,
+  type BulkEditPlan,
+  type ChatContext,
   type ChatDetail,
+  type ChatEventsResponse,
   type ChatFilter,
+  type MetadataSuggestField,
+  type TrackTagsPatch,
   type ChatListResponse,
   type ChatSession,
   type ChatStateResponse,
@@ -143,7 +148,19 @@ export class HttpEngine implements UdeckEngine {
   }
 
   async retryDownload(jobId: string): Promise<DownloadJob> {
+    return this.retryJob(jobId);
+  }
+
+  async retryJob(jobId: string): Promise<DownloadJob> {
     return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
+  }
+
+  async retryFailed(batchId: string): Promise<DownloadJob[]> {
+    return this.retryBatch(batchId);
+  }
+
+  async skipJob(jobId: string): Promise<DownloadJob> {
+    return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
   }
 
   async deleteDownloadJob(jobId: string): Promise<void> {
@@ -468,5 +485,29 @@ export class HttpEngine implements UdeckEngine {
 
   async saveChatMessages(chatId: string, messages: PersistedChatMessage[], title?: string): Promise<ChatSession | null> {
     return mockEngine.saveChatMessages?.(chatId, messages, title) ?? null;
+  }
+
+  async listChatEvents(chatId: string, cursor?: string | null): Promise<ChatEventsResponse> {
+    return mockEngine.listChatEvents(chatId, cursor);
+  }
+
+  async setChatContext(chatId: string, ctx: ChatContext): Promise<ChatContext> {
+    return mockEngine.setChatContext(chatId, ctx);
+  }
+
+  async updateTrackTags(id: string, patch: TrackTagsPatch): Promise<Track> {
+    return mockEngine.updateTrackTags(id, patch);
+  }
+
+  async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {
+    return mockEngine.bulkUpdateTags(plan);
+  }
+
+  async listLabels(): Promise<string[]> {
+    return mockEngine.listLabels();
+  }
+
+  async suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]> {
+    return mockEngine.suggestMetadata(field, query);
   }
 }

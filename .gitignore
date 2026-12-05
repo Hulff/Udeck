@@ -50,6 +50,7 @@ cookies.txt
 *.cookies.txt
 *.part
 *.ytdl
+__pycache__
 
 # OS
 .DS_Store

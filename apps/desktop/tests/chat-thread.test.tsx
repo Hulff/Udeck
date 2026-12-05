@@ -317,7 +317,7 @@ describe("Scrollable multi-turn chat history, concurrency safety, persistence, a
     fireEvent.change(input, { target: { value: "Interrupted" } });
     fireEvent.submit(input.closest("form")!);
     await waitFor(() =>
-      expect(stuckSearch).toHaveBeenCalledWith("Interrupted", 3, expect.any(AbortSignal), undefined),
+      expect(stuckSearch).toHaveBeenCalledWith("Interrupted", 3, expect.any(AbortSignal), undefined, expect.anything()),
     );
 
     // Simulate reload (unmount + remount) -> pending turn becomes expired with "Buscar de novo"

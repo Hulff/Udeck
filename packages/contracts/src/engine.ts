@@ -14,6 +14,8 @@ import type {
   AskRouteResult,
 } from "./schemas.js";
 import type { LibraryFilters, LibraryQueryResult } from "./libraryFilter.js";
+import type { ChatContext, ChatEventsResponse } from "./chatEvents.js";
+import type { BulkEditPlan, MetadataSuggestField, TrackTagsPatch } from "./libraryMetadata.js";
 import type {
   ChatDetail,
   ChatListResponse,
@@ -28,9 +30,14 @@ export interface UdeckEngine {
     title?: string;
     artist?: string;
     format?: DownloadFormat;
+    chatId?: string | null;
+    batchId?: string | null;
   }): Promise<DownloadJob>;
   cancelDownload(jobId: string): Promise<DownloadJob>;
   retryDownload(jobId: string): Promise<DownloadJob>;
+  retryJob(jobId: string): Promise<DownloadJob>;
+  retryFailed(batchId: string): Promise<DownloadJob[]>;
+  skipJob(jobId: string): Promise<DownloadJob>;
   subscribeDownloads(onEvent: (job: DownloadJob) => void): () => void;
   listLibrary(query?: string): Promise<Track[]>;
   queryLibrary(
@@ -71,4 +78,10 @@ export interface UdeckEngine {
   getChat(id: string): Promise<ChatDetail | null>;
   renameChat(id: string, title: string): Promise<ChatSession>;
   deleteChat(id: string): Promise<void>;
+  listChatEvents(chatId: string, cursor?: string | null): Promise<ChatEventsResponse>;
+  setChatContext(chatId: string, ctx: ChatContext): Promise<ChatContext>;
+  updateTrackTags(id: string, patch: TrackTagsPatch): Promise<Track>;
+  bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }>;
+  listLabels(): Promise<string[]>;
+  suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]>;
 }
