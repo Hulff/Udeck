@@ -28,19 +28,37 @@ def _read_audio_tags(path: Path) -> dict[str, str]:
         return {"artist": "", "title": "", "album": ""}
 
 
-def _write_audio_tags(path: Path, artist: str | None, title: str | None, album: str | None = None) -> None:
+def _write_audio_tags(
+    path: Path,
+    artist: str | None,
+    title: str | None,
+    album: str | None = None,
+    album_artist: str | None = None,
+    track_number: int | None = None,
+    disc_number: int | None = None,
+    year: int | None = None,
+) -> None:
     try:
         import mutagen
 
         audio = mutagen.File(str(path), easy=True)
         if audio is None:
             return
-        if artist is not None and artist != "":
-            audio["artist"] = [artist]
-        if title is not None and title != "":
-            audio["title"] = [title]
-        if album is not None and album != "":
-            audio["album"] = [album]
+        tag_map: list[tuple[str, str | None]] = [
+            ("artist", artist if artist else None),
+            ("title", title if title else None),
+            ("album", album if album else None),
+            ("albumartist", album_artist if album_artist else None),
+            ("tracknumber", str(track_number) if track_number is not None else None),
+            ("discnumber", str(disc_number) if disc_number is not None else None),
+            ("date", str(year) if year is not None else None),
+        ]
+        for key, value in tag_map:
+            if value is not None:
+                try:
+                    audio[key] = [value]
+                except Exception:
+                    pass
         audio.save()
     except Exception:
         pass
@@ -117,6 +135,10 @@ def write_track_tags(
     artist: str | None = None,
     title: str | None = None,
     album: str | None = None,
+    album_artist: str | None = None,
+    track_number: int | None = None,
+    disc_number: int | None = None,
+    year: int | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
     """Write audio metadata tags and store prior tag snapshot for undo."""
@@ -131,7 +153,16 @@ def write_track_tags(
         "album": disk_tags["album"] or track.get("album", ""),
     }
 
-    _write_audio_tags(path, artist, title, album)
+    _write_audio_tags(
+        path,
+        artist,
+        title,
+        album,
+        album_artist=album_artist,
+        track_number=track_number,
+        disc_number=disc_number,
+        year=year,
+    )
     updates: dict[str, Any] = {}
     if artist is not None and artist != "":
         updates["artist"] = artist
@@ -139,6 +170,14 @@ def write_track_tags(
         updates["title"] = title
     if album is not None and album != "":
         updates["album"] = album
+    if album_artist is not None and album_artist != "":
+        updates["album_artist"] = album_artist
+    if track_number is not None:
+        updates["track_number"] = track_number
+    if disc_number is not None:
+        updates["disc_number"] = disc_number
+    if year is not None:
+        updates["year"] = year
     if updates:
         db.update_track_metadata(track_id, **updates)
 

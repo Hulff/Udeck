@@ -1,0 +1,613 @@
+"""Tests for MusicBrainz album search, edition selection, rate limiting, offline handling, and SQLite caching."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+API_ROOT = Path(__file__).resolve().parents[1]
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
+
+from udeck_api.albums import MusicBrainzClient, RateLimiter  # noqa: E402
+from udeck_api.config import AppConfig  # noqa: E402
+from udeck_api.main import create_app  # noqa: E402
+
+
+def _make_client_with_transport(tmp_path: Path, handler, sleeper=None, rate_limiter=None):
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        musicbrainz_user_agent="UdeckTest/1.1 (test@example.com)",
+    )
+    app = create_app(cfg)
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    app.state.albums._http_client = http_client
+    if rate_limiter is not None:
+        app.state.albums.rate_limiter = rate_limiter
+    else:
+        app.state.albums.rate_limiter = RateLimiter(min_interval=0.0, sleeper=lambda _: None)
+    if sleeper is not None:
+        app.state.albums._sleeper = sleeper
+    return app
+
+
+def test_search_ambiguous_album_multiple_artists(tmp_path: Path) -> None:
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "release-groups": [
+                    {
+                        "id": "rg-1",
+                        "title": "Fear of the Dark",
+                        "score": 100,
+                        "primary-type": "Album",
+                        "secondary-types": [],
+                        "first-release-date": "1992-05-11",
+                        "artist-credit": [{"name": "Iron Maiden", "joinphrase": ""}],
+                    },
+                    {
+                        "id": "rg-2",
+                        "title": "Fear of the Dark",
+                        "score": 82,
+                        "primary-type": "Album",
+                        "secondary-types": ["Live"],
+                        "first-release-date": "2001-01-01",
+                        "artist-credit": [{"name": "Outro Artista", "joinphrase": ""}],
+                    },
+                ]
+            },
+        )
+
+    app = _make_client_with_transport(tmp_path, handler)
+    with TestClient(app) as client:
+        res = client.get(
+            "/api/albums/search",
+            params={"album": "Fear of the Dark"},
+            headers={"Authorization": "Bearer tok"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["candidates"]) == 1
+    assert body["candidates"][0]["artist"] == "Iron Maiden"
+    assert body["candidates"][0]["year"] == 1992
+    assert len(body["other_candidates"]) == 1
+    assert body["other_candidates"][0]["secondary_types"] == ["Live"]
+    assert body["artists"] == ["Iron Maiden"]
+    assert seen_requests[0].headers["user-agent"] == "UdeckTest/1.1 (test@example.com)"
+    assert seen_requests[0].url.params["fmt"] == "json"
+
+    # Explicit include_other_types returns Live candidates in primary list too
+    with TestClient(app) as client:
+        res_other = client.get(
+            "/api/albums/search",
+            params={"album": "Fear of the Dark", "include_other_types": "true"},
+            headers={"Authorization": "Bearer tok"},
+        )
+    assert res_other.status_code == 200
+    assert len(res_other.json()["candidates"]) == 2
+    assert res_other.json()["other_candidates"] == []
+
+
+def test_album_tracks_prefers_official_standard_and_exposes_editions(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ws/2/release-group/rg-1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rg-1",
+                    "title": "Fear of the Dark",
+                    "first-release-date": "1992-05-11",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "artist-credit": [{"name": "Iron Maiden", "joinphrase": ""}],
+                    "releases": [
+                        {
+                            "id": "rel-bootleg",
+                            "title": "Fear of the Dark",
+                            "status": "Bootleg",
+                            "date": "1992",
+                            "media": [{"track-count": 12}],
+                        },
+                        {
+                            "id": "rel-deluxe",
+                            "title": "Fear of the Dark (Deluxe Edition)",
+                            "status": "Official",
+                            "date": "2015",
+                            "disambiguation": "Deluxe Remaster",
+                            "media": [{"track-count": 13}],
+                        },
+                        {
+                            "id": "rel-std",
+                            "title": "Fear of the Dark",
+                            "status": "Official",
+                            "date": "1992-05-11",
+                            "media": [{"track-count": 12}],
+                        },
+                    ],
+                },
+            )
+        if request.url.path == "/ws/2/release/rel-std":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rel-std",
+                    "title": "Fear of the Dark",
+                    "date": "1992-05-11",
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {
+                                    "position": 1,
+                                    "title": "Be Quick or Be Dead",
+                                    "length": 204000,
+                                    "recording": {"id": "rec-1", "title": "Be Quick or Be Dead"},
+                                },
+                                {
+                                    "position": 2,
+                                    "title": "Fear of the Dark",
+                                    "length": 438000,
+                                    "recording": {"id": "rec-2", "title": "Fear of the Dark"},
+                                },
+                            ],
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/ws/2/release/rel-deluxe":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rel-deluxe",
+                    "title": "Fear of the Dark (Deluxe Edition)",
+                    "date": "2015",
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {
+                                    "position": 1,
+                                    "title": "Be Quick or Be Dead",
+                                    "length": 204000,
+                                    "recording": {"id": "rec-1", "title": "Be Quick or Be Dead"},
+                                },
+                                {
+                                    "position": 2,
+                                    "title": "Wasting Love (Bonus Track)",
+                                    "length": 350000,
+                                    "recording": {"id": "rec-3", "title": "Wasting Love (Bonus Track)"},
+                                },
+                            ],
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404, json={"error": "Not Found"})
+
+    app = _make_client_with_transport(tmp_path, handler)
+    with TestClient(app) as client:
+        res_std = client.get("/api/albums/rg-1/tracks", headers={"Authorization": "Bearer tok"})
+        assert res_std.status_code == 200
+        std_body = res_std.json()
+        assert std_body["release_id"] == "rel-std"
+        assert [ed["release_id"] for ed in std_body["editions"]] == ["rel-std", "rel-deluxe", "rel-bootleg"]
+        assert std_body["tracks"][0]["is_bonus"] is False
+        assert std_body["total_duration_ms"] == 642000
+
+        res_deluxe = client.get(
+            "/api/albums/rg-1/tracks",
+            params={"release_id": "rel-deluxe"},
+            headers={"Authorization": "Bearer tok"},
+        )
+        assert res_deluxe.status_code == 200
+        deluxe_body = res_deluxe.json()
+        assert deluxe_body["release_id"] == "rel-deluxe"
+        assert deluxe_body["tracks"][1]["is_bonus"] is True
+        assert deluxe_body["tracks"][1]["is_extra"] is True
+
+
+def test_rate_limiter_enforces_1rps_and_503_backoff(tmp_path: Path) -> None:
+    now = [100.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now[0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(round(dt, 3))
+        now[0] += dt
+
+    limiter = RateLimiter(min_interval=1.0, clock=fake_clock, sleeper=fake_sleep)
+    attempts = [0]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        attempts[0] += 1
+        now[0] += 0.2
+        if attempts[0] == 1:
+            return httpx.Response(503, headers={"Retry-After": "2"})
+        return httpx.Response(
+            200,
+            json={
+                "release-groups": [
+                    {
+                        "id": "rg-1",
+                        "title": "Fear of the Dark",
+                        "score": 100,
+                        "primary-type": "Album",
+                        "secondary-types": [],
+                        "first-release-date": "1992-05-11",
+                        "artist-credit": [{"name": "Iron Maiden", "joinphrase": ""}],
+                    }
+                ]
+            },
+        )
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    mb = MusicBrainzClient(
+        app.state.db,
+        user_agent="UdeckTest/1.1 (test@example.com)",
+        rate_limiter=limiter,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleeper=fake_sleep,
+    )
+    res = mb.search_albums("Fear of the Dark")
+    assert len(res["candidates"]) == 1
+    assert attempts[0] >= 2
+    assert 2.0 in sleeps
+
+    # Direct call only 0.4s after previous attempt must sleep 0.6s to enforce 1 req/s
+    sleeps.clear()
+    now[0] += 0.2
+    limiter.wait()
+    assert sleeps == [0.6]
+
+
+def test_offline_returns_friendly_pt_br_error(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    app = _make_client_with_transport(tmp_path, handler, sleeper=lambda _: None)
+    with TestClient(app) as client:
+        res = client.get(
+            "/api/albums/search",
+            params={"album": "Fear of the Dark"},
+            headers={"Authorization": "Bearer tok"},
+        )
+    assert res.status_code == 503
+    body = res.json()
+    assert body["code"] == "musicbrainz_offline"
+    assert "Sem conexão com o MusicBrainz" in body["message"]
+
+
+def test_cache_hit_and_explicit_refresh(tmp_path: Path) -> None:
+    calls = {"search": 0, "tracks": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ws/2/release-group":
+            calls["search"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "release-groups": [
+                        {
+                            "id": "rg-1",
+                            "title": "Fear of the Dark",
+                            "score": 100,
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "1992",
+                            "artist-credit": [{"name": "Iron Maiden", "joinphrase": ""}],
+                        }
+                    ]
+                },
+            )
+        if request.url.path == "/ws/2/release-group/rg-1":
+            calls["tracks"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rg-1",
+                    "title": "Fear of the Dark",
+                    "releases": [{"id": "rel-1", "title": "Fear of the Dark", "status": "Official"}],
+                },
+            )
+        calls["tracks"] += 1
+        return httpx.Response(
+            200,
+            json={
+                "id": "rel-1",
+                "title": "Fear of the Dark",
+                "media": [{"position": 1, "tracks": [{"position": 1, "title": "Intro", "length": 60000}]}],
+            },
+        )
+
+    app = _make_client_with_transport(tmp_path, handler)
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer tok"}
+        r1 = client.get("/api/albums/search", params={"album": "Fear of the Dark"}, headers=headers)
+        assert r1.status_code == 200
+        assert r1.json()["cached"] is False
+        initial_search_calls = calls["search"]
+        assert initial_search_calls >= 1
+
+        r2 = client.get("/api/albums/search", params={"album": "Fear of the Dark"}, headers=headers)
+        assert r2.status_code == 200
+        assert r2.json()["cached"] is True
+        assert calls["search"] == initial_search_calls
+
+        r3 = client.get(
+            "/api/albums/search",
+            params={"album": "Fear of the Dark", "refresh": "true"},
+            headers=headers,
+        )
+        assert r3.status_code == 200
+        assert r3.json()["cached"] is False
+        assert calls["search"] == initial_search_calls * 2
+
+        t1 = client.get("/api/albums/rg-1/tracks", headers=headers)
+        assert t1.status_code == 200
+        assert t1.json()["cached"] is False
+        assert calls["tracks"] == 2
+
+        t2 = client.get("/api/albums/rg-1/tracks", headers=headers)
+        assert t2.status_code == 200
+        assert t2.json()["cached"] is True
+        assert calls["tracks"] == 2
+
+        t3 = client.get("/api/albums/rg-1/tracks", params={"refresh": "true"}, headers=headers)
+        assert t3.status_code == 200
+        assert t3.json()["cached"] is False
+        assert calls["tracks"] == 4
+
+
+def test_be_not_afraid_polyphia_regression_all_four_phrasings(tmp_path: Path) -> None:
+    """Regression: album flow must find Polyphia's BE NOT AFRAID (2026-10-23) across all 4 phrasings."""
+    sent_queries: list[tuple[str, str]] = []
+    polyphia_rg = {
+        "id": "3a52c2ee-6634-44f7-bf56-1462753e08f3",
+        "title": "BE NOT AFRAID",
+        "score": 100,
+        "primary-type": "Album",
+        "secondary-types": [],
+        "first-release-date": "2026-10-23",
+        "artist-credit": [{"name": "Polyphia", "joinphrase": ""}],
+    }
+    other_rgs = [
+        {
+            "id": f"other-{idx}",
+            "title": "Be Not Afraid",
+            "score": 100,
+            "primary-type": "Single" if idx > 3 else "Album",
+            "secondary-types": [],
+            "first-release-date": f"201{idx}-01-01" if idx > 0 else "",
+            "artist-credit": [{"name": f"Artist {idx}", "joinphrase": ""}],
+        }
+        for idx in range(9)
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("query", "")
+        artist_param = request.url.params.get("artist", "")
+        sent_queries.append((request.url.path, q or f"artist={artist_param}"))
+
+        if request.url.path == "/ws/2/artist":
+            if "polyphia" in q.lower():
+                return httpx.Response(
+                    200,
+                    json={"artists": [{"id": "art-poly", "name": "Polyphia", "country": "US", "score": 100}]},
+                )
+            return httpx.Response(200, json={"artists": []})
+
+        if request.url.path == "/ws/2/release-group":
+            if artist_param == "art-poly":
+                return httpx.Response(
+                    200,
+                    json={
+                        "release-groups": [
+                            {
+                                "id": "3a52c2ee-6634-44f7-bf56-1462753e08f3",
+                                "title": "BE NOT AFRAID",
+                                "primary-type": "Album",
+                                "secondary-types": [],
+                                "first-release-date": "2026-10-23",
+                            },
+                            {
+                                "id": "rg-rem",
+                                "title": "Remember That You Will Die",
+                                "primary-type": "Album",
+                                "secondary-types": [],
+                                "first-release-date": "2022",
+                            },
+                        ]
+                    },
+                )
+            if q == 'releasegroup:"Be Not Afraid"' or q == "Be not Afraid":
+                # Mimic MB returning 9 older artists first and Polyphia last
+                return httpx.Response(200, json={"release-groups": [*other_rgs, polyphia_rg]})
+            if "be not afraid polyphia" in q.lower():
+                return httpx.Response(200, json={"release-groups": []})
+            return httpx.Response(200, json={"release-groups": []})
+
+        return httpx.Response(404, json={"error": "Not Found"})
+
+    app = _make_client_with_transport(tmp_path, handler)
+    headers = {"Authorization": "Bearer tok"}
+    phrasings = [
+        "Be Not Afraid",
+        "Be Not Afraid Polyphia",
+        "álbum Be Not Afraid do Polyphia",
+        "be not afraid - polyphia",
+    ]
+    with TestClient(app) as client:
+        for text in phrasings:
+            parsed = client.post(
+                "/api/intent/parse",
+                json={"text": text, "mode": "album", "has_active_plan": False},
+                headers=headers,
+            )
+            assert parsed.status_code == 200
+            pbody = parsed.json()
+            assert pbody["intent"] == "download_album"
+            assert pbody["mode"] == "album"
+
+            search_res = client.get(
+                "/api/albums/search",
+                params={"album": pbody["slots"]["album"], "artist": pbody["slots"]["artist"]},
+                headers=headers,
+            )
+            assert search_res.status_code == 200
+            sbody = search_res.json()
+            assert len(sbody["candidates"]) >= 1
+            assert len(sbody["candidates"]) <= 5
+            assert sbody["candidates"][0]["id"] == "3a52c2ee-6634-44f7-bf56-1462753e08f3"
+            assert sbody["candidates"][0]["artist"] == "Polyphia"
+            assert sbody["candidates"][0]["first_release_date"] == "2026-10-23"
+            if text == "Be Not Afraid":
+                # Multiple close-score candidates must never auto-pick
+                assert len(sbody["candidates"]) == 5
+                assert sbody["can_auto_pick"] is False
+            else:
+                assert sbody["can_auto_pick"] is True
+
+
+def test_album_search_phrasings_types_dates_fuzzy_and_escaping(tmp_path: Path) -> None:
+    seen_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("query", "")
+        artist_param = request.url.params.get("artist", "")
+        if q:
+            seen_queries.append(q)
+        if request.url.path == "/ws/2/artist":
+            return httpx.Response(
+                200,
+                json={"artists": [{"id": "art-1", "name": "Artista Exemplo", "score": 100}]},
+            )
+        if request.url.path == "/ws/2/release-group" and artist_param == "art-1":
+            return httpx.Response(
+                200,
+                json={
+                    "release-groups": [
+                        {
+                            "id": "rg-accent",
+                            "title": "Música Especial (Ao Vivo?)",
+                            "primary-type": "EP",
+                            "secondary-types": [],
+                            "first-release-date": "2024",
+                        },
+                        {
+                            "id": "rg-comp",
+                            "title": "Musica Especial: Greatest Hits",
+                            "primary-type": "Album",
+                            "secondary-types": ["Compilation"],
+                            "first-release-date": "2025-01-01",
+                        },
+                        {
+                            "id": "rg-remix",
+                            "title": "Musica Especial (Remix)",
+                            "primary-type": "Single",
+                            "secondary-types": ["Remix"],
+                            "first-release-date": "2025-02-01",
+                        },
+                        {
+                            "id": "rg-single",
+                            "title": "Faixa Nova",
+                            "primary-type": "Single",
+                            "secondary-types": [],
+                            "first-release-date": "2026-11-15",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"release-groups": []})
+
+    app = _make_client_with_transport(tmp_path, handler)
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        for phrasing in (
+            "Musica Especial do Artista Exemplo",
+            "Musica Especial da Artista Exemplo",
+            "Musica Especial de Artista Exemplo",
+            "Musica Especial by Artista Exemplo",
+            "Musica Especial - Artista Exemplo",
+        ):
+            r = client.get("/api/albums/search", params={"album": phrasing, "refresh": "true"}, headers=headers)
+            assert r.status_code == 200
+            body = r.json()
+            assert [c["id"] for c in body["candidates"]] == ["rg-accent"]
+            assert body["candidates"][0]["primary_type"] == "EP"
+            assert body["candidates"][0]["year"] == 2024
+            assert {c["id"] for c in body["other_candidates"]} == {"rg-comp", "rg-remix"}
+
+        # Lucene special characters (+ - ! ( ) { } [ ] ^ " ~ * ? : \ / && ||) must not crash or leak raw query syntax
+        seen_queries.clear()
+        r_special = client.get(
+            "/api/albums/search",
+            params={"album": 'Live + Best [2025] (Pt. 1) && "Special" ? * : \\ /'},
+            headers=headers,
+        )
+        assert r_special.status_code == 200
+        assert any('releasegroup:"Live \\+ Best' in q for q in seen_queries)
+        assert any("\\&&" not in q and "[" not in q for q in seen_queries)
+
+
+def test_album_search_empty_not_cached_and_errors_never_return_empty_list(tmp_path: Path, caplog) -> None:
+    mode_resp = ["empty"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode_resp[0] == "empty":
+            return httpx.Response(200, json={"artists": [], "release-groups": []})
+        if mode_resp[0] == "rate_limit":
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return httpx.Response(500, json={"error": "server error"})
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        diagnostic_intent_log=True,
+    )
+    app = create_app(cfg)
+    app.state.albums._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    app.state.albums.rate_limiter = RateLimiter(min_interval=0.0, sleeper=lambda _: None)
+    app.state.albums._sleeper = lambda _: None
+
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        caplog.set_level("INFO")
+        r1 = client.get("/api/albums/search", params={"album": "Album Inexistente XYZ"}, headers=headers)
+        assert r1.status_code == 200
+        assert r1.json()["candidates"] == []
+        assert r1.json()["other_candidates"] == []
+        assert "album_search" in caplog.text
+
+        # Because empty results must NOT be cached, flipping backend response immediately returns the error instead of cached []
+        mode_resp[0] = "rate_limit"
+        r2 = client.get("/api/albums/search", params={"album": "Album Inexistente XYZ"}, headers=headers)
+        assert r2.status_code == 503
+        assert r2.json()["code"] == "musicbrainz_rate_limited"
+        assert "MusicBrainz está ocupado" in r2.json()["message"]
+
+        mode_resp[0] = "error"
+        r3 = client.get("/api/albums/search", params={"album": "Outro Album"}, headers=headers)
+        assert r3.status_code == 503
+
+        # Mode wiring: Álbum mode never falls back to search_track
+        pm = client.post(
+            "/api/intent/parse",
+            json={"text": "algo totalmente qualquer", "mode": "album"},
+            headers=headers,
+        )
+        assert pm.status_code == 200
+        assert pm.json()["mode"] == "album"
+        assert pm.json()["intent"] == "download_album"
+        assert "intent_parse mode=album" in caplog.text

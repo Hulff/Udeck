@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -73,11 +74,48 @@ class Database:
                 expires_at INTEGER NOT NULL,
                 consumed INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS album_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS intent_diagnostics (
+                id TEXT PRIMARY KEY,
+                raw_text TEXT NOT NULL,
+                mode TEXT,
+                parsed_intent TEXT NOT NULL,
+                source TEXT NOT NULL,
+                corrected_slots_json TEXT,
+                created_at INTEGER NOT NULL
+            );
             """
         )
-        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(tracks)").fetchall()}
-        if "status" not in cols:
-            self._conn.execute("ALTER TABLE tracks ADD COLUMN status TEXT NOT NULL DEFAULT 'present'")
+        track_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(tracks)").fetchall()}
+        for col_name, col_def in (
+            ("status", "TEXT NOT NULL DEFAULT 'present'"),
+            ("album_artist", "TEXT NOT NULL DEFAULT ''"),
+            ("track_number", "INTEGER"),
+            ("disc_number", "INTEGER"),
+            ("year", "INTEGER"),
+        ):
+            if col_name not in track_cols:
+                self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {col_name} {col_def}")
+
+        job_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(download_jobs)").fetchall()}
+        for col_name, col_def in (
+            ("album_batch_id", "TEXT"),
+            ("album_title", "TEXT"),
+            ("album_artist", "TEXT"),
+            ("track_number", "INTEGER"),
+            ("disc_number", "INTEGER"),
+            ("year", "INTEGER"),
+            ("needs_review_candidates_json", "TEXT"),
+        ):
+            if col_name not in job_cols:
+                self._conn.execute(f"ALTER TABLE download_jobs ADD COLUMN {col_name} {col_def}")
         self._conn.commit()
 
     def close(self) -> None:
@@ -90,13 +128,18 @@ class Database:
             self._conn.execute(
                 """
                 INSERT INTO tracks (
-                    id, path, title, artist, album, duration_sec, bitrate_kbps,
-                    codec, file_size_bytes, has_cover, fingerprint, is_live, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, path, title, artist, album, album_artist, track_number, disc_number, year,
+                    duration_sec, bitrate_kbps, codec, file_size_bytes, has_cover, fingerprint,
+                    is_live, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     title=excluded.title,
                     artist=excluded.artist,
                     album=excluded.album,
+                    album_artist=COALESCE(NULLIF(excluded.album_artist, ''), tracks.album_artist),
+                    track_number=COALESCE(excluded.track_number, tracks.track_number),
+                    disc_number=COALESCE(excluded.disc_number, tracks.disc_number),
+                    year=COALESCE(excluded.year, tracks.year),
                     duration_sec=excluded.duration_sec,
                     bitrate_kbps=excluded.bitrate_kbps,
                     codec=excluded.codec,
@@ -112,6 +155,10 @@ class Database:
                     track["title"],
                     track["artist"],
                     track.get("album", ""),
+                    track.get("album_artist", ""),
+                    track.get("track_number"),
+                    track.get("disc_number"),
+                    track.get("year"),
                     int(track.get("duration_sec", 0)),
                     int(track.get("bitrate_kbps", 0)),
                     track.get("codec", ""),
@@ -134,6 +181,10 @@ class Database:
             "title": row["title"],
             "artist": row["artist"],
             "album": row["album"],
+            "album_artist": row["album_artist"] or "",
+            "track_number": row["track_number"],
+            "disc_number": row["disc_number"],
+            "year": row["year"],
             "duration_sec": row["duration_sec"],
             "bitrate_kbps": row["bitrate_kbps"],
             "codec": row["codec"],
@@ -193,17 +244,23 @@ class Database:
 
     # --- Download Jobs ---
     def save_job(self, job: dict[str, Any]) -> None:
+        candidates = job.get("needs_review_candidates")
+        candidates_json = json.dumps(candidates, ensure_ascii=False) if candidates is not None else None
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO download_jobs (
-                    job_id, query, source_url, format, status, progress_pct, output_path, error_message, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    job_id, query, source_url, format, status, progress_pct, output_path, error_message,
+                    album_batch_id, album_title, album_artist, track_number, disc_number, year,
+                    needs_review_candidates_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
+                    source_url=excluded.source_url,
                     status=excluded.status,
                     progress_pct=excluded.progress_pct,
                     output_path=excluded.output_path,
-                    error_message=excluded.error_message
+                    error_message=excluded.error_message,
+                    needs_review_candidates_json=excluded.needs_review_candidates_json
                 """,
                 (
                     job["job_id"],
@@ -214,25 +271,46 @@ class Database:
                     float(job.get("progress_pct", 0.0)),
                     job.get("output_path", ""),
                     job.get("error_message"),
+                    job.get("album_batch_id"),
+                    job.get("album_title"),
+                    job.get("album_artist"),
+                    job.get("track_number"),
+                    job.get("disc_number"),
+                    job.get("year"),
+                    candidates_json,
                     int(job.get("created_at") or time.time()),
                 ),
             )
             self._conn.commit()
 
+    def _row_to_job(self, row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        raw_cands = d.pop("needs_review_candidates_json", None)
+        d["needs_review_candidates"] = json.loads(raw_cands) if raw_cands else None
+        return d
+
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM download_jobs WHERE job_id = ?", (job_id,)).fetchone()
-        return dict(row) if row else None
+        return self._row_to_job(row) if row else None
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM download_jobs ORDER BY created_at DESC").fetchall()
-        return [dict(r) for r in rows]
+        return [self._row_to_job(r) for r in rows]
+
+    def list_batch_jobs(self, batch_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM download_jobs WHERE album_batch_id = ? ORDER BY disc_number ASC, track_number ASC, created_at ASC",
+                (batch_id,),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
 
     def delete_job(self, job_id: str) -> bool:
         with self._lock:
             cur = self._conn.execute(
-                "DELETE FROM download_jobs WHERE job_id = ? AND status IN ('done', 'error', 'failed', 'canceled')",
+                "DELETE FROM download_jobs WHERE job_id = ? AND status IN ('done', 'error', 'failed', 'canceled', 'needs_review')",
                 (job_id,),
             )
             self._conn.commit()
@@ -241,7 +319,7 @@ class Database:
     def clear_finished_jobs(self) -> int:
         with self._lock:
             cur = self._conn.execute(
-                "DELETE FROM download_jobs WHERE status IN ('done', 'error', 'failed', 'canceled')"
+                "DELETE FROM download_jobs WHERE status IN ('done', 'error', 'failed', 'canceled', 'needs_review')"
             )
             self._conn.commit()
             return cur.rowcount
@@ -338,3 +416,91 @@ class Database:
             self._conn.execute("UPDATE plan_confirmations SET consumed = 1 WHERE plan_id = ?", (plan_id,))
             self._conn.commit()
             return dict(row)
+
+    # --- Album Cache ---
+    def get_album_cache(self, cache_key: str, now: int | None = None) -> dict[str, Any] | None:
+        ts = int(now if now is not None else time.time())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json, expires_at FROM album_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if row is None or int(row["expires_at"]) <= ts:
+                return None
+            return json.loads(row["payload_json"])
+
+    def set_album_cache(
+        self,
+        cache_key: str,
+        payload: dict[str, Any],
+        ttl_sec: int,
+        now: int | None = None,
+    ) -> None:
+        ts = int(now if now is not None else time.time())
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO album_cache (cache_key, payload_json, fetched_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    payload_json=excluded.payload_json,
+                    fetched_at=excluded.fetched_at,
+                    expires_at=excluded.expires_at
+                """,
+                (cache_key, json.dumps(payload, ensure_ascii=False), ts, ts + ttl_sec),
+            )
+            self._conn.commit()
+
+    def delete_album_cache(self, cache_key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM album_cache WHERE cache_key = ?", (cache_key,))
+            self._conn.commit()
+
+    # --- Intent Diagnostics ---
+    def insert_intent_diagnostic(
+        self,
+        raw_text: str,
+        mode: str | None,
+        parsed_intent: str,
+        source: str,
+        corrected_slots: dict[str, Any] | None = None,
+        now: int | None = None,
+    ) -> str:
+        diag_id = uuid.uuid4().hex[:12]
+        ts = int(now if now is not None else time.time())
+        corr_json = json.dumps(corrected_slots, ensure_ascii=False) if corrected_slots is not None else None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO intent_diagnostics (
+                    id, raw_text, mode, parsed_intent, source, corrected_slots_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (diag_id, raw_text, mode, parsed_intent, source, corr_json, ts),
+            )
+            self._conn.commit()
+        return diag_id
+
+    def update_intent_diagnostic_correction(self, diag_id: str, corrected_slots: dict[str, Any]) -> bool:
+        corr_json = json.dumps(corrected_slots, ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE intent_diagnostics SET corrected_slots_json = ? WHERE id = ?",
+                (corr_json, diag_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_intent_diagnostics(self, limit: int = 500) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM intent_diagnostics ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            raw_corr = d.pop("corrected_slots_json", None)
+            d["corrected_slots"] = json.loads(raw_corr) if raw_corr else None
+            results.append(d)
+        return results

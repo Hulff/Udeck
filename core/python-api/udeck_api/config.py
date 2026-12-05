@@ -33,6 +33,28 @@ def _env_optional_path(name: str) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
+def _env_int(name: str, default: int) -> int:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        parsed = int(value)
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        parsed = float(value)
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
+
+
 @dataclass
 class AppConfig:
     """Runtime settings injected by Tauri host or CLI flags."""
@@ -53,6 +75,17 @@ class AppConfig:
     cookies_from_browser: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_COOKIES_FROM_BROWSER"))
     cookies_file: Path | None = field(default_factory=lambda: _env_optional_path("UDECK_YTDLP_COOKIES_FILE"))
     js_runtime: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_JS_RUNTIME"))
+    musicbrainz_user_agent: str = field(
+        default_factory=lambda: _env_optional_str("UDECK_MUSICBRAINZ_USER_AGENT") or "Udeck/1.1 (https://github.com/udeck-app/udeck)"
+    )
+    musicbrainz_cache_ttl_sec: int = field(
+        default_factory=lambda: _env_int("UDECK_MUSICBRAINZ_CACHE_TTL_SEC", 7 * 24 * 60 * 60)
+    )
+    diagnostic_intent_log: bool = field(
+        default_factory=lambda: os.environ.get("UDECK_DIAGNOSTIC_INTENT_LOG", "").strip().lower() in ("1", "true", "yes")
+    )
+    batch_concurrency: int = field(default_factory=lambda: _env_int("UDECK_BATCH_CONCURRENCY", 2))
+    album_fuzzy_threshold: float = field(default_factory=lambda: _env_float("UDECK_ALBUM_FUZZY_THRESHOLD", 70.0))
     allowed_origins: tuple[str, ...] = field(default_factory=_allowed_origins)
 
     @property

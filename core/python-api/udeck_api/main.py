@@ -4,18 +4,22 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 from sse_starlette.sse import EventSourceResponse
 
+from .albums import AlbumResolverError, MusicBrainzClient, apply_track_selection
 from .config import AppConfig
 from .db import Database
+from .intent import parse_intent
 from .jobs import JobManager
 from .llm_runtime import LlmRuntime
 from .media import search_youtube, update_ytdlp
+from .rules import normalize_text
 from .scanner import find_duplicate_groups, reconcile_library, scan_library_dir
 from .security import LocalSecurityMiddleware, consume_confirmed_plan, create_plan
 from .trash import move_tracks_to_trash, purge_expired_trash, rename_track, undo_activity, write_track_tags
@@ -69,6 +73,37 @@ class UndoRequest(BaseModel):
     activity_id: str | None = None
 
 
+class IntentParseRequest(BaseModel):
+    text: str
+    mode: Literal["track", "album", "latest"] | None = None
+    has_active_plan: bool = False
+
+
+class IntentDiagnosticCorrectionRequest(BaseModel):
+    corrected_slots: dict[str, Any] = Field(default_factory=dict)
+
+
+class AlbumPlanRequest(BaseModel):
+    release_group_id: str | None = None
+    release_id: str | None = None
+    title: str | None = None
+    artist: str | None = None
+    year: int | None = None
+    allow_live: bool = False
+    tracks: list[dict[str, Any]] | None = None
+    include: list[int] | None = None
+    exclude: list[int] | None = None
+    range: tuple[int, int] | None = None
+    audio_format: str = "m4a"
+    refresh: bool = False
+
+
+class AlbumConfirmRequest(BaseModel):
+    plan_id: str
+    selected_positions: list[int] | None = None
+    audio_format: str | None = None
+
+
 def _match_cleanup_filter(track: dict[str, Any], flt: CleanupFilterInput) -> bool:
     if flt.field == "bitrate_kbps":
         target = int(flt.value or 0)
@@ -99,11 +134,26 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         cookies_from_browser=cfg.cookies_from_browser,
         cookies_file=cfg.cookies_file,
         js_runtime=cfg.js_runtime,
+        max_concurrency=cfg.batch_concurrency,
     )
     llm = LlmRuntime(cfg)
+    albums = MusicBrainzClient(
+        db,
+        user_agent=cfg.musicbrainz_user_agent,
+        cache_ttl_sec=cfg.musicbrainz_cache_ttl_sec,
+        diagnostic_enabled=cfg.diagnostic_intent_log,
+        album_fuzzy_threshold=cfg.album_fuzzy_threshold,
+    )
 
     app = FastAPI(title="Udeck Local API", version="0.1.0")
     logger = logging.getLogger(__name__)
+
+    @app.exception_handler(AlbumResolverError)
+    async def album_resolver_error_handler(_request: Request, exc: AlbumResolverError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "detail": exc.message, "message": exc.message},
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -118,6 +168,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app.state.db = db
     app.state.jobs = jobs
     app.state.llm = llm
+    app.state.albums = albums
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -188,6 +239,217 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
         return {"job_id": job_id, "lines": jobs.get_job_logs(job_id)}
+
+    @app.post("/api/intent/parse")
+    def api_parse_intent(body: IntentParseRequest) -> dict[str, Any]:
+        proposal = parse_intent(body.text, mode=body.mode, has_active_plan=body.has_active_plan)
+        if cfg.diagnostic_intent_log:
+            logger.info(
+                "intent_parse mode=%s intent=%s source=%s album=%r artist=%r",
+                body.mode,
+                proposal.intent,
+                proposal.source,
+                proposal.slots.album,
+                proposal.slots.artist,
+            )
+        res = proposal.model_dump()
+        if cfg.diagnostic_intent_log and proposal.source == "default":
+            res["diagnostic_id"] = db.insert_intent_diagnostic(
+                raw_text=body.text,
+                mode=body.mode,
+                parsed_intent=proposal.intent,
+                source=proposal.source,
+            )
+        return res
+
+    @app.post("/api/intent/diagnostic/{diag_id}")
+    def api_record_intent_diagnostic(diag_id: str, body: IntentDiagnosticCorrectionRequest) -> dict[str, Any]:
+        if not cfg.diagnostic_intent_log:
+            return {"recorded": False}
+        updated = db.update_intent_diagnostic_correction(diag_id, body.corrected_slots)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Registro de diagnóstico não encontrado.")
+        return {"recorded": True, "diagnostic_id": diag_id}
+
+    @app.get("/api/artists/search")
+    def api_search_artists(q: str = "", limit: int = 8, refresh: bool = False) -> dict[str, Any]:
+        return albums.search_artists(query=q, limit=max(1, min(limit, 25)), refresh=refresh)
+
+    @app.get("/api/artists/{artist_id}/latest")
+    def api_artist_latest(
+        artist_id: str,
+        count: int = 5,
+        kind: Literal["release", "tracks"] = "release",
+        include_live: bool = False,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        return albums.get_artist_latest(
+            artist_id=artist_id,
+            count=max(1, min(count, 25)),
+            kind=kind,
+            include_live=include_live,
+            refresh=refresh,
+        )
+
+    @app.get("/api/albums/search")
+    def api_search_albums(
+        album: str = "",
+        artist: str | None = None,
+        limit: int = 5,
+        include_other_types: bool = False,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        return albums.search_albums(
+            album=album,
+            artist=artist,
+            limit=max(1, min(limit, 25)),
+            include_other_types=include_other_types,
+            refresh=refresh,
+        )
+
+    @app.get("/api/albums/{release_group_id}/tracks")
+    def api_album_tracks(
+        release_group_id: str,
+        release_id: str | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        return albums.get_album_tracks(
+            release_group_id=release_group_id,
+            release_id=release_id,
+            refresh=refresh,
+        )
+
+    @app.post("/api/albums/plan")
+    def api_plan_album(body: AlbumPlanRequest) -> dict[str, Any]:
+        if body.audio_format not in ("m4a", "opus", "mp3"):
+            raise HTTPException(status_code=400, detail="Formato de áudio inválido.")
+
+        if body.tracks is not None:
+            resolved_tracks = list(body.tracks)
+            album_title = (body.title or "").strip() or "Álbum"
+            album_artist = (body.artist or "").strip()
+            year = body.year
+            allow_live = body.allow_live
+            rg_id = body.release_group_id
+            rel_id = body.release_id
+        elif body.release_group_id:
+            resolved = albums.get_album_tracks(
+                release_group_id=body.release_group_id,
+                release_id=body.release_id,
+                refresh=body.refresh,
+            )
+            resolved_tracks = list(resolved["tracks"])
+            album_title = (body.title or resolved["title"] or "Álbum").strip()
+            album_artist = (body.artist or resolved["artist"] or "").strip()
+            year = body.year if body.year is not None else resolved.get("year")
+            allow_live = body.allow_live or ("Live" in (resolved.get("secondary_types") or []))
+            rg_id = resolved["release_group_id"]
+            rel_id = resolved["release_id"]
+        else:
+            raise HTTPException(status_code=400, detail="Informe o álbum ou a lista de faixas para planejar.")
+
+        reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+        lib_pairs = [
+            normalize_text(f"{t.get('artist', '')} {t.get('title', '')}")
+            for t in db.list_tracks(include_missing=False)
+        ]
+
+        annotated: list[dict[str, Any]] = []
+        for idx, tr in enumerate(resolved_tracks, start=1):
+            tr_artist = str(tr.get("artist") or album_artist or "")
+            tr_title = str(tr.get("title") or "")
+            pair = normalize_text(f"{tr_artist} {tr_title}")
+            in_library = any(lp and fuzz.token_set_ratio(pair, lp) >= 90 for lp in lib_pairs)
+            annotated.append(
+                {
+                    **tr,
+                    "position": int(tr.get("position") or idx),
+                    "track_number": int(tr.get("track_number") or idx),
+                    "disc": int(tr.get("disc") or 1),
+                    "artist": tr_artist,
+                    "title": tr_title,
+                    "in_library": in_library,
+                }
+            )
+
+        planned_tracks = apply_track_selection(
+            annotated,
+            include=body.include,
+            exclude=body.exclude,
+            track_range=body.range,
+        )
+        selected = [t for t in planned_tracks if t.get("selected")]
+        selected_duration_ms = sum(int(t.get("duration_ms") or 0) for t in selected)
+        items = [f"{t['position']}. {t['title']}" for t in planned_tracks]
+        plan = create_plan(
+            db,
+            "album_download",
+            f"Plano · baixar {album_title}",
+            items,
+            {
+                "release_group_id": rg_id,
+                "release_id": rel_id,
+                "title": album_title,
+                "artist": album_artist,
+                "year": year,
+                "allow_live": allow_live,
+                "audio_format": body.audio_format,
+                "tracks": planned_tracks,
+            },
+        )
+        return {
+            "plan_id": plan["plan_id"],
+            "expires_at": plan["expires_at"],
+            "release_group_id": rg_id,
+            "release_id": rel_id,
+            "title": album_title,
+            "artist": album_artist,
+            "year": year,
+            "allow_live": allow_live,
+            "audio_format": body.audio_format,
+            "tracks": planned_tracks,
+            "selected_count": len(selected),
+            "total_count": len(planned_tracks),
+            "selected_duration_ms": selected_duration_ms,
+        }
+
+    @app.post("/api/albums/confirm")
+    async def api_confirm_album(body: AlbumConfirmRequest) -> dict[str, Any]:
+        payload = consume_confirmed_plan(db, body.plan_id, "album_download")
+        audio_format = body.audio_format or payload.get("audio_format") or "m4a"
+        if audio_format not in ("m4a", "opus", "mp3"):
+            raise HTTPException(status_code=400, detail="Formato de áudio inválido.")
+
+        all_tracks = payload.get("tracks") or []
+        if body.selected_positions is not None:
+            pos_set = set(body.selected_positions)
+            chosen = [t for t in all_tracks if int(t.get("position") or 0) in pos_set]
+        else:
+            chosen = [t for t in all_tracks if t.get("selected")]
+
+        if not chosen:
+            raise HTTPException(status_code=400, detail="Selecione pelo menos uma faixa para baixar.")
+
+        return await jobs.start_album_batch(
+            batch_title=str(payload.get("title") or "Álbum"),
+            album_artist=str(payload.get("artist") or ""),
+            year=payload.get("year"),
+            allow_live=bool(payload.get("allow_live")),
+            tracks=chosen,
+            audio_format=audio_format,
+        )
+
+    @app.post("/api/batches/{batch_id}/cancel")
+    def api_cancel_batch(batch_id: str) -> dict[str, Any]:
+        canceled = jobs.cancel_batch(batch_id)
+        if not canceled:
+            raise HTTPException(status_code=404, detail="Lote não encontrado.")
+        return {"album_batch_id": batch_id, "jobs": canceled}
+
+    @app.post("/api/batches/{batch_id}/retry")
+    async def api_retry_batch(batch_id: str) -> dict[str, Any]:
+        retried = await jobs.retry_batch_failed(batch_id)
+        return {"album_batch_id": batch_id, "jobs": retried}
 
     @app.get("/api/library")
     def api_list_library(q: str = "") -> list[dict[str, Any]]:

@@ -1,0 +1,390 @@
+"""Tests for intent rules, latest releases filtering, album plan dedupe, batch queue/tags, and diagnostic reporting."""
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+API_ROOT = Path(__file__).resolve().parents[1]
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
+
+from udeck_api.albums import RateLimiter, match_youtube_track  # noqa: E402
+from udeck_api.config import AppConfig  # noqa: E402
+from udeck_api.intent import parse_intent  # noqa: E402
+from udeck_api.main import create_app  # noqa: E402
+
+
+def test_intent_rules_positive_negative_and_mode_overrides() -> None:
+    # Album rules (positive)
+    p1 = parse_intent("Download todas as músicas do álbum Fear of the Dark de Iron Maiden")
+    assert p1.intent == "download_album"
+    assert p1.source == "rules"
+    assert p1.slots.album == "Fear of the Dark"
+    assert p1.slots.artist == "Iron Maiden"
+    assert p1.needs_choice == []
+
+    p2 = parse_intent("baixe o álbum Master of Puppets da banda Metallica")
+    assert p2.intent == "download_album"
+    assert p2.slots.album == "Master of Puppets"
+    assert p2.slots.artist == "Metallica"
+
+    p_no_artist = parse_intent("álbum Unknown Pleasures")
+    assert p_no_artist.intent == "download_album"
+    assert p_no_artist.slots.album == "Unknown Pleasures"
+    assert p_no_artist.slots.artist is None
+    assert p_no_artist.needs_choice == ["artist"]
+
+    # Latest N tracks
+    p3 = parse_intent("últimas 5 músicas de Polyphia")
+    assert p3.intent == "download_latest"
+    assert p3.slots.count == 5
+    assert p3.slots.artist == "Polyphia"
+    assert p3.slots.kind == "tracks"
+
+    # Single latest (ambiguous release vs track, default release inferred)
+    p4 = parse_intent("última música de Radiohead")
+    assert p4.intent == "download_latest"
+    assert p4.slots.artist == "Radiohead"
+    assert p4.slots.kind == "release"
+    assert "kind" in p4.inferred_slots
+    assert "kind" in p4.needs_choice
+
+    # New releases ("novas do Queen")
+    p5 = parse_intent("novas do Queen")
+    assert p5.intent == "download_latest"
+    assert p5.slots.artist == "Queen"
+    assert p5.slots.count == 5
+    assert "count" in p5.inferred_slots
+
+    # Selection edits
+    pe1 = parse_intent("tira a 3 e a 7", has_active_plan=True)
+    assert pe1.intent == "edit_selection"
+    assert pe1.slots.exclude == [3, 7]
+
+    pe2 = parse_intent("só as 5 primeiras", has_active_plan=True)
+    assert pe2.intent == "edit_selection"
+    assert pe2.slots.range == (1, 5)
+
+    # Explicit mode overrides
+    pm1 = parse_intent("Dark Side of the Moon - Pink Floyd", mode="album")
+    assert pm1.intent == "download_album"
+    assert pm1.source == "mode"
+    assert pm1.slots.album == "Dark Side of the Moon"
+    assert pm1.slots.artist == "Pink Floyd"
+
+    pm2 = parse_intent("3 Gojira", mode="latest")
+    assert pm2.intent == "download_latest"
+    assert pm2.source == "mode"
+    assert pm2.slots.count == 3
+    assert pm2.slots.artist == "Gojira"
+
+    # Negative / default track search strips fillers
+    pd = parse_intent("quero baixar Under Pressure Queen")
+    assert pd.intent == "search_track"
+    assert pd.source == "default"
+    assert pd.slots.track == "Under Pressure Queen"
+
+
+def test_artist_latest_skips_live_compilation_remix_and_future_dates(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ws/2/artist/art-1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "art-1",
+                    "name": "Polyphia",
+                    "country": "US",
+                    "life-span": {"begin": "2010"},
+                },
+            )
+        if request.url.path == "/ws/2/release-group" and request.url.params.get("artist") == "art-1":
+            return httpx.Response(
+                200,
+                json={
+                    "release-groups": [
+                        {
+                            "id": "rg-future",
+                            "title": "Future Album",
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "2099-01-01",
+                        },
+                        {
+                            "id": "rg-live",
+                            "title": "Live in Dallas",
+                            "primary-type": "Album",
+                            "secondary-types": ["Live"],
+                            "first-release-date": "2026-05-01",
+                        },
+                        {
+                            "id": "rg-remix",
+                            "title": "Playing God (Remix)",
+                            "primary-type": "Single",
+                            "secondary-types": ["Remix"],
+                            "first-release-date": "2026-06-01",
+                        },
+                        {
+                            "id": "rg-yearonly",
+                            "title": "Remember That You Will Die",
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "2022",
+                        },
+                    ]
+                },
+            )
+        if request.url.path == "/ws/2/release-group/rg-yearonly":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rg-yearonly",
+                    "title": "Remember That You Will Die",
+                    "first-release-date": "2022",
+                    "releases": [{"id": "rel-y", "status": "Official"}],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "rel-y",
+                "title": "Remember That You Will Die",
+                "artist-credit": [{"name": "Polyphia", "joinphrase": ""}],
+                "media": [
+                    {
+                        "position": 1,
+                        "tracks": [
+                            {"position": 1, "title": "Genesis", "length": 160000},
+                            {"position": 2, "title": "Playing God", "length": 205000},
+                        ],
+                    }
+                ],
+            },
+        )
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    app.state.albums._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    app.state.albums.rate_limiter = RateLimiter(min_interval=0.0, sleeper=lambda _: None)
+
+    res = app.state.albums.get_artist_latest("art-1", count=5, kind="release", today="2026-12-04")
+    assert res["releases_considered"][0]["release_group_id"] == "rg-yearonly"
+    assert res["releases_considered"][0]["date_precision"] == "year"
+    assert res["releases_considered"][0]["year_only"] is True
+    assert [t["title"] for t in res["tracks"]] == ["Genesis", "Playing God"]
+    assert "não estar catalogados" in res["catalog_note"]
+    assert "Polyphia" in res["youtube_fallback_query"]
+
+
+def test_album_plan_dedupes_existing_library_and_downloads_nothing_until_confirm(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ws/2/release-group/rg-1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rg-1",
+                    "title": "Fear of the Dark",
+                    "first-release-date": "1992-05-11",
+                    "artist-credit": [{"name": "Iron Maiden", "joinphrase": ""}],
+                    "releases": [{"id": "rel-1", "status": "Official", "date": "1992-05-11"}],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "rel-1",
+                "title": "Fear of the Dark",
+                "date": "1992-05-11",
+                "artist-credit": [{"name": "Iron Maiden", "joinphrase": ""}],
+                "media": [
+                    {
+                        "position": 1,
+                        "tracks": [
+                            {"position": 1, "title": "Be Quick or Be Dead", "length": 204000},
+                            {"position": 2, "title": "Fear of the Dark", "length": 438000},
+                            {"position": 3, "title": "Wasting Love (Bonus Track)", "length": 350000},
+                        ],
+                    }
+                ],
+            },
+        )
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(cfg)
+    app.state.albums._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    app.state.albums.rate_limiter = RateLimiter(min_interval=0.0, sleeper=lambda _: None)
+
+    existing_file = cfg.music_dir / "Be Quick or Be Dead.m4a"
+    existing_file.write_bytes(b"existing")
+    app.state.db.upsert_track({
+        "id": "existing-1",
+        "path": str(existing_file),
+        "title": "Be Quick or Be Dead",
+        "artist": "Iron Maiden",
+    })
+
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer tok"}
+        plan_res = client.post(
+            "/api/albums/plan",
+            json={"release_group_id": "rg-1"},
+            headers=headers,
+        )
+        assert plan_res.status_code == 200
+        body = plan_res.json()
+        assert body["total_count"] == 3
+        assert body["selected_count"] == 1
+        assert body["tracks"][0]["in_library"] is True
+        assert body["tracks"][0]["selected"] is False
+        assert body["tracks"][1]["selected"] is True
+        assert body["tracks"][2]["is_bonus"] is True
+        assert body["tracks"][2]["selected"] is False
+        # Nothing enqueued before Confirmar
+        assert client.get("/api/downloads", headers=headers).json() == []
+
+
+def test_album_batch_matching_tags_partial_failure_needs_review_and_cancel(tmp_path: Path, monkeypatch) -> None:
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        if "Weak" in query:
+            return [{"id": "w1", "title": "Completely Unrelated Podcast", "channel": "Random", "duration_sec": 999, "url": "https://yt/w1"}]
+        if "Failing" in query:
+            return [{"id": "f1", "title": "Artist Failing Track", "channel": "Artist - Topic", "duration_sec": 200, "url": "https://yt/f1"}]
+        return [{"id": "ok1", "title": "Artist Good Track", "channel": "Artist - Topic", "duration_sec": 182, "url": "https://yt/ok1"}]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if url == "https://yt/f1":
+            raise RuntimeError("Simulated track failure")
+        out = music_dir / "Artist Good Track.m4a"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"m4a-bytes")
+        return {"id": "ok1", "title": "Good Track", "artist": "Artist"}, out
+
+    # Unit check on match_youtube_track
+    m_good = match_youtube_track(fake_search, "Artist", "Good Track", duration_ms=180000)
+    assert m_good["matched"] is True
+    assert m_good["candidate"]["url"] == "https://yt/ok1"
+    m_weak = match_youtube_track(fake_search, "Artist", "Weak Track", duration_ms=180000)
+    assert m_weak["matched"] is False
+    assert len(m_weak["candidates"]) == 1
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr("udeck_api.jobs.probe_audio", lambda p: {
+        "duration_sec": 182,
+        "bitrate_kbps": 160,
+        "codec": "m4a",
+        "file_size_bytes": p.stat().st_size,
+        "title": "Good Track",
+        "artist": "Artist",
+        "album": "",
+        "has_cover": False,
+    })
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=2)
+    app = create_app(cfg)
+
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer tok"}
+        plan_res = client.post(
+            "/api/albums/plan",
+            json={
+                "title": "Test Album",
+                "artist": "Artist",
+                "year": 2024,
+                "tracks": [
+                    {"position": 1, "track_number": 1, "disc": 1, "title": "Good Track", "artist": "Artist", "duration_ms": 180000},
+                    {"position": 2, "track_number": 2, "disc": 1, "title": "Failing Track", "artist": "Artist", "duration_ms": 200000},
+                    {"position": 3, "track_number": 3, "disc": 1, "title": "Weak Track", "artist": "Artist", "duration_ms": 180000},
+                ],
+            },
+            headers=headers,
+        ).json()
+
+        conf = client.post(
+            "/api/albums/confirm",
+            json={"plan_id": plan_res["plan_id"], "selected_positions": [1, 2, 3]},
+            headers=headers,
+        )
+        assert conf.status_code == 200
+        batch_id = conf.json()["album_batch_id"]
+        assert conf.json()["total_tracks"] == 3
+
+        for _ in range(80):
+            batch_jobs = app.state.db.list_batch_jobs(batch_id)
+            if all(j["status"] in ("done", "error", "needs_review", "canceled") for j in batch_jobs):
+                break
+            time.sleep(0.02)
+
+        by_num = {j["track_number"]: j for j in app.state.db.list_batch_jobs(batch_id)}
+        assert by_num[1]["status"] == "done"
+        assert by_num[2]["status"] == "error"
+        assert by_num[3]["status"] == "needs_review"
+        assert len(by_num[3]["needs_review_candidates"]) == 1
+
+        # Tags persisted on the successful track in SQLite
+        tracks = app.state.db.list_tracks()
+        assert len(tracks) == 1
+        assert tracks[0]["album"] == "Test Album"
+        assert tracks[0]["album_artist"] == "Artist"
+        assert tracks[0]["track_number"] == 1
+        assert tracks[0]["disc_number"] == 1
+        assert tracks[0]["year"] == 2024
+
+        # Batch cancel endpoint handles active batch cleanly
+        app.state.db.save_job({
+            "job_id": "batch-c1",
+            "query": "Artist - CancelMe",
+            "source_url": "https://yt/c1",
+            "format": "m4a",
+            "status": "downloading",
+            "album_batch_id": "batch-cancel-test",
+        })
+        cancel_res = client.post("/api/batches/batch-cancel-test/cancel", headers=headers)
+        assert cancel_res.status_code == 200
+        assert cancel_res.json()["jobs"][0]["status"] == "canceled"
+
+
+def test_intent_diagnostic_log_and_report_script(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        diagnostic_intent_log=True,
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer tok"}
+        res = client.post(
+            "/api/intent/parse",
+            json={"text": "bota aquele disco ao vivo do Iron", "has_active_plan": False},
+            headers=headers,
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["source"] == "default"
+        diag_id = body["diagnostic_id"]
+
+        corr = client.post(
+            f"/api/intent/diagnostic/{diag_id}",
+            json={"corrected_slots": {"intent": "download_album", "artist": "Iron Maiden"}},
+            headers=headers,
+        )
+        assert corr.status_code == 200
+        assert corr.json()["recorded"] is True
+
+    script = API_ROOT / "scripts" / "intent_fallthrough_report.py"
+    proc = subprocess.run(
+        [sys.executable, str(script), "--db", str(cfg.db_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Total logged inputs : 1" in proc.stdout
+    assert "Rule fallthroughs   : 1 (100.0%)" in proc.stdout
+    assert "download_album=1" in proc.stdout

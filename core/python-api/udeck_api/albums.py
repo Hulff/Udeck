@@ -1,0 +1,942 @@
+"""MusicBrainz WS v2 metadata resolver with 1 req/s rate limiting, backoff, and SQLite caching."""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from typing import Any, Callable, Literal
+
+import httpx
+from rapidfuzz import fuzz
+
+from .db import Database
+from .intent import parse_album_and_artist
+from .rules import normalize_text
+
+logger = logging.getLogger("udeck_api.albums")
+
+MUSICBRAINZ_BASE_URL = "https://musicbrainz.org/ws/2"
+DEFAULT_TIMEOUT_SEC = 10.0
+MAX_RETRIES = 3
+MIN_REQUEST_INTERVAL_SEC = 1.0
+
+_LUCENE_SPECIAL_RE = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
+_LUCENE_OPERATOR_RE = re.compile(r"\b(AND|OR|NOT)\b")
+_YEAR_RE = re.compile(r"^(\d{4})")
+_HIDDEN_SECONDARY_TYPES = {"Live", "Compilation", "Remix", "DJ-mix", "Mixtape/Street"}
+_OTHER_TYPE_QUERY_MARKERS = (
+    "live",
+    "ao vivo",
+    "remix",
+    "compilation",
+    "coletanea",
+    "greatest hits",
+    "best of",
+    "mixtape",
+    "dj mix",
+)
+_TRAILING_ARTIST_STOPWORDS = {
+    "the",
+    "of",
+    "and",
+    "in",
+    "on",
+    "at",
+    "to",
+    "a",
+    "an",
+    "for",
+    "de",
+    "da",
+    "do",
+    "dos",
+    "das",
+    "pt",
+    "vol",
+    "part",
+    "ii",
+    "iii",
+    "iv",
+}
+_PRIMARY_TYPE_RANK = {"Album": 3, "EP": 2, "Single": 1}
+_NON_STANDARD_MARKERS = (
+    "deluxe",
+    "expanded",
+    "special",
+    "bonus",
+    "remaster",
+    "anniversary",
+    "limited",
+    "japanese",
+    "collector",
+)
+_BONUS_MARKERS = ("bonus", "hidden track")
+_EXTRA_MARKERS = (
+    "extra",
+    "commentary",
+    "interview",
+    "demo",
+    "instrumental",
+    "outtake",
+    "rehearsal",
+)
+_SKIP_SECONDARY_TYPES = {"Compilation", "Remix", "DJ-mix", "Mixtape/Street"}
+_WEAK_PENALTY_MARKERS = ("live", "ao vivo", "cover", "visualizer", "karaoke", "remix", "sped up", "slowed")
+
+
+def _date_precision(date_str: str | None) -> str:
+    val = (date_str or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", val):
+        return "day"
+    if re.match(r"^\d{4}-\d{2}$", val):
+        return "month"
+    if re.match(r"^\d{4}$", val):
+        return "year"
+    return "unknown"
+
+
+def _is_future_date(date_str: str | None, today_str: str) -> bool:
+    val = (date_str or "").strip()
+    if not val:
+        return False
+    prec = _date_precision(val)
+    if prec == "day":
+        return val > today_str
+    if prec == "month":
+        return val > today_str[:7]
+    if prec == "year":
+        return val > today_str[:4]
+    return False
+
+
+class AlbumResolverError(Exception):
+    """Domain error for MusicBrainz lookup failures with HTTP status and pt-BR message."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+class RateLimiter:
+    """Thread-safe minimum-interval rate limiter."""
+
+    def __init__(
+        self,
+        min_interval: float = MIN_REQUEST_INTERVAL_SEC,
+        clock: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._min_interval = min_interval
+        self._clock = clock
+        self._sleeper = sleeper
+        self._lock = threading.Lock()
+        self._last_call: float | None = None
+
+    def wait(self) -> None:
+        with self._lock:
+            now = self._clock()
+            if self._last_call is not None:
+                elapsed = now - self._last_call
+                if elapsed < self._min_interval:
+                    self._sleeper(self._min_interval - elapsed)
+            self._last_call = self._clock()
+
+
+_SHARED_RATE_LIMITER = RateLimiter()
+
+
+def _escape_lucene(text: str) -> str:
+    escaped = _LUCENE_SPECIAL_RE.sub(r"\\\1", text.strip())
+    return " ".join(escaped.split())
+
+
+def _plain_lucene_query(text: str) -> str:
+    cleaned = _LUCENE_SPECIAL_RE.sub(" ", text)
+    cleaned = _LUCENE_OPERATOR_RE.sub(lambda m: m.group(1).lower(), cleaned)
+    return " ".join(cleaned.split())
+
+
+def _query_requests_other_types(text: str) -> bool:
+    norm = normalize_text(text)
+    return any(marker in norm for marker in _OTHER_TYPE_QUERY_MARKERS)
+
+
+def _title_similarity(query_title: str, candidate_title: str) -> float:
+    q_norm = normalize_text(query_title)
+    c_norm = normalize_text(candidate_title)
+    if not q_norm or not c_norm:
+        return 0.0
+    if q_norm == c_norm:
+        return 100.0
+    score = max(
+        fuzz.token_sort_ratio(q_norm, c_norm),
+        fuzz.token_set_ratio(q_norm, c_norm) * 0.92,
+        fuzz.ratio(q_norm, c_norm),
+    )
+    return round(float(score), 1)
+
+
+def _recency_sort_key(date_str: str | None) -> str:
+    val = (date_str or "").strip()
+    prec = _date_precision(val)
+    if prec == "day":
+        return val
+    if prec == "month":
+        return f"{val}-00"
+    if prec == "year":
+        return f"{val}-00-00"
+    return "0000-00-00"
+
+
+def _format_candidate(
+    rg: dict[str, Any],
+    *,
+    target_album: str,
+    fallback_artist: str = "",
+    artist_score: int = 0,
+) -> dict[str, Any]:
+    title = str(rg.get("title") or "")
+    artist_name = _format_artist_credit(rg.get("artist-credit")) or fallback_artist
+    first_release_date = str(rg.get("first-release-date") or "").strip() or None
+    raw_score = int(rg.get("score") or artist_score or 0)
+    return {
+        "id": str(rg.get("id") or ""),
+        "title": title,
+        "artist": artist_name,
+        "year": _extract_year(first_release_date),
+        "first_release_date": first_release_date,
+        "primary_type": str(rg.get("primary-type") or "Album"),
+        "secondary_types": list(rg.get("secondary-types") or []),
+        "score": raw_score,
+        "title_similarity": _title_similarity(target_album, title),
+        "_artist_score": int(artist_score or raw_score or 0),
+        "_releases_count": len(rg.get("releases") or []),
+    }
+
+
+def _format_artist_credit(credits: list[dict[str, Any]] | None) -> str:
+    parts: list[str] = []
+    for credit in credits or []:
+        name = credit.get("name") or (credit.get("artist") or {}).get("name") or ""
+        joinphrase = credit.get("joinphrase") or ""
+        if name:
+            parts.append(f"{name}{joinphrase}")
+    return "".join(parts).strip()
+
+
+def _extract_year(date_str: str | None) -> int | None:
+    if not date_str:
+        return None
+    match = _YEAR_RE.match(date_str.strip())
+    return int(match.group(1)) if match else None
+
+
+def _classify_edition(release: dict[str, Any]) -> tuple[str, bool, int]:
+    """Return (edition_label, is_standard, preference_score) for a MusicBrainz release."""
+    title = str(release.get("title") or "")
+    disambiguation = str(release.get("disambiguation") or "")
+    status = str(release.get("status") or "")
+    date_str = str(release.get("date") or "")
+    combined = f"{title} {disambiguation}".lower()
+
+    is_standard = not any(marker in combined for marker in _NON_STANDARD_MARKERS)
+
+    if "deluxe" in combined or "expanded" in combined:
+        base_label = "Deluxe"
+    elif "remaster" in combined:
+        base_label = "Remaster"
+    elif any(k in combined for k in ("special", "anniversary", "limited", "collector", "bonus", "japanese")):
+        base_label = "Especial"
+    elif "live" in combined or "ao vivo" in combined:
+        base_label = "Ao vivo"
+    else:
+        base_label = "Padrão"
+
+    year = _extract_year(date_str)
+    if base_label != "Padrão" and disambiguation.strip():
+        edition_label = disambiguation.strip()
+    elif base_label != "Padrão" and year:
+        edition_label = f"{base_label} · {year}"
+    else:
+        edition_label = base_label
+
+    track_count = sum(int(m.get("track-count") or len(m.get("tracks") or [])) for m in (release.get("media") or []))
+    if track_count == 0 and release.get("track-count"):
+        track_count = int(release["track-count"])
+
+    score = 0
+    if status == "Official":
+        score += 100
+    if is_standard:
+        score += 40
+    if status not in ("Bootleg", "Pseudo-Release"):
+        score += 10
+    if date_str:
+        score += 5
+    score += min(track_count, 30) if is_standard else min(track_count, 10)
+    return edition_label, is_standard, score
+
+
+def _track_flags(title: str, disc_title: str) -> tuple[bool, bool]:
+    combined = f"{title} {disc_title}".lower()
+    is_bonus = any(marker in combined for marker in _BONUS_MARKERS)
+    is_extra = is_bonus or any(marker in combined for marker in _EXTRA_MARKERS)
+    return is_bonus, is_extra
+
+
+class MusicBrainzClient:
+    """Client for MusicBrainz WS v2 album search and tracklist resolution."""
+
+    def __init__(
+        self,
+        db: Database,
+        user_agent: str,
+        cache_ttl_sec: int = 7 * 24 * 60 * 60,
+        rate_limiter: RateLimiter | None = None,
+        http_client: httpx.Client | None = None,
+        sleeper: Callable[[float], None] = time.sleep,
+        diagnostic_enabled: bool = False,
+        album_fuzzy_threshold: float = 70.0,
+    ) -> None:
+        self.db = db
+        self.user_agent = user_agent
+        self.cache_ttl_sec = cache_ttl_sec
+        self.rate_limiter = rate_limiter or _SHARED_RATE_LIMITER
+        self._http_client = http_client
+        self._sleeper = sleeper
+        self.diagnostic_enabled = diagnostic_enabled
+        self.album_fuzzy_threshold = album_fuzzy_threshold
+
+    def _get_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        url = f"{MUSICBRAINZ_BASE_URL}{path}"
+        req_params = {**params, "fmt": "json"}
+        headers = {"User-Agent": self.user_agent, "Accept": "application/json"}
+
+        for attempt in range(MAX_RETRIES):
+            self.rate_limiter.wait()
+            try:
+                if self._http_client is not None:
+                    resp = self._http_client.get(url, params=req_params, headers=headers, timeout=DEFAULT_TIMEOUT_SEC)
+                else:
+                    with httpx.Client(timeout=DEFAULT_TIMEOUT_SEC) as client:
+                        resp = client.get(url, params=req_params, headers=headers)
+            except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+                if attempt < MAX_RETRIES - 1:
+                    self._sleeper(0.5 * (2**attempt))
+                    continue
+                raise AlbumResolverError(
+                    503,
+                    "musicbrainz_offline",
+                    "Sem conexão com o MusicBrainz. Verifique sua internet e tente de novo.",
+                ) from exc
+
+            if resp.status_code == 404:
+                raise AlbumResolverError(404, "album_not_found", "Álbum não encontrado no MusicBrainz.")
+
+            if resp.status_code in (429, 500, 502, 503, 504):
+                if attempt < MAX_RETRIES - 1:
+                    retry_after = resp.headers.get("Retry-After")
+                    delay = 1.0 * (2**attempt)
+                    if retry_after:
+                        try:
+                            delay = max(0.0, float(retry_after))
+                        except ValueError:
+                            pass
+                    self._sleeper(delay)
+                    continue
+                raise AlbumResolverError(
+                    503,
+                    "musicbrainz_rate_limited",
+                    "MusicBrainz está ocupado no momento. Aguarde alguns segundos e tente de novo.",
+                )
+
+            if resp.status_code >= 400:
+                raise AlbumResolverError(
+                    502,
+                    "musicbrainz_error",
+                    "Não foi possível consultar o MusicBrainz. Tente de novo.",
+                )
+
+            return resp.json()
+
+        raise AlbumResolverError(
+            502,
+            "musicbrainz_error",
+            "Não foi possível consultar o MusicBrainz. Tente de novo.",
+        )
+
+    def _merge_candidate(self, merged: dict[str, dict[str, Any]], candidate: dict[str, Any]) -> None:
+        cid = candidate.get("id") or ""
+        if not cid:
+            return
+        existing = merged.get(cid)
+        if existing is None:
+            merged[cid] = candidate
+            return
+        new_key = (candidate["title_similarity"], max(candidate["_artist_score"], candidate["score"]))
+        old_key = (existing["title_similarity"], max(existing["_artist_score"], existing["score"]))
+        if new_key > old_key:
+            merged[cid] = candidate
+
+    def _search_artist_release_groups(
+        self,
+        artist_name: str,
+        album_query: str,
+        threshold: float,
+        refresh: bool,
+        diag_queries: list[str],
+        exact_artist_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        diag_queries.append(f'/artist?query=artist:"{_escape_lucene(artist_name)}"')
+        artist_res = self.search_artists(artist_name, limit=5, refresh=refresh)
+        raw_artists = artist_res.get("artists") or []
+        if not raw_artists:
+            return []
+
+        norm_target = normalize_text(artist_name)
+        matched_artists: list[dict[str, Any]] = []
+        for art in raw_artists:
+            norm_name = normalize_text(str(art.get("name") or ""))
+            ratio = fuzz.ratio(norm_target, norm_name) if norm_target and norm_name else 0.0
+            if exact_artist_only:
+                if norm_name == norm_target or ratio >= 92.0:
+                    matched_artists.append(art)
+            else:
+                if norm_name == norm_target or int(art.get("score") or 0) >= 85 or ratio >= 85.0:
+                    matched_artists.append(art)
+        if not matched_artists and not exact_artist_only:
+            matched_artists = [raw_artists[0]]
+
+        results: list[dict[str, Any]] = []
+        for art in matched_artists[:2]:
+            aid = str(art.get("id") or "")
+            if not aid:
+                continue
+            diag_queries.append(f"/release-group?artist={aid}&limit=100")
+            rg_data = self._get_json("/release-group", {"artist": aid, "limit": 100})
+            for rg in rg_data.get("release-groups") or []:
+                cand = _format_candidate(
+                    rg,
+                    target_album=album_query,
+                    fallback_artist=str(art.get("name") or ""),
+                    artist_score=int(art.get("score") or 0),
+                )
+                if cand["title_similarity"] >= threshold:
+                    results.append(cand)
+        return results
+
+    def search_albums(
+        self,
+        album: str,
+        artist: str | None = None,
+        limit: int = 5,
+        include_other_types: bool = False,
+        refresh: bool = False,
+        fuzzy_threshold: float | None = None,
+    ) -> dict[str, Any]:
+        raw_album = album.strip()
+        artist_clean = (artist or "").strip()
+        if not raw_album:
+            raise AlbumResolverError(400, "invalid_query", "Informe o nome do álbum para buscar.")
+
+        if artist_clean:
+            album_clean, _ = parse_album_and_artist(raw_album)
+            album_clean = album_clean or raw_album
+        else:
+            parsed_album, parsed_artist = parse_album_and_artist(raw_album)
+            album_clean = parsed_album or raw_album
+            artist_clean = parsed_artist or ""
+
+        threshold = float(fuzzy_threshold if fuzzy_threshold is not None else self.album_fuzzy_threshold)
+        show_other = include_other_types or _query_requests_other_types(f"{album_clean} {artist_clean}")
+        cache_key = f"search:v2:{album_clean.lower()}|{artist_clean.lower()}|{limit}|{int(show_other)}|{round(threshold, 1)}"
+        if not refresh:
+            cached = self.db.get_album_cache(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True}
+
+        diag_queries: list[str] = []
+        merged: dict[str, dict[str, Any]] = {}
+
+        if artist_clean:
+            artist_hits = self._search_artist_release_groups(
+                artist_clean,
+                album_clean,
+                threshold,
+                refresh,
+                diag_queries,
+                exact_artist_only=False,
+            )
+            for cand in artist_hits:
+                self._merge_candidate(merged, cand)
+
+            if not merged:
+                query = f'releasegroup:"{_escape_lucene(album_clean)}" AND artist:"{_escape_lucene(artist_clean)}"'
+                diag_queries.append(f"/release-group?query={query}")
+                data = self._get_json("/release-group", {"query": query, "limit": max(limit * 4, 25)})
+                for rg in data.get("release-groups") or []:
+                    cand = _format_candidate(rg, target_album=album_clean, fallback_artist=artist_clean)
+                    if cand["title_similarity"] >= threshold * 0.8:
+                        self._merge_candidate(merged, cand)
+        else:
+            fielded_query = f'releasegroup:"{_escape_lucene(album_clean)}"'
+            diag_queries.append(f"/release-group?query={fielded_query}")
+            fielded_data = self._get_json("/release-group", {"query": fielded_query, "limit": max(limit * 5, 25)})
+            for rg in fielded_data.get("release-groups") or []:
+                self._merge_candidate(merged, _format_candidate(rg, target_album=album_clean))
+
+            plain_query = _plain_lucene_query(album_clean)
+            if plain_query:
+                diag_queries.append(f"/release-group?query={plain_query}")
+                plain_data = self._get_json("/release-group", {"query": plain_query, "limit": max(limit * 5, 25)})
+                for rg in plain_data.get("release-groups") or []:
+                    self._merge_candidate(merged, _format_candidate(rg, target_album=album_clean))
+
+            best_sim = max((c["title_similarity"] for c in merged.values()), default=0.0)
+            if best_sim < 90.0:
+                words = album_clean.split()
+                for suffix_len in (1, 2):
+                    if len(words) <= suffix_len:
+                        continue
+                    cand_artist = " ".join(words[-suffix_len:])
+                    cand_album = " ".join(words[:-suffix_len])
+                    if any(w.lower() in _TRAILING_ARTIST_STOPWORDS for w in words[-suffix_len:]):
+                        continue
+                    trailing_hits = self._search_artist_release_groups(
+                        cand_artist,
+                        cand_album,
+                        threshold,
+                        refresh,
+                        diag_queries,
+                        exact_artist_only=True,
+                    )
+                    if trailing_hits:
+                        for cand in trailing_hits:
+                            self._merge_candidate(merged, cand)
+                        break
+
+        primary_pool: list[dict[str, Any]] = []
+        other_pool: list[dict[str, Any]] = []
+        for cand in merged.values():
+            sec_types = set(cand.get("secondary_types") or [])
+            if not show_other and (sec_types & _HIDDEN_SECONDARY_TYPES):
+                other_pool.append(cand)
+            else:
+                primary_pool.append(cand)
+
+        def _rank_key(c: dict[str, Any]) -> tuple[int, int, str, int, int]:
+            return (
+                round(c["title_similarity"]),
+                max(c["_artist_score"], c["score"]),
+                _recency_sort_key(c["first_release_date"]),
+                _PRIMARY_TYPE_RANK.get(c["primary_type"], 0),
+                c["_releases_count"],
+            )
+
+        primary_pool.sort(key=_rank_key, reverse=True)
+        other_pool.sort(key=_rank_key, reverse=True)
+
+        def _strip_internal(c: dict[str, Any]) -> dict[str, Any]:
+            return {k: v for k, v in c.items() if not k.startswith("_")}
+
+        candidates = [_strip_internal(c) for c in primary_pool[:limit]]
+        other_candidates = [_strip_internal(c) for c in other_pool[:limit]]
+
+        artists: list[str] = []
+        seen_artists: set[str] = set()
+        for c in candidates:
+            artist_name = c["artist"]
+            if artist_name and artist_name not in seen_artists:
+                seen_artists.add(artist_name)
+                artists.append(artist_name)
+
+        can_auto_pick = len(candidates) == 1 and len(other_candidates) == 0
+
+        if self.diagnostic_enabled:
+            logger.info(
+                "album_search album=%r artist=%r queries=%s merged=%d candidates=%d other=%d",
+                album_clean,
+                artist_clean or None,
+                diag_queries,
+                len(merged),
+                len(candidates),
+                len(other_candidates),
+            )
+
+        result = {
+            "query": {"album": album_clean, "artist": artist_clean or None},
+            "candidates": candidates,
+            "other_candidates": other_candidates,
+            "artists": artists,
+            "can_auto_pick": can_auto_pick,
+            "cached": False,
+        }
+        if candidates or other_candidates:
+            self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
+        return result
+
+    def search_artists(
+        self,
+        query: str,
+        limit: int = 8,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        q_clean = query.strip()
+        if not q_clean:
+            raise AlbumResolverError(400, "invalid_query", "Informe o nome do artista para buscar.")
+
+        cache_key = f"artist_search:{q_clean.lower()}|{limit}"
+        if not refresh:
+            cached = self.db.get_album_cache(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True}
+
+        data = self._get_json("/artist", {"query": f'artist:"{_escape_lucene(q_clean)}"', "limit": limit})
+        artists: list[dict[str, Any]] = []
+        for art in data.get("artists") or []:
+            life = art.get("life-span") or {}
+            artists.append(
+                {
+                    "id": str(art.get("id") or ""),
+                    "name": str(art.get("name") or ""),
+                    "country": str(art.get("country") or "") or None,
+                    "begin_year": _extract_year(life.get("begin")),
+                    "disambiguation": str(art.get("disambiguation") or "") or None,
+                    "score": int(art.get("score") or 0),
+                }
+            )
+        result = {"query": q_clean, "artists": artists, "cached": False}
+        self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
+        return result
+
+    def get_artist_latest(
+        self,
+        artist_id: str,
+        count: int = 5,
+        kind: Literal["release", "tracks"] = "release",
+        include_live: bool = False,
+        refresh: bool = False,
+        today: str | None = None,
+    ) -> dict[str, Any]:
+        aid = artist_id.strip()
+        if not aid:
+            raise AlbumResolverError(400, "invalid_id", "Identificador de artista inválido.")
+
+        today_str = today or time.strftime("%Y-%m-%d")
+        cache_key = f"artist_latest:{aid}:{kind}:{count}:{int(include_live)}:{today_str}"
+        if not refresh:
+            cached = self.db.get_album_cache(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True}
+
+        artist_raw = self._get_json(f"/artist/{aid}", {})
+        life = artist_raw.get("life-span") or {}
+        artist_info = {
+            "id": str(artist_raw.get("id") or aid),
+            "name": str(artist_raw.get("name") or ""),
+            "country": str(artist_raw.get("country") or "") or None,
+            "begin_year": _extract_year(life.get("begin")),
+            "disambiguation": str(artist_raw.get("disambiguation") or "") or None,
+        }
+
+        rg_data = self._get_json("/release-group", {"artist": aid, "limit": 100})
+        raw_rgs = rg_data.get("release-groups") or []
+
+        filtered_rgs: list[dict[str, Any]] = []
+        for rg in raw_rgs:
+            sec_types = set(rg.get("secondary-types") or [])
+            if sec_types & _SKIP_SECONDARY_TYPES:
+                continue
+            if not include_live and "Live" in sec_types:
+                continue
+            date_str = str(rg.get("first-release-date") or "").strip()
+            if _is_future_date(date_str, today_str):
+                continue
+            filtered_rgs.append(rg)
+
+        if any(rg.get("first-release-date") for rg in filtered_rgs):
+            filtered_rgs = [rg for rg in filtered_rgs if str(rg.get("first-release-date") or "").strip()]
+
+        filtered_rgs.sort(key=lambda rg: str(rg.get("first-release-date") or ""), reverse=True)
+        if not filtered_rgs:
+            raise AlbumResolverError(404, "no_releases", "Nenhum lançamento recente encontrado no MusicBrainz.")
+
+        collected_tracks: list[dict[str, Any]] = []
+        releases_considered: list[dict[str, Any]] = []
+
+        if kind == "release":
+            top_rg = filtered_rgs[0]
+            rel_date = str(top_rg.get("first-release-date") or "").strip()
+            prec = _date_precision(rel_date)
+            resolved = self.get_album_tracks(str(top_rg["id"]), refresh=refresh)
+            releases_considered.append(
+                {
+                    "release_group_id": resolved["release_group_id"],
+                    "release_id": resolved["release_id"],
+                    "title": resolved["title"],
+                    "release_date": rel_date or None,
+                    "date_precision": prec,
+                    "year_only": prec == "year",
+                }
+            )
+            for idx, tr in enumerate(resolved["tracks"], start=1):
+                collected_tracks.append(
+                    {
+                        **tr,
+                        "position": idx,
+                        "album_title": resolved["title"],
+                        "year": _extract_year(rel_date) or resolved.get("year"),
+                        "release_date": rel_date or None,
+                        "date_precision": prec,
+                    }
+                )
+        else:
+            seen_titles: set[str] = set()
+            for rg in filtered_rgs[:5]:
+                if len(collected_tracks) >= count:
+                    break
+                rel_date = str(rg.get("first-release-date") or "").strip()
+                prec = _date_precision(rel_date)
+                try:
+                    resolved = self.get_album_tracks(str(rg["id"]), refresh=refresh)
+                except AlbumResolverError:
+                    continue
+                releases_considered.append(
+                    {
+                        "release_group_id": resolved["release_group_id"],
+                        "release_id": resolved["release_id"],
+                        "title": resolved["title"],
+                        "release_date": rel_date or None,
+                        "date_precision": prec,
+                        "year_only": prec == "year",
+                    }
+                )
+                for tr in resolved["tracks"]:
+                    if len(collected_tracks) >= count:
+                        break
+                    norm_t = normalize_text(tr["title"])
+                    if norm_t in seen_titles:
+                        continue
+                    seen_titles.add(norm_t)
+                    pos = len(collected_tracks) + 1
+                    collected_tracks.append(
+                        {
+                            **tr,
+                            "position": pos,
+                            "album_title": resolved["title"],
+                            "year": _extract_year(rel_date) or resolved.get("year"),
+                            "release_date": rel_date or None,
+                            "date_precision": prec,
+                        }
+                    )
+
+        total_duration_ms = sum(t.get("duration_ms") or 0 for t in collected_tracks)
+        top_title = releases_considered[0]["title"] if releases_considered else artist_info["name"]
+        result = {
+            "artist": artist_info,
+            "kind": kind,
+            "count": len(collected_tracks),
+            "title": top_title if kind == "release" else f"Últimas de {artist_info['name']}",
+            "releases_considered": releases_considered,
+            "tracks": collected_tracks,
+            "total_duration_ms": total_duration_ms,
+            "catalog_note": "Lançamentos muito recentes podem ainda não estar catalogados no MusicBrainz.",
+            "youtube_fallback_query": f"{artist_info['name']} official audio".strip(),
+            "cached": False,
+        }
+        self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
+        return result
+
+    def get_album_tracks(
+        self,
+        release_group_id: str,
+        release_id: str | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        rg_id = release_group_id.strip()
+        if not rg_id:
+            raise AlbumResolverError(400, "invalid_id", "Identificador de álbum inválido.")
+
+        rel_filter = (release_id or "").strip() or None
+        cache_key = f"tracks:{rg_id}:{rel_filter or 'default'}"
+        if not refresh:
+            cached = self.db.get_album_cache(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True}
+
+        rg = self._get_json(f"/release-group/{rg_id}", {"inc": "releases+artist-credits"})
+        releases = rg.get("releases") or []
+        if not releases and not rel_filter:
+            raise AlbumResolverError(404, "no_releases", "Nenhuma edição encontrada para este álbum.")
+
+        scored_editions: list[tuple[int, dict[str, Any]]] = []
+        for rel in releases:
+            edition_label, is_standard, score = _classify_edition(rel)
+            rel_date = str(rel.get("date") or "")
+            scored_editions.append(
+                (
+                    score,
+                    {
+                        "release_id": str(rel.get("id") or ""),
+                        "title": str(rel.get("title") or rg.get("title") or ""),
+                        "status": str(rel.get("status") or ""),
+                        "date": rel_date,
+                        "year": _extract_year(rel_date),
+                        "country": str(rel.get("country") or ""),
+                        "disambiguation": str(rel.get("disambiguation") or ""),
+                        "edition_label": edition_label,
+                        "is_standard": is_standard,
+                    },
+                )
+            )
+        scored_editions.sort(key=lambda item: item[0], reverse=True)
+        editions = [ed for _, ed in scored_editions]
+
+        chosen_release_id = rel_filter or editions[0]["release_id"]
+        rel_data = self._get_json(f"/release/{chosen_release_id}", {"inc": "recordings+artist-credits"})
+
+        rg_artist = _format_artist_credit(rg.get("artist-credit")) or _format_artist_credit(rel_data.get("artist-credit"))
+        tracks: list[dict[str, Any]] = []
+        seq_pos = 0
+
+        for m_idx, medium in enumerate(rel_data.get("media") or []):
+            disc_num = int(medium.get("position") or (m_idx + 1))
+            disc_title = str(medium.get("title") or "")
+            for t_idx, item in enumerate(medium.get("tracks") or []):
+                seq_pos += 1
+                recording = item.get("recording") or {}
+                title = str(item.get("title") or recording.get("title") or "")
+                track_artist = (
+                    _format_artist_credit(item.get("artist-credit"))
+                    or _format_artist_credit(recording.get("artist-credit"))
+                    or rg_artist
+                )
+                raw_len = item.get("length") or recording.get("length")
+                duration_ms = int(raw_len) if raw_len is not None else None
+                is_bonus, is_extra = _track_flags(title, disc_title)
+                tracks.append(
+                    {
+                        "position": seq_pos,
+                        "track_number": int(item.get("position") or (t_idx + 1)),
+                        "disc": disc_num,
+                        "title": title,
+                        "artist": track_artist,
+                        "duration_ms": duration_ms,
+                        "recording_id": str(recording.get("id") or "") or None,
+                        "is_bonus": is_bonus,
+                        "is_extra": is_extra,
+                    }
+                )
+
+        total_duration_ms = sum(t["duration_ms"] or 0 for t in tracks)
+        result = {
+            "release_group_id": rg_id,
+            "release_id": chosen_release_id,
+            "title": str(rg.get("title") or rel_data.get("title") or ""),
+            "artist": rg_artist,
+            "year": _extract_year(rg.get("first-release-date") or rel_data.get("date")),
+            "primary_type": str(rg.get("primary-type") or "Album"),
+            "secondary_types": list(rg.get("secondary-types") or []),
+            "editions": editions,
+            "tracks": tracks,
+            "total_duration_ms": total_duration_ms,
+            "cached": False,
+        }
+        self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
+        return result
+
+
+def match_youtube_track(
+    search_fn: Callable[[str], list[dict[str, Any]]],
+    artist: str,
+    title: str,
+    duration_ms: int | None = None,
+    allow_live: bool = False,
+) -> dict[str, Any]:
+    """Search YouTube for a track and score candidates by title, duration (~5s), and channel."""
+    query = f"{artist} {title}".strip()
+    candidates = search_fn(query)
+    if not candidates:
+        return {"matched": False, "candidate": None, "score": 0.0, "candidates": []}
+
+    expected_norm = normalize_text(query)
+    expected_title_lower = title.lower()
+    expected_sec = round(duration_ms / 1000.0) if duration_ms else None
+
+    scored: list[tuple[float, int | None, dict[str, Any]]] = []
+    for cand in candidates:
+        cand_title = str(cand.get("title") or "")
+        cand_channel = str(cand.get("channel") or "")
+        cand_norm = normalize_text(f"{cand_channel} {cand_title}")
+        score = float(fuzz.token_set_ratio(expected_norm, cand_norm))
+
+        diff_sec: int | None = None
+        cand_dur = cand.get("duration_sec")
+        if expected_sec is not None and cand_dur is not None:
+            diff_sec = abs(int(round(float(cand_dur))) - expected_sec)
+            if diff_sec <= 5:
+                score += 25.0
+            elif diff_sec <= 15:
+                score += 5.0
+            elif diff_sec > 20:
+                score -= 35.0
+
+        chan_lower = cand_channel.lower()
+        title_lower = cand_title.lower()
+        if chan_lower.endswith("- topic") or "official audio" in title_lower:
+            score += 15.0
+
+        if not allow_live:
+            for marker in _WEAK_PENALTY_MARKERS:
+                if marker in title_lower and marker not in expected_title_lower:
+                    score -= 30.0
+                    break
+
+        scored.append((score, diff_sec, cand))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    top_score, top_diff, top_cand = scored[0]
+    top_3 = [item[2] for item in scored[:3]]
+    duration_ok = top_diff is None or top_diff <= 15
+    matched = bool(top_score >= 70.0 and duration_ok)
+    return {
+        "matched": matched,
+        "candidate": top_cand if matched else None,
+        "score": round(top_score, 1),
+        "candidates": top_3,
+    }
+
+
+def apply_track_selection(
+    tracks: list[dict[str, Any]],
+    include: list[int] | None = None,
+    exclude: list[int] | None = None,
+    track_range: tuple[int, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Apply default / include / range / exclude selection flags on resolved tracks."""
+    include_set = set(include) if include else None
+    exclude_set = set(exclude) if exclude else set()
+    has_regular = any(not t.get("is_bonus") and not t.get("in_library") for t in tracks)
+
+    updated: list[dict[str, Any]] = []
+    for idx, tr in enumerate(tracks, start=1):
+        pos = int(tr.get("position") or idx)
+        in_lib = bool(tr.get("in_library"))
+        is_bonus = bool(tr.get("is_bonus"))
+
+        if include_set is not None:
+            selected = pos in include_set
+        elif track_range is not None:
+            start, end = track_range
+            selected = (start <= pos <= end) and not in_lib
+        else:
+            selected = not in_lib and (not is_bonus or not has_regular)
+
+        if pos in exclude_set:
+            selected = False
+
+        updated.append({**tr, "selected": selected})
+    return updated
