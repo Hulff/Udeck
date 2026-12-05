@@ -13,17 +13,21 @@ export const TrackSchema = z.object({
   has_cover: z.boolean(),
   fingerprint: z.string().nullable(),
   is_live: z.boolean(),
+  status: z.enum(["present", "missing"]).optional(),
   created_at: z.union([z.number().int(), z.string()]),
 });
 export type Track = z.infer<typeof TrackSchema>;
 
 export const DownloadStatusSchema = z.enum([
   "queued",
+  "resolving",
   "downloading",
   "converting",
   "tagging",
+  "indexing",
   "done",
   "error",
+  "failed",
   "canceled",
 ]);
 export type DownloadStatus = z.infer<typeof DownloadStatusSchema>;
@@ -37,7 +41,14 @@ export const DownloadJobSchema = z.object({
   source_url: z.string(),
   format: DownloadFormatSchema,
   status: DownloadStatusSchema,
+  stage: z.string().optional(),
   progress_pct: z.number().min(0).max(100),
+  progress: z.number().min(0).max(100).nullable().optional(),
+  speed: z.number().nullable().optional(),
+  eta: z.number().nullable().optional(),
+  downloaded_bytes: z.number().nullable().optional(),
+  total_bytes: z.number().nullable().optional(),
+  log_tail: z.array(z.string()).optional(),
   output_path: z.string(),
   error_message: z.string().nullable(),
   created_at: z.union([z.number().int(), z.string()]),

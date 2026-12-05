@@ -4,7 +4,12 @@ import type { ActivityLogEntry, DownloadJob, DuplicateAction, DuplicateGroup, Mo
 type PrototypeEngine = Pick<UdeckEngine,
   "search" | "startDownload" | "cancelDownload" | "retryDownload" | "subscribeDownloads" | "listLibrary" | "listDuplicates" | "listActivity" |
   "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp"
->;
+> & {
+  deleteDownloadJob(jobId: string): Promise<void>;
+  clearDownloadLogs(): Promise<void>;
+  refreshLibrary(): Promise<Track[]>;
+  removeTrackFromIndex(trackId: string): Promise<void>;
+};
 
 const results: SearchResult[] = [
   { id: "r1", title: "Under Pressure (Remastered)", channel: "Queen Official", duration_sec: 248, url: "mock://under-pressure", thumbnail_url: null, similar_in_library: true, similar_track_title: "Under Pressure — Queen" },
@@ -91,6 +96,15 @@ export const mockEngine: PrototypeEngine = {
     emitMockJob(retry);
     return retry;
   },
+  async deleteDownloadJob(jobId) {
+    const index = mockJobs.findIndex((item) => item.job_id === jobId && ["done", "error", "canceled"].includes(item.status));
+    if (index >= 0) mockJobs.splice(index, 1);
+  },
+  async clearDownloadLogs() {
+    for (let i = mockJobs.length - 1; i >= 0; i -= 1) {
+      if (["done", "error", "canceled"].includes(mockJobs[i].status)) mockJobs.splice(i, 1);
+    }
+  },
   subscribeDownloads(onEvent) {
     downloadListeners.add(onEvent);
     mockJobs.forEach(onEvent);
@@ -98,6 +112,13 @@ export const mockEngine: PrototypeEngine = {
   },
   async listLibrary(query = "") {
     return library.filter((track) => `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(query.toLowerCase()));
+  },
+  async refreshLibrary() {
+    return [...library];
+  },
+  async removeTrackFromIndex(trackId) {
+    const index = library.findIndex((item) => item.id === trackId);
+    if (index >= 0) library.splice(index, 1);
   },
   async listDuplicates() { return duplicateGroups; },
   async listActivity() { return [...activity]; },

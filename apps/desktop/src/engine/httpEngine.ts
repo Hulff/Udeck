@@ -54,7 +54,8 @@ export class HttpEngine implements UdeckEngine {
       this.baseUrl = url.toString().replace(/\/$/, "");
       this.authorization = `Bearer ${options.token}`;
     }
-    this.request = options.fetch ?? fetch;
+    const fetchImpl = options.fetch ?? globalThis.fetch;
+    this.request = (input, init) => fetchImpl.call(globalThis, input, init);
   }
 
   private async call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -96,6 +97,14 @@ export class HttpEngine implements UdeckEngine {
 
   async retryDownload(jobId: string): Promise<DownloadJob> {
     return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
+  }
+
+  async deleteDownloadJob(jobId: string): Promise<void> {
+    await this.call(`/api/downloads/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  }
+
+  async clearDownloadLogs(): Promise<void> {
+    await this.call("/api/downloads", { method: "DELETE" });
   }
 
   subscribeDownloads(onEvent: (job: DownloadJob) => void, onStatus?: (status: DownloadStreamStatus) => void): () => void {
@@ -153,6 +162,15 @@ export class HttpEngine implements UdeckEngine {
 
   async scanLibrary(): Promise<{ scanned: number; added: number; removed: number }> {
     return this.call("/api/library/scan", { method: "POST" });
+  }
+
+  async refreshLibrary(): Promise<Track[]> {
+    const res = await this.call<{ tracks: unknown }>("/api/library/refresh", { method: "POST" });
+    return TrackSchema.array().parse(res.tracks);
+  }
+
+  async removeTrackFromIndex(trackId: string): Promise<void> {
+    await this.call(`/api/library/${encodeURIComponent(trackId)}`, { method: "DELETE" });
   }
 
   async listDuplicates(): Promise<DuplicateGroup[]> {
