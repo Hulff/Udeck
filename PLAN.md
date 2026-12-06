@@ -165,6 +165,122 @@ Udeck/
 - **2.3 UI:** "Editar" per track (drawer) and multi-select with a bulk edit bar. Filter panel gains
   Gênero, Ano and Etiquetas. The "Sem tags completas" filter links directly to the editor.
 - **Events:** emits `tags_edited` (already in the chat event types) with before/after.
+
+
+### Player page (Phase 2.3)
+
+- **Navigation:** sidebar item "Player" (route `/player`) between "Biblioteca" and "Duplicados".
+- **Content:** large cover, title/artist/album, seek, transport, volume, repeat/random/consume;
+  inline queue (current highlighted, "Tocando a seguir", jump, remove, reorder, clear).
+- **States:** playing/paused, empty queue, `offline`, `LIBRARY_OUTSIDE_MPD` (with fix text).
+- **Mini player:** the bottom bar remains on other pages, links to `/player`, hidden on `/player`.
+  The queue drawer is kept only where the page is not available (narrow screens may use it).
+- **Browser integration:** `navigator.mediaSession` metadata and actions (play, pause, next,
+  previous, seek) so OS media keys control MPD through the engine.
+- **Not in scope:** saved playlists, lyrics, equalizer, MPD outputs management.
+
+### MPD playback integration (Phase 0 spike / 1.1 / 1.3 / 2.3)
+
+- **Principle:** MPD is an external daemon; Udeck is a client. The browser never talks to MPD.
+  The Python API holds the connection and exposes it through `PlaybackEngine` + SSE.
+- **Connection:** default = existing MPD (Unix socket, then `localhost:6600`, optional password
+  from settings). Managed private MPD sidecar is a later option. MPD is never exposed beyond
+  loopback.
+- **Path mapping:** library root must be inside MPD `music_directory`. Pure function
+  `libraryRelPath -> mpdUri` with parity fixtures. If the root is outside, the player shows
+  `"Biblioteca fora do music_directory do MPD"` with the fix. No absolute paths in contracts,
+  events or UI.
+- **Phase 0 spike (0.5) [DONE — verified 2026-12-05]:** verify connect (socket/TCP), `status`, `idle`,
+  path mapping against the real library, `update <uri>` after a tag edit and after a new download,
+  `readpicture`. Implemented in `spikes/mpd-playback/mpd_spike.py` + `test_mpd_spike.py` (stdlib
+  `asyncio`, zero new deps). All 5 checks passed end-to-end against real `/usr/bin/mpd` (`OK MPD 0.24.0`,
+  `--temp-mpd`); against the host's `/usr/bin/mpd --systemd` (`127.0.0.1:6600`, `/etc/mpd.conf` with no
+  `music_directory` -> `/var/lib/mpd/music` missing), `connect`/`status` passed and path mapping failed
+  as expected with `"Biblioteca fora do music_directory do MPD"` for `~/Music/Udeck`. Minimum
+  `~/.config/mpd/mpd.conf` and findings documented in `spikes/mpd-playback/README.md`.
+- **1.1 contracts:** `PlayerState` { `status` (`play`|`pause`|`stop`|`offline`), `trackId?`, `elapsedSec`,
+  `durationSec`, `volume`, `repeat`, `random`, `consume`, `queueVersion` }, `QueueItem` { `position`, `trackId`,
+  `title`, `artist`, `durationSec` }, `PlaybackEngine` { `getPlayerState`, `play(trackIds, startIndex?)`,
+  `enqueue(trackIds, mode: end|next)`, `pause`, `resume`, `next`, `prev`, `seek`, `setVolume`,
+  `setOptions`, `getQueue`, `moveQueueItem`, `removeQueueItem`, `clearQueue` }. Chat events:
+  `playback_started`, `playback_enqueued`.
+- **1.3 python-api:** `mpd` module (small `asyncio` client or `python-mpd2` async), reconnect with
+  backoff, idle loop -> SSE `/player/events`, endpoints under `/player/*`. Hooks: after
+  `tags_edited`, `file_trashed`, `undo_applied`, `download_completed` -> `update <uri>`.
+- **2.3 UI:** Now Playing bar, queue drawer, row/bulk `"Tocar"` and `"Adicionar à fila"`, chat
+  actions after download, Settings: MPD host/socket/password + connection test.
+- **Not in scope:** managed MPD sidecar, Windows verification, Android playback, playlists,
+  gapless/ReplayGain settings, MPD outputs management.
+
+### Player page (Desktop UI — `/player`)
+
+- **Navigation & routing:** Sidebar item `"Player"` (icon from existing `lucide-react` set) between
+  `"Biblioteca"` and `"Duplicados"`, route `/player` (reloadable via `history.pushState` / path
+  hydration), with a small CSS-only animated `"tocando"` indicator while `status === "play"`.
+- **Layout:** Two columns on desktop (`>= 1024px`) — Left (~40%): *"Tocando agora"* (280px square
+  cover or note placeholder with 12px radius, title 2 lines max, artist, `album · year`, seek bar
+  with `tabular-nums`, `>= 44px` transport controls, volume slider, `repeat`/`random`/`consume`
+  toggles with `aria-pressed`); Right (~60%): *"Fila"* (`"Fila · N faixas · duração total"`,
+  `"Limpar fila"` with confirmation, ~56px rows with position/equalizer icon, 40px cover, click/Enter
+  to play, move up/down + HTML5 drag-and-drop reorder, hover/focus/touch remove, `"Tocando a seguir"`
+  label after active row). Single column below `1024px` keeping controls reachable without scrolling.
+- **States:** Empty queue (`"Nada tocando"` + `"Ir para a Biblioteca"`), `offline` (`"Player offline"`
+  card + setup hint + `"Configurar MPD"`), `LIBRARY_OUTSIDE_MPD` (existing message + fix card), and
+  loading skeletons without layout shift.
+- **Mini player & drawer:** `NowPlayingBar` remains visible on all other routes (clicking cover or
+  title navigates to `/player`) and is hidden while on `/player`. Queue state stays single-sourced
+  from `PlaybackEngine`; `QueueDrawer` is not duplicated on `/player`.
+- **Browser/OS integration:** `navigator.mediaSession` metadata (`title`, `artist`, `album`, no
+  absolute paths or tokens) and action handlers (`play`, `pause`, `nexttrack`, `previoustrack`,
+  `seekto`), guarded when unsupported; `Space` toggles play/pause on `/player` when focus is outside
+  editable inputs.
+
+### Library views and layout (Phase 2.3)
+
+- **Three views** switched by a segmented control next to "Atualizar": Lista, Álbuns, Grade.
+  The chosen view is remembered between sessions (UI preference only, not in contracts).
+- **Fixed-height shell:** the Library page never grows. Header, search/filter/sort row and the
+  summary row stay fixed; only the content area scrolls (Lista keeps a sticky column header).
+- **Lista:** aligned columns (título/artista, álbum, ano, duração, tags), ~56px rows.
+- **Álbuns:** one block per album (cover, name, artist · year · tracks · duration, "Tocar álbum",
+  "Adicionar à fila", "Editar álbum"), first 4 tracks visible + "Mostrar mais N faixas", and a
+  final "Sem álbum" group with a "Corrigir tags das N" action.
+- **Grade:** one card per track, fixed columns per window width (5 wide, 4, 3, 2). Rows are always
+  complete: when the total does not divide by the column count, a dashed "Baixar música" card
+  spans the remaining cells of the last row.
+- **Incomplete tags:** amber "N faltando" indicator (tooltip lists fields, click opens the editor)
+  in every view, plus a summary-row shortcut that toggles the "Sem tags completas" filter.
+- **Selection:** only checked rows/cards are highlighted; the bulk bar replaces the summary row
+  (same height, no layout shift).
+- **Not in scope:** changing contracts, the filter panel, sort logic or the edit drawer.
+
+### Playback time tracking
+
+- **Model:** MPD emits `idle player` only on state changes; the client computes elapsed time from
+  the snapshot timestamp (`min(elapsed + (performance.now() - receivedAt) / 1000, duration)` while
+  `play`; frozen on `pause`/`stop`), never accumulating ticks.
+- **API:** Snapshots carry `songId`, `state`, `elapsedSec`, and `durationSec` (`null` if absent,
+  never using deprecated `time`); while `play` with active SSE subscribers, emit a fresh `status`
+  snapshot every ~15 s; `seekcur <seconds>` rejects negative or `> duration` values.
+- **Desktop:** One shared store (`{songId, state, elapsedSec, durationSec, receivedAt}`) with one
+  500 ms ticker drives `NowPlayingBar`, `PlayerView`, and the Library `"Tocando"` indicator;
+  snapshots snap immediately, a new `songId` resets the clock, end-of-track clamps at `duration`
+  without auto-advancing, seek drag freezes incoming updates until release, right-hand time toggles
+  total vs `-restante`, and `navigator.mediaSession` is off by default for MPD.
+
+### Cover embedding
+
+- **Decision:** Never persist YouTube sources (`videoId`/`sourceUrl`) in contracts, DB, events,
+  logs, or UI. When needed for backfill, read the embedded comment tag transiently and discard it.
+- **New downloads:** Embed JPG covers (center-cropped square by default, behind `"Cortar capa em
+  quadrado"`) for `m4a`, `mp3`, and `opus` (`FFmpegMetadata` + `METADATA_BLOCK_PICTURE`). Cover
+  failures warn on the job/chat event without failing the download.
+- **Backfill (`"Atualizar capas"`):** Explicit Library action gated by a Confirm Plan Card
+  (files change, network needed). Reads M4A `©cmt`, MP3 `COMM`, or Opus comment transiently, parses
+  the 11-char ID strictly, fetches `maxresdefault` -> `hqdefault`, embeds via `mutagen` preserving
+  all other tags, logs one undoable batch entry, runs MPD `rescan <uri>` on touched files, and
+  refreshes `tagsComplete` and authenticated Library covers.
+
 ## Local Prerequisites
 
 - **Already installed:** Python 3.14.10, Node v24.22.3, pnpm 12.23.0, Cargo/Rust 1.100.0, ffmpeg/ffprobe n9.1, Java 17.
