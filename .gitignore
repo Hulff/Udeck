@@ -55,3 +55,9 @@ __pycache__
 # OS
 .DS_Store
 Thumbs.db
+
+#GSD
+.planning
+
+#Graphify
+graphify-out/
