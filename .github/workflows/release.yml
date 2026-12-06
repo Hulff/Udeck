@@ -45,8 +45,8 @@ jobs:
         shell: bash
         run: |
           python -m venv core/python-api/.venv
-          core/python-api/.venv/Scripts/pip.exe install --upgrade pip
-          core/python-api/.venv/Scripts/pip.exe install -e "core/python-api[dev]" pyinstaller
+          core/python-api/.venv/Scripts/python.exe -m pip install --upgrade pip
+          core/python-api/.venv/Scripts/python.exe -m pip install -e "core/python-api[dev]" pyinstaller
       - name: Gate & Frontend Build (Linux)
         if: matrix.platform == 'linux'
         run: |

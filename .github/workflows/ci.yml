@@ -68,8 +68,8 @@ jobs:
         shell: bash
         run: |
           python -m venv core/python-api/.venv
-          core/python-api/.venv/Scripts/pip.exe install --upgrade pip
-          core/python-api/.venv/Scripts/pip.exe install -e "core/python-api[dev]"
+          core/python-api/.venv/Scripts/python.exe -m pip install --upgrade pip
+          core/python-api/.venv/Scripts/python.exe -m pip install -e "core/python-api[dev]"
       - name: Gate
         shell: bash
         run: |
