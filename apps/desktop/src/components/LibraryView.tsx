@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_LIBRARY_FILTERS,
   countActiveLibraryFilterGroups,
-  getMissingTagFields,
   hasActiveLibraryFilters,
   normalizeLibraryText,
+  normalizeTrackFormat,
+  trackHasCompleteTags,
   type BulkEditPlan,
   type LibraryAddedPreset,
   type LibraryFacets,
@@ -20,13 +21,29 @@ import {
 } from "@udeck/contracts";
 import {
   ArrowUpDown,
+  Disc3,
   Library,
+  ListPlus,
   Music2,
   Pencil,
+  Play,
+  Shuffle,
   SlidersHorizontal,
+  Trash2,
   TriangleAlert,
   X,
 } from "lucide-react";
+import {
+  computeVisibleGridCount,
+  formatMissingTagsTooltip,
+  getGridColumnCount,
+  getInitialGridRows,
+  getMissingTagFields,
+  type LibraryViewMode,
+} from "../lib/libraryViews";
+import { resolveSafeCoverUrl } from "../lib/media";
+import { LibraryAlbumsView } from "./LibraryAlbumsView";
+import { LibraryGridView } from "./LibraryGridView";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
 
 const STORAGE_KEY = "udeck.library.filters.v1";
@@ -123,9 +140,19 @@ function formatTrackDuration(sec: number): string {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
+function shuffleIds(ids: string[]): string[] {
+  const copy = [...ids];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 export interface LibraryViewProps {
   engineMode: "demo" | "local";
   refreshSignal: number;
+  viewMode?: LibraryViewMode;
   queryLibrary: (
     filters?: Partial<LibraryFilters>,
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
@@ -133,9 +160,17 @@ export interface LibraryViewProps {
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
   onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
   onRequestBulkEditPlan: (plan: BulkEditPlan, tracks: Track[]) => void;
+  onRequestTrashTracks?: (tracks: Track[]) => void;
   onRedownloadMissing: (track: Track) => void;
   onRequestRemoveMissing: (track: Track) => void;
+  onRequestCoverBackfill?: () => void;
+  coverBackfillBusy?: boolean;
   onTracksLoaded?: (tracks: Track[]) => void;
+  onPlayTracks?: (trackIds: string[], startIndex?: number) => void;
+  onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
+  onNavigateNewDownload?: () => void;
+  activeTrackId?: string | null;
+  isPlaying?: boolean;
 }
 
 const EMPTY_FACETS: LibraryFacets = {
@@ -154,13 +189,22 @@ const EMPTY_FACETS: LibraryFacets = {
 export function LibraryView({
   engineMode,
   refreshSignal,
+  viewMode = "list",
   queryLibrary,
   suggestMetadata,
   onSaveTrackTags,
   onRequestBulkEditPlan,
+  onRequestTrashTracks,
   onRedownloadMissing,
   onRequestRemoveMissing,
+  onRequestCoverBackfill,
+  coverBackfillBusy = false,
   onTracksLoaded,
+  onPlayTracks,
+  onEnqueueTracks,
+  onNavigateNewDownload,
+  activeTrackId = null,
+  isPlaying: _isPlaying = false,
 }: LibraryViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>(() => loadPersistedLibraryFilters());
   const [searchDraft, setSearchDraft] = useState<string>(() => loadPersistedLibraryFilters().q);
@@ -183,12 +227,52 @@ export function LibraryView({
 
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const scrollRegionRef = useRef<HTMLDivElement | null>(null);
   const requestIdRef = useRef<number>(0);
   const abortRef = useRef<AbortController | null>(null);
   const queryLibraryRef = useRef(queryLibrary);
   const onTracksLoadedRef = useRef(onTracksLoaded);
   queryLibraryRef.current = queryLibrary;
   onTracksLoadedRef.current = onTracksLoaded;
+
+  const [containerWidth, setContainerWidth] = useState<number>(() => {
+    if (typeof window !== "undefined") return window.innerWidth;
+    return 1280;
+  });
+
+  useEffect(() => {
+    const readWidth = () => {
+      const elWidth = scrollRegionRef.current?.clientWidth ?? 0;
+      const nextWidth = elWidth > 0 ? elWidth : typeof window !== "undefined" ? window.innerWidth : 1280;
+      setContainerWidth(nextWidth);
+    };
+    readWidth();
+    const el = scrollRegionRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver((entries) => {
+        const entryWidth = entries[0]?.contentRect?.width ?? 0;
+        if (entryWidth > 0) {
+          setContainerWidth(entryWidth);
+        } else {
+          readWidth();
+        }
+      });
+      observer.observe(el);
+    }
+    window.addEventListener("resize", readWidth);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", readWidth);
+    };
+  }, []);
+
+  const gridColumns = getGridColumnCount(containerWidth);
+  const [loadedGridRows, setLoadedGridRows] = useState<number>(() => getInitialGridRows(gridColumns));
+
+  useEffect(() => {
+    setLoadedGridRows(getInitialGridRows(gridColumns));
+  }, [filters, refreshSignal, gridColumns]);
 
   // Persist filters on every change.
   useEffect(() => {
@@ -223,13 +307,12 @@ export function LibraryView({
       try {
         const res = await queryLibraryRef.current(activeFilters, {
           cursor,
-          limit: 100,
+          limit: 500,
           signal: controller.signal,
         });
         if (controller.signal.aborted || reqId !== requestIdRef.current) return;
         setResult((prev) => {
           const items = append ? [...prev.items, ...res.items] : res.items;
-          onTracksLoadedRef.current?.(items);
           return { ...res, items };
         });
       } catch (err) {
@@ -247,6 +330,16 @@ export function LibraryView({
     },
     []
   );
+
+  useEffect(() => {
+    onTracksLoadedRef.current?.(result.items);
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      const present = new Set(result.items.map((t) => t.id));
+      const next = prev.filter((id) => present.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [result.items]);
 
   useEffect(() => {
     void fetchLibrary(filters, null, false);
@@ -341,6 +434,11 @@ export function LibraryView({
 
   const allFilteredSelected =
     result.items.length > 0 && result.items.every((t) => selectedIds.includes(t.id));
+
+  const playableTrackIds = useMemo(
+    () => result.items.filter((t) => t.status !== "missing").map((t) => t.id),
+    [result.items],
+  );
 
   const toggleSelectAllFiltered = () => {
     if (allFilteredSelected) {
@@ -478,6 +576,28 @@ export function LibraryView({
       : `${result.filtered_count} de ${result.total_count} ${result.total_count === 1 ? "faixa" : "faixas"}`;
   const durationLabel = formatTotalDuration(result.total_duration_sec);
 
+  const { allSameFormat, majorityFormat } = useMemo(() => {
+    if (result.items.length === 0) return { allSameFormat: true, majorityFormat: null as string | null };
+    const counts = new Map<string, number>();
+    for (const item of result.items) {
+      const fmt = (normalizeTrackFormat(item) ?? item.codec ?? "").toLowerCase();
+      if (fmt) counts.set(fmt, (counts.get(fmt) ?? 0) + 1);
+    }
+    if (counts.size <= 1) {
+      const only = counts.keys().next().value ?? null;
+      return { allSameFormat: true, majorityFormat: only };
+    }
+    let bestFmt: string | null = null;
+    let bestCount = -1;
+    for (const [fmt, cnt] of counts.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestFmt = fmt;
+      }
+    }
+    return { allSameFormat: false, majorityFormat: bestFmt };
+  }, [result.items]);
+
   return (
     <div className="library-view">
       <div className="library-toolbar-wrap">
@@ -534,6 +654,18 @@ export function LibraryView({
               ))}
             </select>
           </div>
+
+          {onRequestCoverBackfill && (
+            <button
+              type="button"
+              className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[13px] shrink-0 whitespace-nowrap"
+              onClick={onRequestCoverBackfill}
+              disabled={coverBackfillBusy}
+            >
+              <Disc3 size={16} aria-hidden="true" />
+              <span>Atualizar capas</span>
+            </button>
+          )}
         </div>
 
         {popoverOpen && (
@@ -871,185 +1003,449 @@ export function LibraryView({
         </div>
       )}
 
-      <div className="library-counter-row" aria-live="polite" aria-busy={loading}>
-        <div className="flex flex-wrap items-center gap-3">
-          <strong>
-            {totalLabel}
-            {durationLabel ? ` · ${durationLabel}` : ""}
-          </strong>
-          {result.items.length > 0 && (
-            <label className="inline-flex items-center gap-2 text-[12px] text-text-muted cursor-pointer min-h-[44px]">
-              <input
-                type="checkbox"
-                checked={allFilteredSelected}
-                onChange={toggleSelectAllFiltered}
-              />
-              <span>Selecionar todas as filtradas</span>
-            </label>
-          )}
-          {filters.status === "incomplete_tags" && result.items.length > 0 && (
+      <div className="library-summary-slot" aria-live="polite" aria-busy={loading}>
+        {selectedIds.length === 0 ? (
+          <div className="library-summary-row">
+            <div className="library-summary-left">
+              <strong>
+                {totalLabel}
+                {durationLabel ? ` · ${durationLabel}` : ""}
+              </strong>
+              {onPlayTracks && playableTrackIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
+                    onClick={() => onPlayTracks(playableTrackIds, 0)}
+                  >
+                    <Play size={14} aria-hidden="true" />
+                    <span>Tocar todas</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                    onClick={() => onPlayTracks(shuffleIds(playableTrackIds), 0)}
+                  >
+                    <Shuffle size={14} aria-hidden="true" />
+                    <span>Embaralhar</span>
+                  </button>
+                </>
+              )}
+              {filters.status === "incomplete_tags" && result.items.length > 0 && (
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] px-3 text-[12px]"
+                  onClick={() => setEditingTracks(result.items)}
+                >
+                  Editar faltantes ({result.items.length})
+                </button>
+              )}
+            </div>
+            {(() => {
+              const facetIncomplete = result.facets.statuses.find((s) => s.value === "incomplete_tags")?.count;
+              const incompleteCount =
+                typeof facetIncomplete === "number"
+                  ? facetIncomplete
+                  : result.items.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)).length;
+              if (incompleteCount <= 0) return null;
+              return (
+                <button
+                  type="button"
+                  className="library-amber-outline-btn"
+                  aria-pressed={filters.status === "incomplete_tags"}
+                  onClick={() =>
+                    setFilters((prev) => ({
+                      ...prev,
+                      status: prev.status === "incomplete_tags" ? "all" : "incomplete_tags",
+                    }))
+                  }
+                >
+                  {incompleteCount} com tags incompletas
+                </button>
+              );
+            })()}
+          </div>
+        ) : (
+          <div className="library-bulk-bar" role="region" aria-label="Ações em lote">
+            <strong className="text-[13px] text-text">{selectedIds.length} selecionadas</strong>
+            {(onPlayTracks || onEnqueueTracks) && (() => {
+              const selectedPlayableIds = result.items
+                .filter((t) => selectedIds.includes(t.id) && t.status !== "missing")
+                .map((t) => t.id);
+              return (
+                <>
+                  {onPlayTracks && (
+                    <>
+                      <span className="text-text-muted hidden sm:inline">·</span>
+                      <button
+                        type="button"
+                        className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
+                        disabled={selectedPlayableIds.length === 0}
+                        onClick={() => onPlayTracks(selectedPlayableIds, 0)}
+                      >
+                        <Play size={14} aria-hidden="true" />
+                        <span>Tocar</span>
+                      </button>
+                    </>
+                  )}
+                  {onEnqueueTracks && (
+                    <>
+                      <span className="text-text-muted hidden sm:inline">·</span>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                        disabled={selectedPlayableIds.length === 0}
+                        onClick={() => onEnqueueTracks(selectedPlayableIds, "end")}
+                      >
+                        <ListPlus size={14} aria-hidden="true" />
+                        <span>Adicionar à fila</span>
+                      </button>
+                    </>
+                  )}
+                </>
+              );
+            })()}
+            <span className="text-text-muted hidden sm:inline">·</span>
             <button
               type="button"
               className="secondary-button min-h-[44px] px-3 text-[12px]"
-              onClick={() => setEditingTracks(result.items)}
-            >
-              Editar faltantes ({result.items.length})
-            </button>
-          )}
-        </div>
-        <span>
-          {engineMode === "demo" ? "Dados de demonstração." : "Leitura local; nenhum arquivo foi alterado."}
-        </span>
-      </div>
-
-      {selectedIds.length > 0 && (
-        <div className="library-bulk-bar" role="region" aria-label="Ações em lote">
-          <strong className="text-[13px] text-text">{selectedIds.length} selecionadas</strong>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="primary-button min-h-[44px] px-4 text-[13px]"
               onClick={() => {
                 const chosen = result.items.filter((t) => selectedIds.includes(t.id));
                 if (chosen.length > 0) setEditingTracks(chosen);
               }}
             >
-              Editar selecionadas
+              Editar tags
             </button>
+            {onRequestTrashTracks && (() => {
+              const selectedTrashable = result.items.filter(
+                (t) => selectedIds.includes(t.id) && t.status !== "missing"
+              );
+              return (
+                <>
+                  <span className="text-text-muted hidden sm:inline">·</span>
+                  <button
+                    type="button"
+                    className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                    disabled={selectedTrashable.length === 0}
+                    onClick={() => onRequestTrashTracks(selectedTrashable)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>Apagar</span>
+                  </button>
+                </>
+              );
+            })()}
+            <span className="text-text-muted hidden sm:inline">·</span>
             <button
               type="button"
-              className="secondary-button min-h-[44px] px-3 text-[13px]"
+              className="secondary-button min-h-[44px] px-3 text-[12px]"
               onClick={() => setSelectedIds([])}
             >
               Limpar seleção
             </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {errorMsg && (
-        <div className="empty-panel" role="alert">
-          <p>{errorMsg}</p>
-          <button type="button" className="secondary-button" onClick={() => void fetchLibrary(filters, null, false)}>
-            Tentar de novo
-          </button>
-        </div>
-      )}
+      <div
+        ref={scrollRegionRef}
+        className="library-scroll-region"
+        data-testid="library-scroll-region"
+        onScroll={() => {
+          if (viewMode !== "grid") return;
+          const visibleCount = computeVisibleGridCount(result.items.length, gridColumns, loadedGridRows);
+          if (visibleCount >= result.items.length) return;
+          const el = scrollRegionRef.current;
+          if (!el) return;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight <= 240) {
+            const rowIncrement = Math.max(10, Math.floor(100 / gridColumns));
+            setLoadedGridRows((prev) => prev + rowIncrement);
+          }
+        }}
+      >
+        {errorMsg && (
+          <div className="empty-panel" role="alert">
+            <p>{errorMsg}</p>
+            <button type="button" className="secondary-button" onClick={() => void fetchLibrary(filters, null, false)}>
+              Tentar de novo
+            </button>
+          </div>
+        )}
 
-      {!errorMsg && result.items.length === 0 && !anyFilterActive && !loading && (
-        <div className="empty-panel">
-          <Library />
-          <h2>Biblioteca vazia</h2>
-          <p>{engineMode === "demo" ? "Dados de demonstração." : "Leitura local; nenhum arquivo foi alterado."}</p>
-        </div>
-      )}
+        {!errorMsg && result.items.length === 0 && !anyFilterActive && !loading && (
+          <div className="empty-panel">
+            <Library />
+            <h2>Biblioteca vazia</h2>
+            <p>{engineMode === "demo" ? "Dados de demonstração." : "Leitura local; nenhum arquivo foi alterado."}</p>
+          </div>
+        )}
 
-      {!errorMsg && result.items.length === 0 && anyFilterActive && !loading && (
-        <div className="empty-panel">
-          <Library />
-          <h2>Nenhuma faixa com esses filtros.</h2>
-          <button type="button" className="secondary-button" onClick={clearAllFilters}>
-            Limpar filtros
-          </button>
-        </div>
-      )}
+        {!errorMsg && result.items.length === 0 && anyFilterActive && !loading && (
+          <div className="empty-panel">
+            <Library />
+            <h2>Nenhuma faixa com esses filtros.</h2>
+            <button type="button" className="secondary-button" onClick={clearAllFilters}>
+              Limpar filtros
+            </button>
+          </div>
+        )}
 
-      {result.items.length > 0 && (
-        <div className="library-list">
-          {result.items.map((track) => {
-            const isMissing = track.status === "missing";
-            const isSelected = selectedIds.includes(track.id);
-            const missingFields = filters.status === "incomplete_tags" ? getMissingTagFields(track) : [];
-            return (
-              <article className={`library-row ${isMissing ? "missing" : ""}`} key={track.id}>
-                <label className="inline-grid place-items-center min-w-[44px] min-h-[44px] cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    aria-label={`Selecionar ${track.title}`}
-                    checked={isSelected}
-                    onChange={() => toggleSelectTrack(track.id)}
-                  />
-                </label>
-                <div className="cover small">
-                  {isMissing ? <TriangleAlert size={16} className="missing-icon" /> : <Music2 />}
-                </div>
-                <div className="library-row-copy">
-                  <strong>{track.title}</strong>
-                  <span>
-                    {track.artist || "Artista desconhecido"}
-                    {track.album ? ` · ${track.album}` : ""}
-                    {track.genre ? ` · ${track.genre}` : ""}
-                    {track.year ? ` · ${track.year}` : ""}
-                    {track.duration_sec > 0 ? ` · ${formatTrackDuration(track.duration_sec)}` : ""}
-                  </span>
-                  {(track.labels?.length ?? 0) > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-0.5">
-                      {(track.labels ?? []).map((lbl) => (
-                        <span key={lbl} className="text-[11px] px-2 py-0.5 rounded-full border border-border bg-bg text-text-muted">
-                          {lbl}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {missingFields.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-0.5" aria-label={`Campos ausentes em ${track.title}`}>
-                      {missingFields.map((field) => (
-                        <span key={field} className="text-[11px] px-2 py-0.5 rounded-full border border-warning text-warning">
-                          Falta: {field}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {isMissing && <span className="missing-label">Arquivo não encontrado</span>}
-                </div>
-                {isMissing ? (
-                  <div className="missing-actions">
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => onRedownloadMissing(track)}
-                    >
-                      Baixar de novo
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => onRequestRemoveMissing(track)}
-                    >
-                      Remover do índice
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="format-tag">{track.codec}</span>
-                    <button
-                      type="button"
-                      className="secondary-button min-h-[44px] px-3 inline-flex items-center gap-1.5 text-[12px]"
-                      aria-label={`Editar ${track.title}`}
-                      onClick={() => setEditingTracks([track])}
-                    >
-                      <Pencil size={14} />
-                      <span>Editar</span>
-                    </button>
-                  </div>
-                )}
-              </article>
-            );
-          })}
-          {result.next_cursor && (
-            <div className="library-load-more">
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={loadingMore}
-                onClick={() => void fetchLibrary(filters, result.next_cursor, true)}
-              >
-                {loadingMore ? "Carregando..." : "Carregar mais"}
-              </button>
+        {result.items.length > 0 && viewMode === "list" && (
+          <div className="library-table-wrap">
+            <div className="library-col-header">
+              <label className="library-check-cell" title="Selecionar todas as filtradas">
+                <input
+                  type="checkbox"
+                  aria-label="Selecionar todas as filtradas"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                />
+              </label>
+              <span aria-hidden="true" />
+              <span>Título</span>
+              <span>Álbum</span>
+              <span>Ano</span>
+              <span className="text-right">Duração</span>
+              <span className="text-right">Tags</span>
+              <span aria-hidden="true" />
             </div>
-          )}
-        </div>
-      )}
+
+            <div className="library-list">
+              {result.items.map((track) => {
+                const isMissing = track.status === "missing";
+                const isSelected = selectedIds.includes(track.id);
+                const isCurrentTrack = Boolean(activeTrackId) && activeTrackId === track.id;
+                const isIncomplete = !isMissing && !trackHasCompleteTags(track);
+                const missingFields = isIncomplete ? getMissingTagFields(track) : [];
+                const missingTooltip = formatMissingTagsTooltip(missingFields);
+                const fmt = (normalizeTrackFormat(track) ?? track.codec ?? "").toLowerCase();
+                const showFormatChip = !isMissing && !allSameFormat && Boolean(fmt) && fmt !== majorityFormat;
+                const coverImageSrc = resolveSafeCoverUrl(track.coverRef);
+                const mobileMeta = [
+                  track.artist || "Artista desconhecido",
+                  track.album || "",
+                  track.year ? String(track.year) : "",
+                  track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+
+                return (
+                  <article
+                    key={track.id}
+                    tabIndex={0}
+                    className={`library-dense-row group ${isMissing ? "missing" : ""} ${isSelected ? "selected" : ""} ${isCurrentTrack ? "playing" : ""}`}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter" && !isMissing) {
+                        e.preventDefault();
+                        setEditingTracks([track]);
+                      } else if (e.key === " ") {
+                        e.preventDefault();
+                        toggleSelectTrack(track.id);
+                      }
+                    }}
+                  >
+                    <label className="library-check-cell">
+                      <input
+                        type="checkbox"
+                        aria-label={`Selecionar ${track.title}`}
+                        checked={isSelected}
+                        onChange={() => toggleSelectTrack(track.id)}
+                      />
+                    </label>
+
+                    {!isMissing && onPlayTracks ? (
+                      <button
+                        type="button"
+                        className="library-cover-40 library-cover-play-btn"
+                        aria-label={`Tocar ${track.title}`}
+                        title={`Tocar ${track.title}`}
+                        onClick={() => onPlayTracks([track.id], 0)}
+                      >
+                        {coverImageSrc ? (
+                          <img src={coverImageSrc} alt="" className="h-full w-full rounded-[6px] object-cover" />
+                        ) : (
+                          <Music2 size={16} className="text-text-muted" />
+                        )}
+                        <span className="library-cover-play-overlay" aria-hidden="true">
+                          <Play size={14} fill="currentColor" />
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="library-cover-40">
+                        {coverImageSrc ? (
+                          <img src={coverImageSrc} alt="" className="h-full w-full rounded-[6px] object-cover" />
+                        ) : isMissing ? (
+                          <TriangleAlert size={16} className="text-warning" />
+                        ) : (
+                          <Music2 size={16} className="text-text-muted" />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="library-title-cell">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <strong
+                          className={`library-track-title ${isCurrentTrack ? "text-accent" : ""}`}
+                          title={track.title}
+                        >
+                          {track.title}
+                        </strong>
+                        {showFormatChip && <span className="format-tag">{fmt}</span>}
+                      </div>
+                      <span className="library-track-artist-desktop" title={track.artist || "Artista desconhecido"}>
+                        {track.artist || "Artista desconhecido"}
+                        {isCurrentTrack && <span className="text-accent font-medium"> · Tocando</span>}
+                      </span>
+                      <span className="library-track-meta-mobile">
+                        {mobileMeta}
+                        {isCurrentTrack && <span className="text-accent font-medium"> · Tocando</span>}
+                      </span>
+                      {isMissing && <span className="missing-label">Arquivo não encontrado</span>}
+                    </div>
+
+                    <span className="library-album-cell" title={track.album || undefined}>
+                      {track.album || "—"}
+                    </span>
+
+                    <span className="library-year-cell">{track.year ?? "—"}</span>
+
+                    <span className="library-duration-cell">
+                      {track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
+                    </span>
+
+                    <div className="library-tags-cell">
+                      {!isMissing && isIncomplete && (
+                        <div className="library-tags-pill-slot">
+                          <button
+                            type="button"
+                            className="library-missing-pill"
+                            title={missingTooltip || "Tags incompletas"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingTracks([track]);
+                            }}
+                          >
+                            {missingFields.length || 1} faltando
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="library-actions-cell">
+                      {isMissing ? (
+                        <div className="missing-actions">
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[32px] px-2 text-[11px]"
+                            onClick={() => onRedownloadMissing(track)}
+                          >
+                            Baixar de novo
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[32px] px-2 text-[11px]"
+                            onClick={() => onRequestRemoveMissing(track)}
+                          >
+                            Remover do índice
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {onPlayTracks && (
+                            <button
+                              type="button"
+                              className={`library-play-icon-btn ${isCurrentTrack ? "playing" : ""}`}
+                              aria-label="Tocar"
+                              title="Tocar"
+                              onClick={() => onPlayTracks([track.id], 0)}
+                            >
+                              <Play size={15} />
+                            </button>
+                          )}
+                          {onEnqueueTracks && (
+                            <button
+                              type="button"
+                              className="library-edit-icon-btn"
+                              aria-label="Adicionar à fila"
+                              title="Adicionar à fila"
+                              onClick={() => onEnqueueTracks([track.id], "end")}
+                            >
+                              <ListPlus size={15} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="library-edit-icon-btn"
+                            aria-label="Editar"
+                            title="Editar tags"
+                            onClick={() => setEditingTracks([track])}
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          {onRequestTrashTracks && (
+                            <button
+                              type="button"
+                              className="library-edit-icon-btn"
+                              aria-label="Apagar"
+                              title="Mover para a lixeira"
+                              onClick={() => onRequestTrashTracks([track])}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {result.items.length > 0 && viewMode === "albums" && (
+          <LibraryAlbumsView
+            tracks={result.items}
+            selectedIds={selectedIds}
+            activeTrackId={activeTrackId}
+            onToggleSelectTrack={toggleSelectTrack}
+            onEditTracks={setEditingTracks}
+            onRequestTrashTracks={onRequestTrashTracks}
+            onPlayTracks={onPlayTracks}
+            onEnqueueTracks={onEnqueueTracks}
+          />
+        )}
+
+        {result.items.length > 0 && viewMode === "grid" && (
+          <LibraryGridView
+            tracks={result.items}
+            totalCount={result.total_count}
+            columns={gridColumns}
+            visibleCount={computeVisibleGridCount(result.items.length, gridColumns, loadedGridRows)}
+            selectedIds={selectedIds}
+            activeTrackId={activeTrackId}
+            onToggleSelectTrack={toggleSelectTrack}
+            onEditTracks={setEditingTracks}
+            onPlayTracks={onPlayTracks}
+            onNavigateNewDownload={onNavigateNewDownload}
+          />
+        )}
+
+        {result.items.length > 0 && result.next_cursor && (
+          <div className="library-load-more">
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={loadingMore}
+              onClick={() => void fetchLibrary(filters, result.next_cursor, true)}
+            >
+              {loadingMore ? "Carregando..." : "Carregar mais"}
+            </button>
+          </div>
+        )}
+      </div>
 
       {editingTracks && editingTracks.length > 0 && (
         <TrackTagEditorDrawer

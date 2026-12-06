@@ -1,4 +1,4 @@
-export type ToastKind = "success" | "info" | "error";
+export type ToastKind = "success" | "info" | "warning" | "error";
 
 export interface ToastItem {
   id: string;
@@ -62,6 +62,9 @@ export const notify = {
   },
   info(options: NotifyOptions): string {
     return upsert("info", options);
+  },
+  warning(options: NotifyOptions): string {
+    return upsert("warning", options);
   },
   error(options: NotifyOptions): string {
     return upsert("error", options);

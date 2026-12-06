@@ -1,0 +1,272 @@
+import { useMemo, useState } from "react";
+import { trackHasCompleteTags, type Track } from "@udeck/contracts";
+import { ListPlus, Music2, Pencil, Play, Trash2 } from "lucide-react";
+import {
+  formatMissingTagsTooltip,
+  getMissingTagFields,
+  groupTracksByAlbum,
+} from "../lib/libraryViews";
+
+function formatTotalDuration(totalSec: number): string {
+  if (!totalSec || totalSec <= 0) return "";
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes} min`;
+  return `${totalSec}s`;
+}
+
+function formatTrackDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+export interface LibraryAlbumsViewProps {
+  tracks: Track[];
+  selectedIds: string[];
+  activeTrackId: string | null;
+  onToggleSelectTrack: (trackId: string) => void;
+  onEditTracks: (tracks: Track[]) => void;
+  onRequestTrashTracks?: (tracks: Track[]) => void;
+  onPlayTracks?: (trackIds: string[], startIndex?: number) => void;
+  onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
+}
+
+export function LibraryAlbumsView({
+  tracks,
+  selectedIds,
+  activeTrackId,
+  onToggleSelectTrack,
+  onEditTracks,
+  onRequestTrashTracks,
+  onPlayTracks,
+  onEnqueueTracks,
+}: LibraryAlbumsViewProps) {
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const groups = useMemo(() => groupTracksByAlbum(tracks), [tracks]);
+
+  const toggleGroupExpanded = (key: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  return (
+    <div className="library-albums-list">
+      {groups.map((group) => {
+        const isExpanded = Boolean(expandedGroups[group.key]);
+        const hasMore = group.tracks.length > 4;
+        const visibleTracks = hasMore && !isExpanded ? group.tracks.slice(0, 4) : group.tracks;
+        const hiddenCount = group.tracks.length - 4;
+        const durationLabel = formatTotalDuration(group.totalDurationSec);
+        const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
+        const metaText = group.isNoAlbum
+          ? `${countLabel} com título bruto`
+          : [
+              group.artist,
+              group.year ? String(group.year) : "ano ausente",
+              countLabel,
+              durationLabel,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+
+        return (
+          <section
+            key={group.key}
+            className="bg-surface rounded-[12px] p-4 border border-border grid gap-3"
+            aria-label={group.title}
+          >
+            <div className="flex flex-wrap items-start gap-4">
+              <div className="w-[88px] h-[88px] rounded-[8px] bg-surface-raised shrink-0 overflow-hidden grid place-items-center">
+                {group.coverRef ? (
+                  <img src={group.coverRef} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <Music2 size={28} className="text-text-muted" aria-hidden="true" />
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1 grid gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="m-0 text-[20px] font-semibold text-text leading-tight">{group.title}</h3>
+                  {group.missingYear && <span className="library-missing-pill">ano ausente</span>}
+                </div>
+
+                <p className="m-0 text-[13px] text-text-muted">{metaText}</p>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {group.isNoAlbum ? (
+                    <button
+                      type="button"
+                      className="library-amber-outline-btn"
+                      onClick={() => onEditTracks(group.tracks)}
+                    >
+                      Corrigir tags das {group.tracks.length}
+                    </button>
+                  ) : (
+                    <>
+                      {onPlayTracks && (
+                        <button
+                          type="button"
+                          className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
+                          disabled={group.playableTrackIds.length === 0}
+                          onClick={() => onPlayTracks(group.playableTrackIds, 0)}
+                        >
+                          <Play size={14} aria-hidden="true" />
+                          <span>Tocar álbum</span>
+                        </button>
+                      )}
+                      {onEnqueueTracks && (
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                          disabled={group.playableTrackIds.length === 0}
+                          onClick={() => onEnqueueTracks(group.playableTrackIds, "end")}
+                        >
+                          <ListPlus size={14} aria-hidden="true" />
+                          <span>Adicionar à fila</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                        onClick={() => onEditTracks(group.tracks)}
+                      >
+                        <Pencil size={14} aria-hidden="true" />
+                        <span>Editar álbum</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid">
+              {visibleTracks.map((track) => {
+                const isMissing = track.status === "missing";
+                const isSelected = selectedIds.includes(track.id);
+                const isCurrentTrack = Boolean(activeTrackId) && activeTrackId === track.id;
+                const isIncomplete = !isMissing && !trackHasCompleteTags(track);
+                const missingFields = isIncomplete ? getMissingTagFields(track) : [];
+                const missingTooltip = formatMissingTagsTooltip(missingFields);
+                const trackNum = track.trackNumber ?? track.track_number ?? null;
+
+                return (
+                  <article
+                    key={track.id}
+                    tabIndex={0}
+                    className={`library-album-track-row ${isSelected ? "selected" : ""} ${isCurrentTrack ? "playing" : ""}`}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter" && !isMissing) {
+                        e.preventDefault();
+                        onEditTracks([track]);
+                      } else if (e.key === " ") {
+                        e.preventDefault();
+                        onToggleSelectTrack(track.id);
+                      }
+                    }}
+                  >
+                    <label className="library-check-cell">
+                      <input
+                        type="checkbox"
+                        aria-label={`Selecionar ${track.title}`}
+                        checked={isSelected}
+                        onChange={() => onToggleSelectTrack(track.id)}
+                      />
+                    </label>
+
+                    <span className="text-[12px] text-text-muted text-center tabular-nums">
+                      {trackNum ?? "—"}
+                    </span>
+
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span
+                        className={`truncate text-[13px] font-medium ${isCurrentTrack ? "text-accent" : "text-text"}`}
+                        title={track.title}
+                      >
+                        {track.title}
+                      </span>
+                      {isCurrentTrack && (
+                        <span className="text-[11px] font-medium text-accent shrink-0">· Tocando</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end">
+                      {isIncomplete && (
+                        <button
+                          type="button"
+                          className="library-missing-pill"
+                          title={missingTooltip || "Tags incompletas"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditTracks([track]);
+                          }}
+                        >
+                          {missingFields.length || 1} faltando
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-[12px] text-text-muted text-right tabular-nums">
+                      {track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
+                    </span>
+
+                    <div className="library-album-row-actions">
+                      {!isMissing && onPlayTracks && (
+                        <button
+                          type="button"
+                          className={`library-play-icon-btn ${isCurrentTrack ? "playing" : ""}`}
+                          aria-label={`Tocar ${track.title}`}
+                          title="Tocar"
+                          onClick={() => onPlayTracks([track.id], 0)}
+                        >
+                          <Play size={14} />
+                        </button>
+                      )}
+                      {!isMissing && (
+                        <button
+                          type="button"
+                          className="library-edit-icon-btn"
+                          aria-label={`Editar ${track.title}`}
+                          title="Editar tags"
+                          onClick={() => onEditTracks([track])}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      )}
+                      {!isMissing && onRequestTrashTracks && (
+                        <button
+                          type="button"
+                          className="library-edit-icon-btn"
+                          aria-label={`Apagar ${track.title}`}
+                          title="Mover para a lixeira"
+                          onClick={() => onRequestTrashTracks([track])}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {hasMore && (
+              <button
+                type="button"
+                className="secondary-button min-h-[44px] w-full text-[12px]"
+                aria-expanded={isExpanded}
+                onClick={() => toggleGroupExpanded(group.key)}
+              >
+                {isExpanded
+                  ? "Mostrar menos"
+                  : `Mostrar mais ${hiddenCount} ${hiddenCount === 1 ? "faixa" : "faixas"}`}
+              </button>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

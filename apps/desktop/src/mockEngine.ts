@@ -7,7 +7,10 @@ import {
   filterAndSortLibraryTracks,
   filterRejectedCandidates,
   generateChatTitle,
+  isLoopbackHost,
+  mapLibraryRelToMpdUri,
   MAX_CHAT_SESSIONS,
+  MpdSettingsPatchSchema,
   normalizeText,
   stripCommandWords,
   validateTrackTagsPatch,
@@ -33,19 +36,41 @@ import {
   type DownloadJob,
   type DuplicateAction,
   type DuplicateGroup,
+  type EnqueueMode,
   type IntentMode,
   type IntentProposal,
   type LibraryFilters,
   type LibraryQueryResult,
   type MetadataSuggestField,
   type ModelStatus,
+  type MpdConnectionTestResult,
+  type MpdSettings,
+  type MpdSettingsPatch,
   type PersistedChatMessage,
   type PlanCard,
+  type PlaybackEngine,
+  type PlayerOptionsPatch,
+  type PlayerState,
+  type QueueItem,
   type SearchResult,
   type Track,
   type TrackTagsPatch,
   type UdeckEngine,
 } from "@udeck/contracts";
+
+export interface CoverBackfillIssue {
+  track_id: string;
+  title: string;
+  reason: string;
+}
+
+export interface CoverBackfillResult {
+  activity_id?: string | null;
+  updated: number;
+  skipped_no_source: CoverBackfillIssue[];
+  failed: CoverBackfillIssue[];
+  total: number;
+}
 
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
@@ -61,6 +86,12 @@ export type PrototypeEngine = Pick<UdeckEngine,
   clearDownloadLogs(): Promise<void>;
   refreshLibrary(): Promise<Track[]>;
   removeTrackFromIndex(trackId: string): Promise<void>;
+  planTrashTracks?(trackIds: string[]): Promise<PlanCard>;
+  executeTrashTracks?(planId: string): Promise<ActivityLogEntry>;
+  getCoverSettings?(): Promise<{ square_crop: boolean }>;
+  saveCoverSettings?(squareCrop: boolean): Promise<{ square_crop: boolean }>;
+  planCoverBackfill?(): Promise<PlanCard>;
+  executeCoverBackfill?(planId: string): Promise<CoverBackfillResult>;
   parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }, signal?: AbortSignal): Promise<IntentProposal>;
   recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void>;
   searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number, signal?: AbortSignal): Promise<AlbumSearchResponse>;
@@ -78,6 +109,13 @@ export type PrototypeEngine = Pick<UdeckEngine,
   clearActiveThread(): Promise<void>;
   saveChatMessages?(chatId: string, messages: PersistedChatMessage[], title?: string): Promise<ChatSession | null>;
 };
+
+/** PrototypeEngine extended with the Stage 2.3 PlaybackEngine contract. */
+export type PrototypePlaybackEngine = PrototypeEngine &
+  Omit<PlaybackEngine, "play" | "enqueue"> & {
+    play(trackIds: string[], startIndex?: number, options?: { chatId?: string | null }): Promise<PlayerState>;
+    enqueue(trackIds: string[], mode: EnqueueMode, options?: { chatId?: string | null }): Promise<QueueItem[]>;
+  };
 
 const results: SearchResult[] = [
   { id: "r1", title: "Under Pressure (Remastered)", channel: "Queen Official", duration_sec: 248, url: "mock://under-pressure", thumbnail_url: null, similar_in_library: true, similar_track_title: "Under Pressure — Queen" },
@@ -106,7 +144,15 @@ const duplicatePaths: Record<string, Record<number, string>> = {
   },
 };
 const pendingDuplicatePlans = new Map<string, PlanCard>();
+const pendingMockTrashPlans = new Map<string, { plan: PlanCard; trackIds: string[] }>();
+const pendingMockCoverPlans = new Map<string, { plan: PlanCard; trackIds: string[] }>();
 const pendingMockAlbumPlans = new Map<string, AlbumPlanResponse>();
+let mockCoverSquareCrop = true;
+const MOCK_BACKFILL_COVER_URI =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="hsl(165 65% 54%)"/><circle cx="60" cy="60" r="28" fill="hsl(200 14% 11%)"/><circle cx="60" cy="60" r="8" fill="hsl(165 65% 54%)"/></svg>',
+  );
 let nextMockPlanId = 1;
 let nextMockJobId = 1;
 const mockJobs: DownloadJob[] = [];
@@ -447,7 +493,243 @@ function isMockGibberish(norm: string): boolean {
   return norm.split(" ").some((w) => /[bcdfghjklmnpqrstvwxyz]{4,}/i.test(w) || (w.length >= 10 && !/[aeiou]/.test(w)));
 }
 
-export const mockEngine: PrototypeEngine = {
+const MOCK_LIBRARY_ROOT = "/Music/Udeck";
+const MOCK_SAMPLE_REL_PATH = "Fleetwood Mac/Dreams.m4a";
+
+function createInitialPlayerState(): PlayerState {
+  return {
+    status: "stop",
+    trackId: null,
+    elapsedSec: 0,
+    durationSec: 0,
+    volume: 78,
+    repeat: false,
+    random: false,
+    consume: false,
+    queueVersion: 0,
+    errorCode: null,
+    errorMessage: null,
+  };
+}
+
+function createInitialMpdSettings(): MpdSettings {
+  return {
+    socketPath: "~/.config/mpd/socket",
+    host: "127.0.0.1",
+    port: 6600,
+    hasPassword: false,
+    musicDirectoryConfigured: true,
+  };
+}
+
+type MockPlayerState = PlayerState & { songId?: string | null };
+type MockQueueItem = QueueItem & { songId?: string | null };
+
+let playerState: MockPlayerState = createInitialPlayerState();
+let playbackQueue: MockQueueItem[] = [];
+let currentQueueIndex = -1;
+let nextMockSongId = 1;
+let playbackTimer: ReturnType<typeof setInterval> | null = null;
+const playerListeners = new Set<(state: PlayerState) => void>();
+
+let mpdSettings: MpdSettings = createInitialMpdSettings();
+let mpdMusicDirectory: string | null = MOCK_LIBRARY_ROOT;
+let mpdOffline = false;
+
+function emitPlayerState(): void {
+  const snapshot = { ...playerState };
+  for (const listener of playerListeners) {
+    listener({ ...snapshot });
+  }
+}
+
+function stopPlaybackTimer(): void {
+  if (playbackTimer !== null) {
+    clearInterval(playbackTimer);
+    playbackTimer = null;
+  }
+}
+
+function recalculateQueuePositions(): void {
+  playbackQueue = playbackQueue.map((item, idx) => ({ ...item, position: idx }));
+}
+
+function resolveQueueItem(trackId: string, position: number): MockQueueItem {
+  const songId = `mock-song-${nextMockSongId++}`;
+  const track = library.find((t) => t.id === trackId);
+  if (track) {
+    return {
+      position,
+      trackId: track.id,
+      songId,
+      title: track.title,
+      artist: track.artist,
+      durationSec: track.duration_sec ?? 0,
+    };
+  }
+  return {
+    position,
+    trackId,
+    songId,
+    title: trackId,
+    artist: "Artista desconhecido",
+    durationSec: 180,
+  };
+}
+
+function pickRandomQueueIndex(length: number, excludeIndex: number): number {
+  if (length <= 1) return 0;
+  if (excludeIndex < 0 || excludeIndex >= length) {
+    return Math.floor(Math.random() * length);
+  }
+  const offset = Math.floor(Math.random() * (length - 1));
+  return offset >= excludeIndex ? offset + 1 : offset;
+}
+
+function stopAtQueueEnd(incrementQueueVersion = false): void {
+  stopPlaybackTimer();
+  currentQueueIndex = -1;
+  playerState = {
+    ...playerState,
+    status: "stop",
+    trackId: null,
+    songId: null,
+    elapsedSec: 0,
+    durationSec: 0,
+    ...(incrementQueueVersion ? { queueVersion: playerState.queueVersion + 1 } : {}),
+  };
+  emitPlayerState();
+}
+
+function advancePlaybackOnEnd(): void {
+  let queueChanged = false;
+  if (playerState.consume && currentQueueIndex >= 0 && currentQueueIndex < playbackQueue.length) {
+    playbackQueue.splice(currentQueueIndex, 1);
+    recalculateQueuePositions();
+    queueChanged = true;
+    if (playbackQueue.length === 0) {
+      stopAtQueueEnd(true);
+      return;
+    }
+    let nextIdx: number;
+    if (playerState.random) {
+      nextIdx = pickRandomQueueIndex(playbackQueue.length, -1);
+    } else if (currentQueueIndex >= playbackQueue.length) {
+      if (!playerState.repeat) {
+        stopAtQueueEnd(true);
+        return;
+      }
+      nextIdx = 0;
+    } else {
+      nextIdx = currentQueueIndex;
+    }
+    currentQueueIndex = nextIdx;
+    const nextItem = playbackQueue[nextIdx];
+    playerState = {
+      ...playerState,
+      status: "play",
+      trackId: nextItem.trackId,
+      songId: nextItem.songId ?? null,
+      elapsedSec: 0,
+      durationSec: nextItem.durationSec ?? 0,
+      queueVersion: playerState.queueVersion + 1,
+    };
+    emitPlayerState();
+    return;
+  }
+
+  if (playbackQueue.length === 0) {
+    stopAtQueueEnd(queueChanged);
+    return;
+  }
+
+  let nextIdx: number;
+  if (playerState.random) {
+    if (playbackQueue.length === 1 && !playerState.repeat) {
+      stopAtQueueEnd(false);
+      return;
+    }
+    nextIdx = pickRandomQueueIndex(playbackQueue.length, currentQueueIndex);
+  } else {
+    const candidate = currentQueueIndex + 1;
+    if (candidate >= playbackQueue.length) {
+      if (!playerState.repeat) {
+        stopAtQueueEnd(false);
+        return;
+      }
+      nextIdx = 0;
+    } else {
+      nextIdx = candidate;
+    }
+  }
+
+  currentQueueIndex = nextIdx;
+  const nextItem = playbackQueue[nextIdx];
+  playerState = {
+    ...playerState,
+    status: "play",
+    trackId: nextItem.trackId,
+    songId: nextItem.songId ?? null,
+    elapsedSec: 0,
+    durationSec: nextItem.durationSec ?? 0,
+  };
+  emitPlayerState();
+}
+
+function startPlaybackTimer(): void {
+  stopPlaybackTimer();
+  if (playerState.status !== "play") return;
+  playbackTimer = setInterval(() => {
+    if (playerState.status !== "play") {
+      stopPlaybackTimer();
+      return;
+    }
+    const nextElapsed = playerState.elapsedSec + 1;
+    if (playerState.durationSec !== null && playerState.durationSec > 0 && nextElapsed >= playerState.durationSec) {
+      advancePlaybackOnEnd();
+      return;
+    }
+    playerState = { ...playerState, elapsedSec: nextElapsed };
+    emitPlayerState();
+  }, 1000);
+}
+
+/** Reset mock playback state, queue, and MPD settings (useful for unit tests). */
+export function resetMockPlayback(): void {
+  stopPlaybackTimer();
+  playerState = createInitialPlayerState();
+  playbackQueue = [];
+  currentQueueIndex = -1;
+  nextMockSongId = 1;
+  mpdSettings = createInitialMpdSettings();
+  mpdMusicDirectory = MOCK_LIBRARY_ROOT;
+  mpdOffline = false;
+  emitPlayerState();
+}
+
+/** Simulate MPD daemon going offline or coming back online in demo/test mode. */
+export function setMockMpdOffline(offline: boolean): void {
+  mpdOffline = offline;
+  if (offline) {
+    stopPlaybackTimer();
+    playerState = {
+      ...playerState,
+      status: "offline",
+      errorCode: "MPD_OFFLINE",
+      errorMessage: "MPD indisponível",
+    };
+  } else {
+    playerState = {
+      ...playerState,
+      status: "stop",
+      errorCode: null,
+      errorMessage: null,
+    };
+  }
+  emitPlayerState();
+}
+
+export const mockEngine: PrototypePlaybackEngine = {
   async search(query, limit = 3, signal, _refresh = false, chatId = null) {
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
@@ -703,18 +985,149 @@ export const mockEngine: PrototypeEngine = {
     const index = library.findIndex((item) => item.id === trackId);
     if (index >= 0) library.splice(index, 1);
   },
+  async planTrashTracks(trackIds: string[]): Promise<PlanCard> {
+    const uniqueIds = [...new Set(trackIds.map((id) => id.trim()).filter(Boolean))];
+    const found = uniqueIds
+      .map((id) => library.find((t) => t.id === id))
+      .filter((t): t is Track => Boolean(t));
+    if (found.length === 0) {
+      throw new Error("Nenhuma faixa encontrada para mover para a lixeira.");
+    }
+    const items = found.map((t) => (t.artist ? `${t.artist} - ${t.title}` : t.title));
+    const plan: PlanCard = {
+      plan_id: `mock-trash-plan-${nextMockPlanId++}`,
+      kind: "move_to_trash",
+      title: "Plano · mover para .trash",
+      items,
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    };
+    pendingMockTrashPlans.set(plan.plan_id, {
+      plan,
+      trackIds: found.map((t) => t.id),
+    });
+    return plan;
+  },
+  async executeTrashTracks(planId: string): Promise<ActivityLogEntry> {
+    const pending = pendingMockTrashPlans.get(planId);
+    if (!pending) throw new Error("Plano expirado ou desconhecido.");
+    pendingMockTrashPlans.delete(planId);
+    const idSet = new Set(pending.trackIds);
+    const removedTracks: Track[] = [];
+    for (let i = library.length - 1; i >= 0; i -= 1) {
+      if (idSet.has(library[i].id)) {
+        removedTracks.unshift(structuredClone(library[i]));
+        library.splice(i, 1);
+      }
+    }
+    const createdAt = new Date().toISOString();
+    const entry: ActivityLogEntry = {
+      id: `mock-trash-${Date.now()}-${nextMockEventId++}`,
+      action: "move_to_trash",
+      targets: removedTracks.map((t) => (t.artist ? `${t.artist} - ${t.title}` : t.title)),
+      before_state: { tracks: removedTracks },
+      created_at: createdAt,
+      expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      undone: false,
+    };
+    activity.unshift(entry);
+    return entry;
+  },
+  async getCoverSettings(): Promise<{ square_crop: boolean }> {
+    return { square_crop: mockCoverSquareCrop };
+  },
+  async saveCoverSettings(squareCrop: boolean): Promise<{ square_crop: boolean }> {
+    mockCoverSquareCrop = Boolean(squareCrop);
+    return { square_crop: mockCoverSquareCrop };
+  },
+  async planCoverBackfill(): Promise<PlanCard> {
+    const candidates = library.filter((t) => t.status !== "missing" && !t.has_cover);
+    const items = candidates.map((t) => (t.artist ? `${t.artist} - ${t.title}` : t.title));
+    const plan: PlanCard = {
+      plan_id: `mock-cover-plan-${nextMockPlanId++}`,
+      kind: "embed_covers",
+      title: "Plano · atualizar capas",
+      items,
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    };
+    pendingMockCoverPlans.set(plan.plan_id, {
+      plan,
+      trackIds: candidates.map((t) => t.id),
+    });
+    return plan;
+  },
+  async executeCoverBackfill(planId: string): Promise<CoverBackfillResult> {
+    const pending = pendingMockCoverPlans.get(planId);
+    if (!pending) throw new Error("Plano expirado ou desconhecido.");
+    pendingMockCoverPlans.delete(planId);
+    const beforeSnapshots: Track[] = [];
+    const updatedTargets: string[] = [];
+    for (const id of pending.trackIds) {
+      const idx = library.findIndex((t) => t.id === id);
+      if (idx < 0) continue;
+      const current = library[idx];
+      if (current.status === "missing" || current.has_cover) continue;
+      beforeSnapshots.push(structuredClone(current));
+      const nextTrack: Track = {
+        ...current,
+        has_cover: true,
+        coverRef: MOCK_BACKFILL_COVER_URI,
+      };
+      nextTrack.tagsComplete = deriveTrackTagsComplete(nextTrack);
+      library[idx] = nextTrack;
+      updatedTargets.push(current.artist ? `${current.artist} - ${current.title}` : current.title);
+    }
+    let activityId: string | null = null;
+    if (beforeSnapshots.length > 0) {
+      activityId = `mock-embed-cover-${Date.now()}-${nextMockEventId++}`;
+      activity.unshift({
+        id: activityId,
+        action: "embed_cover",
+        targets: updatedTargets,
+        before_state: { tracks: beforeSnapshots },
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        undone: false,
+      });
+    }
+    return {
+      activity_id: activityId,
+      updated: beforeSnapshots.length,
+      skipped_no_source: [],
+      failed: [],
+      total: pending.trackIds.length,
+    };
+  },
   async listDuplicates() { return duplicateGroups; },
   async listActivity() { return [...activity]; },
   async undoActivity(activityId) {
-    const index = activity.findIndex((item) => item.id === activityId && !item.undone);
+    const index = activityId
+      ? activity.findIndex((item) => item.id === activityId && !item.undone)
+      : activity.findIndex((item) => item.action !== "download" && !item.undone);
     const entry = activity[index];
     if (!entry) throw new Error("Unknown mock activity ID");
-    if (entry.action === "write_tags" && Array.isArray(entry.before_state?.tracks)) {
+    if (
+      (entry.action === "write_tags" ||
+        entry.action === "embed_cover" ||
+        (entry.action as string) === "embed_covers") &&
+      Array.isArray(entry.before_state?.tracks)
+    ) {
       const beforeTracks = entry.before_state.tracks as Track[];
       for (const prev of beforeTracks) {
         const libIdx = library.findIndex((t) => t.id === prev.id);
         if (libIdx >= 0) {
-          library[libIdx] = { ...prev, tagsComplete: deriveTrackTagsComplete(prev) };
+          library[libIdx] = {
+            ...prev,
+            has_cover: Boolean(prev.has_cover),
+            coverRef: prev.coverRef ?? null,
+            tagsComplete: deriveTrackTagsComplete(prev),
+          };
+        }
+      }
+    } else if ((entry.action === "move_to_trash" || entry.action === "cleanup") && Array.isArray(entry.before_state?.tracks)) {
+      const removedTracks = entry.before_state.tracks as Track[];
+      for (const prev of removedTracks) {
+        if (!library.some((t) => t.id === prev.id)) {
+          library.unshift({ ...prev, tagsComplete: deriveTrackTagsComplete(prev) });
         }
       }
     }
@@ -1240,5 +1653,396 @@ export const mockEngine: PrototypeEngine = {
       .filter((item) => !normQ || normalizeText(item).includes(normQ))
       .sort((a, b) => a.localeCompare(b))
       .slice(0, 10);
+  },
+  async getPlayerState(): Promise<PlayerState> {
+    return { ...playerState };
+  },
+  subscribePlayer(onEvent: (state: PlayerState) => void): () => void {
+    playerListeners.add(onEvent);
+    onEvent({ ...playerState });
+    return () => {
+      playerListeners.delete(onEvent);
+    };
+  },
+  async play(
+    trackIds: string[],
+    startIndex = 0,
+    options?: { chatId?: string | null }
+  ): Promise<PlayerState> {
+    if (mpdOffline) {
+      stopPlaybackTimer();
+      playerState = {
+        ...playerState,
+        status: "offline",
+        errorCode: "MPD_OFFLINE",
+        errorMessage: "MPD indisponível",
+      };
+      emitPlayerState();
+      return { ...playerState };
+    }
+    const validIds = trackIds.map((id) => id.trim()).filter((id) => id.length > 0);
+    if (validIds.length === 0) {
+      playbackQueue = [];
+      stopAtQueueEnd(true);
+      return { ...playerState };
+    }
+    playbackQueue = validIds.map((id, idx) => resolveQueueItem(id, idx));
+    const idx = Math.max(0, Math.min(playbackQueue.length - 1, Math.trunc(startIndex)));
+    currentQueueIndex = idx;
+    const current = playbackQueue[idx];
+    playerState = {
+      ...playerState,
+      status: "play",
+      trackId: current.trackId,
+      songId: current.songId ?? null,
+      elapsedSec: 0,
+      durationSec: current.durationSec ?? 0,
+      queueVersion: playerState.queueVersion + 1,
+      errorCode: null,
+      errorMessage: null,
+    };
+    startPlaybackTimer();
+    emitPlayerState();
+    const chatId = options?.chatId?.trim();
+    if (chatId) {
+      appendDemoChatEvent({
+        chatId,
+        type: "playback_started",
+        actor: "engine",
+        payload: {
+          trackIds: validIds,
+          count: validIds.length,
+          title: current.title,
+        },
+      });
+    }
+    return { ...playerState };
+  },
+  async enqueue(
+    trackIds: string[],
+    mode: EnqueueMode,
+    options?: { chatId?: string | null }
+  ): Promise<QueueItem[]> {
+    const validIds = trackIds.map((id) => id.trim()).filter((id) => id.length > 0);
+    if (validIds.length === 0) {
+      return playbackQueue.map((item) => ({ ...item }));
+    }
+    const newItems = validIds.map((id, idx) => resolveQueueItem(id, idx));
+    if (mode === "next") {
+      const insertAt = currentQueueIndex >= 0 ? currentQueueIndex + 1 : 0;
+      playbackQueue.splice(insertAt, 0, ...newItems);
+    } else {
+      playbackQueue.push(...newItems);
+    }
+    recalculateQueuePositions();
+    playerState = {
+      ...playerState,
+      queueVersion: playerState.queueVersion + 1,
+    };
+    emitPlayerState();
+    const chatId = options?.chatId?.trim();
+    if (chatId) {
+      appendDemoChatEvent({
+        chatId,
+        type: "playback_enqueued",
+        actor: "user",
+        payload: {
+          trackIds: validIds,
+          count: validIds.length,
+          mode,
+        },
+      });
+    }
+    return playbackQueue.map((item) => ({ ...item }));
+  },
+  async pause(): Promise<PlayerState> {
+    if (playerState.status === "play") {
+      stopPlaybackTimer();
+      playerState = { ...playerState, status: "pause" };
+      emitPlayerState();
+    }
+    return { ...playerState };
+  },
+  async resume(): Promise<PlayerState> {
+    if (mpdOffline) {
+      return { ...playerState };
+    }
+    if (playerState.status === "pause" && currentQueueIndex >= 0 && currentQueueIndex < playbackQueue.length) {
+      playerState = { ...playerState, status: "play" };
+      startPlaybackTimer();
+      emitPlayerState();
+    } else if (playerState.status === "stop" && playbackQueue.length > 0) {
+      const idx = currentQueueIndex >= 0 && currentQueueIndex < playbackQueue.length ? currentQueueIndex : 0;
+      currentQueueIndex = idx;
+      const item = playbackQueue[idx];
+      playerState = {
+        ...playerState,
+        status: "play",
+        trackId: item.trackId,
+        songId: item.songId ?? null,
+        elapsedSec: 0,
+        durationSec: item.durationSec ?? 0,
+      };
+      startPlaybackTimer();
+      emitPlayerState();
+    }
+    return { ...playerState };
+  },
+  async next(): Promise<PlayerState> {
+    if (mpdOffline || playbackQueue.length === 0) {
+      if (!mpdOffline && playbackQueue.length === 0) {
+        stopAtQueueEnd(false);
+      }
+      return { ...playerState };
+    }
+    let nextIdx: number;
+    if (playerState.random) {
+      if (playbackQueue.length === 1 && !playerState.repeat) {
+        stopAtQueueEnd(false);
+        return { ...playerState };
+      }
+      nextIdx = pickRandomQueueIndex(playbackQueue.length, currentQueueIndex);
+    } else {
+      const candidate = currentQueueIndex < 0 ? 0 : currentQueueIndex + 1;
+      if (candidate >= playbackQueue.length) {
+        if (!playerState.repeat) {
+          stopAtQueueEnd(false);
+          return { ...playerState };
+        }
+        nextIdx = 0;
+      } else {
+        nextIdx = candidate;
+      }
+    }
+    currentQueueIndex = nextIdx;
+    const item = playbackQueue[nextIdx];
+    playerState = {
+      ...playerState,
+      status: "play",
+      trackId: item.trackId,
+      songId: item.songId ?? null,
+      elapsedSec: 0,
+      durationSec: item.durationSec ?? 0,
+    };
+    startPlaybackTimer();
+    emitPlayerState();
+    return { ...playerState };
+  },
+  async prev(): Promise<PlayerState> {
+    if (mpdOffline || playbackQueue.length === 0) {
+      return { ...playerState };
+    }
+    const prevIdx =
+      currentQueueIndex > 0
+        ? currentQueueIndex - 1
+        : playerState.repeat
+          ? playbackQueue.length - 1
+          : 0;
+    currentQueueIndex = prevIdx;
+    const item = playbackQueue[prevIdx];
+    playerState = {
+      ...playerState,
+      status: "play",
+      trackId: item.trackId,
+      songId: item.songId ?? null,
+      elapsedSec: 0,
+      durationSec: item.durationSec ?? 0,
+    };
+    startPlaybackTimer();
+    emitPlayerState();
+    return { ...playerState };
+  },
+  async seek(elapsedSec: number): Promise<PlayerState> {
+    const maxDuration = playerState.durationSec ?? 0;
+    const clamped = Math.max(0, Math.min(maxDuration, elapsedSec));
+    playerState = { ...playerState, elapsedSec: clamped };
+    emitPlayerState();
+    return { ...playerState };
+  },
+  async setVolume(volume: number): Promise<PlayerState> {
+    const clamped = Math.round(Math.max(0, Math.min(100, volume)));
+    playerState = { ...playerState, volume: clamped };
+    emitPlayerState();
+    return { ...playerState };
+  },
+  async setOptions(options: PlayerOptionsPatch): Promise<PlayerState> {
+    playerState = {
+      ...playerState,
+      ...(options.repeat !== undefined ? { repeat: Boolean(options.repeat) } : {}),
+      ...(options.random !== undefined ? { random: Boolean(options.random) } : {}),
+      ...(options.consume !== undefined ? { consume: Boolean(options.consume) } : {}),
+    };
+    emitPlayerState();
+    return { ...playerState };
+  },
+  async getQueue(): Promise<QueueItem[]> {
+    return playbackQueue.map((item) => ({ ...item }));
+  },
+  async moveQueueItem(fromPosition: number, toPosition: number): Promise<QueueItem[]> {
+    if (
+      fromPosition >= 0 &&
+      fromPosition < playbackQueue.length &&
+      toPosition >= 0 &&
+      toPosition < playbackQueue.length &&
+      fromPosition !== toPosition
+    ) {
+      const [moved] = playbackQueue.splice(fromPosition, 1);
+      playbackQueue.splice(toPosition, 0, moved);
+      recalculateQueuePositions();
+      if (currentQueueIndex === fromPosition) {
+        currentQueueIndex = toPosition;
+      } else if (fromPosition < currentQueueIndex && toPosition >= currentQueueIndex) {
+        currentQueueIndex -= 1;
+      } else if (fromPosition > currentQueueIndex && toPosition <= currentQueueIndex) {
+        currentQueueIndex += 1;
+      }
+      playerState = { ...playerState, queueVersion: playerState.queueVersion + 1 };
+      emitPlayerState();
+    }
+    return playbackQueue.map((item) => ({ ...item }));
+  },
+  async removeQueueItem(position: number): Promise<QueueItem[]> {
+    if (position < 0 || position >= playbackQueue.length) {
+      return playbackQueue.map((item) => ({ ...item }));
+    }
+    playbackQueue.splice(position, 1);
+    recalculateQueuePositions();
+    if (playbackQueue.length === 0) {
+      stopAtQueueEnd(true);
+      return [];
+    }
+    if (position === currentQueueIndex) {
+      if (currentQueueIndex >= playbackQueue.length) {
+        stopAtQueueEnd(true);
+        return playbackQueue.map((item) => ({ ...item }));
+      }
+      const nextItem = playbackQueue[currentQueueIndex];
+      playerState = {
+        ...playerState,
+        trackId: nextItem.trackId,
+        songId: nextItem.songId ?? null,
+        elapsedSec: 0,
+        durationSec: nextItem.durationSec ?? 0,
+        queueVersion: playerState.queueVersion + 1,
+      };
+    } else {
+      if (position < currentQueueIndex) {
+        currentQueueIndex -= 1;
+      }
+      playerState = {
+        ...playerState,
+        queueVersion: playerState.queueVersion + 1,
+      };
+    }
+    emitPlayerState();
+    return playbackQueue.map((item) => ({ ...item }));
+  },
+  async clearQueue(): Promise<QueueItem[]> {
+    playbackQueue = [];
+    stopAtQueueEnd(true);
+    return [];
+  },
+  async getMpdSettings(): Promise<MpdSettings> {
+    return { ...mpdSettings };
+  },
+  async saveMpdSettings(patch: MpdSettingsPatch): Promise<MpdSettings> {
+    const parsed = MpdSettingsPatchSchema.parse(patch);
+    if (parsed.host !== undefined && !isLoopbackHost(parsed.host)) {
+      throw new Error("Host do MPD deve usar apenas loopback");
+    }
+    const nextMusicDir =
+      parsed.musicDirectory !== undefined
+        ? parsed.musicDirectory?.trim() || null
+        : mpdMusicDirectory;
+    mpdMusicDirectory = nextMusicDir;
+    mpdSettings = {
+      socketPath:
+        parsed.socketPath !== undefined
+          ? parsed.socketPath?.trim() || null
+          : mpdSettings.socketPath,
+      host: parsed.host !== undefined ? parsed.host.trim() : mpdSettings.host,
+      port: parsed.port !== undefined ? parsed.port : mpdSettings.port,
+      hasPassword:
+        parsed.password !== undefined
+          ? Boolean(parsed.password && parsed.password.length > 0)
+          : mpdSettings.hasPassword,
+      musicDirectoryConfigured: mpdMusicDirectory !== null,
+    };
+    return { ...mpdSettings };
+  },
+  async testMpdConnection(): Promise<MpdConnectionTestResult> {
+    const endpointLabel = mpdSettings.socketPath?.trim()
+      ? mpdSettings.socketPath.trim()
+      : `${mpdSettings.host}:${mpdSettings.port}`;
+    if (mpdOffline) {
+      stopPlaybackTimer();
+      playerState = {
+        ...playerState,
+        status: "offline",
+        errorCode: "MPD_OFFLINE",
+        errorMessage: "MPD indisponível",
+      };
+      emitPlayerState();
+      return {
+        ok: false,
+        banner: null,
+        endpointLabel,
+        libraryInsideMusicDir: null,
+        errorCode: "MPD_OFFLINE",
+        errorMessage: "MPD indisponível",
+      };
+    }
+    if (!isLoopbackHost(mpdSettings.host)) {
+      const msg = "Host do MPD deve usar apenas loopback";
+      playerState = {
+        ...playerState,
+        errorCode: "INVALID_HOST",
+        errorMessage: msg,
+      };
+      emitPlayerState();
+      return {
+        ok: false,
+        banner: null,
+        endpointLabel,
+        libraryInsideMusicDir: null,
+        errorCode: "INVALID_HOST",
+        errorMessage: msg,
+      };
+    }
+    try {
+      mapLibraryRelToMpdUri(MOCK_LIBRARY_ROOT, mpdMusicDirectory ?? "", MOCK_SAMPLE_REL_PATH);
+    } catch {
+      const msg = "Biblioteca fora do music_directory do MPD";
+      playerState = {
+        ...playerState,
+        errorCode: "LIBRARY_OUTSIDE_MPD",
+        errorMessage: msg,
+      };
+      emitPlayerState();
+      return {
+        ok: false,
+        banner: "OK MPD 0.24.0",
+        endpointLabel,
+        libraryInsideMusicDir: false,
+        errorCode: "LIBRARY_OUTSIDE_MPD",
+        errorMessage: msg,
+      };
+    }
+    if (playerState.errorCode !== null || playerState.errorMessage !== null) {
+      playerState = {
+        ...playerState,
+        errorCode: null,
+        errorMessage: null,
+      };
+      emitPlayerState();
+    }
+    return {
+      ok: true,
+      banner: "OK MPD 0.24.0",
+      endpointLabel,
+      libraryInsideMusicDir: true,
+      errorCode: null,
+      errorMessage: null,
+    };
   },
 };

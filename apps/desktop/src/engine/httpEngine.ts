@@ -16,7 +16,11 @@ import {
   LibraryQueryResultSchema,
   LlmDuplicateVerdictSchema,
   ModelStatusSchema,
+  MpdConnectionTestResultSchema,
+  MpdSettingsSchema,
   PlanCardSchema,
+  PlayerStateSchema,
+  QueueItemSchema,
   SearchResultSchema,
   TrackSchema,
   normalizeText,
@@ -45,19 +49,44 @@ import {
   type DownloadJob,
   type DuplicateAction,
   type DuplicateGroup,
+  type EnqueueMode,
   type IntentMode,
   type IntentProposal,
   type LibraryFilters,
   type LibraryQueryResult,
   type LlmDuplicateVerdict,
   type ModelStatus,
+  type MpdConnectionTestResult,
+  type MpdSettings,
+  type MpdSettingsPatch,
   type PersistedChatMessage,
   type PlanCard,
+  type PlaybackEngine,
+  type PlayerOptionsPatch,
+  type PlayerState,
+  type QueueItem,
   type SearchResult,
   type Track,
   type UdeckEngine,
 } from "@udeck/contracts";
-import { mockEngine } from "../mockEngine";
+import { mockEngine, type CoverBackfillResult } from "../mockEngine";
+
+function mapTrackCover(track: Track): Track {
+  const rawCover = track.coverRef?.trim() ?? "";
+  if (rawCover.startsWith("/api/")) {
+    if (rawCover.includes("..") || /[?&](token|access_token|auth|key|secret)=/i.test(rawCover)) {
+      return { ...track, coverRef: null };
+    }
+    return { ...track, coverRef: `/local-api${rawCover}` };
+  }
+  if (rawCover.startsWith("/local-api/")) {
+    return track;
+  }
+  if (track.has_cover && !rawCover) {
+    return { ...track, coverRef: `/local-api/api/tracks/${encodeURIComponent(track.id)}/cover` };
+  }
+  return track;
+}
 
 export interface HttpEngineOptions {
   /** Loopback URL reported by the desktop host, or the local Vite proxy path. */
@@ -70,7 +99,7 @@ export interface HttpEngineOptions {
 export type DownloadStreamStatus = "connecting" | "connected" | "disconnected";
 
 /** FastAPI implementation for desktop. The host owns sidecar startup and credentials. */
-export class HttpEngine implements UdeckEngine {
+export class HttpEngine implements UdeckEngine, PlaybackEngine {
   private readonly baseUrl: string;
   private readonly authorization?: string;
   private readonly request: typeof fetch;
@@ -174,7 +203,12 @@ export class HttpEngine implements UdeckEngine {
   subscribeDownloads(onEvent: (job: DownloadJob) => void, onStatus?: (status: DownloadStreamStatus) => void): () => void {
     const controller = new AbortController();
     onStatus?.("connecting");
-    void this.readDownloadEvents(controller.signal, onEvent, onStatus).catch((error: unknown) => {
+    void this.readSseEvents(
+      "/api/downloads/events",
+      controller.signal,
+      (raw) => onEvent(DownloadJobSchema.parse(JSON.parse(raw))),
+      onStatus,
+    ).catch((error: unknown) => {
       if (!controller.signal.aborted) console.error("Udeck download event stream failed", error);
     }).finally(() => {
       if (!controller.signal.aborted) onStatus?.("disconnected");
@@ -182,8 +216,13 @@ export class HttpEngine implements UdeckEngine {
     return () => controller.abort();
   }
 
-  private async readDownloadEvents(signal: AbortSignal, onEvent: (job: DownloadJob) => void, onStatus?: (status: DownloadStreamStatus) => void): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/api/downloads/events`, {
+  private async readSseEvents(
+    path: string,
+    signal: AbortSignal,
+    onData: (rawJson: string) => void,
+    onStatus?: (status: DownloadStreamStatus) => void,
+  ): Promise<void> {
+    const response = await this.request(`${this.baseUrl}${path}`, {
       headers: {
         Accept: "text/event-stream",
         ...(this.authorization ? { Authorization: this.authorization } : {}),
@@ -206,8 +245,12 @@ export class HttpEngine implements UdeckEngine {
         while (boundary >= 0) {
           const block = buffer.slice(0, boundary);
           buffer = buffer.slice(boundary + 2);
-          const event = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-          if (event) onEvent(DownloadJobSchema.parse(JSON.parse(event)));
+          const event = block
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trimStart())
+            .join("\n");
+          if (event) onData(event);
           boundary = buffer.indexOf("\n\n");
         }
       }
@@ -221,7 +264,7 @@ export class HttpEngine implements UdeckEngine {
     const params = new URLSearchParams();
     if (query) params.set("q", query);
     const rows = await this.call<unknown>(`/api/library${params.size ? `?${params}` : ""}`);
-    return TrackSchema.array().parse(rows);
+    return TrackSchema.array().parse(rows).map(mapTrackCover);
   }
 
   async queryLibrary(
@@ -264,7 +307,8 @@ export class HttpEngine implements UdeckEngine {
     const payload = await this.call<unknown>(`/api/library?${params.toString()}`, {
       signal: options.signal,
     });
-    return LibraryQueryResultSchema.parse(payload);
+    const parsed = LibraryQueryResultSchema.parse(payload);
+    return { ...parsed, items: parsed.items.map(mapTrackCover) };
   }
 
   async scanLibrary(): Promise<{ scanned: number; added: number; removed: number }> {
@@ -273,11 +317,53 @@ export class HttpEngine implements UdeckEngine {
 
   async refreshLibrary(): Promise<Track[]> {
     const res = await this.call<{ tracks: unknown }>("/api/library/refresh", { method: "POST" });
-    return TrackSchema.array().parse(res.tracks);
+    return TrackSchema.array().parse(res.tracks).map(mapTrackCover);
   }
 
   async removeTrackFromIndex(trackId: string): Promise<void> {
     await this.call(`/api/library/${encodeURIComponent(trackId)}`, { method: "DELETE" });
+  }
+
+  async planTrashTracks(trackIds: string[]): Promise<PlanCard> {
+    return PlanCardSchema.parse(
+      await this.call("/api/tracks/trash/plan", {
+        method: "POST",
+        body: JSON.stringify({ track_ids: trackIds }),
+      }),
+    );
+  }
+
+  async executeTrashTracks(planId: string): Promise<ActivityLogEntry> {
+    return ActivityLogEntrySchema.parse(
+      await this.call("/api/tracks/trash/execute", {
+        method: "POST",
+        body: JSON.stringify({ plan_id: planId }),
+      }),
+    );
+  }
+
+  async getCoverSettings(): Promise<{ square_crop: boolean }> {
+    const res = await this.call<{ square_crop?: unknown }>("/api/settings/covers");
+    return { square_crop: Boolean(res.square_crop) };
+  }
+
+  async saveCoverSettings(squareCrop: boolean): Promise<{ square_crop: boolean }> {
+    const res = await this.call<{ square_crop?: unknown }>("/api/settings/covers", {
+      method: "POST",
+      body: JSON.stringify({ square_crop: Boolean(squareCrop) }),
+    });
+    return { square_crop: Boolean(res.square_crop) };
+  }
+
+  async planCoverBackfill(): Promise<PlanCard> {
+    return PlanCardSchema.parse(await this.call("/api/tracks/covers/plan", { method: "POST" }));
+  }
+
+  async executeCoverBackfill(planId: string): Promise<CoverBackfillResult> {
+    return this.call<CoverBackfillResult>("/api/tracks/covers/execute", {
+      method: "POST",
+      body: JSON.stringify({ plan_id: planId }),
+    });
   }
 
   async listDuplicates(): Promise<DuplicateGroup[]> {
@@ -509,5 +595,134 @@ export class HttpEngine implements UdeckEngine {
 
   async suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]> {
     return mockEngine.suggestMetadata(field, query);
+  }
+
+  async getPlayerState(): Promise<PlayerState> {
+    return PlayerStateSchema.parse(await this.call("/player/state"));
+  }
+
+  subscribePlayer(onEvent: (state: PlayerState) => void): () => void {
+    const controller = new AbortController();
+    let receivedSseEvent = false;
+    void this.readSseEvents("/player/events", controller.signal, (raw) => {
+      try {
+        const parsed = PlayerStateSchema.parse(JSON.parse(raw));
+        receivedSseEvent = true;
+        onEvent(parsed);
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) console.error("Udeck player event parse failed", error);
+      }
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) console.error("Udeck player event stream failed", error);
+    });
+    void this.getPlayerState()
+      .then((state) => {
+        if (!controller.signal.aborted && !receivedSseEvent) onEvent(state);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }
+
+  async play(trackIds: string[], startIndex = 0): Promise<PlayerState> {
+    return PlayerStateSchema.parse(
+      await this.call("/player/play", {
+        method: "POST",
+        body: JSON.stringify({ trackIds, startIndex }),
+      }),
+    );
+  }
+
+  async enqueue(trackIds: string[], mode: EnqueueMode): Promise<QueueItem[]> {
+    return QueueItemSchema.array().parse(
+      await this.call("/player/enqueue", {
+        method: "POST",
+        body: JSON.stringify({ trackIds, mode }),
+      }),
+    );
+  }
+
+  async pause(): Promise<PlayerState> {
+    return PlayerStateSchema.parse(await this.call("/player/pause", { method: "POST" }));
+  }
+
+  async resume(): Promise<PlayerState> {
+    return PlayerStateSchema.parse(await this.call("/player/resume", { method: "POST" }));
+  }
+
+  async next(): Promise<PlayerState> {
+    return PlayerStateSchema.parse(await this.call("/player/next", { method: "POST" }));
+  }
+
+  async prev(): Promise<PlayerState> {
+    return PlayerStateSchema.parse(await this.call("/player/prev", { method: "POST" }));
+  }
+
+  async seek(elapsedSec: number): Promise<PlayerState> {
+    return PlayerStateSchema.parse(
+      await this.call("/player/seek", {
+        method: "POST",
+        body: JSON.stringify({ elapsedSec }),
+      }),
+    );
+  }
+
+  async setVolume(volume: number): Promise<PlayerState> {
+    return PlayerStateSchema.parse(
+      await this.call("/player/volume", {
+        method: "POST",
+        body: JSON.stringify({ volume }),
+      }),
+    );
+  }
+
+  async setOptions(options: PlayerOptionsPatch): Promise<PlayerState> {
+    return PlayerStateSchema.parse(
+      await this.call("/player/options", {
+        method: "POST",
+        body: JSON.stringify(options),
+      }),
+    );
+  }
+
+  async getQueue(): Promise<QueueItem[]> {
+    return QueueItemSchema.array().parse(await this.call("/player/queue"));
+  }
+
+  async moveQueueItem(fromPosition: number, toPosition: number): Promise<QueueItem[]> {
+    return QueueItemSchema.array().parse(
+      await this.call("/player/queue/move", {
+        method: "POST",
+        body: JSON.stringify({ fromPosition, toPosition }),
+      }),
+    );
+  }
+
+  async removeQueueItem(position: number): Promise<QueueItem[]> {
+    return QueueItemSchema.array().parse(
+      await this.call(`/player/queue/${encodeURIComponent(String(position))}`, {
+        method: "DELETE",
+      }),
+    );
+  }
+
+  async clearQueue(): Promise<QueueItem[]> {
+    return QueueItemSchema.array().parse(await this.call("/player/queue", { method: "DELETE" }));
+  }
+
+  async getMpdSettings(): Promise<MpdSettings> {
+    return MpdSettingsSchema.parse(await this.call("/player/settings"));
+  }
+
+  async saveMpdSettings(patch: MpdSettingsPatch): Promise<MpdSettings> {
+    return MpdSettingsSchema.parse(
+      await this.call("/player/settings", {
+        method: "POST",
+        body: JSON.stringify(patch),
+      }),
+    );
+  }
+
+  async testMpdConnection(): Promise<MpdConnectionTestResult> {
+    return MpdConnectionTestResultSchema.parse(await this.call("/player/test", { method: "POST" }));
   }
 }

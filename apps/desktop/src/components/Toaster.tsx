@@ -47,7 +47,12 @@ function ToastCard({ toast }: { toast: ToastItem }) {
     }
   };
 
-  const Icon = toast.kind === "error" ? TriangleAlert : toast.kind === "info" ? Info : CircleCheck;
+  const Icon =
+    toast.kind === "error" || toast.kind === "warning"
+      ? TriangleAlert
+      : toast.kind === "info"
+        ? Info
+        : CircleCheck;
 
   return (
     <div

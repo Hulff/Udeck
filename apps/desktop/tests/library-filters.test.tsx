@@ -159,7 +159,7 @@ describe("Biblioteca filters, sorting, persistence, and stale-request protection
     expect(sortSelect.value).toBe("recent:desc");
 
     const orderedTitles = () =>
-      Array.from(document.querySelectorAll(".library-row strong")).map((el) => el.textContent);
+      Array.from(document.querySelectorAll(".library-dense-row strong")).map((el) => el.textContent);
 
     const cases: Array<[string, string[]]> = [
       ["recent:desc", ["Café da Manhã", "Água de Beber"]],

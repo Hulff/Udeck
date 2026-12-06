@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AudioLines,
   ArrowUp,
   Check,
   Copy,
   Download,
+  Headphones,
   History,
   Library,
   MessageSquarePlus,
@@ -15,6 +16,7 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
+  TriangleAlert,
   Undo2,
   X,
   Zap,
@@ -26,6 +28,8 @@ import {
   generateChatTitle,
   getJobBatchId,
   getJobErrorMessage,
+  isLoopbackHost,
+  normalizeText,
   restorePersistedMessages,
   sanitizeMessagesForPersistence,
   stripCommandWords,
@@ -43,31 +47,51 @@ import {
   type DownloadFormat,
   type DownloadJob,
   type DuplicateGroup,
+  type EnqueueMode,
   type IntentMode,
   type ModelStatus,
+  type MpdConnectionTestResult,
+  type MpdSettings,
+  type MpdSettingsPatch,
   type PlanCard,
+  type PlayerState,
+  type QueueItem,
   type SearchResult,
   type Track,
   type TrackTagsPatch,
   type UserChatMessage,
 } from "@udeck/contracts";
-import { mockEngine, type PrototypeEngine } from "./mockEngine";
+import { mockEngine, type PrototypeEngine, type PrototypePlaybackEngine } from "./mockEngine";
 import { HttpEngine } from "./engine/httpEngine";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
 import { ChatMessageList } from "./components/ChatMessageList";
 import { ChatSidebarSection } from "./components/ChatSidebarSection";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
+import { NowPlayingBar } from "./components/NowPlayingBar";
+import { PlayerView } from "./components/PlayerView";
+import { QueueDrawer } from "./components/QueueDrawer";
 import { Toaster } from "./components/Toaster";
+import { Input } from "./components/ui/input";
+import { Label } from "./components/ui/label";
+import { useMediaSession } from "./hooks/useMediaSession";
 import { notify } from "./lib/notify";
+import { getQueueItemSongId, playbackClockStore, usePlaybackClock } from "./lib/playbackClock";
+import {
+  loadPersistedLibraryView,
+  savePersistedLibraryView,
+  type LibraryViewMode,
+} from "./lib/libraryViews";
 
-type Page = "chat" | "library" | "duplicates" | "history" | "settings";
+type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings";
 type EngineMode = "demo" | "api";
 type ConnectionState = "connecting" | "connected" | "disconnected";
 type ReviewPlan =
   | { type: "download"; result: SearchResult; messageId?: string; requestId?: string }
   | { type: "retry"; job: DownloadJob; messageId?: string; requestId?: string }
   | { type: "duplicates"; details: PlanCard }
+  | { type: "trash_tracks"; details: PlanCard; tracks: Track[] }
+  | { type: "embed_covers"; details: PlanCard }
   | { type: "remove_index"; track: Track }
   | { type: "cancel_batch"; batchId: string; title: string; activeCount: number }
   | { type: "clear_chat" }
@@ -84,6 +108,7 @@ export interface AppProps {
   engineOverride?: PrototypeEngine;
   implementedModes?: IntentMode[];
   relevanceThreshold?: number;
+  enableMediaSession?: boolean;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -92,7 +117,56 @@ const MODE_LABELS: Record<IntentMode, string> = {
   latest: "Últimas",
 };
 
-const defaultHttpEngine = new HttpEngine({ baseUrl: "/local-api" });
+export const defaultHttpEngine = new HttpEngine({ baseUrl: "/local-api" });
+
+function createDefaultPlayerState(): PlayerState {
+  return {
+    status: "stop",
+    trackId: null,
+    elapsedSec: 0,
+    durationSec: 0,
+    volume: 78,
+    repeat: false,
+    random: false,
+    consume: false,
+    queueVersion: 0,
+    errorCode: null,
+    errorMessage: null,
+  };
+}
+
+function isPlaybackEngine(candidate: unknown): candidate is PrototypePlaybackEngine {
+  if (!candidate || typeof candidate !== "object") return false;
+  const obj = candidate as Record<string, unknown>;
+  return (
+    typeof obj.getPlayerState === "function" &&
+    typeof obj.play === "function" &&
+    typeof obj.enqueue === "function" &&
+    typeof obj.getQueue === "function" &&
+    typeof obj.getMpdSettings === "function" &&
+    typeof obj.saveMpdSettings === "function" &&
+    typeof obj.testMpdConnection === "function"
+  );
+}
+
+function findLibraryTrackForTitle(rawTitle: string, tracks: Track[], outputPath?: string): Track | undefined {
+  if (outputPath) {
+    const cleanOut = outputPath.replace(/\\/g, "/").trim().toLowerCase();
+    const byPath = tracks.find((t) => {
+      const tp = t.path.replace(/\\/g, "/").trim().toLowerCase();
+      return tp === cleanOut || tp.endsWith(`/${cleanOut}`) || cleanOut.endsWith(`/${tp}`);
+    });
+    if (byPath) return byPath;
+  }
+  const norm = normalizeText(rawTitle);
+  if (!norm) return undefined;
+  const exact = tracks.find((t) => normalizeText(t.title) === norm);
+  if (exact) return exact;
+  return tracks.find((t) => {
+    const titleNorm = normalizeText(t.title);
+    return titleNorm.length >= 3 && (norm.includes(titleNorm) || titleNorm.includes(norm));
+  });
+}
 
 function makeId(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -152,8 +226,17 @@ function summarizePendingAppMessage(msg: AppChatMessage, openAlbumPlan?: BoundAl
 function parseLocationState(): { page: Page; chatId: string | null } {
   if (typeof window === "undefined") return { page: "chat", chatId: null };
   const hash = window.location.hash.replace(/^#/, "");
-  if (hash === "library" || hash === "duplicates" || hash === "history" || hash === "settings") {
+  if (
+    hash === "library" ||
+    hash === "player" ||
+    hash === "duplicates" ||
+    hash === "history" ||
+    hash === "settings"
+  ) {
     return { page: hash, chatId: null };
+  }
+  if (/^\/player\/?$/.test(window.location.pathname)) {
+    return { page: "player", chatId: null };
   }
   const match = window.location.pathname.match(/^\/chat\/([^/]+)\/?$/);
   if (match) {
@@ -173,13 +256,27 @@ function pushChatUrl(chatId: string | null, replace = false): void {
   window.history[replace ? "replaceState" : "pushState"]({ page: "chat", chatId }, "", targetPath);
 }
 
+function pushPageUrl(nextPage: Exclude<Page, "chat">, replace = false): void {
+  if (typeof window === "undefined") return;
+  if (nextPage === "player") {
+    if (window.location.pathname === "/player" && !window.location.hash) return;
+    window.history[replace ? "replaceState" : "pushState"]({ page: "player" }, "", "/player");
+    return;
+  }
+  if (/^\/player\/?$/.test(window.location.pathname) || window.location.hash) {
+    window.history[replace ? "replaceState" : "pushState"]({ page: nextPage }, "", "/chat");
+  }
+}
+
 export function App({
   initialEngineMode = "api",
   engineOverride,
   implementedModes = ["track", "album", "latest"],
   relevanceThreshold = 0.55,
+  enableMediaSession = false,
 }: AppProps = {}) {
   const isWideDesktop = useIsWideDesktop();
+  const clock = usePlaybackClock();
   const [page, setPage] = useState<Page>(() => parseLocationState().page);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [recentChats, setRecentChats] = useState<ChatSession[]>([]);
@@ -199,6 +296,7 @@ export function App({
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
   const [library, setLibrary] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
+  const [libraryViewMode, setLibraryViewMode] = useState<LibraryViewMode>(() => loadPersistedLibraryView());
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);
   const [jobActionId, setJobActionId] = useState<string | null>(null);
@@ -214,13 +312,33 @@ export function App({
   const [menuOpen, setMenuOpen] = useState(false);
   const [trashSelected, setTrashSelected] = useState(true);
   const [preferredFormat, setPreferredFormat] = useState<DownloadFormat>("m4a");
+  const [coverSquareCrop, setCoverSquareCrop] = useState(true);
+  const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>(initialEngineMode);
   const [connection, setConnection] = useState<ConnectionState>(
     engineOverride || initialEngineMode === "demo" ? "connected" : "connecting",
   );
   const [chatHydrationTick, setChatHydrationTick] = useState(0);
+  const [playerState, setPlayerState] = useState<PlayerState>(createDefaultPlayerState);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
+  const [playbackAttempted, setPlaybackAttempted] = useState(false);
+  const [mpdSocketPath, setMpdSocketPath] = useState("~/.config/mpd/socket");
+  const [mpdHost, setMpdHost] = useState("127.0.0.1");
+  const [mpdPort, setMpdPort] = useState("6600");
+  const [mpdPassword, setMpdPassword] = useState("");
+  const [mpdHasPassword, setMpdHasPassword] = useState(false);
+  const [mpdMusicDir, setMpdMusicDir] = useState("");
+  const [mpdMusicDirDirty, setMpdMusicDirDirty] = useState(false);
+  const [mpdMusicDirConfigured, setMpdMusicDirConfigured] = useState(false);
+  const [mpdTestResult, setMpdTestResult] = useState<MpdConnectionTestResult | null>(null);
+  const [mpdHostError, setMpdHostError] = useState<string | null>(null);
+  const [mpdPortError, setMpdPortError] = useState<string | null>(null);
+  const [mpdSaving, setMpdSaving] = useState(false);
+  const [mpdTesting, setMpdTesting] = useState(false);
 
   const demoChosenRef = useRef(initialEngineMode === "demo");
+  const mpdSectionRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuWasOpenRef = useRef(false);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -245,8 +363,14 @@ export function App({
   const pageRef = useRef<Page>(page);
   pageRef.current = page;
   const lastFocusRefreshRef = useRef<number>(0);
+  const warnedCoverJobIdsRef = useRef<Set<string>>(new Set());
 
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultHttpEngine);
+  const playbackEngine: PrototypePlaybackEngine | null = isPlaybackEngine(engine)
+    ? engine
+    : engineMode === "demo" && !engineOverride
+      ? mockEngine
+      : null;
   const implementedModeSet = new Set<IntentMode>(implementedModes);
 
   const downloadEntries = groupDownloadEntries(downloadJobs);
@@ -289,7 +413,111 @@ export function App({
   useEffect(() => {
     if (engineMode === "api" && connection !== "connected") return;
     void engine.getModelStatus().then(setModelStatus).catch(() => undefined);
+    if (engine.getCoverSettings) {
+      void engine
+        .getCoverSettings()
+        .then((cfg) => setCoverSquareCrop(Boolean(cfg.square_crop)))
+        .catch(() => undefined);
+    }
   }, [engine, engineMode, connection]);
+
+  useEffect(() => {
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    void engine
+      .listLibrary()
+      .then((tracks) => {
+        if (!cancelled) setLibrary(tracks);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, engineMode, connection, libraryRefreshSignal]);
+
+  function receivePlayerState(next: PlayerState) {
+    setPlayerState(next);
+    playbackClockStore.applySnapshot(next);
+  }
+
+  useEffect(() => {
+    if (!playbackEngine || (engineMode === "api" && connection !== "connected")) {
+      if (!playbackEngine) {
+        receivePlayerState(createDefaultPlayerState());
+        setQueue([]);
+      }
+      return;
+    }
+    let cancelled = false;
+    const applyState = (next: PlayerState) => {
+      if (!cancelled) receivePlayerState(next);
+    };
+    let unsubscribe: (() => void) | undefined;
+    if (typeof playbackEngine.subscribePlayer === "function") {
+      unsubscribe = playbackEngine.subscribePlayer(applyState);
+    } else {
+      void playbackEngine.getPlayerState().then(applyState).catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [playbackEngine, engineMode, connection]);
+
+  useEffect(() => {
+    if (!playbackEngine || (engineMode === "api" && connection !== "connected")) return;
+    let cancelled = false;
+    void playbackEngine
+      .getQueue()
+      .then((items) => {
+        if (!cancelled) setQueue(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [playbackEngine, engineMode, connection, playerState.queueVersion]);
+
+  function applyMpdSettingsSnapshot(settings: MpdSettings) {
+    setMpdSocketPath(settings.socketPath ?? "");
+    setMpdHost(settings.host);
+    setMpdPort(String(settings.port));
+    setMpdHasPassword(settings.hasPassword);
+    setMpdPassword("");
+    setMpdMusicDirConfigured(Boolean(settings.musicDirectoryConfigured));
+    setMpdMusicDirDirty(false);
+    setMpdHostError(null);
+    setMpdPortError(null);
+  }
+
+  useEffect(() => {
+    if (page !== "settings" || !engine.getCoverSettings) return;
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    void engine
+      .getCoverSettings()
+      .then((cfg) => {
+        if (!cancelled) setCoverSquareCrop(Boolean(cfg.square_crop));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [page, engine, engineMode, connection]);
+
+  useEffect(() => {
+    if (page !== "settings" || !playbackEngine) return;
+    let cancelled = false;
+    void playbackEngine
+      .getMpdSettings()
+      .then((settings) => {
+        if (!cancelled) applyMpdSettingsSnapshot(settings);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [page, playbackEngine]);
 
   async function refreshRecentChats() {
     if (engineMode === "api" && connection !== "connected") return;
@@ -521,6 +749,14 @@ export function App({
         if (pageRef.current !== "chat") {
           void refreshActivePage(pageRef.current, true);
         }
+        if (job.cover_warning && !warnedCoverJobIdsRef.current.has(job.job_id)) {
+          warnedCoverJobIdsRef.current.add(job.job_id);
+          notify.warning({
+            id: `cover-warn:${job.job_id}`,
+            title: "Download concluído sem capa",
+            description: job.cover_warning,
+          });
+        }
       }
     };
     if (engineOverride) {
@@ -629,7 +865,16 @@ export function App({
         setActivity(act);
         setArchivedThreads(chatState.archived);
       }
-      if (targetPage === "settings") setModelStatus(await engine.getModelStatus());
+      if (targetPage === "settings") {
+        setModelStatus(await engine.getModelStatus());
+        if (engine.getCoverSettings) {
+          const cfg = await engine.getCoverSettings().catch(() => null);
+          if (cfg) setCoverSquareCrop(Boolean(cfg.square_crop));
+        }
+        if (playbackEngine) {
+          applyMpdSettingsSnapshot(await playbackEngine.getMpdSettings());
+        }
+      }
     } catch (error) {
       if (!silent) reportFailure(`Não foi possível atualizar ${targetPage}`, error, () => void refreshActivePage(targetPage));
     } finally {
@@ -654,6 +899,48 @@ export function App({
       setPlan({ type: "duplicates", details });
     } catch (error) {
       reportFailure("Não foi possível preparar o plano", error, () => void prepareDuplicatePlan(group));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function prepareTrashTracksPlan(tracks: Track[]) {
+    const valid = tracks.filter((t) => t.status !== "missing");
+    if (valid.length === 0) return;
+    setBusy(true);
+    try {
+      const details = engine.planTrashTracks
+        ? await engine.planTrashTracks(valid.map((t) => t.id))
+        : {
+            plan_id: `local-trash-${Date.now()}`,
+            kind: "move_to_trash" as const,
+            title: "Plano · mover para .trash",
+            items: valid.map((t) => (t.artist ? `${t.artist} - ${t.title}` : t.title)),
+            expires_at: new Date(Date.now() + 900_000).toISOString(),
+          };
+      setPlan({ type: "trash_tracks", details, tracks: valid });
+    } catch (error) {
+      reportFailure("Não foi possível preparar a remoção", error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function prepareCoverBackfillPlan() {
+    if (!engine.planCoverBackfill) return;
+    setBusy(true);
+    try {
+      const details = await engine.planCoverBackfill();
+      if (details.items.length === 0) {
+        notify.info({
+          title: "Todas as faixas já têm capa",
+          description: "Nenhuma faixa pendente para atualizar.",
+        });
+        return;
+      }
+      setPlan({ type: "embed_covers", details });
+    } catch (error) {
+      reportFailure("Não foi possível preparar a atualização de capas", error);
     } finally {
       setBusy(false);
     }
@@ -737,6 +1024,74 @@ export function App({
         notify.success({
           title: "Movido para .trash",
           description: engineMode === "demo" ? "Item movido na demonstração." : "Item movido para .trash.",
+        });
+      } else if (plan.type === "trash_tracks") {
+        if (!engine.executeTrashTracks) {
+          throw new Error("Execução de lixeira indisponível.");
+        }
+        const entry = await engine.executeTrashTracks(plan.details.plan_id);
+        const removedIds = new Set(plan.tracks.map((t) => t.id));
+        setLibrary((current) => current.filter((item) => !removedIds.has(item.id)));
+        setLibraryRefreshSignal((n) => n + 1);
+        setActivity((current) => [entry, ...current]);
+        const count = plan.tracks.length;
+        summary =
+          count === 1
+            ? `Movida para .trash · ${plan.tracks[0].title}`
+            : `${count} faixas movidas para .trash`;
+        notify.success({
+          title: count === 1 ? "Movida para a lixeira" : "Movidas para a lixeira",
+          description: "Você pode desfazer em Histórico/Atividade por até 30 dias.",
+          retryLabel: "Desfazer",
+          onRetry: async () => {
+            const undone = await engine.undoActivity(entry.id);
+            setActivity((current) => current.map((item) => (item.id === undone.id ? undone : item)));
+            setLibraryRefreshSignal((n) => n + 1);
+            notify.info({ title: "Remoção desfeita" });
+          },
+        });
+      } else if (plan.type === "embed_covers") {
+        if (!engine.executeCoverBackfill) {
+          throw new Error("Atualização de capas indisponível.");
+        }
+        const res = await engine.executeCoverBackfill(plan.details.plan_id);
+        const refreshed = await engine.listLibrary().catch(() => null);
+        if (refreshed) setLibrary(refreshed);
+        setLibraryRefreshSignal((n) => n + 1);
+        const acts = await engine.listActivity().catch(() => null);
+        if (acts) setActivity(acts);
+        const parts: string[] = [
+          res.updated === 1 ? "1 capa atualizada" : `${res.updated} capas atualizadas`,
+        ];
+        if (res.skipped_no_source.length > 0) {
+          parts.push(`${res.skipped_no_source.length} sem fonte`);
+        }
+        if (res.failed.length > 0) {
+          parts.push(res.failed.length === 1 ? "1 falha" : `${res.failed.length} falhas`);
+        }
+        summary = `Capas atualizadas · ${parts.join(" · ")}`;
+        const activityId = res.activity_id ?? null;
+        notify.success({
+          title: "Capas atualizadas",
+          description: parts.join(" · "),
+          ...(activityId
+            ? {
+                retryLabel: "Desfazer",
+                onRetry: async () => {
+                  const undone = await engine.undoActivity(activityId);
+                  setActivity((current) => {
+                    const exists = current.some((item) => item.id === undone.id);
+                    return exists
+                      ? current.map((item) => (item.id === undone.id ? undone : item))
+                      : [undone, ...current];
+                  });
+                  const refreshed = await engine.listLibrary().catch(() => null);
+                  if (refreshed) setLibrary(refreshed);
+                  setLibraryRefreshSignal((n) => n + 1);
+                  notify.info({ title: "Capas revertidas" });
+                },
+              }
+            : {}),
         });
       } else if (plan.type === "remove_index") {
         await engine.removeTrackFromIndex(plan.track.id);
@@ -1797,6 +2152,16 @@ export function App({
     }
   }
 
+  const handleLibraryViewModeChange = (nextMode: LibraryViewMode) => {
+    setLibraryViewMode(nextMode);
+    savePersistedLibraryView(nextMode);
+  };
+
+  const handleNavigateNewDownload = () => {
+    void startNewConversation();
+    window.requestAnimationFrame(() => composerInputRef.current?.focus());
+  };
+
   async function refreshChatEvents(chatId: string | null) {
     if (!chatId) return;
     try {
@@ -1935,6 +2300,22 @@ export function App({
     }
     setPage(next);
     setMenuOpen(false);
+    if (next === "player") {
+      setQueueDrawerOpen(false);
+    }
+    if (!opts?.skipPushState) {
+      pushPageUrl(next);
+    }
+    if (next === "player") {
+      if (playbackEngine) {
+        void playbackEngine.getPlayerState().then(receivePlayerState).catch(() => undefined);
+        void playbackEngine.getQueue().then(setQueue).catch(() => undefined);
+      }
+      if ((engineMode === "demo" || connection === "connected") && library.length === 0) {
+        void engine.listLibrary().then(setLibrary).catch(() => undefined);
+      }
+      return;
+    }
     if (engineMode === "api" && connection !== "connected") {
       notify.error({
         id: "err:nav-offline",
@@ -1957,7 +2338,16 @@ export function App({
         setActivity(act);
         setArchivedThreads(chatState.archived);
       }
-      if (next === "settings") setModelStatus(await engine.getModelStatus());
+      if (next === "settings") {
+        setModelStatus(await engine.getModelStatus());
+        if (engine.getCoverSettings) {
+          const cfg = await engine.getCoverSettings().catch(() => null);
+          if (cfg) setCoverSquareCrop(Boolean(cfg.square_crop));
+        }
+        if (playbackEngine) {
+          applyMpdSettingsSnapshot(await playbackEngine.getMpdSettings());
+        }
+      }
     } catch (error) {
       reportFailure(`Não foi possível abrir ${next}`, error);
     } finally {
@@ -2011,6 +2401,7 @@ export function App({
   const destinations: { id: Page; label: string; icon: React.ReactNode; count?: string }[] = [
     { id: "history", label: "Histórico", icon: <History /> },
     { id: "library", label: "Biblioteca", icon: <Library /> },
+    { id: "player", label: "Player", icon: <Headphones /> },
     { id: "duplicates", label: "Duplicados", icon: <Copy />, count: dupes.length > 0 ? String(dupes.length) : undefined },
   ];
 
@@ -2026,6 +2417,378 @@ export function App({
     onCopyText: (label: string, text: string, id: string, setter: (value: string | null) => void) =>
       void copyText(label, text, id, setter),
   };
+
+  async function handlePlayTracks(trackIds: string[], startIndex = 0, chatId: string | null = null) {
+    if (!playbackEngine || trackIds.length === 0) return;
+    setPlaybackAttempted(true);
+    try {
+      const next = await playbackEngine.play(trackIds, startIndex, chatId ? { chatId } : undefined);
+      receivePlayerState(next);
+      const updatedQueue = await playbackEngine.getQueue().catch(() => null);
+      if (updatedQueue) setQueue(updatedQueue);
+      if (chatId) void refreshChatEvents(chatId);
+      if (next.errorCode === "LIBRARY_OUTSIDE_MPD") {
+        notify.error({
+          id: "mpd:outside",
+          title: "Biblioteca fora do music_directory do MPD",
+          description: "Configure o caminho do music_directory em Configurações.",
+        });
+      } else if (next.status === "offline" || next.errorCode === "MPD_OFFLINE") {
+        notify.error({
+          id: "mpd:offline",
+          title: "MPD indisponível",
+          description: "Verifique a conexão com o MPD em Configurações.",
+        });
+      }
+    } catch (error) {
+      reportFailure("Não foi possível iniciar a reprodução", error);
+    }
+  }
+
+  async function handleEnqueueTracks(
+    trackIds: string[],
+    mode: EnqueueMode = "end",
+    chatId: string | null = null,
+  ) {
+    if (!playbackEngine || trackIds.length === 0) return;
+    setPlaybackAttempted(true);
+    try {
+      const updatedQueue = await playbackEngine.enqueue(trackIds, mode, chatId ? { chatId } : undefined);
+      setQueue(updatedQueue);
+      if (chatId) void refreshChatEvents(chatId);
+      notify.success({
+        title: mode === "next" ? "Adicionada a seguir" : "Adicionada à fila",
+        description: `${trackIds.length} ${trackIds.length === 1 ? "faixa" : "faixas"} na fila.`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível adicionar à fila", error);
+    }
+  }
+
+  async function handleTogglePlayPause() {
+    if (!playbackEngine) return;
+    setPlaybackAttempted(true);
+    try {
+      const next =
+        clock.isPlaying ? await playbackEngine.pause() : await playbackEngine.resume();
+      receivePlayerState(next);
+    } catch (error) {
+      reportFailure("Falha ao controlar a reprodução", error);
+    }
+  }
+
+  async function handleNextTrack() {
+    if (!playbackEngine) return;
+    setPlaybackAttempted(true);
+    try {
+      receivePlayerState(await playbackEngine.next());
+    } catch (error) {
+      reportFailure("Não foi possível avançar a faixa", error);
+    }
+  }
+
+  async function handlePrevTrack() {
+    if (!playbackEngine) return;
+    setPlaybackAttempted(true);
+    try {
+      receivePlayerState(await playbackEngine.prev());
+    } catch (error) {
+      reportFailure("Não foi possível voltar a faixa", error);
+    }
+  }
+
+  async function handleSeekTrack(elapsedSec: number) {
+    if (!playbackEngine) return;
+    try {
+      receivePlayerState(await playbackEngine.seek(elapsedSec));
+    } catch (error) {
+      reportFailure("Não foi possível ajustar a posição", error);
+    }
+  }
+
+  async function handleSetVolume(volume: number) {
+    if (!playbackEngine) return;
+    try {
+      receivePlayerState(await playbackEngine.setVolume(volume));
+    } catch (error) {
+      reportFailure("Não foi possível ajustar o volume", error);
+    }
+  }
+
+  async function handleToggleRepeat() {
+    if (!playbackEngine) return;
+    try {
+      receivePlayerState(await playbackEngine.setOptions({ repeat: !playerState.repeat }));
+    } catch (error) {
+      reportFailure("Não foi possível alterar o modo repetir", error);
+    }
+  }
+
+  async function handleToggleRandom() {
+    if (!playbackEngine) return;
+    try {
+      receivePlayerState(await playbackEngine.setOptions({ random: !playerState.random }));
+    } catch (error) {
+      reportFailure("Não foi possível alterar o modo aleatório", error);
+    }
+  }
+
+  async function handleToggleConsume() {
+    if (!playbackEngine) return;
+    try {
+      receivePlayerState(await playbackEngine.setOptions({ consume: !playerState.consume }));
+    } catch (error) {
+      reportFailure("Não foi possível alterar o modo consumir", error);
+    }
+  }
+
+  async function handlePlayQueueIndex(index: number) {
+    if (!playbackEngine || queue.length === 0) return;
+    const ids = queue.map((item) => item.trackId).filter((id): id is string => Boolean(id));
+    if (ids.length === 0) return;
+    await handlePlayTracks(ids, index, null);
+  }
+
+  async function handleMoveQueueItem(fromPosition: number, toPosition: number) {
+    if (!playbackEngine) return;
+    try {
+      setQueue(await playbackEngine.moveQueueItem(fromPosition, toPosition));
+    } catch (error) {
+      reportFailure("Não foi possível reordenar a fila", error);
+    }
+  }
+
+  async function handleRemoveQueueItem(position: number) {
+    if (!playbackEngine) return;
+    try {
+      setQueue(await playbackEngine.removeQueueItem(position));
+    } catch (error) {
+      reportFailure("Não foi possível remover a faixa da fila", error);
+    }
+  }
+
+  async function handleClearQueue() {
+    if (!playbackEngine) return;
+    try {
+      setQueue(await playbackEngine.clearQueue());
+    } catch (error) {
+      reportFailure("Não foi possível limpar a fila", error);
+    }
+  }
+
+  async function handleSaveMpdSettings(event?: React.FormEvent) {
+    event?.preventDefault();
+    if (!playbackEngine) return;
+    const trimmedHost = mpdHost.trim();
+    const parsedPort = Number.parseInt(mpdPort.trim(), 10);
+    let hasErr = false;
+    if (!isLoopbackHost(trimmedHost)) {
+      setMpdHostError("Host do MPD deve usar apenas loopback (127.0.0.1, localhost ou ::1).");
+      hasErr = true;
+    } else {
+      setMpdHostError(null);
+    }
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      setMpdPortError("Informe uma porta válida entre 1 e 65535.");
+      hasErr = true;
+    } else {
+      setMpdPortError(null);
+    }
+    if (hasErr) return;
+
+    setMpdSaving(true);
+    try {
+      const patch: MpdSettingsPatch = {
+        socketPath: mpdSocketPath.trim() || null,
+        host: trimmedHost,
+        port: parsedPort,
+        ...(mpdPassword.length > 0 ? { password: mpdPassword } : {}),
+        ...(mpdMusicDirDirty ? { musicDirectory: mpdMusicDir.trim() || null } : {}),
+      };
+      const saved = await playbackEngine.saveMpdSettings(patch);
+      applyMpdSettingsSnapshot(saved);
+      setMpdTestResult(null);
+      notify.success({
+        title: "Configurações do MPD salvas",
+        description: saved.socketPath ? "Socket Unix configurado." : `${saved.host}:${saved.port}`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível salvar as configurações do MPD", error);
+    } finally {
+      setMpdSaving(false);
+    }
+  }
+
+  async function handleClearMpdPassword() {
+    if (!playbackEngine) return;
+    setMpdSaving(true);
+    try {
+      const saved = await playbackEngine.saveMpdSettings({ password: null });
+      applyMpdSettingsSnapshot(saved);
+      notify.info({ title: "Senha do MPD removida" });
+    } catch (error) {
+      reportFailure("Não foi possível remover a senha do MPD", error);
+    } finally {
+      setMpdSaving(false);
+    }
+  }
+
+  async function handleTestMpdConnection() {
+    if (!playbackEngine) return;
+    setMpdTesting(true);
+    try {
+      const result = await playbackEngine.testMpdConnection();
+      setMpdTestResult(result);
+      if (result.ok) {
+        notify.success({
+          title: "Conexão com MPD confirmada",
+          description: result.banner || result.endpointLabel || "MPD pronto para reprodução.",
+        });
+      } else {
+        notify.error({
+          title: "Falha ao conectar ao MPD",
+          description: result.errorMessage || "Verifique as configurações do MPD.",
+        });
+      }
+    } catch (error) {
+      reportFailure("Não foi possível testar a conexão com o MPD", error);
+    } finally {
+      setMpdTesting(false);
+    }
+  }
+
+  function resolveBatchTrackIds(batchId: string): string[] {
+    const doneJobs = downloadJobs
+      .filter((j) => (j.batchId ?? j.album_batch_id) === batchId && j.status === "done")
+      .sort((a, b) => (a.track_number ?? 0) - (b.track_number ?? 0));
+    const ids: string[] = [];
+    for (const job of doneJobs) {
+      const match = findLibraryTrackForTitle(job.query, library, job.output_path);
+      ids.push(match ? match.id : (job.output_path || job.query || job.job_id));
+    }
+    return ids;
+  }
+
+  function resolveMessageTrackIds(msg: AppChatMessage): string[] {
+    if (msg.status !== "confirmed") return [];
+    const chosen = msg.chosenCandidateId ? msg.results?.find((r) => r.id === msg.chosenCandidateId) : undefined;
+    const candidates = [
+      chosen?.similar_track_title,
+      chosen?.title,
+      msg.planTitle,
+      msg.normalizedQuery,
+    ].filter((v): v is string => Boolean(v && v.trim()));
+
+    for (const title of candidates) {
+      const libMatch = findLibraryTrackForTitle(title, library);
+      if (libMatch) return [libMatch.id];
+    }
+
+    const doneJob = downloadJobs.find((job) => {
+      if (job.status !== "done") return false;
+      const qNorm = normalizeText(job.query);
+      return candidates.some((c) => {
+        const cNorm = normalizeText(c);
+        return cNorm.length >= 3 && (qNorm === cNorm || qNorm.includes(cNorm) || cNorm.includes(qNorm));
+      });
+    });
+    if (doneJob) {
+      return [doneJob.output_path || doneJob.query || doneJob.job_id];
+    }
+    return [];
+  }
+
+  const tracksById = useMemo(() => new Map(library.map((track) => [track.id, track])), [library]);
+
+  const matchedQueueEntry =
+    (clock.songId ? queue.find((item) => getQueueItemSongId(item) === clock.songId) : undefined) ??
+    (clock.trackId ? queue.find((item) => item.trackId === clock.trackId) : undefined) ??
+    (!clock.songId && !clock.trackId ? queue[0] : undefined);
+  const activeTrackId = matchedQueueEntry?.trackId ?? clock.trackId ?? playerState.trackId ?? null;
+  const matchedLibraryTrack = activeTrackId ? tracksById.get(activeTrackId) : undefined;
+  const currentPlayingTrack = matchedLibraryTrack
+    ? {
+        title: matchedLibraryTrack.title,
+        artist: matchedLibraryTrack.artist,
+        coverRef: matchedLibraryTrack.coverRef ?? null,
+        durationSec: matchedLibraryTrack.duration_sec ?? matchedQueueEntry?.durationSec ?? null,
+      }
+    : matchedQueueEntry
+      ? {
+          title: matchedQueueEntry.title,
+          artist: matchedQueueEntry.artist,
+          coverRef: null,
+          durationSec: matchedQueueEntry.durationSec ?? null,
+        }
+      : null;
+
+  useMediaSession({
+    enabled: Boolean(playbackEngine) && enableMediaSession,
+    status: clock.state,
+    track: currentPlayingTrack
+      ? {
+          title: currentPlayingTrack.title,
+          artist: currentPlayingTrack.artist,
+          album: matchedLibraryTrack?.album ?? null,
+          coverRef: currentPlayingTrack.coverRef,
+        }
+      : null,
+    onPlay: () => {
+      if (!playbackEngine) return;
+      setPlaybackAttempted(true);
+      void playbackEngine.resume().then(receivePlayerState).catch((error: unknown) =>
+        reportFailure("Falha ao retomar a reprodução", error),
+      );
+    },
+    onPause: () => {
+      if (!playbackEngine) return;
+      void playbackEngine.pause().then(receivePlayerState).catch((error: unknown) =>
+        reportFailure("Falha ao pausar a reprodução", error),
+      );
+    },
+    onNext: () => void handleNextTrack(),
+    onPrev: () => void handlePrevTrack(),
+    onSeek: (sec) => void handleSeekTrack(sec),
+  });
+
+  const togglePlayPauseRef = useRef(handleTogglePlayPause);
+  togglePlayPauseRef.current = handleTogglePlayPause;
+
+  useEffect(() => {
+    if (page !== "player" || !playbackEngine) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== " " && event.code !== "Space") return;
+      if (event.repeat) return;
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          tag === "BUTTON" ||
+          tag === "A" ||
+          target.isContentEditable ||
+          target.closest('[contenteditable="true"]')
+        ) {
+          return;
+        }
+      }
+      const hasActiveQueue = Boolean(activeTrackId) || queue.length > 0;
+      if (!hasActiveQueue || clock.state === "offline") return;
+      event.preventDefault();
+      void togglePlayPauseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [page, playbackEngine, activeTrackId, clock.state, queue.length]);
+
+  const hasTrackOrQueue = Boolean(activeTrackId) || queue.length > 0;
+  const hasActionablePlayerError =
+    playerState.errorCode === "LIBRARY_OUTSIDE_MPD" ||
+    (playbackAttempted && clock.state === "offline");
+  const showNowPlayingBar =
+    page !== "player" && Boolean(playbackEngine) && (hasTrackOrQueue || hasActionablePlayerError);
 
   return (
     <div className="app-shell">
@@ -2073,6 +2836,13 @@ export function App({
             >
               {item.icon}
               <span>{item.label}</span>
+              {item.id === "player" && clock.isPlaying && (
+                <span className="eq-bars" role="img" aria-label="Tocando">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )}
               {item.count && <small>{item.count}</small>}
             </button>
           ))}
@@ -2327,6 +3097,18 @@ export function App({
                     chatEvents={chatEvents}
                     onPinArtist={(artist) => void updateChatContext({ ...chatContextRef.current, artist })}
                     onRejectCandidates={(msg, shown) => void handleRejectCandidates(msg, shown)}
+                    onPlayTracks={
+                      playbackEngine
+                        ? (trackIds, startIndex) => void handlePlayTracks(trackIds, startIndex ?? 0, activeChatIdRef.current)
+                        : undefined
+                    }
+                    onEnqueueTracks={
+                      playbackEngine
+                        ? (trackIds, mode) => void handleEnqueueTracks(trackIds, mode, activeChatIdRef.current)
+                        : undefined
+                    }
+                    resolveBatchTrackIds={resolveBatchTrackIds}
+                    resolveMessageTrackIds={resolveMessageTrackIds}
                   />
                 )}
 
@@ -2488,28 +3270,99 @@ export function App({
             )}
 
             {page !== "chat" && (
-              <div className="content-scroll">
+              <div className={`content-scroll ${page === "library" ? "library-content-host" : ""}`}>
+                {page === "player" && (
+                  <PlayerView
+                    state={playerState}
+                    queue={queue}
+                    tracksById={tracksById}
+                    onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
+                    onTogglePlayPause={() => void handleTogglePlayPause()}
+                    onNext={() => void handleNextTrack()}
+                    onPrev={() => void handlePrevTrack()}
+                    onSeek={(sec) => void handleSeekTrack(sec)}
+                    onVolumeChange={(vol) => void handleSetVolume(vol)}
+                    onToggleRepeat={() => void handleToggleRepeat()}
+                    onToggleRandom={() => void handleToggleRandom()}
+                    onToggleConsume={() => void handleToggleConsume()}
+                    onMoveItem={(fromPos, toPos) => void handleMoveQueueItem(fromPos, toPos)}
+                    onRemoveItem={(pos) => void handleRemoveQueueItem(pos)}
+                    onClearQueue={() => void handleClearQueue()}
+                    onNavigateLibrary={() => void navigate("library")}
+                    onNavigateSettings={() => {
+                      void navigate("settings");
+                      window.setTimeout(() => {
+                        const el = mpdSectionRef.current;
+                        if (el && typeof el.scrollIntoView === "function") {
+                          el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }
+                      }, 50);
+                    }}
+                  />
+                )}
+
                 {page === "library" && (
-                  <section className="content-page">
+                  <section className="content-page library-page-shell">
                     <PageHeading
                       kicker="SUA COLEÇÃO"
                       title="Biblioteca"
                       description="Músicas registradas na biblioteca local."
                       onRefresh={() => void refreshActivePage("library")}
                       refreshing={refreshing}
+                      actions={
+                        <div className="library-view-segmented" role="group" aria-label="Modo de visualização">
+                          {(
+                            [
+                              { id: "list", label: "Lista" },
+                              { id: "albums", label: "Álbuns" },
+                              { id: "grid", label: "Grade" },
+                            ] as const
+                          ).map((option) => {
+                            const active = libraryViewMode === option.id;
+                            return (
+                              <button
+                                key={option.id}
+                                type="button"
+                                className={`library-view-segment ${active ? "active" : ""}`}
+                                aria-pressed={active}
+                                onClick={() => handleLibraryViewModeChange(option.id)}
+                              >
+                                {option.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      }
                     />
                     <LibraryView
                       engineMode={engineMode === "demo" ? "demo" : "local"}
                       refreshSignal={libraryRefreshSignal}
+                      viewMode={libraryViewMode}
                       queryLibrary={(flt, opts) => engine.queryLibrary(flt, opts)}
                       suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
                       onSaveTrackTags={handleSaveTrackTags}
                       onRequestBulkEditPlan={(bulkPlan, tracks) => setPlan({ type: "bulk_edit", bulkPlan, tracks })}
+                      onRequestTrashTracks={(tracks) => void prepareTrashTracksPlan(tracks)}
                       onRedownloadMissing={(track) =>
                         void handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track")
                       }
                       onRequestRemoveMissing={(track) => setPlan({ type: "remove_index", track })}
+                      onRequestCoverBackfill={engine.planCoverBackfill ? () => void prepareCoverBackfillPlan() : undefined}
+                      coverBackfillBusy={busy}
                       onTracksLoaded={setLibrary}
+                      onPlayTracks={
+                        playbackEngine
+                          ? (trackIds, startIndex) => void handlePlayTracks(trackIds, startIndex ?? 0)
+                          : undefined
+                      }
+                      onEnqueueTracks={
+                        playbackEngine
+                          ? (trackIds, mode) => void handleEnqueueTracks(trackIds, mode)
+                          : undefined
+                      }
+                      onNavigateNewDownload={handleNavigateNewDownload}
+                      activeTrackId={activeTrackId}
+                      isPlaying={clock.isPlaying}
                     />
                   </section>
                 )}
@@ -2864,6 +3717,47 @@ export function App({
                     </div>
                     <div className="settings-card">
                       <div>
+                        <strong>Cortar capa em quadrado</strong>
+                        <span>
+                          Recorta capas retangulares no centro para formato quadrado em novos downloads e ao atualizar capas.
+                        </span>
+                      </div>
+                      <label className="inline-flex items-center gap-2.5 min-h-[44px] px-2 shrink-0 cursor-pointer text-[13px] font-medium text-text">
+                        <input
+                          type="checkbox"
+                          aria-label="Cortar capa em quadrado"
+                          className="h-4 w-4 accent-[var(--color-accent)] cursor-pointer"
+                          checked={coverSquareCrop}
+                          disabled={coverSettingsBusy}
+                          onChange={(event) => {
+                            const next = event.target.checked;
+                            const prev = coverSquareCrop;
+                            setCoverSquareCrop(next);
+                            if (!engine.saveCoverSettings) return;
+                            setCoverSettingsBusy(true);
+                            void engine
+                              .saveCoverSettings(next)
+                              .then((saved) => {
+                                setCoverSquareCrop(Boolean(saved.square_crop));
+                                notify.success({
+                                  title: saved.square_crop ? "Corte quadrado ativado" : "Corte quadrado desligado",
+                                  description: saved.square_crop
+                                    ? "Capas retangulares serão centralizadas em quadrado."
+                                    : "Capas manterão a proporção original.",
+                                });
+                              })
+                              .catch((error: unknown) => {
+                                setCoverSquareCrop(prev);
+                                reportFailure("Não foi possível salvar a preferência de capa", error);
+                              })
+                              .finally(() => setCoverSettingsBusy(false));
+                          }}
+                        />
+                        <span>{coverSquareCrop ? "Ativado" : "Desligado"}</span>
+                      </label>
+                    </div>
+                    <div className="settings-card">
+                      <div>
                         <strong>Modelo local</strong>
                         <span>
                           {modelStatus
@@ -2899,6 +3793,171 @@ export function App({
                         Verificar atualização
                       </button>
                     </div>
+                    <div
+                      ref={mpdSectionRef}
+                      data-testid="settings-mpd-section"
+                      className="rounded-[10px] border border-border bg-surface p-4 mb-2.5 grid gap-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="grid gap-1">
+                          <strong className="text-[13px] text-text">MPD (Reprodução local)</strong>
+                          <span className="text-[12px] text-text-muted">
+                            Conecte ao daemon MPD local por socket Unix ou endereço loopback.
+                          </span>
+                        </div>
+                        {mpdTestResult && (
+                          <span
+                            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                              mpdTestResult.ok
+                                ? "border-accent text-accent"
+                                : "border-warning text-warning"
+                            }`}
+                          >
+                            {mpdTestResult.ok ? "Conectado" : "Falha na conexão"}
+                          </span>
+                        )}
+                      </div>
+
+                      {(mpdTestResult?.libraryInsideMusicDir === false ||
+                        playerState.errorCode === "LIBRARY_OUTSIDE_MPD") && (
+                        <div
+                          role="alert"
+                          data-testid="mpd-music-dir-warning"
+                          className="flex items-start gap-2.5 rounded-[10px] border border-warning bg-bg p-3 text-[12px]"
+                        >
+                          <TriangleAlert size={16} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+                          <div className="grid gap-1">
+                            <strong className="text-warning">Biblioteca fora do music_directory do MPD</strong>
+                            <p className="m-0 text-text-muted leading-relaxed">
+                              Ajuste a opção <code>music_directory</code> em <code>~/.config/mpd/mpd.conf</code> para
+                              apontar para a pasta pai da biblioteca local e reinicie o MPD.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {!playbackEngine ? (
+                        <p className="m-0 text-[12px] text-text-muted">
+                          Reprodução via MPD disponível no modo demonstração ou quando o backend local compatível estiver ativo.
+                        </p>
+                      ) : (
+                        <form className="grid gap-3" onSubmit={(e) => void handleSaveMpdSettings(e)}>
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div>
+                              <Label htmlFor="mpd-socket-input">Socket Unix (opcional)</Label>
+                              <Input
+                                id="mpd-socket-input"
+                                type="text"
+                                className="min-h-[44px]"
+                                placeholder="~/.config/mpd/socket"
+                                value={mpdSocketPath}
+                                onChange={(e) => setMpdSocketPath(e.target.value)}
+                              />
+                            </div>
+                            <div>
+                              <Label htmlFor="mpd-music-dir-input">music_directory (opcional)</Label>
+                              <Input
+                                id="mpd-music-dir-input"
+                                type="text"
+                                className="min-h-[44px]"
+                                placeholder={
+                                  mpdMusicDirConfigured
+                                    ? "Configurado (digite para alterar)"
+                                    : "Pasta raiz do music_directory"
+                                }
+                                value={mpdMusicDir}
+                                onChange={(e) => {
+                                  setMpdMusicDirDirty(true);
+                                  setMpdMusicDir(e.target.value);
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="grid gap-3 sm:grid-cols-3">
+                            <div>
+                              <Label htmlFor="mpd-host-input">Host (apenas loopback)</Label>
+                              <Input
+                                id="mpd-host-input"
+                                type="text"
+                                className="min-h-[44px]"
+                                aria-invalid={Boolean(mpdHostError)}
+                                placeholder="127.0.0.1"
+                                value={mpdHost}
+                                onChange={(e) => {
+                                  setMpdHost(e.target.value);
+                                  if (mpdHostError) setMpdHostError(null);
+                                }}
+                              />
+                              {mpdHostError && <small className="field-error mt-1 block">{mpdHostError}</small>}
+                            </div>
+                            <div>
+                              <Label htmlFor="mpd-port-input">Porta</Label>
+                              <Input
+                                id="mpd-port-input"
+                                type="number"
+                                min={1}
+                                max={65535}
+                                className="min-h-[44px]"
+                                aria-invalid={Boolean(mpdPortError)}
+                                value={mpdPort}
+                                onChange={(e) => {
+                                  setMpdPort(e.target.value);
+                                  if (mpdPortError) setMpdPortError(null);
+                                }}
+                              />
+                              {mpdPortError && <small className="field-error mt-1 block">{mpdPortError}</small>}
+                            </div>
+                            <div>
+                              <Label htmlFor="mpd-password-input">Senha (opcional)</Label>
+                              <Input
+                                id="mpd-password-input"
+                                type="password"
+                                autoComplete="new-password"
+                                className="min-h-[44px]"
+                                placeholder={
+                                  mpdHasPassword ? "Senha salva (deixe vazio para manter)" : "Opcional"
+                                }
+                                value={mpdPassword}
+                                onChange={(e) => setMpdPassword(e.target.value)}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div>
+                              {mpdHasPassword && (
+                                <button
+                                  type="button"
+                                  className="secondary-button min-h-[44px] text-[12px]"
+                                  disabled={mpdSaving || mpdTesting}
+                                  onClick={() => void handleClearMpdPassword()}
+                                >
+                                  Remover senha
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                className="secondary-button min-h-[44px]"
+                                disabled={mpdSaving || mpdTesting}
+                                onClick={() => void handleTestMpdConnection()}
+                              >
+                                {mpdTesting ? "Testando..." : "Testar conexão"}
+                              </button>
+                              <button
+                                type="submit"
+                                className="primary-button min-h-[44px]"
+                                disabled={mpdSaving || mpdTesting}
+                              >
+                                {mpdSaving ? "Salvando..." : "Salvar"}
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+                    </div>
                     <div className="settings-note">
                       <ShieldCheck />
                       <p>
@@ -2919,7 +3978,48 @@ export function App({
             </aside>
           )}
         </div>
+
+        {showNowPlayingBar && (
+          <NowPlayingBar
+            state={playerState}
+            queue={queue}
+            currentTrack={currentPlayingTrack}
+            hasAttemptedPlayback={playbackAttempted}
+            onTogglePlayPause={() => void handleTogglePlayPause()}
+            onPrev={() => void handlePrevTrack()}
+            onNext={() => void handleNextTrack()}
+            onSeek={(sec) => void handleSeekTrack(sec)}
+            onSetVolume={(vol) => void handleSetVolume(vol)}
+            onToggleRepeat={() => void handleToggleRepeat()}
+            onToggleRandom={() => void handleToggleRandom()}
+            onOpenQueue={() => setQueueDrawerOpen(true)}
+            onOpenPlayer={() => void navigate("player")}
+            onOpenSettings={() => {
+              void navigate("settings");
+              window.setTimeout(() => {
+                const el = mpdSectionRef.current;
+                if (el && typeof el.scrollIntoView === "function") {
+                  el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }
+              }, 50);
+            }}
+          />
+        )}
       </main>
+
+      {playbackEngine && page !== "player" && (
+        <QueueDrawer
+          open={queueDrawerOpen}
+          onOpenChange={setQueueDrawerOpen}
+          queue={queue}
+          activeTrackId={activeTrackId}
+          isPlaying={clock.isPlaying}
+          onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
+          onMoveItem={(fromPos, toPos) => void handleMoveQueueItem(fromPos, toPos)}
+          onRemoveItem={(pos) => void handleRemoveQueueItem(pos)}
+          onClearQueue={() => void handleClearQueue()}
+        />
+      )}
 
       {!isWideDesktop && downloadsDrawerOpen && hasDownloads && (
         <div
@@ -2949,9 +4049,11 @@ export function App({
             <div className="plan-heading">
               <span>
                 PLANO ·{" "}
-                {plan.type === "duplicates"
+                {plan.type === "duplicates" || plan.type === "trash_tracks"
                   ? "MOVER PARA .TRASH"
-                  : plan.type === "remove_index"
+                  : plan.type === "embed_covers"
+                    ? "ATUALIZAR CAPAS"
+                    : plan.type === "remove_index"
                     ? "REMOVER DO ÍNDICE"
                     : plan.type === "cancel_batch"
                       ? "CANCELAR LOTE"
@@ -2970,7 +4072,11 @@ export function App({
             <h2 ref={dialogTitleRef} tabIndex={-1} id="plan-title">
               {plan.type === "duplicates"
                 ? "Revisar limpeza"
-                : plan.type === "remove_index"
+                : plan.type === "trash_tracks"
+                  ? "Mover para a lixeira (.trash)"
+                  : plan.type === "embed_covers"
+                    ? "Atualizar capas"
+                    : plan.type === "remove_index"
                   ? "Remover do índice"
                   : plan.type === "cancel_batch"
                     ? "Confirmar cancelamento do lote"
@@ -2987,7 +4093,15 @@ export function App({
                 ? engineMode === "demo"
                   ? "A cópia selecionada será movida para a .trash simulada."
                   : "O arquivo listado será movido para .trash e poderá ser restaurado durante o prazo de retenção."
-                : plan.type === "remove_index"
+                : plan.type === "trash_tracks"
+                  ? plan.tracks.length === 1
+                    ? "1 faixa será movida para .trash (30 dias para desfazer)."
+                    : `${plan.tracks.length} faixas serão movidas para .trash (30 dias para desfazer).`
+                  : plan.type === "embed_covers"
+                    ? plan.details.items.length === 1
+                      ? "1 faixa será modificada (os arquivos de áudio serão alterados; requer acesso à rede)."
+                      : `${plan.details.items.length} faixas serão modificadas (os arquivos de áudio serão alterados; requer acesso à rede).`
+                    : plan.type === "remove_index"
                   ? "O registro será removido da biblioteca local. O histórico e os arquivos no disco não serão alterados."
                   : plan.type === "cancel_batch"
                     ? `Os ${plan.activeCount} downloads pendentes ou ativos deste lote serão cancelados. As faixas já concluídas permanecem na biblioteca.`
@@ -3024,6 +4138,24 @@ export function App({
                   <span className="text-[12px] text-text-muted px-1">e mais {plan.tracks.length - 5}</span>
                 )}
               </div>
+            ) : plan.type === "trash_tracks" ? (
+              <div className="grid gap-1.5 my-3 max-h-[220px] overflow-y-auto" data-testid="trash-tracks-list">
+                {plan.details.items.map((label, idx) => (
+                  <div key={`${plan.tracks[idx]?.id ?? idx}`} className="plan-item my-0">
+                    <Trash2 size={18} aria-hidden="true" />
+                    <span className="truncate">{label}</span>
+                  </div>
+                ))}
+              </div>
+            ) : plan.type === "embed_covers" ? (
+              <div className="grid gap-1.5 my-3 max-h-[220px] overflow-y-auto" data-testid="embed-covers-list">
+                {plan.details.items.map((label, idx) => (
+                  <div key={`${idx}-${label}`} className="plan-item my-0">
+                    <Music2 size={18} aria-hidden="true" />
+                    <span className="truncate">{label}</span>
+                  </div>
+                ))}
+              </div>
             ) : (
               <div className="plan-item">
                 <Music2 size={19} />
@@ -3051,7 +4183,9 @@ export function App({
                   ? "Processando…"
                   : plan.type === "duplicates"
                     ? "Confirmar plano"
-                    : plan.type === "remove_index"
+                    : plan.type === "trash_tracks" || plan.type === "embed_covers"
+                      ? "Confirmar"
+                      : plan.type === "remove_index"
                       ? "Remover do índice"
                       : plan.type === "cancel_batch"
                         ? "Confirmar cancelamento"
@@ -3247,12 +4381,14 @@ function PageHeading({
   description,
   onRefresh,
   refreshing,
+  actions,
 }: {
   kicker: string;
   title: string;
   description: string;
   onRefresh?: () => void;
   refreshing?: boolean;
+  actions?: React.ReactNode;
 }) {
   return (
     <header className="page-heading">
@@ -3261,19 +4397,24 @@ function PageHeading({
           <p className="eyebrow">{kicker}</p>
           <h1>{title}</h1>
         </div>
-        {onRefresh && (
-          <button
-            type="button"
-            className="secondary-button refresh-button"
-            onClick={onRefresh}
-            disabled={refreshing}
-            aria-busy={refreshing}
-            aria-label="Atualizar biblioteca"
-            title="Atualizar biblioteca"
-          >
-            <RefreshCw size={18} className={refreshing ? "spin-icon" : ""} />
-            <span className="refresh-label">Atualizar</span>
-          </button>
+        {(actions || onRefresh) && (
+          <div className="page-heading-actions">
+            {actions}
+            {onRefresh && (
+              <button
+                type="button"
+                className="secondary-button refresh-button"
+                onClick={onRefresh}
+                disabled={refreshing}
+                aria-busy={refreshing}
+                aria-label="Atualizar biblioteca"
+                title="Atualizar biblioteca"
+              >
+                <RefreshCw size={18} className={refreshing ? "spin-icon" : ""} />
+                <span className="refresh-label">Atualizar</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
       <p>{description}</p>

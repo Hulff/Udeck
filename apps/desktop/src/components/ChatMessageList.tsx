@@ -6,7 +6,9 @@ import {
   ChevronRight,
   Clock,
   Download,
+  ListPlus,
   Music2,
+  Play,
   RefreshCw,
   Search,
   TriangleAlert,
@@ -46,6 +48,11 @@ interface ChatMessageListProps {
   chatEvents?: ChatEvent[];
   onPinArtist?: (artist: string) => void;
   onRejectCandidates?: (message: AppChatMessage, results: SearchResult[]) => void;
+  onPlayTrackByTitleOrId?: (titleOrId: string) => void;
+  onPlayTracks?: (trackIds: string[], startIndex?: number) => void;
+  onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
+  resolveBatchTrackIds?: (batchId: string) => string[];
+  resolveMessageTrackIds?: (message: AppChatMessage) => string[];
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -95,6 +102,11 @@ export function ChatMessageList({
   chatEvents = [],
   onPinArtist,
   onRejectCandidates,
+  onPlayTrackByTitleOrId,
+  onPlayTracks,
+  onEnqueueTracks,
+  resolveBatchTrackIds,
+  resolveMessageTrackIds,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -206,6 +218,14 @@ export function ChatMessageList({
             if (msg.batchOutcome) {
               const outcome = msg.batchOutcome;
               const hasFailures = outcome.status === "completed_with_errors" && outcome.failedJobs.length > 0;
+              const batchTrackIds =
+                outcome.completed > 0
+                  ? resolveBatchTrackIds
+                    ? resolveBatchTrackIds(outcome.batchId)
+                    : [outcome.batchId]
+                  : [];
+              const canPlayBatch =
+                batchTrackIds.length > 0 && Boolean(onPlayTracks || onPlayTrackByTitleOrId || onEnqueueTracks);
               return (
                 <div
                   key={msg.id}
@@ -218,38 +238,67 @@ export function ChatMessageList({
                     </span>
                     <p className="text-[13px] text-text leading-relaxed">{msg.text}</p>
                   </div>
-                  {hasFailures && (
+                  {(canPlayBatch || hasFailures) && (
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        className="primary-button min-h-[44px] px-4 text-[13px]"
-                        disabled={busy}
-                        onClick={() => onRetryBatchFailed?.(outcome.batchId, msg.id)}
-                      >
-                        Tentar novamente
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px] px-4 text-[13px]"
-                        disabled={busy}
-                        onClick={() =>
-                          onSkipBatchFailed?.(
-                            outcome.batchId,
-                            outcome.failedJobs.map((j) => j.jobId),
-                            msg.id
-                          )
-                        }
-                      >
-                        Ignorar
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px] px-4 text-[13px]"
-                        disabled={busy}
-                        onClick={() => onSearchAnotherVersion?.(outcome.failedJobs[0].query)}
-                      >
-                        Buscar outra versão
-                      </button>
+                      {canPlayBatch && (onPlayTracks || onPlayTrackByTitleOrId) && (
+                        <button
+                          type="button"
+                          className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
+                          disabled={busy}
+                          onClick={() => {
+                            if (onPlayTracks) onPlayTracks(batchTrackIds, 0);
+                            else onPlayTrackByTitleOrId?.(batchTrackIds[0]);
+                          }}
+                        >
+                          <Play size={14} aria-hidden="true" />
+                          <span>Tocar</span>
+                        </button>
+                      )}
+                      {canPlayBatch && onEnqueueTracks && (
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
+                          disabled={busy}
+                          onClick={() => onEnqueueTracks(batchTrackIds, "end")}
+                        >
+                          <ListPlus size={14} aria-hidden="true" />
+                          <span>Adicionar à fila</span>
+                        </button>
+                      )}
+                      {hasFailures && (
+                        <>
+                          <button
+                            type="button"
+                            className="primary-button min-h-[44px] px-4 text-[13px]"
+                            disabled={busy}
+                            onClick={() => onRetryBatchFailed?.(outcome.batchId, msg.id)}
+                          >
+                            Tentar novamente
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px] px-4 text-[13px]"
+                            disabled={busy}
+                            onClick={() =>
+                              onSkipBatchFailed?.(
+                                outcome.batchId,
+                                outcome.failedJobs.map((j) => j.jobId),
+                                msg.id
+                              )
+                            }
+                          >
+                            Ignorar
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px] px-4 text-[13px]"
+                            disabled={busy}
+                            onClick={() => onSearchAnotherVersion?.(outcome.failedJobs[0].query)}
+                          >
+                            Buscar outra versão
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -275,24 +324,55 @@ export function ChatMessageList({
               const chosenResults = msg.chosenCandidateId ? (msg.results ?? []) : [];
               const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
               const isActOpen = Boolean(expandedActivities[msg.id]);
+              const messageTrackIds =
+                msg.status === "confirmed" && resolveMessageTrackIds ? resolveMessageTrackIds(msg) : [];
+              const canPlayConfirmed =
+                messageTrackIds.length > 0 && Boolean(onPlayTracks || onPlayTrackByTitleOrId || onEnqueueTracks);
 
               return (
                 <div key={msg.id} data-testid={`turn-summary-${msg.id}`} className="grid gap-2">
-                  <div className="flex items-center justify-between gap-3 rounded-[12px] border border-border bg-surface px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-border bg-surface px-3.5 py-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Icon size={16} className={`shrink-0 ${toneClass}`} />
                       <span className="text-[13px] text-text truncate">{msg.summary || msg.outcome || msg.text}</span>
                     </div>
-                    {msg.canReopen && (msg.status === "pending" || msg.status === "expired") && (
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
-                        disabled={busy}
-                        onClick={() => onReopenMessage(msg)}
-                      >
-                        {msg.status === "expired" ? "Buscar de novo" : "Abrir de novo"}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {canPlayConfirmed && (onPlayTracks || onPlayTrackByTitleOrId) && (
+                        <button
+                          type="button"
+                          className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                          disabled={busy}
+                          onClick={() => {
+                            if (onPlayTracks) onPlayTracks(messageTrackIds, 0);
+                            else onPlayTrackByTitleOrId?.(messageTrackIds[0]);
+                          }}
+                        >
+                          <Play size={14} aria-hidden="true" />
+                          <span>Tocar</span>
+                        </button>
+                      )}
+                      {canPlayConfirmed && onEnqueueTracks && (
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                          disabled={busy}
+                          onClick={() => onEnqueueTracks(messageTrackIds, "end")}
+                        >
+                          <ListPlus size={14} aria-hidden="true" />
+                          <span>Adicionar à fila</span>
+                        </button>
+                      )}
+                      {msg.canReopen && (msg.status === "pending" || msg.status === "expired") && (
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
+                          disabled={busy}
+                          onClick={() => onReopenMessage(msg)}
+                        >
+                          {msg.status === "expired" ? "Buscar de novo" : "Abrir de novo"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {chosenResults.length > 0 && (
                     <div className="grid gap-1.5 pl-3 border-l border-border" data-testid={`selected-options-${msg.id}`}>
