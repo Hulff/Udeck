@@ -8,7 +8,15 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -19,28 +27,56 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libchromaprint-tools
+          cache: pip
+          cache-dependency-path: core/python-api/pyproject.toml
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System packages (Linux)
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libchromaprint-tools libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
-      - name: Python deps
+      - name: Python deps (Linux)
+        if: matrix.platform == 'linux'
         run: |
           python -m venv core/python-api/.venv
           core/python-api/.venv/bin/pip install --upgrade pip
-          core/python-api/.venv/bin/pip install -e "core/python-api[dev]"
-      - name: Gate
+          core/python-api/.venv/bin/pip install -e "core/python-api[dev]" pyinstaller
+      - name: Python deps (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          python -m venv core/python-api/.venv
+          core/python-api/.venv/Scripts/pip.exe install --upgrade pip
+          core/python-api/.venv/Scripts/pip.exe install -e "core/python-api[dev]" pyinstaller
+      - name: Gate & Frontend Build (Linux)
+        if: matrix.platform == 'linux'
         run: |
           pnpm lint:python
           pnpm test:all
-      - run: pnpm --filter @udeck/desktop build
-      - name: Package
+          pnpm --filter @udeck/desktop build
+      - name: Gate & Frontend Build (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
         run: |
-          mkdir -p out/udeck
-          cp -r apps/desktop/dist out/udeck/web
-          cp -r core/python-api out/udeck/python-api
-          cp -r packages/llm-assets out/udeck/llm-assets
-          rm -rf out/udeck/python-api/.venv out/udeck/python-api/tests
-          find out/udeck/python-api \( -name "__pycache__" -o -name ".pytest_cache" \) -prune -exec rm -rf {} +
-          tar -czf udeck-${{ github.ref_name }}-linux.tar.gz -C out udeck
-      - uses: softprops/action-gh-release@v2
+          core/python-api/.venv/Scripts/ruff.exe check core/python-api
+          core/python-api/.venv/Scripts/pytest.exe core/python-api/tests -v
+          pnpm test:tokens
+          pnpm test:contracts
+          pnpm test:desktop
+          pnpm --filter @udeck/desktop build
+      - name: Bundle Python sidecar (Linux)
+        if: matrix.platform == 'linux'
+        run: core/python-api/.venv/bin/python scripts/build-sidecar.py
+      - name: Bundle Python sidecar (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: core/python-api/.venv/Scripts/python.exe scripts/build-sidecar.py
+      - name: Build and release Tauri bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          generate_release_notes: true
-          files: udeck-*.tar.gz
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: Udeck ${{ github.ref_name }}
+          releaseDraft: false
+          prerelease: false

@@ -37,7 +37,8 @@ Udeck/
   - Android `youtubedl-android` (`0.18.1`) + `ffmpeg` + SAF `DocumentsContract.moveDocument` verified on physical device.
 - **v1.0 (Desktop Linux Local App):** Complete. `apps/desktop` runs as a local loopback browser UI backed by the FastAPI/SQLite/MPD Python core (`core/python-api`), with deterministic intent parsing, MusicBrainz album/latest discovery, batch downloads, library faceted search, duplicate detection, and reversible `.trash` deletion.
 - **v1.1 (Local LLM Runtime & CI/CD):** Complete. Adds reproducible `core/python-api` packaging (`pyproject.toml`), GitHub Actions CI/Release workflows, backend-managed loopback `llama-server` lifecycle (lazy start + idle-unload), resumable SHA-256 GGUF downloader, and optional local LLM controls in Desktop Settings.
-- **Deferred to v2.0:** Tauri 2 wrapper, Windows support, Android port (`apps/android`), managed MPD sidecar.
+- **v2.0 (Native Desktop Tauri 2 Linux + Windows & Dual-Mode MPD):** Complete. Adds the Tauri 2 native host shell (`apps/desktop/src-tauri`) with Python API sidecar supervision and system tray, Windows backend compatibility, PyInstaller sidecar bundler (`scripts/build-sidecar.py`), dual-mode MPD (external user MPD vs Udeck-managed internal MPD), and Multi-OS Linux/Windows CI & Release workflows.
+- **Deferred to v2.1:** Android port (`apps/android`) and MPD playlists/ReplayGain/hotkeys.
 
 ## Setup & Tests
 
@@ -70,7 +71,30 @@ Individual suites:
 pnpm dev:local
 ```
 
-Requires the user MPD service to be running for playback (`systemctl --user status mpd.service`).
+### MPD Mode (External vs Managed)
+
+Udeck supports two MPD playback modes, switchable in Desktop Settings (`MPD externo (do usuário)` vs `MPD interno (gerenciado pelo Udeck)`):
+- **External (`external`):** Connects to the user's running MPD service (default on Linux when the user MPD socket exists, e.g. `systemctl --user status mpd.service`).
+- **Managed (`managed`):** Spawns a private `mpd --no-daemon` process with a generated loopback-only `mpd.conf` under `data_dir/mpd` (PipeWire output on Linux, WASAPI on Windows, `auto_update "yes"`). Override the binary path with `UDECK_MPD_BIN` if `mpd` is not on `PATH`.
+
+### Native Desktop Build (Tauri 2)
+
+Native bundles (`AppImage`/`deb` on Linux, `nsis` on Windows) live in `apps/desktop/src-tauri` and ship with the PyInstaller-bundled Python API sidecar.
+
+Prerequisites:
+- Rust toolchain (`cargo`, `rustc`)
+- On Linux: `webkit2gtk-4.1` system libraries (e.g. `webkit2gtk-4.1` on Arch Linux, or `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf` on Debian/Ubuntu)
+- `pyinstaller` installed in `core/python-api/.venv` when packaging the standalone sidecar
+
+```bash
+# 1. Bundle the Python API sidecar into apps/desktop/src-tauri/binaries/
+core/python-api/.venv/bin/python scripts/build-sidecar.py
+# (or inspect the resolved target triple and command without building)
+python3 scripts/build-sidecar.py --dry-run
+
+# 2. Build the native Tauri 2 bundle
+pnpm --filter @udeck/desktop tauri:build
+```
 
 ### Run Local Python API Sidecar
 
