@@ -22,6 +22,8 @@ import type {
   ChatSession,
 } from "./chatSessions.js";
 
+export type { PlaybackEngine } from "./playback.js";
+
 export interface UdeckEngine {
   search(query: string, limit?: number): Promise<SearchResult[]>;
   startDownload(input: {

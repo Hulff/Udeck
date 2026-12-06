@@ -7,3 +7,4 @@ export * from "./libraryFilter.js";
 export * from "./downloadBatch.js";
 export * from "./chatEvents.js";
 export * from "./libraryMetadata.js";
+export * from "./playback.js";

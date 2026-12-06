@@ -1,0 +1,104 @@
+{
+  "valid": [
+    {
+      "name": "root_equal",
+      "libraryRootPosix": "/home/user/Music",
+      "mpdMusicDirPosix": "/home/user/Music",
+      "libraryRelPath": "Polyphia/Playing God.opus",
+      "expectedUri": "Polyphia/Playing God.opus"
+    },
+    {
+      "name": "root_equal_trailing_slashes",
+      "libraryRootPosix": "/home/user/Music///",
+      "mpdMusicDirPosix": "/home/user/Music/",
+      "libraryRelPath": "Polyphia/G.O.A.T..m4a",
+      "expectedUri": "Polyphia/G.O.A.T..m4a"
+    },
+    {
+      "name": "nested_subdir",
+      "libraryRootPosix": "/Music/Udeck/Downloads",
+      "mpdMusicDirPosix": "/Music",
+      "libraryRelPath": "Tom Jobim/Águas de Março.m4a",
+      "expectedUri": "Udeck/Downloads/Tom Jobim/Águas de Março.m4a"
+    },
+    {
+      "name": "windows_slashes_spaces_accents",
+      "libraryRootPosix": "C:\\Users\\João\\Música\\Udeck\\",
+      "mpdMusicDirPosix": "C:\\Users\\João\\Música",
+      "libraryRelPath": "João Gilberto\\Chega de Saudade (Ao Vivo).opus",
+      "expectedUri": "Udeck/João Gilberto/Chega de Saudade (Ao Vivo).opus"
+    },
+    {
+      "name": "mpd_root_slash",
+      "libraryRootPosix": "/srv/audio/Udeck",
+      "mpdMusicDirPosix": "/",
+      "libraryRelPath": "Chico Buarque/Construção.mp3",
+      "expectedUri": "srv/audio/Udeck/Chico Buarque/Construção.mp3"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "prefix_trap_sibling_directory",
+      "libraryRootPosix": "/Music/Udeck2",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "Artist/Track.opus",
+      "expectedError": "Biblioteca fora do music_directory do MPD"
+    },
+    {
+      "name": "completely_outside_music_directory",
+      "libraryRootPosix": "/Downloads/Audio",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "Artist/Track.opus",
+      "expectedError": "Biblioteca fora do music_directory do MPD"
+    },
+    {
+      "name": "library_is_parent_of_music_directory",
+      "libraryRootPosix": "/Music",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "Artist/Track.opus",
+      "expectedError": "Biblioteca fora do music_directory do MPD"
+    },
+    {
+      "name": "empty_rel_path",
+      "libraryRootPosix": "/Music/Udeck",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "",
+      "expectedError": "vazio"
+    },
+    {
+      "name": "whitespace_rel_path",
+      "libraryRootPosix": "/Music/Udeck",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "   ",
+      "expectedError": "vazio"
+    },
+    {
+      "name": "absolute_posix_rel_path",
+      "libraryRootPosix": "/Music/Udeck",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "/Music/Udeck/Artist/Track.mp3",
+      "expectedError": "absoluto"
+    },
+    {
+      "name": "absolute_windows_drive_rel_path",
+      "libraryRootPosix": "/Music/Udeck",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "C:/Music/Udeck/Artist/Track.mp3",
+      "expectedError": "absoluto"
+    },
+    {
+      "name": "traversal_parent_segment",
+      "libraryRootPosix": "/Music/Udeck",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "../Other/Track.mp3",
+      "expectedError": ".."
+    },
+    {
+      "name": "traversal_nested_segment",
+      "libraryRootPosix": "/Music/Udeck",
+      "mpdMusicDirPosix": "/Music/Udeck",
+      "libraryRelPath": "Artist/../../Track.mp3",
+      "expectedError": ".."
+    }
+  ]
+}

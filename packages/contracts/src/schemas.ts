@@ -84,6 +84,7 @@ export const DownloadJobSchema = z.object({
   year: z.number().int().nullable().optional(),
   needs_review_candidates: z.array(SearchResultSchema).nullable().optional(),
   output_path: z.string(),
+  cover_warning: z.string().nullable().optional(),
   error_message: z.string().nullable(),
   errorCode: z.string().nullable().optional(),
   errorMessage: z.string().nullable().optional(),
@@ -217,7 +218,7 @@ export type AskRouteResult = z.infer<typeof AskRouteResultSchema>;
 
 export const PlanCardSchema = z.object({
   plan_id: z.string(),
-  kind: z.enum(["download", "cleanup", "duplicates_apply"]),
+  kind: z.enum(["download", "cleanup", "duplicates_apply", "move_to_trash", "embed_covers"]),
   title: z.string(),
   items: z.array(z.string()),
   expires_at: z.union([z.number().int(), z.string()]),

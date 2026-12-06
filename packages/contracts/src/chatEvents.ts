@@ -156,6 +156,24 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     type: z.literal("llm_fallback"),
     payload: z.object({ reason: z.string() }),
   }),
+  z.object({
+    ...ChatEventBase,
+    type: z.literal("playback_started"),
+    payload: z.object({
+      trackIds: z.array(z.string().min(1)).min(1),
+      count: z.number().int().min(1),
+      title: z.string().optional(),
+    }),
+  }),
+  z.object({
+    ...ChatEventBase,
+    type: z.literal("playback_enqueued"),
+    payload: z.object({
+      trackIds: z.array(z.string().min(1)).min(1),
+      count: z.number().int().min(1),
+      mode: z.enum(["end", "next"]),
+    }),
+  }),
 ]);
 export type ChatEvent = z.infer<typeof ChatEventSchema>;
 
@@ -283,5 +301,24 @@ export function formatChatEventPtBr(event: ChatEvent): { label: string; detail?:
       return { label: `Modo alterado: ${event.payload.mode}` };
     case "llm_fallback":
       return { label: "Fallback sem modelo", detail: event.payload.reason };
+    case "playback_started":
+      return {
+        label:
+          event.payload.count === 1
+            ? "Reprodução iniciada"
+            : `Reprodução iniciada (${event.payload.count} faixas)`,
+        detail: event.payload.title,
+      };
+    case "playback_enqueued":
+      return {
+        label:
+          event.payload.mode === "next"
+            ? event.payload.count === 1
+              ? "Adicionada a seguir"
+              : `${event.payload.count} faixas adicionadas a seguir`
+            : event.payload.count === 1
+              ? "Adicionada à fila"
+              : `${event.payload.count} faixas adicionadas à fila`,
+      };
   }
 }
