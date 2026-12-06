@@ -1,13 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   normalizeLabelsList,
+  normalizeTagText,
   validateTrackTagsPatch,
   type BulkEditPlan,
   type MetadataSuggestField,
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
-import { ImagePlus, Plus, X } from "lucide-react";
+import { Disc3, ImagePlus, Plus, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 
 interface TrackTagEditorDrawerProps {
   tracks: Track[];
@@ -24,6 +37,16 @@ function resolveSharedValue<T>(items: Track[], getter: (t: Track) => T): { mixed
   return allSame ? { mixed: false, value: first } : { mixed: true, value: undefined };
 }
 
+/** Format track path for display without ever exposing an absolute filesystem path. */
+function formatSafeDisplayPath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, "/").trim();
+  if (!normalized) return "Faixa sem caminho";
+  const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
+  if (!isAbsolute) return normalized;
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] || "Faixa";
+}
+
 export function TrackTagEditorDrawer({
   tracks,
   suggestMetadata,
@@ -31,39 +54,50 @@ export function TrackTagEditorDrawer({
   onSaveSingle,
   onRequestBulkConfirm,
 }: TrackTagEditorDrawerProps) {
+  const isDesktop = useMediaQuery("(min-width: 768px)");
+  const direction = isDesktop ? "right" : "bottom";
   const isBulk = tracks.length > 1;
   const single = tracks[0];
+
+  const baseId = useId();
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
 
   const sharedTitle = useMemo(() => resolveSharedValue(tracks, (t) => t.title), [tracks]);
   const sharedArtist = useMemo(() => resolveSharedValue(tracks, (t) => t.artist), [tracks]);
   const sharedAlbumArtist = useMemo(
     () => resolveSharedValue(tracks, (t) => t.albumArtist ?? t.album_artist ?? ""),
-    [tracks]
+    [tracks],
   );
   const sharedAlbum = useMemo(() => resolveSharedValue(tracks, (t) => t.album), [tracks]);
   const sharedYear = useMemo(() => resolveSharedValue(tracks, (t) => t.year ?? null), [tracks]);
   const sharedTrackNum = useMemo(
     () => resolveSharedValue(tracks, (t) => t.trackNumber ?? t.track_number ?? null),
-    [tracks]
+    [tracks],
   );
   const sharedGenre = useMemo(() => resolveSharedValue(tracks, (t) => t.genre ?? ""), [tracks]);
 
-  const [title, setTitle] = useState<string>(() => (sharedTitle.mixed ? "" : sharedTitle.value ?? ""));
-  const [artist, setArtist] = useState<string>(() => (sharedArtist.mixed ? "" : sharedArtist.value ?? ""));
-  const [albumArtist, setAlbumArtist] = useState<string>(() =>
-    sharedAlbumArtist.mixed ? "" : sharedAlbumArtist.value ?? ""
-  );
-  const [album, setAlbum] = useState<string>(() => (sharedAlbum.mixed ? "" : sharedAlbum.value ?? ""));
-  const [yearText, setYearText] = useState<string>(() =>
-    sharedYear.mixed || sharedYear.value === null || sharedYear.value === undefined ? "" : String(sharedYear.value)
-  );
-  const [trackNumText, setTrackNumText] = useState<string>(() =>
+  const initialTitle = sharedTitle.mixed ? "" : sharedTitle.value ?? "";
+  const initialArtist = sharedArtist.mixed ? "" : sharedArtist.value ?? "";
+  const initialAlbumArtist = sharedAlbumArtist.mixed ? "" : sharedAlbumArtist.value ?? "";
+  const initialAlbum = sharedAlbum.mixed ? "" : sharedAlbum.value ?? "";
+  const initialYearText =
+    sharedYear.mixed || sharedYear.value === null || sharedYear.value === undefined ? "" : String(sharedYear.value);
+  const initialTrackNumText =
     sharedTrackNum.mixed || sharedTrackNum.value === null || sharedTrackNum.value === undefined
       ? ""
-      : String(sharedTrackNum.value)
-  );
-  const [genre, setGenre] = useState<string>(() => (sharedGenre.mixed ? "" : sharedGenre.value ?? ""));
-  const [labels, setLabels] = useState<string[]>(() => (isBulk ? [] : [...(single?.labels ?? [])]));
+      : String(sharedTrackNum.value);
+  const initialGenre = sharedGenre.mixed ? "" : sharedGenre.value ?? "";
+  const initialLabels = useMemo(() => (isBulk ? [] : [...(single?.labels ?? [])]), [isBulk, single]);
+
+  const [title, setTitle] = useState<string>(initialTitle);
+  const [artist, setArtist] = useState<string>(initialArtist);
+  const [albumArtist, setAlbumArtist] = useState<string>(initialAlbumArtist);
+  const [album, setAlbum] = useState<string>(initialAlbum);
+  const [yearText, setYearText] = useState<string>(initialYearText);
+  const [trackNumText, setTrackNumText] = useState<string>(initialTrackNumText);
+  const [genre, setGenre] = useState<string>(initialGenre);
+  const [labels, setLabels] = useState<string[]>(initialLabels);
   const [addLabels, setAddLabels] = useState<string[]>([]);
   const [labelDraft, setLabelDraft] = useState<string>("");
   const [coverRef, setCoverRef] = useState<string | null>(null);
@@ -71,6 +105,7 @@ export function TrackTagEditorDrawer({
   const [errors, setErrors] = useState<Partial<Record<keyof TrackTagsPatch, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const [artistSuggestions, setArtistSuggestions] = useState<string[]>([]);
   const [albumSuggestions, setAlbumSuggestions] = useState<string[]>([]);
@@ -93,18 +128,45 @@ export function TrackTagEditorDrawer({
     void suggestMetadata("label", labelDraft).then(setLabelSuggestions).catch(() => undefined);
   }, [labelDraft, suggestMetadata]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const labelsDirty = isBulk
+    ? addLabels.length > 0
+    : labels.length !== initialLabels.length || labels.some((l, i) => l !== initialLabels[i]);
+
+  const isDirty = useMemo(() => {
+    if (coverRef !== null || labelsDirty) return true;
+    if (isBulk) return dirtyFields.size > 0;
+    return (
+      title !== initialTitle ||
+      artist !== initialArtist ||
+      albumArtist !== initialAlbumArtist ||
+      album !== initialAlbum ||
+      yearText !== initialYearText ||
+      trackNumText !== initialTrackNumText ||
+      genre !== initialGenre
+    );
+  }, [
+    coverRef,
+    labelsDirty,
+    isBulk,
+    dirtyFields,
+    title,
+    initialTitle,
+    artist,
+    initialArtist,
+    albumArtist,
+    initialAlbumArtist,
+    album,
+    initialAlbum,
+    yearText,
+    initialYearText,
+    trackNumText,
+    initialTrackNumText,
+    genre,
+    initialGenre,
+  ]);
 
   const markDirty = (field: string) => {
+    setConfirmDiscardOpen(false);
     setDirtyFields((prev) => {
       if (prev.has(field)) return prev;
       const next = new Set(prev);
@@ -113,9 +175,19 @@ export function TrackTagEditorDrawer({
     });
   };
 
-  const handleAddLabel = () => {
-    const clean = labelDraft.trim();
+  const requestClose = () => {
+    if (saving) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const addLabelValue = (raw: string) => {
+    const clean = normalizeTagText(raw);
     if (!clean) return;
+    setConfirmDiscardOpen(false);
     if (isBulk) {
       setAddLabels((prev) => normalizeLabelsList([...prev, clean]));
     } else {
@@ -124,8 +196,7 @@ export function TrackTagEditorDrawer({
     setLabelDraft("");
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitForm = async () => {
     setSubmitError(null);
 
     const parsedYear = yearText.trim() === "" ? null : Number(yearText.trim());
@@ -165,7 +236,7 @@ export function TrackTagEditorDrawer({
           patch,
           ...(addLabels.length > 0 ? { addLabels } : {}),
         },
-        tracks
+        tracks,
       );
       return;
     }
@@ -181,220 +252,357 @@ export function TrackTagEditorDrawer({
     }
   };
 
+  const descriptionText = isBulk
+    ? `${tracks.length} faixas selecionadas`
+    : formatSafeDisplayPath(single?.path ?? "");
+
   return (
-    <div className="modal-backdrop" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside
-        className="tag-editor-drawer"
-        role="dialog"
-        aria-modal="true"
+    <Drawer
+      open
+      direction={direction}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) requestClose();
+      }}
+    >
+      <DrawerContent
         aria-label={isBulk ? `Editar ${tracks.length} faixas` : "Editar tags"}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          titleInputRef.current?.focus();
+        }}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+            event.preventDefault();
+            if (isDirty && !saving) {
+              void submitForm();
+            }
+          }
+        }}
       >
-        <header className="popover-header">
-          <div>
-            <strong>{isBulk ? `Editar ${tracks.length} faixas` : "Editar tags"}</strong>
-            {!isBulk && single && (
-              <p className="text-[11px] text-text-muted m-0 truncate">{single.path}</p>
-            )}
-          </div>
-          <button type="button" className="icon-button popover-close-btn" aria-label="Fechar editor" onClick={onClose}>
-            <X size={18} />
-          </button>
-        </header>
-
-        <form className="tag-editor-form" onSubmit={(e) => void handleSubmit(e)}>
-          <div className="tag-editor-fields">
-            <label className="tag-field">
-              <span>Título</span>
-              <input
-                type="text"
-                value={title}
-                placeholder={isBulk && sharedTitle.mixed ? "Vários valores" : "Título da faixa"}
-                onChange={(e) => {
-                  markDirty("title");
-                  setTitle(e.target.value);
-                }}
-              />
-              {errors.title && <small className="field-error">{errors.title}</small>}
-            </label>
-
-            <label className="tag-field">
-              <span>Artista</span>
-              <input
-                type="text"
-                list="suggest-artist"
-                value={artist}
-                placeholder={isBulk && sharedArtist.mixed ? "Vários valores" : "Nome do artista"}
-                onChange={(e) => {
-                  markDirty("artist");
-                  setArtist(e.target.value);
-                }}
-              />
-              <datalist id="suggest-artist">
-                {artistSuggestions.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
-            </label>
-
-            <label className="tag-field">
-              <span>Artista do álbum</span>
-              <input
-                type="text"
-                value={albumArtist}
-                placeholder={isBulk && sharedAlbumArtist.mixed ? "Vários valores" : "Artista principal do álbum"}
-                onChange={(e) => {
-                  markDirty("albumArtist");
-                  setAlbumArtist(e.target.value);
-                }}
-              />
-            </label>
-
-            <label className="tag-field">
-              <span>Álbum</span>
-              <input
-                type="text"
-                list="suggest-album"
-                value={album}
-                placeholder={isBulk && sharedAlbum.mixed ? "Vários valores" : "Nome do álbum"}
-                onChange={(e) => {
-                  markDirty("album");
-                  setAlbum(e.target.value);
-                }}
-              />
-              <datalist id="suggest-album">
-                {albumSuggestions.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
-            </label>
-
-            <div className="filter-range-row">
-              <label className="tag-field">
-                <span>Ano</span>
-                <input
-                  type="number"
-                  value={yearText}
-                  placeholder={isBulk && sharedYear.mixed ? "Vários valores" : "2024"}
-                  onChange={(e) => {
-                    markDirty("year");
-                    setYearText(e.target.value);
-                  }}
-                />
-                {errors.year && <small className="field-error">{errors.year}</small>}
-              </label>
-
-              <label className="tag-field">
-                <span>Faixa</span>
-                <input
-                  type="number"
-                  value={trackNumText}
-                  placeholder={isBulk && sharedTrackNum.mixed ? "Vários valores" : "1"}
-                  onChange={(e) => {
-                    markDirty("trackNumber");
-                    setTrackNumText(e.target.value);
-                  }}
-                />
-                {errors.trackNumber && <small className="field-error">{errors.trackNumber}</small>}
-              </label>
-            </div>
-
-            <label className="tag-field">
-              <span>Gênero</span>
-              <input
-                type="text"
-                list="suggest-genre"
-                value={genre}
-                placeholder={isBulk && sharedGenre.mixed ? "Vários valores" : "Ex.: Rock, Jazz"}
-                onChange={(e) => {
-                  markDirty("genre");
-                  setGenre(e.target.value);
-                }}
-              />
-              <datalist id="suggest-genre">
-                {genreSuggestions.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
-            </label>
-
-            <div className="tag-field">
-              <span>{isBulk ? "Adicionar etiquetas (somente biblioteca)" : "Etiquetas (somente biblioteca)"}</span>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  list="suggest-label"
-                  value={labelDraft}
-                  placeholder="Nova etiqueta..."
-                  aria-label="Nova etiqueta"
-                  onChange={(e) => setLabelDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddLabel();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="secondary-button min-h-[44px] px-3 shrink-0"
-                  onClick={handleAddLabel}
-                  aria-label="Adicionar etiqueta"
-                >
-                  <Plus size={16} />
-                </button>
+        <DrawerHeader>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <DrawerTitle>Editar tags</DrawerTitle>
+                {isDirty && (
+                  <span className="text-[11px] font-medium text-warning">Alterações não salvas</span>
+                )}
               </div>
-              <datalist id="suggest-label">
-                {labelSuggestions.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
-              <div className="flex flex-wrap gap-1.5 mt-1">
-                {(isBulk ? addLabels : labels).map((lbl) => (
-                  <button
-                    key={lbl}
+              <DrawerDescription title={descriptionText}>{descriptionText}</DrawerDescription>
+            </div>
+            <button
+              type="button"
+              className="icon-button inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border-0"
+              aria-label="Fechar editor"
+              onClick={requestClose}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          {confirmDiscardOpen && (
+            <div
+              role="alert"
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warning bg-bg px-3 py-2 text-[12px]"
+            >
+              <span className="text-text">Descartar alterações não salvas?</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-[36px] px-2.5 text-[12px]"
+                  onClick={() => setConfirmDiscardOpen(false)}
+                >
+                  Continuar editando
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="min-h-[36px] px-2.5 text-[12px]"
+                  onClick={onClose}
+                >
+                  Descartar
+                </Button>
+              </div>
+            </div>
+          )}
+        </DrawerHeader>
+
+        <form
+          ref={formRef}
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitForm();
+          }}
+        >
+          <div className="flex-1 space-y-5 overflow-y-auto p-4">
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Faixa</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-title`}>Título</Label>
+                <Input
+                  ref={titleInputRef}
+                  id={`${baseId}-title`}
+                  type="text"
+                  value={title}
+                  aria-invalid={Boolean(errors.title)}
+                  placeholder={isBulk && sharedTitle.mixed ? "Vários valores" : "Título da faixa"}
+                  onChange={(e) => {
+                    markDirty("title");
+                    setTitle(e.target.value);
+                  }}
+                />
+                {errors.title && <small className="field-error mt-1 block">{errors.title}</small>}
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-artist`}>Artista</Label>
+                <Input
+                  id={`${baseId}-artist`}
+                  type="text"
+                  list={`${baseId}-suggest-artist`}
+                  value={artist}
+                  placeholder={isBulk && sharedArtist.mixed ? "Vários valores" : "Nome do artista"}
+                  onChange={(e) => {
+                    markDirty("artist");
+                    setArtist(e.target.value);
+                  }}
+                />
+                <datalist id={`${baseId}-suggest-artist`}>
+                  {artistSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Álbum</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-album-artist`}>Artista do álbum</Label>
+                <Input
+                  id={`${baseId}-album-artist`}
+                  type="text"
+                  value={albumArtist}
+                  placeholder={isBulk && sharedAlbumArtist.mixed ? "Vários valores" : "Artista principal do álbum"}
+                  onChange={(e) => {
+                    markDirty("albumArtist");
+                    setAlbumArtist(e.target.value);
+                  }}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-album`}>Álbum</Label>
+                <Input
+                  id={`${baseId}-album`}
+                  type="text"
+                  list={`${baseId}-suggest-album`}
+                  value={album}
+                  placeholder={isBulk && sharedAlbum.mixed ? "Vários valores" : "Nome do álbum"}
+                  onChange={(e) => {
+                    markDirty("album");
+                    setAlbum(e.target.value);
+                  }}
+                />
+                <datalist id={`${baseId}-suggest-album`}>
+                  {albumSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label htmlFor={`${baseId}-year`}>Ano</Label>
+                  <Input
+                    id={`${baseId}-year`}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={yearText}
+                    aria-invalid={Boolean(errors.year)}
+                    placeholder={isBulk && sharedYear.mixed ? "Vários valores" : "2024"}
+                    onChange={(e) => {
+                      markDirty("year");
+                      setYearText(e.target.value);
+                    }}
+                  />
+                  {errors.year && <small className="field-error mt-1 block">{errors.year}</small>}
+                </div>
+
+                <div>
+                  <Label htmlFor={`${baseId}-track-num`}>Faixa</Label>
+                  <Input
+                    id={`${baseId}-track-num`}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={trackNumText}
+                    aria-invalid={Boolean(errors.trackNumber)}
+                    placeholder={isBulk && sharedTrackNum.mixed ? "Vários valores" : "1"}
+                    onChange={(e) => {
+                      markDirty("trackNumber");
+                      setTrackNumText(e.target.value);
+                    }}
+                  />
+                  {errors.trackNumber && <small className="field-error mt-1 block">{errors.trackNumber}</small>}
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Classificação</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-genre`}>Gênero</Label>
+                <Input
+                  id={`${baseId}-genre`}
+                  type="text"
+                  list={`${baseId}-suggest-genre`}
+                  value={genre}
+                  placeholder={isBulk && sharedGenre.mixed ? "Vários valores" : "Ex.: Rock, Jazz"}
+                  onChange={(e) => {
+                    markDirty("genre");
+                    setGenre(e.target.value);
+                  }}
+                />
+                <datalist id={`${baseId}-suggest-genre`}>
+                  {genreSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">
+                  Somente biblioteca
+                </h3>
+                <span className="text-[11px] text-text-muted">não altera o arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-label`}>Etiquetas</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id={`${baseId}-label`}
+                    type="text"
+                    list={`${baseId}-suggest-label`}
+                    value={labelDraft}
+                    placeholder="Nova etiqueta..."
+                    aria-label="Nova etiqueta"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.includes(",")) {
+                        const parts = val.split(",");
+                        for (const p of parts.slice(0, -1)) addLabelValue(p);
+                        setLabelDraft(parts[parts.length - 1] ?? "");
+                      } else {
+                        setLabelDraft(val);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === ",") {
+                        e.preventDefault();
+                        addLabelValue(labelDraft);
+                      }
+                    }}
+                  />
+                  <Button
                     type="button"
-                    className="active-filter-chip"
-                    aria-label={`Remover etiqueta ${lbl}`}
+                    variant="secondary"
+                    className="h-10 min-h-[40px] shrink-0 px-3"
+                    onClick={() => addLabelValue(labelDraft)}
+                    aria-label="Adicionar etiqueta"
+                  >
+                    <Plus size={16} />
+                  </Button>
+                </div>
+                <datalist id={`${baseId}-suggest-label`}>
+                  {labelSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+                {(isBulk ? addLabels : labels).length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {(isBulk ? addLabels : labels).map((lbl) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        className="active-filter-chip"
+                        aria-label={`Remover etiqueta ${lbl}`}
+                        onClick={() => {
+                          setConfirmDiscardOpen(false);
+                          if (isBulk) setAddLabels((prev) => prev.filter((x) => x !== lbl));
+                          else setLabels((prev) => prev.filter((x) => x !== lbl));
+                        }}
+                      >
+                        <span>{lbl}</span>
+                        <X size={13} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Capa</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div
+                  className="grid h-24 w-24 shrink-0 place-items-center rounded-[10px] border border-border-strong bg-bg text-text-muted"
+                  aria-label={coverRef || single?.has_cover ? "Capa presente" : "Sem capa"}
+                >
+                  <Disc3 size={28} className={coverRef || single?.has_cover ? "text-accent" : "text-text-muted"} />
+                </div>
+                <div className="grid gap-1.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="inline-flex items-center gap-2"
                     onClick={() => {
-                      if (isBulk) setAddLabels((prev) => prev.filter((x) => x !== lbl));
-                      else setLabels((prev) => prev.filter((x) => x !== lbl));
+                      setConfirmDiscardOpen(false);
+                      setCoverRef(`cover://custom-${Date.now()}`);
                     }}
                   >
-                    <span>{lbl}</span>
-                    <X size={13} />
-                  </button>
-                ))}
+                    <ImagePlus size={16} />
+                    <span>Substituir capa</span>
+                  </Button>
+                  {coverRef && <span className="text-[11px] text-accent">Pronta para salvar</span>}
+                </div>
               </div>
-            </div>
-
-            <div className="tag-field">
-              <span>Capa</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className="secondary-button min-h-[44px] px-3 inline-flex items-center gap-2"
-                  onClick={() => setCoverRef(`cover://custom-${Date.now()}`)}
-                >
-                  <ImagePlus size={16} />
-                  <span>{coverRef ? "Capa selecionada" : "Substituir capa"}</span>
-                </button>
-                {coverRef && <span className="text-[11px] text-accent">Pronta para salvar</span>}
-              </div>
-            </div>
+            </section>
 
             {submitError && <p className="field-error m-0">{submitError}</p>}
           </div>
 
-          <footer className="popover-footer">
-            <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>
+          <DrawerFooter>
+            <Button type="button" variant="secondary" onClick={requestClose} disabled={saving}>
               Cancelar
-            </button>
-            <button type="submit" className="primary-button" disabled={saving}>
+            </Button>
+            <Button type="submit" variant="primary" disabled={!isDirty || saving}>
               {saving ? "Salvando..." : "Salvar"}
-            </button>
-          </footer>
+            </Button>
+          </DrawerFooter>
         </form>
-      </aside>
-    </div>
+      </DrawerContent>
+    </Drawer>
   );
 }
