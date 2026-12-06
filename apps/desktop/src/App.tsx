@@ -69,6 +69,7 @@ import { ChatMessageList } from "./components/ChatMessageList";
 import { ChatSidebarSection } from "./components/ChatSidebarSection";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
+import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
@@ -309,6 +310,7 @@ export function App({
   const [streamState, setStreamState] = useState<DownloadStreamState>("inactive");
   const [streamRevision, setStreamRevision] = useState(0);
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
+  const [llmBusy, setLlmBusy] = useState(false);
   const [filter, setFilter] = useState("Tudo");
   const [menuOpen, setMenuOpen] = useState(false);
   const [trashSelected, setTrashSelected] = useState(true);
@@ -421,6 +423,16 @@ export function App({
         .catch(() => undefined);
     }
   }, [engine, engineMode, connection]);
+
+  useEffect(() => {
+    const state = modelStatus?.download_state;
+    if (state !== "downloading" && state !== "verifying") return;
+    if (engineMode === "api" && connection !== "connected") return;
+    const timer = window.setInterval(() => {
+      void engine.getModelStatus().then(setModelStatus).catch(() => undefined);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [engine, engineMode, connection, modelStatus?.download_state]);
 
   useEffect(() => {
     if (engineMode === "api" && connection !== "connected") return;
@@ -3858,40 +3870,95 @@ export function App({
                         )}
                       </div>
                     </div>
-                    <div className="settings-card">
-                      <div>
-                        <strong>Interpretação assistida por modelo local</strong>
-                        <span>
-                          Opcional (desligado por padrão). Só roda no desktop quando nenhuma regra casar e o pedido não
-                          parecer uma busca simples de música. Listas de faixas sempre vêm do MusicBrainz.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px]"
-                        aria-pressed={Boolean(modelStatus?.intent_llm_enabled)}
-                        disabled={busy}
-                        onClick={() => {
-                          const next = !modelStatus?.intent_llm_enabled;
-                          setBusy(true);
-                          void engine
-                            .setLlmIntentEnabled(next)
-                            .then((updated) => {
-                              setModelStatus(updated);
-                              notify.success({
-                                title: next ? "Modelo local ativado" : "Modelo local desligado",
-                                description: next
-                                  ? "Usado apenas em pedidos fora das regras."
-                                  : "Somente regras determinísticas e chips de modo.",
-                              });
-                            })
-                            .catch((error: unknown) => reportFailure("Não foi possível salvar a preferência", error))
-                            .finally(() => setBusy(false));
-                        }}
-                      >
-                        {modelStatus?.intent_llm_enabled ? "Ativado" : "Desligado"}
-                      </button>
-                    </div>
+                    <LlmSettingsSection
+                      status={modelStatus}
+                      busy={llmBusy || busy}
+                      onRefresh={async () => {
+                        setLlmBusy(true);
+                        try {
+                          setModelStatus(await engine.getModelStatus());
+                        } catch (error: unknown) {
+                          reportFailure("Não foi possível atualizar o status do modelo", error);
+                        } finally {
+                          setLlmBusy(false);
+                        }
+                      }}
+                      onStartDownload={async () => {
+                        setLlmBusy(true);
+                        try {
+                          const updated = await engine.startModelDownload();
+                          setModelStatus(updated);
+                          if (updated.installed) {
+                            notify.success({
+                              title: "Modelo local pronto",
+                              description: "Download concluído e verificado.",
+                            });
+                          } else {
+                            notify.info({
+                              title: "Download iniciado",
+                              description: "Baixando modelo local em segundo plano.",
+                            });
+                          }
+                        } catch (error: unknown) {
+                          reportFailure("Não foi possível iniciar o download do modelo", error);
+                        } finally {
+                          setLlmBusy(false);
+                        }
+                      }}
+                      onCancelDownload={async () => {
+                        setLlmBusy(true);
+                        try {
+                          const updated = await engine.cancelModelDownload();
+                          setModelStatus(updated);
+                          notify.info({ title: "Download cancelado" });
+                        } catch (error: unknown) {
+                          reportFailure("Não foi possível cancelar o download", error);
+                        } finally {
+                          setLlmBusy(false);
+                        }
+                      }}
+                      onUnload={async () => {
+                        setLlmBusy(true);
+                        try {
+                          await engine.unloadModel();
+                          setModelStatus(await engine.getModelStatus());
+                          notify.success({ title: "Modelo descarregado da RAM" });
+                        } catch (error: unknown) {
+                          reportFailure("Não foi possível descarregar o modelo", error);
+                        } finally {
+                          setLlmBusy(false);
+                        }
+                      }}
+                      onDeleteModel={async () => {
+                        setLlmBusy(true);
+                        try {
+                          const updated = await engine.deleteModel();
+                          setModelStatus(updated);
+                          notify.success({ title: "Modelo local removido" });
+                        } catch (error: unknown) {
+                          reportFailure("Não foi possível remover o modelo", error);
+                        } finally {
+                          setLlmBusy(false);
+                        }
+                      }}
+                      onToggleEnabled={async (next) => {
+                        setLlmBusy(true);
+                        try {
+                          const updated = await engine.setLlmIntentEnabled(next);
+                          setModelStatus(updated);
+                          notify.success({
+                            title: next ? "Modelo local ativado" : "Modelo local desligado",
+                            description: next
+                              ? "Usado apenas em pedidos fora das regras."
+                              : "Somente regras determinísticas e chips de modo.",
+                          });
+                        } catch (error: unknown) {
+                          reportFailure("Não foi possível salvar a preferência", error);
+                        } finally {
+                          setLlmBusy(false);
+                        }
+                      }}
+                    />
                     <div className="settings-card">
                       <div>
                         <strong>Limpar conversa</strong>
@@ -3961,17 +4028,6 @@ export function App({
                         />
                         <span>{coverSquareCrop ? "Ativado" : "Desligado"}</span>
                       </label>
-                    </div>
-                    <div className="settings-card">
-                      <div>
-                        <strong>Modelo local</strong>
-                        <span>
-                          {modelStatus
-                            ? `${modelStatus.model_name} · ${modelStatus.installed ? "instalado" : "não instalado"}`
-                            : "Status indisponível"}
-                        </span>
-                      </div>
-                      <span className="format-tag">{modelStatus?.loaded ? "carregado" : "descarregado"}</span>
                     </div>
                     <div className="settings-card">
                       <div>

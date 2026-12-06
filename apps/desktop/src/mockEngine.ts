@@ -80,7 +80,7 @@ export interface CoverBackfillResult {
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
   "startDownload" | "cancelDownload" | "retryDownload" | "retryJob" | "retryFailed" | "skipJob" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
-  "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "updateYtdlp" |
+  "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "startModelDownload" | "cancelModelDownload" | "deleteModel" | "unloadModel" | "updateYtdlp" |
   "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat" | "listChatEvents" | "setChatContext" |
   "updateTrackTags" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
@@ -533,7 +533,23 @@ const activity: ActivityLogEntry[] = [
 ];
 
 let mockLlmIntentEnabled = false;
-const modelStatus: ModelStatus = { installed: false, loaded: false, model_name: "Qwen3 0.6B", gguf_size_mb: 378.3, ram_guard_multiplier: 2, required_free_ram_mb: 757, free_ram_mb: 0, can_load: false, target_ctx: 768, download_progress_pct: null, intent_llm_enabled: false };
+let mockModelStatus: ModelStatus = {
+  installed: false,
+  loaded: false,
+  model_name: "Qwen3 0.6B",
+  gguf_size_mb: 378.3,
+  ram_guard_multiplier: 2,
+  required_free_ram_mb: 757,
+  free_ram_mb: 4096,
+  can_load: true,
+  target_ctx: 768,
+  download_progress_pct: null,
+  intent_llm_enabled: false,
+  llama_server_available: true,
+  server_running: false,
+  download_state: "idle",
+  download_error: null,
+};
 
 const DEMO_CHAT_STORAGE_KEY = "udeck.demo.chat.v1";
 const DEMO_CHAT_SESSIONS_STORAGE_KEY = "udeck.demo.chatSessions.v1";
@@ -1904,10 +1920,50 @@ export const mockEngine: PrototypePlaybackEngine = {
     pendingDuplicatePlans.delete(planId);
     return entry;
   },
-  async getModelStatus() { return { ...modelStatus, intent_llm_enabled: mockLlmIntentEnabled }; },
+  async getModelStatus() {
+    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+  },
   async setLlmIntentEnabled(enabled: boolean) {
     mockLlmIntentEnabled = enabled;
-    return { ...modelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+  },
+  async startModelDownload() {
+    mockModelStatus = {
+      ...mockModelStatus,
+      installed: true,
+      download_state: "idle",
+      download_progress_pct: 100,
+      download_error: null,
+    };
+    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+  },
+  async cancelModelDownload() {
+    mockModelStatus = {
+      ...mockModelStatus,
+      download_state: "idle",
+      download_progress_pct: null,
+      download_error: null,
+    };
+    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+  },
+  async deleteModel() {
+    mockModelStatus = {
+      ...mockModelStatus,
+      installed: false,
+      loaded: false,
+      server_running: false,
+      download_state: "idle",
+      download_progress_pct: null,
+      download_error: null,
+    };
+    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+  },
+  async unloadModel() {
+    mockModelStatus = {
+      ...mockModelStatus,
+      loaded: false,
+      server_running: false,
+    };
   },
   async updateYtdlp() { return { command: "yt-dlp --update", output_lines: ["Atualização simulada."], exit_code: 0 }; },
   async parseIntent(input) {

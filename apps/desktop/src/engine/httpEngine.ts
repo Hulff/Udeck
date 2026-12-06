@@ -439,6 +439,18 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     await this.call("/api/llm/unload", { method: "POST" });
   }
 
+  async startModelDownload(): Promise<ModelStatus> {
+    return ModelStatusSchema.parse(await this.call("/api/llm/download", { method: "POST" }));
+  }
+
+  async cancelModelDownload(): Promise<ModelStatus> {
+    return ModelStatusSchema.parse(await this.call("/api/llm/download/cancel", { method: "POST" }));
+  }
+
+  async deleteModel(): Promise<ModelStatus> {
+    return ModelStatusSchema.parse(await this.call("/api/llm/model", { method: "DELETE" }));
+  }
+
   async updateYtdlp(): Promise<CommandStepLog> {
     return CommandStepLogSchema.parse(await this.call("/api/system/ytdlp-update", { method: "POST" }));
   }

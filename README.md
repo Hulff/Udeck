@@ -36,7 +36,7 @@ Udeck/
   - Qwen3 `0.6B` / `1.7B` `Q4_K_M` passed `>= +10 pp` intent accuracy (`78.3%` / `85.0%` vs. `68.3%` rules) and `< 2 s` route latency (`p95` `821 ms` / `1792 ms`), locking `target_ctx = 768` and `2.0x` RAM guard.
   - Android `youtubedl-android` (`0.18.1`) + `ffmpeg` + SAF `DocumentsContract.moveDocument` verified on physical device.
 - **v1.0 (Desktop Linux Local App):** Complete. `apps/desktop` runs as a local loopback browser UI backed by the FastAPI/SQLite/MPD Python core (`core/python-api`), with deterministic intent parsing, MusicBrainz album/latest discovery, batch downloads, library faceted search, duplicate detection, and reversible `.trash` deletion.
-- **Deferred to v1.1:** In-app GGUF downloader / `llama-server` lifecycle, GitHub Actions CI.
+- **v1.1 (Local LLM Runtime & CI/CD):** Complete. Adds reproducible `core/python-api` packaging (`pyproject.toml`), GitHub Actions CI/Release workflows, backend-managed loopback `llama-server` lifecycle (lazy start + idle-unload), resumable SHA-256 GGUF downloader, and optional local LLM controls in Desktop Settings.
 - **Deferred to v2.0:** Tauri 2 wrapper, Windows support, Android port (`apps/android`), managed MPD sidecar.
 
 ## Setup & Tests
