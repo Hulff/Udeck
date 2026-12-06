@@ -4,6 +4,8 @@ import * as path from "node:path";
 import {
   TrackSchema,
   ModelStatusSchema,
+  MpdSettingsSchema,
+  MpdSettingsPatchSchema,
   DownloadJobSchema,
   LlmDuplicateVerdictSchema,
   ChatSessionSchema,
@@ -795,5 +797,30 @@ describe("Contracts & Rules Parity Tests", () => {
         download_state: "paused",
       })
     ).toThrow();
+  });
+
+  it("validates MpdSettingsSchema and MpdSettingsPatchSchema dual-mode fields", () => {
+    const managed = MpdSettingsSchema.parse({
+      socketPath: null,
+      host: "127.0.0.1",
+      port: 6600,
+      hasPassword: false,
+      musicDirectoryConfigured: true,
+      mode: "managed",
+      managedAvailable: true,
+      managedRunning: false,
+    });
+    expect(managed.mode).toBe("managed");
+    expect(managed.managedAvailable).toBe(true);
+    expect(managed.managedRunning).toBe(false);
+
+    expect(MpdSettingsPatchSchema.parse({ mode: "external" })).toEqual({ mode: "external" });
+    expect(MpdSettingsPatchSchema.parse({ mode: "managed" })).toEqual({ mode: "managed" });
+    expect(() => MpdSettingsSchema.parse({
+      host: "127.0.0.1",
+      port: 6600,
+      hasPassword: false,
+      mode: "invalid",
+    })).toThrow();
   });
 });

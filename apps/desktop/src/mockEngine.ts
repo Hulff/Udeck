@@ -899,6 +899,9 @@ function createInitialMpdSettings(): MpdSettings {
     port: 6600,
     hasPassword: false,
     musicDirectoryConfigured: true,
+    mode: "external",
+    managedAvailable: true,
+    managedRunning: false,
   };
 }
 
@@ -2759,6 +2762,7 @@ export const mockEngine: PrototypePlaybackEngine = {
         ? parsed.musicDirectory?.trim() || null
         : mpdMusicDirectory;
     mpdMusicDirectory = nextMusicDir;
+    const nextMode = parsed.mode ?? mpdSettings.mode ?? "external";
     mpdSettings = {
       socketPath:
         parsed.socketPath !== undefined
@@ -2771,6 +2775,9 @@ export const mockEngine: PrototypePlaybackEngine = {
           ? Boolean(parsed.password && parsed.password.length > 0)
           : mpdSettings.hasPassword,
       musicDirectoryConfigured: mpdMusicDirectory !== null,
+      mode: nextMode,
+      managedAvailable: mpdSettings.managedAvailable ?? true,
+      managedRunning: nextMode === "managed" ? !mpdOffline : false,
     };
     return { ...mpdSettings };
   },

@@ -70,6 +70,13 @@ class AppConfig:
         default_factory=lambda: _env_optional_path("UDECK_LLAMA_SERVER_BIN")
         or (Path(p) if (p := shutil.which("llama-server")) else None)
     )
+    mpd_bin: Path | None = field(
+        default_factory=lambda: _env_optional_path("UDECK_MPD_BIN")
+        or (Path(p) if (p := shutil.which("mpd")) else None)
+    )
+    mpd_managed_dir: Path | None = field(
+        default_factory=lambda: _env_optional_path("UDECK_MPD_MANAGED_DIR")
+    )
     llm_port: int = field(default_factory=lambda: _env_int("UDECK_LLM_PORT", 8080))
     llm_assets_dir: Path = field(default_factory=lambda: REPO_ROOT / "packages" / "llm-assets")
     model_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MODEL_DIR", "~/.cache/udeck/models")).expanduser())
@@ -113,6 +120,12 @@ class AppConfig:
     def __post_init__(self) -> None:
         if not self.llm_url:
             self.llm_url = f"http://127.0.0.1:{self.llm_port}/v1/chat/completions"
+        if self.mpd_managed_dir is None:
+            self.mpd_managed_dir = self.data_dir / "mpd"
+
+    @property
+    def managed_mpd_dir(self) -> Path:
+        return self.mpd_managed_dir or (self.data_dir / "mpd")
 
     @property
     def trash_dir(self) -> Path:

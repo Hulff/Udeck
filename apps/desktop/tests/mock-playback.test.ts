@@ -43,6 +43,9 @@ describe("mockEngine PlaybackEngine implementation", () => {
       port: 6600,
       hasPassword: false,
       musicDirectoryConfigured: true,
+      mode: "external",
+      managedAvailable: true,
+      managedRunning: false,
     });
   });
 

@@ -204,6 +204,7 @@ class MpdSettingsPatchRequest(BaseModel):
     port: int | None = None
     password: str | None = None
     musicDirectory: str | None = None
+    mode: Literal["external", "managed"] | None = None
 
 
 class CoverSettingsRequest(BaseModel):
@@ -276,7 +277,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     cfg.ensure_dirs()
     db = Database(cfg.db_path)
     reconcile_library(db, cfg.music_dir, cfg.trash_dir)
-    playback = PlaybackService(cfg.music_dir, db=db)
+    playback = PlaybackService(
+        cfg.music_dir,
+        db=db,
+        mpd_bin=cfg.mpd_bin,
+        mpd_managed_dir=cfg.managed_mpd_dir,
+    )
 
     async def _safe_trigger_update(
         rel_path: str | None, *, rescan: bool = False
@@ -334,7 +340,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             yield
         finally:
             llm.shutdown()
-            await playback.stop()
+            await playback.shutdown()
 
     app = FastAPI(title="Udeck Local API", version="0.1.0", lifespan=lifespan)
     logger = logging.getLogger(__name__)
@@ -1634,6 +1640,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return playback.get_settings()
 
     @player_router.post("/settings")
+    @player_router.patch("/settings")
     async def player_update_settings(body: MpdSettingsPatchRequest) -> Any:
         patch = body.model_dump(exclude_unset=True)
         return await _run_player(lambda: playback.update_settings(patch))

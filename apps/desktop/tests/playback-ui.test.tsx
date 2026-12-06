@@ -477,4 +477,68 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
       expect(within(bar).getByRole("button", { name: /Fila de reprodução/i })).toHaveTextContent("1");
     });
   });
+
+  it("toggles between external and managed MPD modes in Configurações", async () => {
+    render(<App initialEngineMode="demo" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+    const mpdSection = await screen.findByTestId("settings-mpd-section");
+
+    const externalBtn = within(mpdSection).getByRole("button", { name: "MPD externo (do usuário)" });
+    const managedBtn = within(mpdSection).getByRole("button", { name: "MPD interno (gerenciado pelo Udeck)" });
+
+    await waitFor(() => {
+      expect(externalBtn).toHaveAttribute("aria-pressed", "true");
+      expect(managedBtn).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(within(mpdSection).getByLabelText("Socket Unix (opcional)")).toBeInTheDocument();
+    expect(within(mpdSection).getByLabelText("Host (apenas loopback)")).toBeInTheDocument();
+
+    fireEvent.click(managedBtn);
+
+    await waitFor(() => {
+      expect(managedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(externalBtn).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(within(mpdSection).queryByLabelText("Socket Unix (opcional)")).not.toBeInTheDocument();
+    expect(within(mpdSection).queryByLabelText("Host (apenas loopback)")).not.toBeInTheDocument();
+    expect(within(mpdSection).getByTestId("mpd-managed-status")).toHaveTextContent("Rodando");
+
+    fireEvent.click(externalBtn);
+
+    await waitFor(() => {
+      expect(externalBtn).toHaveAttribute("aria-pressed", "true");
+      expect(managedBtn).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(within(mpdSection).getByLabelText("Socket Unix (opcional)")).toBeInTheDocument();
+  });
+
+  it("shows unavailable warning when managed MPD binary is missing", async () => {
+    const saveSpy = vi.fn(mockEngine.saveMpdSettings);
+    const customEngine: PrototypeEngine = {
+      ...mockEngine,
+      getMpdSettings: async () => ({
+        socketPath: "~/.config/mpd/socket",
+        host: "127.0.0.1",
+        port: 6600,
+        hasPassword: false,
+        musicDirectoryConfigured: true,
+        mode: "external",
+        managedAvailable: false,
+        managedRunning: false,
+      }),
+      saveMpdSettings: saveSpy,
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={customEngine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+    const mpdSection = await screen.findByTestId("settings-mpd-section");
+
+    const managedBtn = within(mpdSection).getByRole("button", { name: "MPD interno (gerenciado pelo Udeck)" });
+    fireEvent.click(managedBtn);
+
+    const statusNote = await within(mpdSection).findByTestId("mpd-managed-status");
+    expect(statusNote).toHaveTextContent("Binário mpd não encontrado no sistema");
+    expect(saveSpy).not.toHaveBeenCalled();
+  });
 });

@@ -326,6 +326,9 @@ export function App({
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
   const [playbackAttempted, setPlaybackAttempted] = useState(false);
+  const [mpdMode, setMpdMode] = useState<"external" | "managed">("external");
+  const [mpdManagedAvailable, setMpdManagedAvailable] = useState(true);
+  const [mpdManagedRunning, setMpdManagedRunning] = useState(false);
   const [mpdSocketPath, setMpdSocketPath] = useState("~/.config/mpd/socket");
   const [mpdHost, setMpdHost] = useState("127.0.0.1");
   const [mpdPort, setMpdPort] = useState("6600");
@@ -492,6 +495,9 @@ export function App({
   }, [playbackEngine, engineMode, connection, playerState.queueVersion]);
 
   function applyMpdSettingsSnapshot(settings: MpdSettings) {
+    setMpdMode(settings.mode ?? "external");
+    setMpdManagedAvailable(settings.managedAvailable ?? true);
+    setMpdManagedRunning(Boolean(settings.managedRunning));
     setMpdSocketPath(settings.socketPath ?? "");
     setMpdHost(settings.host);
     setMpdPort(String(settings.port));
@@ -2792,9 +2798,68 @@ export function App({
     }
   }
 
+  async function handleSelectMpdMode(nextMode: "external" | "managed") {
+    if (!playbackEngine || nextMode === mpdMode) return;
+    setMpdMode(nextMode);
+    setMpdTestResult(null);
+    setMpdHostError(null);
+    setMpdPortError(null);
+    if (nextMode === "managed" && !mpdManagedAvailable) {
+      notify.warning({
+        title: "MPD interno indisponível",
+        description: "Binário mpd não encontrado no sistema.",
+      });
+      return;
+    }
+    setMpdSaving(true);
+    try {
+      const saved = await playbackEngine.saveMpdSettings({ mode: nextMode });
+      applyMpdSettingsSnapshot(saved);
+      notify.success({
+        title: nextMode === "managed" ? "MPD interno ativado" : "MPD externo ativado",
+        description:
+          nextMode === "managed"
+            ? saved.managedRunning
+              ? "Rodando."
+              : "Pronto para iniciar."
+            : saved.socketPath
+              ? "Socket Unix configurado."
+              : `${saved.host}:${saved.port}`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível alterar o modo do MPD", error);
+    } finally {
+      setMpdSaving(false);
+    }
+  }
+
   async function handleSaveMpdSettings(event?: React.FormEvent) {
     event?.preventDefault();
     if (!playbackEngine) return;
+    if (mpdMode === "managed") {
+      if (!mpdManagedAvailable) {
+        notify.warning({
+          title: "MPD interno indisponível",
+          description: "Binário mpd não encontrado no sistema.",
+        });
+        return;
+      }
+      setMpdSaving(true);
+      try {
+        const saved = await playbackEngine.saveMpdSettings({ mode: "managed" });
+        applyMpdSettingsSnapshot(saved);
+        setMpdTestResult(null);
+        notify.success({
+          title: "Configurações do MPD salvas",
+          description: saved.managedRunning ? "MPD interno rodando." : "MPD interno pronto para iniciar.",
+        });
+      } catch (error) {
+        reportFailure("Não foi possível salvar as configurações do MPD", error);
+      } finally {
+        setMpdSaving(false);
+      }
+      return;
+    }
     const trimmedHost = mpdHost.trim();
     const parsedPort = Number.parseInt(mpdPort.trim(), 10);
     let hasErr = false;
@@ -2815,6 +2880,7 @@ export function App({
     setMpdSaving(true);
     try {
       const patch: MpdSettingsPatch = {
+        mode: "external",
         socketPath: mpdSocketPath.trim() || null,
         host: trimmedHost,
         port: parsedPort,
@@ -4104,91 +4170,152 @@ export function App({
                         </p>
                       ) : (
                         <form className="grid gap-3" onSubmit={(e) => void handleSaveMpdSettings(e)}>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <div>
-                              <Label htmlFor="mpd-socket-input">Socket Unix (opcional)</Label>
-                              <Input
-                                id="mpd-socket-input"
-                                type="text"
-                                className="min-h-[44px]"
-                                placeholder="~/.config/mpd/socket"
-                                value={mpdSocketPath}
-                                onChange={(e) => setMpdSocketPath(e.target.value)}
-                              />
-                            </div>
-                            <div>
-                              <Label htmlFor="mpd-music-dir-input">music_directory (opcional)</Label>
-                              <Input
-                                id="mpd-music-dir-input"
-                                type="text"
-                                className="min-h-[44px]"
-                                placeholder={
-                                  mpdMusicDirConfigured
-                                    ? "Configurado (digite para alterar)"
-                                    : "Pasta raiz do music_directory"
-                                }
-                                value={mpdMusicDir}
-                                onChange={(e) => {
-                                  setMpdMusicDirDirty(true);
-                                  setMpdMusicDir(e.target.value);
-                                }}
-                              />
+                          <div className="grid gap-1.5">
+                            <span className="text-[12px] font-medium text-text">Modo de execução</span>
+                            <div
+                              role="group"
+                              aria-label="Modo do MPD"
+                              className="grid gap-2 sm:grid-cols-2"
+                            >
+                              <button
+                                type="button"
+                                className={`min-h-[44px] rounded-[10px] border px-3 py-2 text-left text-[12px] font-medium transition-colors ${
+                                  mpdMode === "external"
+                                    ? "border-accent bg-bg text-accent"
+                                    : "border-border-strong bg-bg text-text-muted hover:text-text"
+                                }`}
+                                aria-pressed={mpdMode === "external"}
+                                disabled={mpdSaving || mpdTesting}
+                                onClick={() => void handleSelectMpdMode("external")}
+                              >
+                                MPD externo (do usuário)
+                              </button>
+                              <button
+                                type="button"
+                                className={`min-h-[44px] rounded-[10px] border px-3 py-2 text-left text-[12px] font-medium transition-colors ${
+                                  mpdMode === "managed"
+                                    ? "border-accent bg-bg text-accent"
+                                    : "border-border-strong bg-bg text-text-muted hover:text-text"
+                                }`}
+                                aria-pressed={mpdMode === "managed"}
+                                disabled={mpdSaving || mpdTesting}
+                                onClick={() => void handleSelectMpdMode("managed")}
+                              >
+                                MPD interno (gerenciado pelo Udeck)
+                              </button>
                             </div>
                           </div>
 
-                          <div className="grid gap-3 sm:grid-cols-3">
-                            <div>
-                              <Label htmlFor="mpd-host-input">Host (apenas loopback)</Label>
-                              <Input
-                                id="mpd-host-input"
-                                type="text"
-                                className="min-h-[44px]"
-                                aria-invalid={Boolean(mpdHostError)}
-                                placeholder="127.0.0.1"
-                                value={mpdHost}
-                                onChange={(e) => {
-                                  setMpdHost(e.target.value);
-                                  if (mpdHostError) setMpdHostError(null);
-                                }}
-                              />
-                              {mpdHostError && <small className="field-error mt-1 block">{mpdHostError}</small>}
+                          {mpdMode === "managed" ? (
+                            <div
+                              data-testid="mpd-managed-status"
+                              className={`rounded-[10px] border bg-bg p-3 text-[12px] ${
+                                !mpdManagedAvailable
+                                  ? "border-warning text-warning"
+                                  : "border-border text-text-muted"
+                              }`}
+                            >
+                              {!mpdManagedAvailable ? (
+                                <span>Binário mpd não encontrado no sistema</span>
+                              ) : mpdManagedRunning ? (
+                                <span>
+                                  Status do MPD interno: <strong className="text-accent">Rodando</strong>
+                                </span>
+                              ) : (
+                                <span>
+                                  Status do MPD interno: <strong className="text-text">Pronto para iniciar</strong>
+                                </span>
+                              )}
                             </div>
-                            <div>
-                              <Label htmlFor="mpd-port-input">Porta</Label>
-                              <Input
-                                id="mpd-port-input"
-                                type="number"
-                                min={1}
-                                max={65535}
-                                className="min-h-[44px]"
-                                aria-invalid={Boolean(mpdPortError)}
-                                value={mpdPort}
-                                onChange={(e) => {
-                                  setMpdPort(e.target.value);
-                                  if (mpdPortError) setMpdPortError(null);
-                                }}
-                              />
-                              {mpdPortError && <small className="field-error mt-1 block">{mpdPortError}</small>}
-                            </div>
-                            <div>
-                              <Label htmlFor="mpd-password-input">Senha (opcional)</Label>
-                              <Input
-                                id="mpd-password-input"
-                                type="password"
-                                autoComplete="new-password"
-                                className="min-h-[44px]"
-                                placeholder={
-                                  mpdHasPassword ? "Senha salva (deixe vazio para manter)" : "Opcional"
-                                }
-                                value={mpdPassword}
-                                onChange={(e) => setMpdPassword(e.target.value)}
-                              />
-                            </div>
-                          </div>
+                          ) : (
+                            <>
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                <div>
+                                  <Label htmlFor="mpd-socket-input">Socket Unix (opcional)</Label>
+                                  <Input
+                                    id="mpd-socket-input"
+                                    type="text"
+                                    className="min-h-[44px]"
+                                    placeholder="~/.config/mpd/socket"
+                                    value={mpdSocketPath}
+                                    onChange={(e) => setMpdSocketPath(e.target.value)}
+                                  />
+                                </div>
+                                <div>
+                                  <Label htmlFor="mpd-music-dir-input">music_directory (opcional)</Label>
+                                  <Input
+                                    id="mpd-music-dir-input"
+                                    type="text"
+                                    className="min-h-[44px]"
+                                    placeholder={
+                                      mpdMusicDirConfigured
+                                        ? "Configurado (digite para alterar)"
+                                        : "Pasta raiz do music_directory"
+                                    }
+                                    value={mpdMusicDir}
+                                    onChange={(e) => {
+                                      setMpdMusicDirDirty(true);
+                                      setMpdMusicDir(e.target.value);
+                                    }}
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid gap-3 sm:grid-cols-3">
+                                <div>
+                                  <Label htmlFor="mpd-host-input">Host (apenas loopback)</Label>
+                                  <Input
+                                    id="mpd-host-input"
+                                    type="text"
+                                    className="min-h-[44px]"
+                                    aria-invalid={Boolean(mpdHostError)}
+                                    placeholder="127.0.0.1"
+                                    value={mpdHost}
+                                    onChange={(e) => {
+                                      setMpdHost(e.target.value);
+                                      if (mpdHostError) setMpdHostError(null);
+                                    }}
+                                  />
+                                  {mpdHostError && <small className="field-error mt-1 block">{mpdHostError}</small>}
+                                </div>
+                                <div>
+                                  <Label htmlFor="mpd-port-input">Porta</Label>
+                                  <Input
+                                    id="mpd-port-input"
+                                    type="number"
+                                    min={1}
+                                    max={65535}
+                                    className="min-h-[44px]"
+                                    aria-invalid={Boolean(mpdPortError)}
+                                    value={mpdPort}
+                                    onChange={(e) => {
+                                      setMpdPort(e.target.value);
+                                      if (mpdPortError) setMpdPortError(null);
+                                    }}
+                                  />
+                                  {mpdPortError && <small className="field-error mt-1 block">{mpdPortError}</small>}
+                                </div>
+                                <div>
+                                  <Label htmlFor="mpd-password-input">Senha (opcional)</Label>
+                                  <Input
+                                    id="mpd-password-input"
+                                    type="password"
+                                    autoComplete="new-password"
+                                    className="min-h-[44px]"
+                                    placeholder={
+                                      mpdHasPassword ? "Senha salva (deixe vazio para manter)" : "Opcional"
+                                    }
+                                    value={mpdPassword}
+                                    onChange={(e) => setMpdPassword(e.target.value)}
+                                  />
+                                </div>
+                              </div>
+                            </>
+                          )}
 
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                             <div>
-                              {mpdHasPassword && (
+                              {mpdMode === "external" && mpdHasPassword && (
                                 <button
                                   type="button"
                                   className="secondary-button min-h-[44px] text-[12px]"
@@ -4211,7 +4338,7 @@ export function App({
                               <button
                                 type="submit"
                                 className="primary-button min-h-[44px]"
-                                disabled={mpdSaving || mpdTesting}
+                                disabled={mpdSaving || mpdTesting || (mpdMode === "managed" && !mpdManagedAvailable)}
                               >
                                 {mpdSaving ? "Salvando..." : "Salvar"}
                               </button>

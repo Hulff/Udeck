@@ -53,6 +53,9 @@ export const MpdSettingsSchema = z.object({
   port: z.number().int().min(1).max(65535),
   hasPassword: z.boolean(),
   musicDirectoryConfigured: z.boolean().optional(),
+  mode: z.enum(["external", "managed"]).optional(),
+  managedAvailable: z.boolean().optional(),
+  managedRunning: z.boolean().optional(),
 });
 export type MpdSettings = z.infer<typeof MpdSettingsSchema>;
 
@@ -62,6 +65,7 @@ export const MpdSettingsPatchSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   password: z.string().nullable().optional(),
   musicDirectory: z.string().nullable().optional(),
+  mode: z.enum(["external", "managed"]).optional(),
 });
 export type MpdSettingsPatch = z.infer<typeof MpdSettingsPatchSchema>;
 

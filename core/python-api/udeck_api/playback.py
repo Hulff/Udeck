@@ -25,12 +25,15 @@ from .mpd_client import (
     resolve_mpd_conf_music_dir,
     validate_loopback_host,
 )
+from .mpd_managed import ManagedMpdProcess
 
 logger = logging.getLogger(__name__)
 
 _BACKOFF_SCHEDULE: tuple[float, ...] = (0.5, 1.0, 2.0, 5.0)
 _IDLE_SUBSYSTEMS: tuple[str, ...] = ("player", "mixer", "options", "playlist", "database")
 _SETTINGS_DB_KEY = "mpd_settings"
+_MODE_DB_KEY = "mpd_mode"
+_VALID_MPD_MODES: tuple[str, ...] = ("external", "managed")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
 
 _STOP_SENTINEL: dict[str, Any] = {"__closed__": True}
@@ -164,6 +167,9 @@ class PlaybackService:
         db: Any | None = None,
         client_factory: Callable[[MpdEndpoint], AsyncMpdClient] | None = None,
         mpd_conf_paths: Sequence[Path] | None = None,
+        mpd_bin: Path | str | None = None,
+        mpd_managed_dir: Path | str | None = None,
+        managed_process: ManagedMpdProcess | None = None,
         command_timeout: float = 5.0,
         idle_timeout: float | None = 30.0,
         playing_refresh_interval: float = 15.0,
@@ -180,7 +186,14 @@ class PlaybackService:
         self._idle_timeout = idle_timeout
         self._playing_refresh_interval = playing_refresh_interval
 
-        self._endpoint = self._init_endpoint(endpoint)
+        self._managed: ManagedMpdProcess = (
+            managed_process
+            if managed_process is not None
+            else ManagedMpdProcess(mpd_bin=mpd_bin, state_dir=mpd_managed_dir)
+        )
+        self._mode: str = self._load_mpd_mode()
+        self._external_endpoint: MpdEndpoint = self._init_endpoint(endpoint)
+        self._endpoint: MpdEndpoint = self._external_endpoint
         self._resolved_mpd_music_dir: Path | None = self._endpoint.music_directory
 
         self._state: dict[str, Any] = _default_offline_state()
@@ -243,18 +256,52 @@ class PlaybackService:
         return None
 
     def _persist_settings(self) -> None:
+        ext = self._external_endpoint
         payload = {
-            "socketPath": str(self._endpoint.socket_path) if self._endpoint.socket_path else None,
-            "host": self._endpoint.host,
-            "port": self._endpoint.port,
-            "password": self._endpoint.password,
-            "musicDirectory": str(self._endpoint.music_directory) if self._endpoint.music_directory else None,
+            "socketPath": str(ext.socket_path) if ext.socket_path else None,
+            "host": ext.host,
+            "port": ext.port,
+            "password": ext.password,
+            "musicDirectory": str(ext.music_directory) if ext.music_directory else None,
         }
         if self._save_settings_fn is not None:
             self._save_settings_fn(payload)
             return
         if self._db is not None and hasattr(self._db, "set_setting"):
             self._db.set_setting(_SETTINGS_DB_KEY, json.dumps(payload, ensure_ascii=False))
+
+    def _load_mpd_mode(self) -> str:
+        if self._db is not None and hasattr(self._db, "get_setting"):
+            raw = self._db.get_setting(_MODE_DB_KEY)
+            if raw in _VALID_MPD_MODES:
+                return str(raw)
+        persisted = self._load_persisted_settings()
+        if persisted and persisted.get("mode") in _VALID_MPD_MODES:
+            return str(persisted["mode"])
+        return "external"
+
+    def _persist_mpd_mode(self) -> None:
+        if self._db is not None and hasattr(self._db, "set_setting"):
+            self._db.set_setting(_MODE_DB_KEY, self._mode)
+
+    def _start_managed_sync(self) -> MpdEndpoint:
+        endpoint = self._managed.start(self.library_root)
+        self._endpoint = endpoint
+        self._resolved_mpd_music_dir = endpoint.music_directory or self.library_root
+        return endpoint
+
+    async def _ensure_active_endpoint(self) -> None:
+        if self._mode == "managed":
+            if self._managed.is_running() and self._managed.endpoint is not None:
+                self._endpoint = self._managed.endpoint
+                self._resolved_mpd_music_dir = self._endpoint.music_directory or self.library_root
+                return
+            try:
+                await asyncio.to_thread(self._start_managed_sync)
+            except (RuntimeError, OSError) as exc:
+                raise MpdOfflineError(str(exc)) from exc
+            return
+        self._endpoint = self._external_endpoint
 
     def _make_client(self, timeout: float | None = None) -> AsyncMpdClient:
         if self._client_factory is not None:
@@ -429,6 +476,7 @@ class PlaybackService:
             sub.push(snapshot)
 
     async def _ensure_cmd_client(self) -> AsyncMpdClient:
+        await self._ensure_active_endpoint()
         loop = asyncio.get_running_loop()
         if self._cmd_client is not None and self._cmd_client_loop is not loop:
             self._cmd_client = None
@@ -522,52 +570,80 @@ class PlaybackService:
 
     # --- Settings ---
     def get_settings(self) -> dict[str, Any]:
-        """Return safe MPD connection settings (never exposing password)."""
+        """Return safe MPD connection settings (never exposing password or internal paths)."""
+        ext = self._external_endpoint
         return {
-            "socketPath": str(self._endpoint.socket_path) if self._endpoint.socket_path else None,
-            "host": self._endpoint.host,
-            "port": self._endpoint.port,
-            "hasPassword": bool(self._endpoint.password),
-            "musicDirectoryConfigured": self._endpoint.music_directory is not None,
+            "socketPath": str(ext.socket_path) if ext.socket_path else None,
+            "host": ext.host,
+            "port": ext.port,
+            "hasPassword": bool(ext.password),
+            "musicDirectoryConfigured": ext.music_directory is not None,
+            "mode": self._mode,
+            "managedAvailable": self._managed.is_binary_available(),
+            "managedRunning": self._managed.is_running(),
         }
 
     async def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Validate, apply, and persist an MPD settings patch."""
-        socket_path = self._endpoint.socket_path
+        requested_mode = patch.get("mode") if "mode" in patch else None
+        if requested_mode is not None:
+            if requested_mode not in _VALID_MPD_MODES:
+                raise ValueError("Modo do MPD deve ser 'external' ou 'managed'.")
+            if requested_mode == "managed" and not self._managed.is_binary_available():
+                raise ValueError("Binário mpd não encontrado no sistema.")
+
+        ext = self._external_endpoint
+        socket_path = ext.socket_path
         if "socketPath" in patch:
             raw_sock = patch["socketPath"]
             socket_path = Path(str(raw_sock)).expanduser() if raw_sock and str(raw_sock).strip() else None
 
-        host = self._endpoint.host
+        host = ext.host
         if "host" in patch and patch["host"] is not None:
             host = validate_loopback_host(str(patch["host"]))
 
-        port = self._endpoint.port
+        port = ext.port
         if "port" in patch and patch["port"] is not None:
             parsed_port = int(patch["port"])
             if not (1 <= parsed_port <= 65535):
                 raise ValueError("Porta do MPD deve estar entre 1 e 65535")
             port = parsed_port
 
-        password = self._endpoint.password
+        password = ext.password
         if "password" in patch:
             raw_pw = patch["password"]
             password = str(raw_pw) if raw_pw else None
 
-        music_directory = self._endpoint.music_directory
+        music_directory = ext.music_directory
         if "musicDirectory" in patch:
             raw_dir = patch["musicDirectory"]
             music_directory = Path(str(raw_dir)).expanduser() if raw_dir and str(raw_dir).strip() else None
 
-        self._endpoint = MpdEndpoint(
+        self._external_endpoint = MpdEndpoint(
             socket_path=socket_path,
             host=host,
             port=port,
             password=password,
             music_directory=music_directory,
         )
-        self._resolved_mpd_music_dir = music_directory
         self._persist_settings()
+
+        next_mode = str(requested_mode) if requested_mode is not None else self._mode
+        if next_mode == "managed":
+            try:
+                managed_ep = await asyncio.to_thread(self._start_managed_sync)
+            except (RuntimeError, OSError) as exc:
+                raise MpdOfflineError(str(exc)) from exc
+            self._mode = "managed"
+            self._endpoint = managed_ep
+            self._resolved_mpd_music_dir = managed_ep.music_directory or self.library_root
+        else:
+            if self._managed.is_running():
+                await asyncio.to_thread(self._managed.stop)
+            self._mode = "external"
+            self._endpoint = self._external_endpoint
+            self._resolved_mpd_music_dir = self._external_endpoint.music_directory
+        self._persist_mpd_mode()
 
         async with self._get_cmd_lock():
             await self._close_cmd_client()
@@ -622,7 +698,10 @@ class PlaybackService:
         return []
 
     async def start(self) -> None:
-        """Start the background MPD idle/reconnect loop."""
+        """Start the background MPD idle/reconnect loop (and managed MPD if active)."""
+        if self._mode == "managed":
+            with contextlib.suppress(MpdOfflineError):
+                await self._ensure_active_endpoint()
         if self._bg_task is not None and not self._bg_task.done():
             return
         self._stop_requested = False
@@ -630,7 +709,7 @@ class PlaybackService:
         self._bg_task = asyncio.create_task(self._idle_loop(), name="udeck-mpd-idle")
 
     async def stop(self) -> None:
-        """Stop the background loop, close clients, and end active subscriptions."""
+        """Stop the background loop, close clients, stop managed MPD, and end active subscriptions."""
         self._stop_requested = True
         self._wake_event.set()
         await self._interrupt_idle()
@@ -644,8 +723,14 @@ class PlaybackService:
             self._idle_client = None
         async with self._get_cmd_lock():
             await self._close_cmd_client()
+        if self._managed.is_running():
+            await asyncio.to_thread(self._managed.stop)
         for sub in list(self._subscribers):
             sub.close()
+
+    async def shutdown(self) -> None:
+        """Alias for stop(), called during application shutdown."""
+        await self.stop()
 
     async def _sleep_backoff(self, delay: float) -> None:
         self._wake_event.clear()
@@ -656,9 +741,11 @@ class PlaybackService:
         backoff_idx = 0
         while not self._stop_requested:
             self._reconnect_requested = False
-            idle_client = self._make_client()
-            self._idle_client = idle_client
+            idle_client: AsyncMpdClient | None = None
             try:
+                await self._ensure_active_endpoint()
+                idle_client = self._make_client()
+                self._idle_client = idle_client
                 await idle_client.connect()
                 backoff_idx = 0
 
@@ -714,7 +801,8 @@ class PlaybackService:
             except (MpdError, OSError, TimeoutError):
                 self._set_offline_state(broadcast=True)
             finally:
-                await idle_client.close()
+                if idle_client is not None:
+                    await idle_client.close()
                 if self._idle_client is idle_client:
                     self._idle_client = None
 
@@ -947,6 +1035,17 @@ class PlaybackService:
 
     async def test_connection(self) -> dict[str, Any]:
         """Test connectivity and library_root mapping against the configured MPD endpoint."""
+        try:
+            await self._ensure_active_endpoint()
+        except MpdOfflineError as exc:
+            return {
+                "ok": False,
+                "banner": None,
+                "endpointLabel": "managed",
+                "libraryInsideMusicDir": None,
+                "errorCode": "MPD_OFFLINE",
+                "errorMessage": str(exc) or "MPD indisponível no momento",
+            }
         endpoint_label = self._endpoint.label()
         client = self._make_client()
         try:
