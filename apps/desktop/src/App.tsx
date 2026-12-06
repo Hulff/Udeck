@@ -78,6 +78,7 @@ import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
 import { notify } from "./lib/notify";
+import type { TauriApiConnection } from "./lib/tauriBridge";
 import { getQueueItemSongId, playbackClockStore, usePlaybackClock } from "./lib/playbackClock";
 import {
   loadPersistedLibraryView,
@@ -108,6 +109,7 @@ interface BoundAlbumPlanState extends AlbumPlanState {
 export interface AppProps {
   initialEngineMode?: EngineMode;
   engineOverride?: PrototypeEngine;
+  apiConnection?: TauriApiConnection | null;
   implementedModes?: IntentMode[];
   relevanceThreshold?: number;
   enableMediaSession?: boolean;
@@ -273,6 +275,7 @@ function pushPageUrl(nextPage: Exclude<Page, "chat">, replace = false): void {
 export function App({
   initialEngineMode = "api",
   engineOverride,
+  apiConnection,
   implementedModes = ["track", "album", "latest"],
   relevanceThreshold = 0.55,
   enableMediaSession = false,
@@ -371,7 +374,11 @@ export function App({
   const lastFocusRefreshRef = useRef<number>(0);
   const warnedCoverJobIdsRef = useRef<Set<string>>(new Set());
 
-  const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultHttpEngine);
+  const activeHttpEngine = useMemo(
+    () => (apiConnection ? new HttpEngine(apiConnection) : defaultHttpEngine),
+    [apiConnection],
+  );
+  const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : activeHttpEngine);
   const playbackEngine: PrototypePlaybackEngine | null = isPlaybackEngine(engine)
     ? engine
     : engineMode === "demo" && !engineOverride
@@ -394,8 +401,13 @@ export function App({
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 4000);
     try {
-      const response = await fetch("/local-api/health", {
-        headers: { Accept: "application/json" },
+      const healthUrl = apiConnection ? `${apiConnection.baseUrl}/health` : "/local-api/health";
+      const healthHeaders: Record<string, string> = { Accept: "application/json" };
+      if (apiConnection) {
+        healthHeaders.Authorization = `Bearer ${apiConnection.token}`;
+      }
+      const response = await fetch(healthUrl, {
+        headers: healthHeaders,
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(`API respondeu ${response.status}`);
@@ -918,10 +930,10 @@ export function App({
       setStreamState("connected");
       return engineOverride.subscribeDownloads(receiveJob);
     }
-    if (engineMode === "api") return defaultHttpEngine.subscribeDownloads(receiveJob, setStreamState);
+    if (engineMode === "api") return activeHttpEngine.subscribeDownloads(receiveJob, setStreamState);
     setStreamState("connected");
     return mockEngine.subscribeDownloads(receiveJob);
-  }, [engineMode, connection, streamRevision, liveEventsEnabled, engineOverride]);
+  }, [engineMode, connection, streamRevision, liveEventsEnabled, engineOverride, activeHttpEngine]);
 
   useEffect(() => {
     if (isWideDesktop || !hasDownloads) setDownloadsDrawerOpen(false);

@@ -5,6 +5,7 @@ import { ShieldCheck, X } from "lucide-react";
 import { App, PageHeading } from "./App";
 import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
+import { getTauriApiConnection, isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
 import "./styles.css";
 
 function DevToastsPage() {
@@ -109,6 +110,18 @@ function DevToastsPage() {
 }
 
 const isDevToastsRoute = import.meta.env.DEV && window.location.pathname === "/dev/toasts";
-createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>{isDevToastsRoute ? <DevToastsPage /> : <App />}</React.StrictMode>,
-);
+const rootElement = document.getElementById("root")!;
+
+function renderApp(apiConnection?: TauriApiConnection | null) {
+  createRoot(rootElement).render(
+    <React.StrictMode>{isDevToastsRoute ? <DevToastsPage /> : <App apiConnection={apiConnection} />}</React.StrictMode>,
+  );
+}
+
+if (isTauriRuntime()) {
+  void getTauriApiConnection().then((apiConnection) => {
+    renderApp(apiConnection);
+  });
+} else {
+  renderApp();
+}
