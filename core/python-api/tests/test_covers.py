@@ -543,3 +543,129 @@ def test_backfill_plan_execute_undo_and_no_source_persistence(
         assert lib_after_undo["Música MP3"]["has_cover"] is False
         assert lib_after_undo["Música Opus"]["has_cover"] is False
         assert sorted(rescan_calls) == [("song.m4a", True), ("song.mp3", True), ("song.opus", True)]
+
+
+def test_duplicates_apply_embed_cover_and_undo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+
+    with_cover_path = cfg.music_dir / "dup_with_cover.m4a"
+    without_cover_path = cfg.music_dir / "dup_without_cover.mp3"
+    _make_audio_fixture(with_cover_path, "m4a")
+    _make_audio_fixture(without_cover_path, "mp3")
+
+    expected_tags = {
+        "title": "Tempo Perdido",
+        "artist": "Legião Urbana",
+        "album": "Dois",
+        "year": "1986",
+        "comment": "cópia sem capa",
+    }
+    _write_fixture_tags(
+        with_cover_path,
+        "m4a",
+        title="Tempo Perdido",
+        artist="Legião Urbana",
+        album="Dois",
+        year="1986",
+        comment="cópia com capa",
+    )
+    _write_fixture_tags(without_cover_path, "mp3", **expected_tags)
+
+    rect_png = _make_rect_png(320, 180)
+    covers.embed_cover_bytes(with_cover_path, covers.prepare_cover_jpeg(rect_png, square_crop=True))
+
+    app = create_app(cfg)
+    db = app.state.db
+    headers = {"Authorization": "Bearer tok"}
+    rescan_calls: list[tuple[str | None, bool]] = []
+    monkeypatch.setattr(
+        app.state.playback,
+        "trigger_update",
+        AsyncMock(side_effect=lambda rel_path=None, rescan=False: rescan_calls.append((rel_path, rescan))),
+    )
+
+    with TestClient(app) as client:
+        groups = client.get("/api/duplicates", headers=headers).json()
+        assert len(groups) == 1
+        grp = groups[0]
+        target_copy = next(c for c in grp["copies"] if not c["has_cover"])
+
+        plan_res = client.post(
+            "/api/duplicates/plan",
+            json={
+                "group_id": grp["group_id"],
+                "actions": [{"type": "embed_cover", "target_index": target_copy["index"]}],
+            },
+            headers=headers,
+        )
+        assert plan_res.status_code == 200
+        plan = plan_res.json()
+
+        apply_res = client.post(
+            "/api/duplicates/apply",
+            json={"plan_id": plan["plan_id"]},
+            headers=headers,
+        )
+        assert apply_res.status_code == 200
+        entry = apply_res.json()
+        assert entry["action"] == "embed_covers"
+        assert entry["undone"] is False
+
+        assert covers.has_embedded_cover(without_cover_path) is True
+        assert _read_fixture_tags(without_cover_path, "mp3") == expected_tags
+        db_track = db.get_track(target_copy["track_id"])
+        assert db_track is not None
+        assert db_track["has_cover"] is True
+        assert ("dup_without_cover.mp3", True) in rescan_calls
+
+        undo_res = client.post(
+            "/api/activity/undo",
+            json={"activity_id": entry["id"]},
+            headers=headers,
+        )
+        assert undo_res.status_code == 200
+        assert undo_res.json()["undone"] is True
+        assert covers.has_embedded_cover(without_cover_path) is False
+        assert _read_fixture_tags(without_cover_path, "mp3") == expected_tags
+        db_track_after = db.get_track(target_copy["track_id"])
+        assert db_track_after is not None
+        assert db_track_after["has_cover"] is False
+
+
+def test_duplicates_apply_embed_cover_no_sibling_cover_noop(tmp_path: Path) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+
+    p1 = cfg.music_dir / "copy1.m4a"
+    p2 = cfg.music_dir / "copy2.mp3"
+    _make_audio_fixture(p1, "m4a")
+    _make_audio_fixture(p2, "mp3")
+    _write_fixture_tags(p1, "m4a", title="Eduardo e Mônica", artist="Legião Urbana", album="Dois", year="1986", comment=None)
+    _write_fixture_tags(p2, "mp3", title="Eduardo e Mônica", artist="Legião Urbana", album="Dois", year="1986", comment=None)
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        groups = client.get("/api/duplicates", headers=headers).json()
+        assert len(groups) == 1
+        grp = groups[0]
+
+        plan_res = client.post(
+            "/api/duplicates/plan",
+            json={
+                "group_id": grp["group_id"],
+                "actions": [{"type": "embed_cover", "target_index": grp["copies"][0]["index"]}],
+            },
+            headers=headers,
+        )
+        assert plan_res.status_code == 200
+        apply_res = client.post(
+            "/api/duplicates/apply",
+            json={"plan_id": plan_res.json()["plan_id"]},
+            headers=headers,
+        )
+        assert apply_res.status_code == 200
+        assert apply_res.json() == {"status": "noop"}
+        assert covers.has_embedded_cover(p1) is False
+        assert covers.has_embedded_cover(p2) is False

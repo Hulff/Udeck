@@ -13,7 +13,6 @@ from .db import Database
 
 THIRTY_DAYS_SEC = 30 * 24 * 60 * 60
 
-
 def _bump_mtime_if_unchanged(path: Path, prev_mtime_sec: int | None) -> None:
     """Advance file mtime by +2s when tag edits land within the same integer second (MPD granularity)."""
     if prev_mtime_sec is None or not path.exists():
@@ -85,6 +84,7 @@ def move_tracks_to_trash(
     track_ids: list[str],
     action_name: str = "move_to_trash",
     now: int | None = None,
+    retention_days: int = 30,
 ) -> dict[str, Any]:
     """Move files to .trash inside the music root and record reversible before_state."""
     ts = int(now if now is not None else time.time())
@@ -111,14 +111,14 @@ def move_tracks_to_trash(
         "targets": targets,
         "before_state": {"moved": moved_items},
         "created_at": ts,
-        "expires_at": ts + THIRTY_DAYS_SEC,
+        "expires_at": ts + max(1, retention_days) * 86_400,
         "undone": False,
     }
     db.insert_activity(entry)
     return entry
 
 
-def rename_track(db: Database, track_id: str, new_stem: str, now: int | None = None) -> dict[str, Any]:
+def rename_track(db: Database, track_id: str, new_stem: str, now: int | None = None, retention_days: int = 30) -> dict[str, Any]:
     """Rename a track file on disk and record reversible before_state."""
     track = db.get_track(track_id)
     if not track:
@@ -137,7 +137,7 @@ def rename_track(db: Database, track_id: str, new_stem: str, now: int | None = N
         "targets": [str(dest)],
         "before_state": {"track_id": track_id, "old_path": str(src), "new_path": str(dest)},
         "created_at": ts,
-        "expires_at": ts + THIRTY_DAYS_SEC,
+        "expires_at": ts + max(1, retention_days) * 86_400,
         "undone": False,
     }
     db.insert_activity(entry)
@@ -155,6 +155,7 @@ def write_track_tags(
     disc_number: int | None = None,
     year: int | None = None,
     now: int | None = None,
+    retention_days: int = 30,
 ) -> dict[str, Any]:
     """Write audio metadata tags and store prior tag snapshot for undo."""
     track = db.get_track(track_id)
@@ -205,7 +206,7 @@ def write_track_tags(
         "targets": [str(path)],
         "before_state": {"track_id": track_id, "path": str(path), "tags": before_tags},
         "created_at": ts,
-        "expires_at": ts + THIRTY_DAYS_SEC,
+        "expires_at": ts + max(1, retention_days) * 86_400,
         "undone": False,
     }
     db.insert_activity(entry)
@@ -265,7 +266,7 @@ def undo_activity(db: Database, activity_id: str | None = None) -> dict[str, Any
 
 
 def purge_expired_trash(db: Database, now: int | None = None) -> int:
-    """Permanently delete trashed files whose 30-day retention window has expired."""
+    """Permanently delete trashed files whose retention window has expired."""
     ts = int(now if now is not None else time.time())
     expired = db.list_expired_trash_entries(ts)
     purged_files = 0

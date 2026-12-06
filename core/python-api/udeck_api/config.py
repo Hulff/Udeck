@@ -95,6 +95,7 @@ class AppConfig:
     chat_max_messages: int = field(default_factory=lambda: _env_int("UDECK_CHAT_MAX_MESSAGES", 200))
     chat_retention_days: int = field(default_factory=lambda: _env_int("UDECK_CHAT_RETENTION_DAYS", 30))
     allowed_origins: tuple[str, ...] = field(default_factory=_allowed_origins)
+    retention_days: int = 30
 
     @property
     def trash_dir(self) -> Path:

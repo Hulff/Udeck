@@ -15,13 +15,14 @@ from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.db import Database  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
 from udeck_api.trash import (  # noqa: E402
-    THIRTY_DAYS_SEC,
     move_tracks_to_trash,
     purge_expired_trash,
     rename_track,
     undo_activity,
     write_track_tags,
 )
+
+THIRTY_DAYS_SEC = 30 * 24 * 60 * 60
 
 
 def _seed_track(db: Database, music_dir: Path, name: str = "song.mp3") -> tuple[str, Path]:
@@ -160,3 +161,73 @@ def test_tracks_trash_plan_execute_and_undo(tmp_path: Path) -> None:
         lib_after = client.get("/api/library", headers=headers).json()
         assert len(lib_after) == 1
         assert lib_after[0]["id"] == tid
+
+
+def test_cleanup_plan_created_days_filter(tmp_path: Path) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(cfg)
+    db = app.state.db
+    now = int(time.time())
+
+    old_file = cfg.music_dir / "old_song.mp3"
+    recent_file = cfg.music_dir / "recent_song.mp3"
+    old_file.write_bytes(b"old-audio")
+    recent_file.write_bytes(b"recent-audio")
+
+    db.upsert_track(
+        {
+            "id": "trk_old_45",
+            "path": str(old_file),
+            "title": "Old Track",
+            "artist": "Artist A",
+            "album": "Album",
+            "duration_sec": 180,
+            "bitrate_kbps": 192,
+            "codec": "mp3",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "created_at": now - 45 * 86_400,
+        }
+    )
+    db.upsert_track(
+        {
+            "id": "trk_recent_3",
+            "path": str(recent_file),
+            "title": "Recent Track",
+            "artist": "Artist B",
+            "album": "Album",
+            "duration_sec": 180,
+            "bitrate_kbps": 192,
+            "codec": "mp3",
+            "file_size_bytes": recent_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "created_at": now - 3 * 86_400,
+        }
+    )
+
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        gt_res = client.post(
+            "/api/cleanup/plan",
+            json={"field": "created_days", "op": "gt", "value": "30"},
+            headers=headers,
+        )
+        assert gt_res.status_code == 200
+        gt_plan = gt_res.json()
+        assert gt_plan["kind"] == "cleanup"
+        assert gt_plan["items"] == ["Artist A - Old Track (mp3 192 kbps)"]
+
+        lt_res = client.post(
+            "/api/cleanup/plan",
+            json={"field": "created_days", "op": "lt", "value": "10"},
+            headers=headers,
+        )
+        assert lt_res.status_code == 200
+        lt_plan = lt_res.json()
+        assert lt_plan["kind"] == "cleanup"
+        assert lt_plan["items"] == ["Artist B - Recent Track (mp3 192 kbps)"]
