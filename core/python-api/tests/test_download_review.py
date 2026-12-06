@@ -1,0 +1,555 @@
+"""Tests for Stage 2 Download review (needs_review), deterministic auto-resolve, TTL isolation, and batch parity."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+API_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = API_ROOT.parent.parent
+FIXTURES_DIR = REPO_ROOT / "packages" / "contracts" / "fixtures"
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
+
+from udeck_api.albums import (  # noqa: E402
+    build_search_query_variants,
+    find_existing_library_track,
+    match_youtube_track,
+    strip_video_suffixes,
+)
+from udeck_api.config import AppConfig  # noqa: E402
+from udeck_api.jobs import derive_download_batch  # noqa: E402
+from udeck_api.main import create_app  # noqa: E402
+
+
+def _wait_for_job_status(client: TestClient, headers: dict[str, str], job_id: str, targets: set[str]) -> dict:
+    for _ in range(100):
+        resp = client.get(f"/api/jobs/{job_id}", headers=headers)
+        assert resp.status_code == 200
+        job = resp.json()
+        if job["status"] in targets:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"Job {job_id} did not reach {targets}; last={job}")
+
+
+def test_download_batch_fixture_precedence_parity() -> None:
+    fixture = json.loads((FIXTURES_DIR / "download_batches.json").read_text(encoding="utf-8"))
+    cases = fixture["precedenceCases"]
+    assert len(cases) >= 6
+
+    for case in cases:
+        synthetic_jobs = [
+            {
+                "job_id": f"job-{idx}",
+                "batchId": fixture["batchId"],
+                "album_title": fixture["title"],
+                "chatId": fixture["chatId"],
+                "status": st,
+            }
+            for idx, st in enumerate(case["statuses"])
+        ]
+        derived = derive_download_batch(synthetic_jobs)
+        exp = case["expected"]
+        assert derived["batchId"] == fixture["batchId"], case["name"]
+        assert derived["title"] == fixture["title"], case["name"]
+        assert derived["chatId"] == fixture["chatId"], case["name"]
+        assert derived["status"] == exp["status"], case["name"]
+        assert derived["total"] == exp["total"], case["name"]
+        assert derived["completed"] == exp["completed"], case["name"]
+        assert derived["failed"] == exp["failed"], case["name"]
+        assert derived["needsReviewCount"] == exp["needsReviewCount"], case["name"]
+        assert derived["skipped"] == exp["skipped"], case["name"]
+        assert derived["active"] == exp["active"], case["name"]
+        assert derived["progressPct"] == exp["progressPct"], case["name"]
+
+
+def test_strip_video_suffixes_variants_and_polyphia_repro() -> None:
+    assert strip_video_suffixes("POWER IN THE BLOOD (Official Music Video)") == "POWER IN THE BLOOD"
+    assert strip_video_suffixes("Playing God (Official Video)") == "Playing God"
+    assert strip_video_suffixes("Genesis (Visualizer)") == "Genesis"
+    assert strip_video_suffixes("Ego Death (Lyric Video)") == "Ego Death"
+    assert strip_video_suffixes("Reverie (Official Audio)") == "Reverie"
+    assert strip_video_suffixes("ABC (Audio)") == "ABC"
+    assert strip_video_suffixes("Neurotica [Official 4K Music Video]") == "Neurotica"
+    assert strip_video_suffixes("Chimera (feat. Lil West) (Official Video)") == "Chimera (feat. Lil West)"
+
+    variants = build_search_query_variants("Polyphia", "POWER IN THE BLOOD (Official Music Video)")
+    assert variants == [
+        "Polyphia POWER IN THE BLOOD",
+        "Polyphia POWER IN THE BLOOD audio",
+        "POWER IN THE BLOOD Polyphia",
+        "Polyphia POWER IN THE BLOOD (Official Music Video)",
+    ]
+
+    # Polyphia duration mismatch reproduction: duration_ms=219435 (219s), diff=16s -> score=100.0 -> duration_mismatch
+    queries_called: list[str] = []
+
+    def search_mismatch(query: str) -> list[dict]:
+        queries_called.append(query)
+        return [
+            {
+                "id": "vid-mv",
+                "title": "Polyphia - POWER IN THE BLOOD (Official Music Video)",
+                "channel": "Polyphia",
+                "duration_sec": 235,
+                "url": "https://www.youtube.com/watch?v=vid-mv",
+            }
+        ]
+
+    res = match_youtube_track(
+        search_mismatch,
+        "Polyphia",
+        "POWER IN THE BLOOD (Official Music Video)",
+        duration_ms=219435,
+    )
+    assert res["matched"] is False
+    assert res["score"] == 100.0
+    assert res["review_reason"] == "duration_mismatch"
+    assert len(res["candidates"]) == 1
+    assert queries_called[0] == "Polyphia POWER IN THE BLOOD"
+
+    # Existing library track normalization reproduction
+    lib = [
+        {
+            "id": "lib-poly-1",
+            "title": "Polyphia - POWER IN THE BLOOD (Official Music Video)",
+            "artist": "",
+            "status": "present",
+        }
+    ]
+    found = find_existing_library_track(lib, "Polyphia", "POWER IN THE BLOOD")
+    assert found is not None
+    assert found["id"] == "lib-poly-1"
+
+    res_in_lib = match_youtube_track(
+        search_mismatch,
+        "Polyphia",
+        "POWER IN THE BLOOD",
+        duration_ms=219435,
+        library_tracks=lib,
+    )
+    assert res_in_lib["matched"] is False
+    assert res_in_lib["review_reason"] == "already_in_library"
+    assert res_in_lib["existing_track_id"] == "lib-poly-1"
+
+
+def test_ambiguous_margin_tie_and_variant_early_stop() -> None:
+    calls: list[str] = []
+
+    def search_tied(query: str) -> list[dict]:
+        calls.append(query)
+        return [
+            {"id": "c1", "title": "Polyphia - Reverie", "channel": "Polyphia", "duration_sec": 240, "url": "https://yt/c1"},
+            {"id": "c2", "title": "Polyphia - Reverie (Alt)", "channel": "Polyphia", "duration_sec": 241, "url": "https://yt/c2"},
+        ]
+
+    res_tie = match_youtube_track(search_tied, "Polyphia", "Reverie", duration_ms=240000)
+    assert res_tie["matched"] is False
+    assert res_tie["review_reason"] == "ambiguous"
+    assert len(res_tie["candidates"]) == 2
+
+    # Within margin_gap (score 125 vs 120 -> gap 5 < 8)
+    def search_close_margin(_query: str) -> list[dict]:
+        return [
+            {"id": "m1", "title": "Artist Song", "channel": "Artist", "duration_sec": 200, "url": "https://yt/m1"},
+            {"id": "m2", "title": "Artist Song Studio", "channel": "Artist", "duration_sec": 202, "url": "https://yt/m2"},
+        ]
+
+    res_margin = match_youtube_track(search_close_margin, "Artist", "Song", duration_ms=200000, margin_gap=8.0)
+    assert res_margin["matched"] is False
+    assert res_margin["review_reason"] == "ambiguous"
+
+    # Early stop on variant 1 when clear single winner exists
+    early_calls: list[str] = []
+
+    def search_clear(query: str) -> list[dict]:
+        early_calls.append(query)
+        return [
+            {"id": "win1", "title": "Artist - Clean Track", "channel": "Artist - Topic", "duration_sec": 200, "url": "https://yt/win1"},
+            {"id": "other", "title": "Unrelated Interview", "channel": "Random", "duration_sec": 600, "url": "https://yt/other"},
+        ]
+
+    res_win = match_youtube_track(search_clear, "Artist", "Clean Track (Official Video)", duration_ms=200000)
+    assert res_win["matched"] is True
+    assert res_win["review_reason"] is None
+    assert res_win["candidate"]["id"] == "win1"
+    assert early_calls == ["Artist Clean Track"]
+
+
+def test_resolve_review_actions_and_ttl_expiry_and_security(tmp_path: Path, monkeypatch) -> None:
+    secret_vid_1 = "secretVid001"
+    secret_vid_2 = "secretVid002"
+    secret_vid_3 = "secretVid003"
+    secret_url_1 = f"https://www.youtube.com/watch?v={secret_vid_1}"
+    secret_url_2 = f"https://www.youtube.com/watch?v={secret_vid_2}"
+    secret_url_3 = f"https://youtu.be/{secret_vid_3}"
+
+    downloaded_urls: list[str] = []
+    search_queries: list[str] = []
+
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        search_queries.append(query)
+        if "refined-hit" in query:
+            return [
+                {
+                    "id": secret_vid_3,
+                    "title": "Polyphia - Track Refine",
+                    "channel": "Polyphia - Topic",
+                    "duration_sec": 180,
+                    "url": secret_url_3,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_3}/hqdefault.jpg",
+                }
+            ]
+        if "Track Pick" in query:
+            return [
+                {
+                    "id": secret_vid_1,
+                    "title": "Polyphia - Track Pick (Official Music Video)",
+                    "channel": "Polyphia",
+                    "duration_sec": 235,
+                    "url": secret_url_1,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_1}/hqdefault.jpg",
+                },
+                {
+                    "id": secret_vid_2,
+                    "title": "Polyphia - Track Pick (Audio)",
+                    "channel": "Polyphia",
+                    "duration_sec": 236,
+                    "url": secret_url_2,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_2}/hqdefault.jpg",
+                },
+            ]
+        if "Track None" in query:
+            return [
+                {
+                    "id": secret_vid_1,
+                    "title": "Polyphia - Track None (Official Video)",
+                    "channel": "Polyphia",
+                    "duration_sec": 235,
+                    "url": secret_url_1,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_1}/hqdefault.jpg",
+                },
+                {
+                    "id": secret_vid_3,
+                    "title": "Polyphia - Track None",
+                    "channel": "Polyphia - Topic",
+                    "duration_sec": 180,
+                    "url": secret_url_3,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_3}/hqdefault.jpg",
+                },
+            ]
+        if "Track Retry" in query:
+            if len([q for q in search_queries if "Track Retry" in q]) <= 3:
+                return [
+                    {
+                        "id": secret_vid_1,
+                        "title": "Polyphia - Track Retry",
+                        "channel": "Polyphia",
+                        "duration_sec": 235,
+                        "url": secret_url_1,
+                    }
+                ]
+            return [
+                {
+                    "id": secret_vid_2,
+                    "title": "Polyphia - Track Retry",
+                    "channel": "Polyphia - Topic",
+                    "duration_sec": 180,
+                    "url": secret_url_2,
+                }
+            ]
+        if "Track Existing" in query:
+            return [
+                {
+                    "id": secret_vid_1,
+                    "title": "Polyphia - Track Existing (Official Music Video)",
+                    "channel": "Polyphia",
+                    "duration_sec": 196,
+                    "url": secret_url_1,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_1}/hqdefault.jpg",
+                }
+            ]
+        return [
+            {
+                "id": secret_vid_1,
+                "title": "Polyphia - Track Any",
+                "channel": "Polyphia",
+                "duration_sec": 235,
+                "url": secret_url_1,
+                "thumbnail_url": f"https://i.ytimg.com/vi/{secret_vid_1}/hqdefault.jpg",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        downloaded_urls.append(url)
+        idx = len(downloaded_urls)
+        out = music_dir / f"track-{idx}.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"audio-bytes")
+        return {"id": f"ignored-dl-id-{idx}", "title": f"Downloaded {idx}", "artist": "Polyphia"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 180,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Track",
+            "artist": "Polyphia",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=2)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    captured_api_payloads: list[object] = []
+
+    with TestClient(app) as client:
+        # Seed existing library track to trigger already_in_library on 2 tracks
+        existing_file = cfg.music_dir / "Polyphia - Track Existing (Official Music Video).m4a"
+        existing_file.parent.mkdir(parents=True, exist_ok=True)
+        existing_file.write_bytes(b"existing")
+        app.state.db.upsert_track(
+            {
+                "id": "existing-poly-1",
+                "path": str(existing_file),
+                "title": "Polyphia - Track Existing (Official Music Video)",
+                "artist": "",
+            }
+        )
+
+        plan = client.post(
+            "/api/albums/plan",
+            json={
+                "title": "New Album",
+                "artist": "Polyphia",
+                "year": 2026,
+                "tracks": [
+                    {"position": 1, "track_number": 1, "disc": 1, "title": "Track Pick", "artist": "Polyphia", "duration_ms": 219000},
+                    {"position": 2, "track_number": 2, "disc": 1, "title": "Track None", "artist": "Polyphia", "duration_ms": 180000},
+                    {"position": 3, "track_number": 3, "disc": 1, "title": "Track Refine", "artist": "Polyphia", "duration_ms": 180000},
+                    {"position": 4, "track_number": 4, "disc": 1, "title": "Track Retry", "artist": "Polyphia", "duration_ms": 180000},
+                    {"position": 5, "track_number": 5, "disc": 1, "title": "Track Skip", "artist": "Polyphia", "duration_ms": 180000},
+                    {"position": 6, "track_number": 6, "disc": 1, "title": "Track Existing", "artist": "Polyphia", "duration_ms": 180000},
+                    {"position": 7, "track_number": 7, "disc": 1, "title": "Track Existing", "artist": "Polyphia", "duration_ms": 180000},
+                ],
+            },
+            headers=headers,
+        ).json()
+
+        conf = client.post(
+            "/api/albums/confirm",
+            json={
+                "plan_id": plan["plan_id"],
+                "selected_positions": [1, 2, 3, 4, 5, 6, 7],
+                "chat_id": "chat-review-1",
+            },
+            headers=headers,
+        )
+        assert conf.status_code == 200
+        conf_body = conf.json()
+        captured_api_payloads.append(conf_body)
+        batch_id = conf_body["album_batch_id"]
+        jobs_by_pos = {j["track_number"]: j["job_id"] for j in conf_body["jobs"]}
+
+        # Track 1 -> needs_review (duration_mismatch)
+        j1 = _wait_for_job_status(client, headers, jobs_by_pos[1], {"needs_review"})
+        captured_api_payloads.append(j1)
+        assert j1["reviewReason"] == "duration_mismatch"
+        assert j1["staleCandidates"] is False
+        assert len(j1["needs_review_candidates"]) == 2
+        cand1 = j1["needs_review_candidates"][0]
+        assert cand1["id"].startswith("cand_")
+        assert set(cand1.keys()) == {"id", "title", "artist", "durationSec", "similarity"}
+
+        # keep_existing / download_anyway rejected when reviewReason != already_in_library
+        bad_keep = client.post(f"/api/jobs/{j1['job_id']}/resolve", json={"type": "keep_existing"}, headers=headers)
+        assert bad_keep.status_code == 409
+
+        # Extra strict field rejected by Pydantic extra="forbid"
+        bad_extra = client.post(
+            f"/api/jobs/{j1['job_id']}/resolve",
+            json={"type": "pick", "candidateId": cand1["id"], "source_url": "https://evil.test"},
+            headers=headers,
+        )
+        assert bad_extra.status_code == 422
+
+        # 1. pick -> reuses exact job_id & batchId, increments attempt, downloads via transient URL
+        pick_res = client.post(
+            f"/api/jobs/{j1['job_id']}/resolve",
+            json={"type": "pick", "candidateId": cand1["id"]},
+            headers=headers,
+        )
+        assert pick_res.status_code == 200
+        pick_body = pick_res.json()
+        captured_api_payloads.append(pick_body)
+        assert pick_body["job_id"] == j1["job_id"]
+        assert pick_body["batchId"] == batch_id
+        assert pick_body["attempt"] == 2
+        j1_done = _wait_for_job_status(client, headers, j1["job_id"], {"done"})
+        assert j1_done["job_id"] == j1["job_id"]
+        assert j1_done["batchId"] == batch_id
+        assert secret_url_1 in downloaded_urls
+
+        # 2. none_of_these -> Track 2 initially ambiguous/needs_review, exclude current & re-search
+        # Note: Track 2 has c1 (duration 235, diff=55 -> penalized) and c2 (duration 180 -> wins immediately unless excluded).
+        # Let's check Track 3 (duration 180 vs 235 -> no_confident_match) for refine, and Track 5 for skip, Track 6 for keep_existing, Track 7 for download_anyway!
+        j3 = _wait_for_job_status(client, headers, jobs_by_pos[3], {"needs_review"})
+        captured_api_payloads.append(j3)
+        assert j3["reviewReason"] == "no_confident_match"
+        none_res = client.post(f"/api/jobs/{j3['job_id']}/resolve", json={"type": "none_of_these"}, headers=headers)
+        assert none_res.status_code == 200
+        assert none_res.json()["job_id"] == j3["job_id"]
+        assert none_res.json()["batchId"] == batch_id
+        j3_after_none = _wait_for_job_status(client, headers, j3["job_id"], {"needs_review"})
+        assert j3_after_none["needs_review_candidates"] == []
+
+        # 3. refine -> hits refined-hit and finishes
+        ref_res = client.post(
+            f"/api/jobs/{j3['job_id']}/resolve",
+            json={"type": "refine", "query": "Polyphia Track Refine refined-hit"},
+            headers=headers,
+        )
+        assert ref_res.status_code == 200
+        assert ref_res.json()["job_id"] == j3["job_id"]
+        assert ref_res.json()["attempt"] == 3
+        j3_done = _wait_for_job_status(client, headers, j3["job_id"], {"done"})
+        assert j3_done["batchId"] == batch_id
+        assert secret_url_3 in downloaded_urls
+
+        # 4. retry -> Track 4 fails match first, succeeds on retry
+        j4 = _wait_for_job_status(client, headers, jobs_by_pos[4], {"needs_review"})
+        retry_res = client.post(f"/api/jobs/{j4['job_id']}/resolve", json={"type": "retry"}, headers=headers)
+        assert retry_res.status_code == 200
+        assert retry_res.json()["job_id"] == j4["job_id"]
+        assert retry_res.json()["attempt"] == 2
+        j4_done = _wait_for_job_status(client, headers, j4["job_id"], {"done"})
+        assert j4_done["batchId"] == batch_id
+
+        # 5. skip
+        j5 = _wait_for_job_status(client, headers, jobs_by_pos[5], {"needs_review"})
+        skip_res = client.post(f"/api/jobs/{j5['job_id']}/resolve", json={"type": "skip"}, headers=headers)
+        assert skip_res.status_code == 200
+        assert skip_res.json()["job_id"] == j5["job_id"]
+        assert skip_res.json()["status"] == "skipped"
+        assert skip_res.json()["batchId"] == batch_id
+
+        # 6. keep_existing on already_in_library
+        j6 = _wait_for_job_status(client, headers, jobs_by_pos[6], {"needs_review"})
+        assert j6["reviewReason"] == "already_in_library"
+        assert j6["existingTrackId"] == "existing-poly-1"
+        keep_res = client.post(f"/api/jobs/{j6['job_id']}/resolve", json={"type": "keep_existing"}, headers=headers)
+        assert keep_res.status_code == 200
+        assert keep_res.json()["status"] == "skipped"
+        assert keep_res.json()["reviewMessage"] == "Mantida a faixa existente na biblioteca."
+
+        # 7. download_anyway on already_in_library (simulate TTL / restart on another job too)
+        j7 = _wait_for_job_status(client, headers, jobs_by_pos[7], {"needs_review"})
+        assert j7["reviewReason"] == "already_in_library"
+        dl_any = client.post(f"/api/jobs/{j7['job_id']}/resolve", json={"type": "download_anyway"}, headers=headers)
+        assert dl_any.status_code == 200
+        assert dl_any.json()["job_id"] == j7["job_id"]
+        assert dl_any.json()["attempt"] == 2
+        j7_after = _wait_for_job_status(client, headers, j7["job_id"], {"needs_review"})
+        assert j7_after["reviewReason"] == "duration_mismatch"
+
+        # Verify GET /api/jobs and GET /api/downloads before expiry
+        all_jobs_resp = client.get("/api/jobs", headers=headers)
+        assert all_jobs_resp.status_code == 200
+        captured_api_payloads.append(all_jobs_resp.json())
+        j7_listed = next(j for j in all_jobs_resp.json() if j["job_id"] == j7["job_id"])
+        assert j7_listed["staleCandidates"] is False
+
+        # Simulate TTL expiry -> staleCandidates=True and pick rejected cleanly
+        app.state.jobs._candidate_store.clear()
+        stale_jobs = client.get("/api/jobs", headers=headers).json()
+        captured_api_payloads.append(stale_jobs)
+        j7_stale = next(j for j in stale_jobs if j["job_id"] == j7["job_id"])
+        assert j7_stale["staleCandidates"] is True
+
+        stale_pick = client.post(
+            f"/api/jobs/{j7['job_id']}/resolve",
+            json={"type": "pick", "candidateId": j7_stale["needs_review_candidates"][0]["id"]},
+            headers=headers,
+        )
+        assert stale_pick.status_code == 409
+        assert "Buscar de novo" in stale_pick.json()["message"]
+        captured_api_payloads.append(stale_pick.json())
+
+        # Collect logs for all jobs
+        log_dumps = [client.get(f"/api/jobs/{jid}/log", headers=headers).json() for jid in jobs_by_pos.values()]
+        captured_api_payloads.extend(log_dumps)
+
+        # SECURITY ASSERTION: Zero videoId, url, http, youtu.be, youtube.com in DB, API JSON, or logs!
+        forbidden_tokens = (
+            secret_vid_1,
+            secret_vid_2,
+            secret_vid_3,
+            "http://",
+            "https://",
+            "youtu.be",
+            "youtube.com",
+            "videoId",
+            "thumbnail",
+        )
+        for table in ("download_jobs", "chat_events", "album_cache", "tracks"):
+            rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
+            for tok in forbidden_tokens:
+                assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+        api_dump = json.dumps(captured_api_payloads)
+        for tok in forbidden_tokens:
+            assert tok not in api_dump, f"Forbidden token {tok!r} found in API/log payloads"
+
+        chat_events = app.state.db.list_chat_events("chat-review-1")
+        event_types = [ev["type"] for ev in chat_events]
+        assert "review_required" in event_types
+        assert "candidates_shown" in event_types
+        assert "already_in_library" in event_types
+        assert "candidate_selected" in event_types
+        assert "none_of_these" in event_types
+        assert "search_refined" in event_types
+        assert "download_retried" in event_types
+        assert "download_skipped" in event_types
+
+    # Simulate API restart against the same SQLite database
+    restarted_app = create_app(cfg)
+    with TestClient(restarted_app) as restarted_client:
+        restarted_jobs = restarted_client.get("/api/jobs", headers=headers).json()
+        j7_restarted = next(j for j in restarted_jobs if j["job_id"] == j7["job_id"])
+        assert j7_restarted["status"] == "needs_review"
+        assert j7_restarted["staleCandidates"] is True
+        pick_after_restart = restarted_client.post(
+            f"/api/jobs/{j7['job_id']}/resolve",
+            json={"type": "pick", "candidateId": j7_restarted["needs_review_candidates"][0]["id"]},
+            headers=headers,
+        )
+        assert pick_after_restart.status_code == 409
+        assert "Buscar de novo" in pick_after_restart.json()["message"]
+
+
+def test_candidate_store_ttl_expiration_with_fake_clock(tmp_path: Path) -> None:
+    now = [1000.0]
+    from udeck_api.jobs import CandidateSourceStore
+
+    store = CandidateSourceStore(ttl_sec=1800.0, clock=lambda: now[0])
+    cid = store.register("https://www.youtube.com/watch?v=abc123", raw_id="abc123")
+    assert store.has(cid) is True
+    assert store.get(cid) == "https://www.youtube.com/watch?v=abc123"
+
+    now[0] += 1799.0
+    assert store.has(cid) is True
+
+    now[0] += 2.0
+    assert store.has(cid) is False
+    assert store.get(cid) is None

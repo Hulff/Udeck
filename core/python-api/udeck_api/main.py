@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable, Literal
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from rapidfuzz import fuzz
 from sse_starlette.sse import EventSourceResponse
 
@@ -25,7 +25,7 @@ from .albums import AlbumResolverError, MusicBrainzClient, apply_track_selection
 from .config import AppConfig
 from .db import Database
 from .intent import is_plausible_plain_track_search, parse_intent
-from .jobs import JobManager
+from .jobs import JobManager, StaleCandidatesError, derive_download_batch
 from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
 from .media import search_youtube, update_ytdlp
@@ -62,6 +62,23 @@ class DownloadRequest(BaseModel):
     format: str = "m4a"
     artist: str = ""
     title: str = ""
+    chat_id: str | None = None
+
+
+class ReviewActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal[
+        "pick",
+        "none_of_these",
+        "refine",
+        "retry",
+        "skip",
+        "keep_existing",
+        "download_anyway",
+    ]
+    candidateId: str | None = None
+    query: str | None = None
 
 
 class DuplicateActionInput(BaseModel):
@@ -136,6 +153,7 @@ class AlbumConfirmRequest(BaseModel):
     plan_id: str
     selected_positions: list[int] | None = None
     audio_format: str | None = None
+    chat_id: str | None = None
 
 
 class PlayerPlayRequest(BaseModel):
@@ -344,11 +362,49 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if body.format not in ("m4a", "opus", "mp3"):
             raise HTTPException(status_code=400, detail="Unsupported audio format")
         reconcile_library(db, cfg.music_dir, cfg.trash_dir)
-        return await jobs.start_job(body.query, body.source_url, body.format, body.artist, body.title)
+        return await jobs.start_job(
+            body.query,
+            body.source_url,
+            body.format,
+            body.artist,
+            body.title,
+            chat_id=body.chat_id,
+        )
 
     @app.get("/api/downloads")
     def api_list_downloads() -> list[dict[str, Any]]:
-        return db.list_jobs()
+        return jobs.list_jobs()
+
+    @app.get("/api/jobs")
+    def api_list_jobs() -> list[dict[str, Any]]:
+        return jobs.list_jobs()
+
+    @app.get("/api/jobs/{job_id}")
+    def api_get_job(job_id: str) -> dict[str, Any]:
+        job = jobs.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Trabalho de download não encontrado.")
+        return job
+
+    @app.post("/api/jobs/{job_id}/resolve")
+    async def api_resolve_job_review(job_id: str, body: ReviewActionRequest) -> Any:
+        if body.type == "pick" and not (body.candidateId or "").strip():
+            msg = "Selecione uma opção válida."
+            return JSONResponse(status_code=400, content={"code": "INVALID_REVIEW_ACTION", "detail": msg, "message": msg})
+        if body.type == "refine" and not (body.query or "").strip():
+            msg = "Informe o termo para refinar a busca."
+            return JSONResponse(status_code=400, content={"code": "INVALID_REVIEW_ACTION", "detail": msg, "message": msg})
+        try:
+            return await jobs.resolve_review(job_id, body.model_dump(exclude_none=True))
+        except KeyError:
+            msg = "Trabalho de download não encontrado."
+            return JSONResponse(status_code=404, content={"code": "JOB_NOT_FOUND", "detail": msg, "message": msg})
+        except StaleCandidatesError as exc:
+            msg = str(exc)
+            return JSONResponse(status_code=409, content={"code": "STALE_CANDIDATES", "detail": msg, "message": msg})
+        except ValueError as exc:
+            msg = str(exc)
+            return JSONResponse(status_code=409, content={"code": "INVALID_REVIEW_ACTION", "detail": msg, "message": msg})
 
     @app.delete("/api/downloads")
     def api_clear_downloads() -> dict[str, int]:
@@ -617,7 +673,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             allow_live=bool(payload.get("allow_live")),
             tracks=chosen,
             audio_format=audio_format,
+            chat_id=body.chat_id,
         )
+
+    @app.get("/api/batches/{batch_id}")
+    def api_get_batch(batch_id: str) -> dict[str, Any]:
+        all_jobs = jobs.list_jobs()
+        batch = derive_download_batch(batch_id, all_jobs)
+        if batch["total"] == 0:
+            raise HTTPException(status_code=404, detail="Lote não encontrado.")
+        return batch
 
     @app.post("/api/batches/{batch_id}/cancel")
     def api_cancel_batch(batch_id: str) -> dict[str, Any]:

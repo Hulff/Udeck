@@ -107,6 +107,18 @@ class Database:
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS chat_events (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                type TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                ref_message_id TEXT,
+                ref_job_id TEXT,
+                created_at INTEGER NOT NULL
+            );
             """
         )
         track_cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(tracks)").fetchall()}
@@ -129,6 +141,11 @@ class Database:
             ("disc_number", "INTEGER"),
             ("year", "INTEGER"),
             ("needs_review_candidates_json", "TEXT"),
+            ("review_reason", "TEXT"),
+            ("review_message", "TEXT"),
+            ("existing_track_id", "TEXT"),
+            ("chat_id", "TEXT"),
+            ("attempt", "INTEGER NOT NULL DEFAULT 1"),
         ):
             if col_name not in job_cols:
                 self._conn.execute(f"ALTER TABLE download_jobs ADD COLUMN {col_name} {col_def}")
@@ -262,21 +279,33 @@ class Database:
     def save_job(self, job: dict[str, Any]) -> None:
         candidates = job.get("needs_review_candidates")
         candidates_json = json.dumps(candidates, ensure_ascii=False) if candidates is not None else None
+        review_reason = job.get("review_reason") if "review_reason" in job else job.get("reviewReason")
+        review_message = job.get("review_message") if "review_message" in job else job.get("reviewMessage")
+        existing_track_id = job.get("existing_track_id") if "existing_track_id" in job else job.get("existingTrackId")
+        chat_id = job.get("chat_id") if "chat_id" in job else job.get("chatId")
+        attempt = int(job.get("attempt") or 1)
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO download_jobs (
                     job_id, query, source_url, format, status, progress_pct, output_path, error_message,
                     album_batch_id, album_title, album_artist, track_number, disc_number, year,
-                    needs_review_candidates_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    needs_review_candidates_json, review_reason, review_message, existing_track_id,
+                    chat_id, attempt, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
+                    query=excluded.query,
                     source_url=excluded.source_url,
                     status=excluded.status,
                     progress_pct=excluded.progress_pct,
                     output_path=excluded.output_path,
                     error_message=excluded.error_message,
-                    needs_review_candidates_json=excluded.needs_review_candidates_json
+                    needs_review_candidates_json=excluded.needs_review_candidates_json,
+                    review_reason=excluded.review_reason,
+                    review_message=excluded.review_message,
+                    existing_track_id=excluded.existing_track_id,
+                    chat_id=COALESCE(excluded.chat_id, download_jobs.chat_id),
+                    attempt=excluded.attempt
                 """,
                 (
                     job["job_id"],
@@ -294,6 +323,11 @@ class Database:
                     job.get("disc_number"),
                     job.get("year"),
                     candidates_json,
+                    review_reason,
+                    review_message,
+                    existing_track_id,
+                    chat_id,
+                    attempt,
                     int(job.get("created_at") or time.time()),
                 ),
             )
@@ -303,6 +337,8 @@ class Database:
         d = dict(row)
         raw_cands = d.pop("needs_review_candidates_json", None)
         d["needs_review_candidates"] = json.loads(raw_cands) if raw_cands else None
+        if d.get("attempt") is None:
+            d["attempt"] = 1
         return d
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
@@ -326,7 +362,7 @@ class Database:
     def delete_job(self, job_id: str) -> bool:
         with self._lock:
             cur = self._conn.execute(
-                "DELETE FROM download_jobs WHERE job_id = ? AND status IN ('done', 'error', 'failed', 'canceled', 'needs_review')",
+                "DELETE FROM download_jobs WHERE job_id = ? AND status IN ('done', 'error', 'failed', 'canceled', 'needs_review', 'skipped')",
                 (job_id,),
             )
             self._conn.commit()
@@ -335,7 +371,7 @@ class Database:
     def clear_finished_jobs(self) -> int:
         with self._lock:
             cur = self._conn.execute(
-                "DELETE FROM download_jobs WHERE status IN ('done', 'error', 'failed', 'canceled', 'needs_review')"
+                "DELETE FROM download_jobs WHERE status IN ('done', 'error', 'failed', 'canceled', 'needs_review', 'skipped')"
             )
             self._conn.commit()
             return cur.rowcount
@@ -686,3 +722,63 @@ class Database:
         with self._lock:
             self._conn.execute("DELETE FROM chat_threads WHERE archived = 0")
             self._conn.commit()
+
+    # --- Chat Events ---
+    def insert_chat_event(
+        self,
+        chat_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        actor: str = "engine",
+        ref_message_id: str | None = None,
+        ref_job_id: str | None = None,
+        now: int | None = None,
+    ) -> dict[str, Any]:
+        ts_int = int(now if now is not None else time.time())
+        ts_iso = datetime.fromtimestamp(ts_int, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        event_id = f"ev_{uuid.uuid4().hex[:12]}"
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO chat_events (
+                    id, chat_id, ts, type, actor, payload_json, ref_message_id, ref_job_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (event_id, chat_id, ts_iso, event_type, actor, payload_json, ref_message_id, ref_job_id, ts_int),
+            )
+            self._conn.commit()
+        return {
+            "id": event_id,
+            "chatId": chat_id,
+            "ts": ts_iso,
+            "type": event_type,
+            "actor": actor,
+            "payload": payload,
+            **({"refMessageId": ref_message_id} if ref_message_id else {}),
+            **({"refJobId": ref_job_id} if ref_job_id else {}),
+        }
+
+    def list_chat_events(self, chat_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM chat_events WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
+                (chat_id, limit),
+            ).fetchall()
+        events: list[dict[str, Any]] = []
+        for row in rows:
+            ev: dict[str, Any] = {
+                "id": str(row["id"]),
+                "chatId": str(row["chat_id"]),
+                "ts": str(row["ts"]),
+                "type": str(row["type"]),
+                "actor": str(row["actor"]),
+                "payload": json.loads(row["payload_json"] or "{}"),
+            }
+            if row["ref_message_id"]:
+                ev["refMessageId"] = str(row["ref_message_id"])
+            if row["ref_job_id"]:
+                ev["refJobId"] = str(row["ref_job_id"])
+            events.append(ev)
+        return events

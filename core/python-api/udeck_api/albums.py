@@ -849,29 +849,178 @@ class MusicBrainzClient:
         return result
 
 
-def match_youtube_track(
-    search_fn: Callable[[str], list[dict[str, Any]]],
+_VIDEO_BRACKET_RE = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
+_VIDEO_INNER_EXACT = {
+    "official",
+    "official music video",
+    "official video",
+    "official audio",
+    "official visualizer",
+    "official lyric video",
+    "official lyrics",
+    "official mv",
+    "music video",
+    "video",
+    "audio",
+    "visualizer",
+    "lyric video",
+    "lyrics",
+    "video oficial",
+    "clipe oficial",
+    "audio oficial",
+    "letra oficial",
+    "letra",
+    "legendado",
+    "hd",
+    "4k",
+    "hq",
+    "1080p",
+    "mv",
+}
+_VIDEO_TRAILING_RE = re.compile(
+    r"(?:\s*[-–—|]\s*|\s+)(?:"
+    r"official\s+(?:music\s+video|video|audio|visualizer|lyric\s+video|lyrics|mv)"
+    r"|music\s+video|lyric\s+video|visualizer"
+    r"|video\s+oficial|clipe\s+oficial|audio\s+oficial"
+    r")\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_video_suffixes(text: str) -> str:
+    """Remove common YouTube video/audio bracketed and trailing markers while keeping core title."""
+    if not text:
+        return ""
+
+    def _replace_bracket(match: re.Match[str]) -> str:
+        inner_norm = normalize_text(match.group(1))
+        if not inner_norm:
+            return " "
+        if inner_norm.startswith("official") or inner_norm in _VIDEO_INNER_EXACT:
+            return " "
+        return match.group(0)
+
+    cleaned = _VIDEO_BRACKET_RE.sub(_replace_bracket, text)
+    cleaned = _VIDEO_TRAILING_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s*[-–—]+\s*$", "", cleaned)
+    return " ".join(cleaned.split())
+
+
+def build_search_query_variants(artist: str, title: str) -> list[str]:
+    """Build ordered YouTube search query variants from stripped title to original fallback."""
+    clean_artist = strip_video_suffixes(artist).strip()
+    clean_title = strip_video_suffixes(title).strip()
+    raw_artist = artist.strip()
+    raw_title = title.strip()
+
+    variants: list[str] = []
+    if clean_artist and clean_title:
+        variants.append(f"{clean_artist} {clean_title}")
+        variants.append(f"{clean_artist} {clean_title} audio")
+        variants.append(f"{clean_title} {clean_artist}")
+    elif clean_title or clean_artist:
+        base = clean_title or clean_artist
+        variants.append(base)
+        variants.append(f"{base} audio")
+
+    fallback = f"{raw_artist} {raw_title}".strip()
+    if fallback:
+        variants.append(fallback)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for q in variants:
+        collapsed = " ".join(q.split())
+        key = collapsed.lower()
+        if collapsed and key not in seen:
+            seen.add(key)
+            deduped.append(collapsed)
+    return deduped
+
+
+def _split_artist_title_text(raw_artist: str, raw_title: str, expected_artist_norm: str = "") -> tuple[str, str]:
+    """Normalize an (artist, title) pair, stripping video suffixes and 'Artist - ' prefixes."""
+    artist_clean = strip_video_suffixes(raw_artist).strip()
+    title_clean = strip_video_suffixes(raw_title).strip()
+    artist_norm = normalize_text(artist_clean)
+
+    split_match = re.split(r"\s+[-–—]\s+", title_clean, maxsplit=1)
+    if len(split_match) == 2:
+        prefix, rest = split_match[0].strip(), split_match[1].strip()
+        prefix_norm = normalize_text(prefix)
+        if rest and prefix_norm:
+            matches_own_artist = bool(artist_norm and (prefix_norm == artist_norm or fuzz.ratio(prefix_norm, artist_norm) >= 90.0))
+            matches_expected = bool(
+                expected_artist_norm
+                and (prefix_norm == expected_artist_norm or fuzz.ratio(prefix_norm, expected_artist_norm) >= 90.0)
+            )
+            if not artist_norm or matches_own_artist or matches_expected:
+                if not artist_norm:
+                    artist_norm = prefix_norm
+                title_clean = rest
+
+    return artist_norm, normalize_text(title_clean)
+
+
+def find_existing_library_track(
+    library_tracks: list[dict[str, Any]] | None,
     artist: str,
     title: str,
-    duration_ms: int | None = None,
-    allow_live: bool = False,
-) -> dict[str, Any]:
-    """Search YouTube for a track and score candidates by title, duration (~5s), and channel."""
-    query = f"{artist} {title}".strip()
-    candidates = search_fn(query)
-    if not candidates:
-        return {"matched": False, "candidate": None, "score": 0.0, "candidates": []}
+) -> dict[str, Any] | None:
+    """Return an existing non-missing library track matching (artist, title) after normalization."""
+    if not library_tracks:
+        return None
 
-    expected_norm = normalize_text(query)
-    expected_title_lower = title.lower()
-    expected_sec = round(duration_ms / 1000.0) if duration_ms else None
+    target_artist_norm, target_title_norm = _split_artist_title_text(artist, title)
+    if not target_title_norm:
+        return None
 
+    for track in library_tracks:
+        if track.get("status") == "missing":
+            continue
+        tr_artist = str(track.get("artist") or track.get("album_artist") or "")
+        tr_title = str(track.get("title") or "")
+        eff_artist_norm, eff_title_norm = _split_artist_title_text(
+            tr_artist,
+            tr_title,
+            expected_artist_norm=target_artist_norm,
+        )
+        if not eff_title_norm:
+            continue
+
+        title_matches = eff_title_norm == target_title_norm or (
+            min(len(eff_title_norm), len(target_title_norm)) >= 4
+            and fuzz.ratio(eff_title_norm, target_title_norm) >= 92.0
+        )
+        if not title_matches:
+            continue
+
+        if target_artist_norm and eff_artist_norm:
+            artist_matches = (
+                eff_artist_norm == target_artist_norm
+                or fuzz.token_set_ratio(eff_artist_norm, target_artist_norm) >= 88.0
+            )
+            if not artist_matches:
+                continue
+
+        return track
+
+    return None
+
+
+def _score_youtube_candidates(
+    candidates: list[dict[str, Any]],
+    expected_norm: str,
+    expected_title_lower: str,
+    expected_sec: int | None,
+    allow_live: bool,
+) -> list[tuple[float, int | None, dict[str, Any]]]:
     scored: list[tuple[float, int | None, dict[str, Any]]] = []
     for cand in candidates:
         cand_title = str(cand.get("title") or "")
-        cand_channel = str(cand.get("channel") or "")
+        cand_channel = str(cand.get("channel") or cand.get("artist") or "")
         cand_norm = normalize_text(f"{cand_channel} {cand_title}")
-        score = float(fuzz.token_set_ratio(expected_norm, cand_norm))
+        score = float(fuzz.token_set_ratio(expected_norm, cand_norm)) if expected_norm and cand_norm else 0.0
 
         diff_sec: int | None = None
         cand_dur = cand.get("duration_sec")
@@ -898,15 +1047,124 @@ def match_youtube_track(
         scored.append((score, diff_sec, cand))
 
     scored.sort(key=lambda item: item[0], reverse=True)
-    top_score, top_diff, top_cand = scored[0]
-    top_3 = [item[2] for item in scored[:3]]
+    return scored
+
+
+def _evaluate_scored_candidates(
+    scored: list[tuple[float, int | None, dict[str, Any]]],
+    margin_gap: float,
+) -> tuple[bool, str | None]:
+    if not scored:
+        return False, "no_confident_match"
+    top_score, top_diff, _ = scored[0]
     duration_ok = top_diff is None or top_diff <= 15
-    matched = bool(top_score >= 70.0 and duration_ok)
+
+    is_ambiguous = False
+    if len(scored) >= 2 and top_score >= 70.0:
+        second_score = scored[1][0]
+        is_tied = abs(top_score - second_score) < 0.5
+        within_margin = (top_score - second_score) < margin_gap and second_score >= 70.0
+        is_ambiguous = is_tied or within_margin
+
+    if top_score < 70.0:
+        return False, "no_confident_match"
+    if not duration_ok:
+        return False, "duration_mismatch"
+    if is_ambiguous:
+        return False, "ambiguous"
+    return True, None
+
+
+def match_youtube_track(
+    search_fn: Callable[[str], list[dict[str, Any]]],
+    artist: str,
+    title: str,
+    duration_ms: int | None = None,
+    allow_live: bool = False,
+    library_tracks: list[dict[str, Any]] | None = None,
+    excluded_ids: set[str] | None = None,
+    margin_gap: float = 8.0,
+    skip_library_check: bool = False,
+    custom_query: str | None = None,
+) -> dict[str, Any]:
+    """Search YouTube for a track and score candidates by title, duration, margin, and channel."""
+    if not skip_library_check and library_tracks:
+        existing = find_existing_library_track(library_tracks, artist, title)
+        if existing is not None:
+            return {
+                "matched": False,
+                "candidate": None,
+                "score": 0.0,
+                "candidates": [],
+                "review_reason": "already_in_library",
+                "existing_track_id": str(existing.get("id") or "") or None,
+            }
+
+    clean_title = strip_video_suffixes(title).strip() or title.strip()
+    clean_artist = strip_video_suffixes(artist).strip() or artist.strip()
+    base_expected = f"{clean_artist} {clean_title}".strip() or (custom_query or "").strip()
+    expected_norm = normalize_text(base_expected)
+    expected_title_lower = clean_title.lower()
+    expected_sec = round(duration_ms / 1000.0) if duration_ms else None
+    excluded_set = excluded_ids or set()
+
+    if custom_query and custom_query.strip():
+        queries = [custom_query.strip()]
+    else:
+        queries = build_search_query_variants(artist, title)
+
+    merged_by_key: dict[str, dict[str, Any]] = {}
+    scored: list[tuple[float, int | None, dict[str, Any]]] = []
+    matched = False
+    review_reason: str | None = "no_confident_match"
+
+    for q in queries:
+        batch = search_fn(q) or []
+        for cand in batch:
+            cand_id = str(cand.get("id") or "").strip()
+            cand_url = str(cand.get("url") or "").strip()
+            if (cand_id and cand_id in excluded_set) or (cand_url and cand_url in excluded_set):
+                continue
+            dedupe_key = cand_id or cand_url or f"{cand.get('channel', '')}:{cand.get('title', '')}"
+            if dedupe_key not in merged_by_key:
+                merged_by_key[dedupe_key] = cand
+
+        if not merged_by_key:
+            continue
+
+        scored = _score_youtube_candidates(
+            list(merged_by_key.values()),
+            expected_norm=expected_norm,
+            expected_title_lower=expected_title_lower,
+            expected_sec=expected_sec,
+            allow_live=allow_live,
+        )
+        matched, review_reason = _evaluate_scored_candidates(scored, margin_gap=margin_gap)
+        if matched:
+            break
+
+    if not scored:
+        return {
+            "matched": False,
+            "candidate": None,
+            "score": 0.0,
+            "candidates": [],
+            "review_reason": "no_confident_match",
+            "existing_track_id": None,
+        }
+
+    top_score = scored[0][0]
+    top_3 = [
+        {**item[2], "similarity": round(max(0.0, min(1.0, item[0] / 100.0)), 2)}
+        for item in scored[:3]
+    ]
     return {
         "matched": matched,
-        "candidate": top_cand if matched else None,
+        "candidate": top_3[0] if matched else None,
         "score": round(top_score, 1),
         "candidates": top_3,
+        "review_reason": None if matched else review_reason,
+        "existing_track_id": None,
     }
 
 
