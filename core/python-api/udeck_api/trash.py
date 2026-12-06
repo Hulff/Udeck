@@ -1,15 +1,30 @@
 """Safe .trash file operations, metadata edits, 30-day undo, and expiry purge."""
 from __future__ import annotations
 
+import os
 import shutil
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from .covers import remove_embedded_cover
 from .db import Database
 
 THIRTY_DAYS_SEC = 30 * 24 * 60 * 60
+
+
+def _bump_mtime_if_unchanged(path: Path, prev_mtime_sec: int | None) -> None:
+    """Advance file mtime by +2s when tag edits land within the same integer second (MPD granularity)."""
+    if prev_mtime_sec is None or not path.exists():
+        return
+    try:
+        st = path.stat()
+        if int(st.st_mtime) <= prev_mtime_sec:
+            new_mtime = max(st.st_mtime, float(prev_mtime_sec)) + 2.0
+            os.utime(path, (st.st_atime, new_mtime))
+    except OSError:
+        pass
 
 
 def _read_audio_tags(path: Path) -> dict[str, str]:
@@ -146,6 +161,7 @@ def write_track_tags(
     if not track:
         raise FileNotFoundError(f"Track not found: {track_id}")
     path = Path(track["path"])
+    prev_mtime_sec = int(path.stat().st_mtime) if path.exists() else None
     disk_tags = _read_audio_tags(path)
     before_tags = {
         "artist": disk_tags["artist"] or track["artist"],
@@ -163,6 +179,7 @@ def write_track_tags(
         disc_number=disc_number,
         year=year,
     )
+    _bump_mtime_if_unchanged(path, prev_mtime_sec)
     updates: dict[str, Any] = {}
     if artist is not None and artist != "":
         updates["artist"] = artist
@@ -221,13 +238,24 @@ def undo_activity(db: Database, activity_id: str | None = None) -> dict[str, Any
     elif action == "write_tags":
         tags = state["tags"]
         path = Path(state["path"])
+        prev_mtime_sec = int(path.stat().st_mtime) if path.exists() else None
         _write_audio_tags(path, tags.get("artist", ""), tags.get("title", ""), tags.get("album", ""))
+        _bump_mtime_if_unchanged(path, prev_mtime_sec)
         db.update_track_metadata(
             state["track_id"],
             artist=tags.get("artist", ""),
             title=tags.get("title", ""),
             album=tags.get("album", ""),
         )
+    elif action == "embed_covers":
+        for item in state.get("tracks", []):
+            path = Path(item["path"])
+            if path.is_file():
+                remove_embedded_cover(path)
+            updates: dict[str, Any] = {"has_cover": 1 if item.get("had_cover") else 0}
+            if path.is_file():
+                updates["file_size_bytes"] = path.stat().st_size
+            db.update_track_metadata(item["id"], **updates)
     else:
         raise ValueError(f"Action '{action}' is not reversible")
 

@@ -9,6 +9,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
+from .covers import has_embedded_cover
 from .db import Database
 from .media import fingerprint_audio, probe_audio
 from .rules import clean_title_noise, detect_is_live, evaluate_duplicate_group, normalize_text
@@ -58,7 +59,7 @@ def reconcile_library(db: Database, music_dir: Path, trash_dir: Path) -> dict[st
             "bitrate_kbps": probed["bitrate_kbps"],
             "codec": probed["codec"],
             "file_size_bytes": probed["file_size_bytes"] or file_size,
-            "has_cover": probed["has_cover"],
+            "has_cover": bool(probed["has_cover"] or has_embedded_cover(path)),
             "fingerprint": fp,
             "is_live": detect_is_live(title),
             "status": "present",

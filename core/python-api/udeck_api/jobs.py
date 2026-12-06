@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
+from . import covers
 from .albums import match_youtube_track
 from .db import Database
 from .media import download_audio, fingerprint_audio, probe_audio, search_youtube
@@ -30,6 +31,7 @@ class JobManager:
         cookies_file: Path | None = None,
         js_runtime: str | None = None,
         max_concurrency: int = 2,
+        on_library_file_changed: Callable[..., Any] | None = None,
     ) -> None:
         self.db = db
         self.music_dir = music_dir
@@ -38,6 +40,7 @@ class JobManager:
         self.cookies_file = cookies_file
         self.js_runtime = js_runtime
         self.max_concurrency = max(1, int(max_concurrency))
+        self.on_library_file_changed = on_library_file_changed
         self._cancel_flags: dict[str, threading.Event] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -127,6 +130,7 @@ class JobManager:
             "needs_review_candidates": None,
             "output_path": "",
             "error_message": None,
+            "cover_warning": None,
             "created_at": int(time.time()),
         }
         cancel_ev = threading.Event()
@@ -196,6 +200,7 @@ class JobManager:
                 "needs_review_candidates": None,
                 "output_path": "",
                 "error_message": None,
+                "cover_warning": None,
                 "created_at": base_ts + idx,
             }
             cancel_ev = threading.Event()
@@ -323,6 +328,8 @@ class JobManager:
                     download_kwargs["on_event"] = event_cb
                 if "on_log" in sig_params:
                     download_kwargs["on_log"] = log_cb
+                if "square_crop" in sig_params:
+                    download_kwargs["square_crop"] = covers.get_square_crop_setting(self.db)
                 info, out_path = await asyncio.to_thread(
                     download_audio,
                     job["source_url"],
@@ -339,8 +346,13 @@ class JobManager:
 
                 emit_stage("tagging", 96.0, speed=None, eta=None)
 
+                cover_warning = info.get("_cover_warning") if isinstance(info, dict) else None
+                if cover_warning:
+                    self._append_log(job_id, f"AVISO: {cover_warning}")
+
                 probed = await asyncio.to_thread(probe_audio, out_path)
                 fp = await asyncio.to_thread(fingerprint_audio, out_path)
+                has_cover = bool(probed["has_cover"] or covers.has_embedded_cover(out_path))
                 resolved_artist = artist or probed["artist"] or str(info.get("artist") or info.get("channel") or "").removesuffix(" - Topic")
                 resolved_title = title or probed["title"] or str(info.get("track") or info.get("title") or out_path.stem)
                 resolved_album = str(job.get("album_title") or probed["album"] or "")
@@ -367,7 +379,7 @@ class JobManager:
                     "bitrate_kbps": probed["bitrate_kbps"],
                     "codec": probed["codec"],
                     "file_size_bytes": probed["file_size_bytes"],
-                    "has_cover": probed["has_cover"],
+                    "has_cover": has_cover,
                     "fingerprint": fp,
                     "is_live": detect_is_live(resolved_title),
                     "created_at": int(time.time()),
@@ -395,7 +407,8 @@ class JobManager:
                     )
 
                 job["output_path"] = str(out_path)
-                emit_stage("done", 100.0, speed=None, eta=0)
+                await self._notify_library_file_changed(out_path, rescan=False)
+                emit_stage("done", 100.0, speed=None, eta=0, cover_warning=cover_warning)
         except Exception as exc:
             if cancel_ev.is_set():
                 job["error_message"] = "Canceled by user"
@@ -407,6 +420,23 @@ class JobManager:
         finally:
             self._cancel_flags.pop(job_id, None)
             self._last_progress_emit.pop(job_id, None)
+
+    async def _notify_library_file_changed(self, file_path: Path, *, rescan: bool = False) -> None:
+        if self.on_library_file_changed is None:
+            return
+        try:
+            lib_resolved = self.music_dir.expanduser().resolve()
+            target_resolved = file_path.expanduser().resolve()
+            if not target_resolved.is_relative_to(lib_resolved):
+                return
+            rel_path = target_resolved.relative_to(lib_resolved).as_posix()
+            if not rel_path or rel_path == ".":
+                return
+            result = self.on_library_file_changed(rel_path, rescan=rescan)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            pass
 
     def cancel_job(self, job_id: str) -> dict[str, Any] | None:
         ev = self._cancel_flags.get(job_id)

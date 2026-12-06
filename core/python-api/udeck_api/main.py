@@ -1,18 +1,26 @@
 """FastAPI application factory for Udeck local sidecar."""
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+import inspect
 import json
 import logging
+import re
 import time
+import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Awaitable, Callable, Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+import httpx
 from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 from sse_starlette.sse import EventSourceResponse
 
+from . import covers
 from .albums import AlbumResolverError, MusicBrainzClient, apply_track_selection
 from .config import AppConfig
 from .db import Database
@@ -21,10 +29,19 @@ from .jobs import JobManager
 from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
 from .media import search_youtube, update_ytdlp
+from .mpd_client import LibraryOutsideMpdError, MpdOfflineError, MpdProtocolError, NonLoopbackHostError
+from .playback import PlaybackService
 from .rules import normalize_text
 from .scanner import find_duplicate_groups, reconcile_library, scan_library_dir
 from .security import LocalSecurityMiddleware, consume_confirmed_plan, create_plan
-from .trash import move_tracks_to_trash, purge_expired_trash, rename_track, undo_activity, write_track_tags
+from .trash import (
+    THIRTY_DAYS_SEC,
+    move_tracks_to_trash,
+    purge_expired_trash,
+    rename_track,
+    undo_activity,
+    write_track_tags,
+)
 
 
 class SearchRequest(BaseModel):
@@ -67,6 +84,10 @@ class CleanupFilterInput(BaseModel):
     field: str = "bitrate_kbps"
     op: str = "lt"
     value: str = "128"
+
+
+class TracksTrashPlanRequest(BaseModel):
+    track_ids: list[str]
 
 
 class ParseQueryRequest(BaseModel):
@@ -117,6 +138,75 @@ class AlbumConfirmRequest(BaseModel):
     audio_format: str | None = None
 
 
+class PlayerPlayRequest(BaseModel):
+    trackIds: list[str]
+    startIndex: int = Field(default=0, ge=0)
+
+
+class PlayerEnqueueRequest(BaseModel):
+    trackIds: list[str]
+    mode: Literal["end", "next"] = "end"
+
+
+class PlayerSeekRequest(BaseModel):
+    elapsedSec: float
+
+
+class PlayerVolumeRequest(BaseModel):
+    volume: int = Field(ge=0, le=100)
+
+
+class PlayerOptionsRequest(BaseModel):
+    repeat: bool | None = None
+    random: bool | None = None
+    consume: bool | None = None
+
+
+class PlayerQueueMoveRequest(BaseModel):
+    fromPosition: int = Field(ge=0)
+    toPosition: int = Field(ge=0)
+
+
+class MpdSettingsPatchRequest(BaseModel):
+    socketPath: str | None = None
+    host: str | None = None
+    port: int | None = None
+    password: str | None = None
+    musicDirectory: str | None = None
+
+
+class CoverSettingsRequest(BaseModel):
+    square_crop: bool
+
+
+_ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\][^\s\"']+|/(?:[^\s/\"']+/)+[^\s\"']*)")
+
+
+def _sanitize_player_message(message: str, fallback: str = "Não foi possível concluir a operação no player.") -> str:
+    cleaned = _ABS_PATH_RE.sub("[caminho]", (message or "").strip())
+    return cleaned or fallback
+
+
+def _to_library_rel_path(music_dir: Path, raw_path: Path | str) -> str | None:
+    try:
+        lib_resolved = music_dir.expanduser().resolve()
+        target = Path(raw_path).expanduser().resolve()
+        if target.is_relative_to(lib_resolved):
+            rel = target.relative_to(lib_resolved).as_posix()
+            return rel if rel and rel != "." else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _with_cover_ref(track: dict[str, Any]) -> dict[str, Any]:
+    has_cover = bool(track.get("has_cover"))
+    return {
+        **track,
+        "coverRef": f"/api/tracks/{track['id']}/cover" if has_cover else None,
+    }
+
+
 def _match_cleanup_filter(track: dict[str, Any], flt: CleanupFilterInput) -> bool:
     if flt.field == "bitrate_kbps":
         target = int(flt.value or 0)
@@ -140,6 +230,32 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     cfg.ensure_dirs()
     db = Database(cfg.db_path)
     reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+    playback = PlaybackService(cfg.music_dir, db=db)
+
+    async def _safe_trigger_update(rel_path: str | None, *, rescan: bool = False) -> None:
+        try:
+            result = playback.trigger_update(rel_path, rescan=rescan)
+            if inspect.isawaitable(result):
+                await asyncio.wait_for(result, timeout=2.0)
+        except Exception:
+            pass
+
+    async def _on_library_file_changed(rel_path: str, rescan: bool = False) -> None:
+        await _safe_trigger_update(rel_path, rescan=rescan)
+
+    def _schedule_library_updates(
+        background_tasks: BackgroundTasks,
+        paths: list[str | Path],
+        *,
+        rescan: bool = False,
+    ) -> None:
+        seen: set[str] = set()
+        for raw_path in paths:
+            rel_path = _to_library_rel_path(cfg.music_dir, raw_path)
+            if rel_path and rel_path not in seen:
+                seen.add(rel_path)
+                background_tasks.add_task(_safe_trigger_update, rel_path, rescan=rescan)
+
     jobs = JobManager(
         db,
         cfg.music_dir,
@@ -148,6 +264,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         cookies_file=cfg.cookies_file,
         js_runtime=cfg.js_runtime,
         max_concurrency=cfg.batch_concurrency,
+        on_library_file_changed=_on_library_file_changed,
     )
     llm = LlmRuntime(cfg)
     albums = MusicBrainzClient(
@@ -158,7 +275,15 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         album_fuzzy_threshold=cfg.album_fuzzy_threshold,
     )
 
-    app = FastAPI(title="Udeck Local API", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await playback.start()
+        try:
+            yield
+        finally:
+            await playback.stop()
+
+    app = FastAPI(title="Udeck Local API", version="0.1.0", lifespan=lifespan)
     logger = logging.getLogger(__name__)
     search_cache: dict[tuple[str, str, str, int], tuple[float, list[dict[str, Any]]]] = {}
     search_cache_ttl_sec = 120.0
@@ -184,6 +309,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app.state.jobs = jobs
     app.state.llm = llm
     app.state.albums = albums
+    app.state.playback = playback
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -540,7 +666,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             )
         )
         if not include_facets and not has_structured_params:
-            return db.list_tracks(q)
+            return [_with_cover_ref(t) for t in db.list_tracks(q)]
 
         dup_ids = {
             str(copy["track_id"])
@@ -549,7 +675,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             if copy.get("track_id")
         }
         try:
-            return query_library_tracks(
+            result = query_library_tracks(
                 db.list_tracks(include_missing=True),
                 q=q,
                 artists=artists,
@@ -566,6 +692,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 cursor=cursor,
                 duplicate_track_ids=dup_ids,
             )
+            result["items"] = [_with_cover_ref(t) for t in result["items"]]
+            return result
         except LibraryQueryError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -576,7 +704,151 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     @app.post("/api/library/refresh")
     def api_refresh_library() -> dict[str, Any]:
         stats = reconcile_library(db, cfg.music_dir, cfg.trash_dir)
-        return {**stats, "tracks": db.list_tracks()}
+        return {**stats, "tracks": [_with_cover_ref(t) for t in db.list_tracks()]}
+
+    @app.get("/api/tracks/{track_id}/cover")
+    def api_get_track_cover(track_id: str) -> Response:
+        track = db.get_track(track_id)
+        if not track:
+            raise HTTPException(status_code=404, detail="Faixa não encontrada.")
+        path = Path(track["path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Capa não encontrada.")
+        cover = covers.read_embedded_cover(path)
+        if cover is None:
+            raise HTTPException(status_code=404, detail="Capa não encontrada.")
+        mime_type, data = cover
+        return Response(content=data, media_type=mime_type)
+
+    @app.get("/api/settings/covers")
+    def api_get_cover_settings() -> dict[str, bool]:
+        return {"square_crop": covers.get_square_crop_setting(db)}
+
+    @app.post("/api/settings/covers")
+    def api_set_cover_settings(body: CoverSettingsRequest) -> dict[str, bool]:
+        return {"square_crop": covers.set_square_crop_setting(db, body.square_crop)}
+
+    @app.post("/api/tracks/covers/plan")
+    def api_plan_track_covers() -> dict[str, Any]:
+        missing_cover_tracks = [
+            t
+            for t in db.list_tracks(include_missing=False)
+            if not t.get("has_cover") and Path(t["path"]).is_file()
+        ]
+        items = [
+            f"{t['artist']} - {t['title']}" if t.get("artist") else str(t.get("title") or t["id"])
+            for t in missing_cover_tracks
+        ]
+        return create_plan(
+            db,
+            "embed_covers",
+            "Plano · atualizar capas",
+            items,
+            {"track_ids": [t["id"] for t in missing_cover_tracks]},
+        )
+
+    @app.post("/api/tracks/covers/execute")
+    def api_execute_track_covers(body: PlanExecuteRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
+        payload = consume_confirmed_plan(db, body.plan_id, "embed_covers")
+        track_ids = [str(tid) for tid in (payload.get("track_ids") or []) if tid]
+        square_crop = covers.get_square_crop_setting(db)
+        tracks_by_id = {tid: db.get_track(tid) for tid in track_ids}
+        fetch_params = inspect.signature(covers.fetch_youtube_thumbnail).parameters
+        supports_client_kw = "client" in fetch_params
+
+        def _process_one(tid: str, http_client: httpx.Client) -> tuple[str, str, str, str, Path | None]:
+            track = tracks_by_id.get(tid)
+            if not track:
+                return ("failed", tid, tid, "Faixa não encontrada no índice.", None)
+            title_label = (
+                f"{track['artist']} - {track['title']}"
+                if track.get("artist")
+                else str(track.get("title") or tid)
+            )
+            path = Path(track["path"])
+            if track.get("status") == "missing" or not path.is_file():
+                return ("failed", tid, title_label, "Arquivo não encontrado no disco.", None)
+
+            video_id = covers.read_transient_video_id_from_file(path)
+            if video_id is None:
+                return ("sem_fonte", tid, title_label, "sem fonte", None)
+
+            try:
+                if supports_client_kw:
+                    raw_thumb = covers.fetch_youtube_thumbnail(video_id, client=http_client)
+                else:
+                    raw_thumb = covers.fetch_youtube_thumbnail(video_id)
+            except Exception:
+                return ("failed", tid, title_label, "Não foi possível baixar a capa.", None)
+            finally:
+                video_id = None
+
+            if not raw_thumb:
+                return ("failed", tid, title_label, "Não foi possível baixar a capa.", None)
+
+            try:
+                jpeg_bytes = covers.prepare_cover_jpeg(raw_thumb, square_crop=square_crop)
+                covers.embed_cover_bytes(path, jpeg_bytes)
+            except Exception:
+                return ("failed", tid, title_label, "Não foi possível embutir a capa.", None)
+
+            return ("updated", tid, title_label, "", path)
+
+        results: list[tuple[str, str, str, str, Path | None]] = []
+        if track_ids:
+            with httpx.Client(timeout=10.0, follow_redirects=True) as http_client:
+                with ThreadPoolExecutor(max_workers=3) as executor:
+                    results = list(executor.map(lambda tid: _process_one(tid, http_client), track_ids))
+
+        updated_ids: list[str] = []
+        touched_paths: list[Path] = []
+        before_tracks: list[dict[str, Any]] = []
+        skipped_no_source: list[dict[str, str]] = []
+        failed: list[dict[str, str]] = []
+
+        for status_kind, tid, title_label, reason, path in results:
+            if status_kind == "updated" and path is not None:
+                file_size = path.stat().st_size if path.is_file() else 0
+                db.update_track_metadata(tid, has_cover=1, file_size_bytes=file_size)
+                updated_ids.append(tid)
+                touched_paths.append(path)
+                before_tracks.append({"id": tid, "path": str(path), "had_cover": False})
+            elif status_kind == "sem_fonte":
+                skipped_no_source.append(
+                    {"track_id": tid, "title": title_label, "status": "sem_fonte", "reason": reason}
+                )
+            else:
+                failed.append(
+                    {"track_id": tid, "title": title_label, "status": "failed", "reason": reason}
+                )
+
+        entry_id: str | None = None
+        if updated_ids:
+            ts = int(time.time())
+            entry_id = uuid.uuid4().hex
+            db.insert_activity(
+                {
+                    "id": entry_id,
+                    "action": "embed_covers",
+                    "targets": [str(p) for p in touched_paths],
+                    "before_state": {
+                        "track_ids": updated_ids,
+                        "tracks": before_tracks,
+                    },
+                    "created_at": ts,
+                    "expires_at": ts + THIRTY_DAYS_SEC,
+                    "undone": False,
+                }
+            )
+            _schedule_library_updates(background_tasks, [str(p) for p in touched_paths], rescan=True)
+
+        return {
+            "activity_id": entry_id,
+            "updated": len(updated_ids),
+            "skipped_no_source": skipped_no_source,
+            "failed": failed,
+            "total": len(track_ids),
+        }
 
     @app.delete("/api/library/{track_id}")
     def api_delete_library_track(track_id: str) -> dict[str, str]:
@@ -616,10 +888,11 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return create_plan(db, "duplicates_apply", "Plano · revisar duplicados", items, {"actions": resolved_actions})
 
     @app.post("/api/duplicates/apply")
-    def api_apply_duplicates(body: PlanExecuteRequest) -> dict[str, Any]:
+    def api_apply_duplicates(body: PlanExecuteRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
         payload = consume_confirmed_plan(db, body.plan_id, "duplicates_apply")
         trash_ids = [a["track_id"] for a in payload["actions"] if a["type"] == "move_to_trash"]
         last_entry: dict[str, Any] | None = None
+        affected_paths: list[str] = []
         try:
             for act in payload["actions"]:
                 track = db.get_track(act["track_id"])
@@ -632,13 +905,18 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     )
                 if act["type"] == "write_tags":
                     last_entry = write_track_tags(db, act["track_id"], artist=act["artist"], title=act["title"])
+                    affected_paths.append(str(track["path"]))
                 elif act["type"] == "rename":
                     stem = f"{act['artist']} - {act['title']}".strip(" -") or act["title"]
                     last_entry = rename_track(db, act["track_id"], stem)
+                    affected_paths.append(str(track["path"]))
+                    affected_paths.extend(str(p) for p in last_entry.get("targets", []))
             if trash_ids:
                 last_entry = move_tracks_to_trash(db, cfg.trash_dir, trash_ids, action_name="move_to_trash")
+                affected_paths.extend(str(p) for p in last_entry.get("targets", []))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Faixa não encontrada. Atualize a biblioteca.") from exc
+        _schedule_library_updates(background_tasks, affected_paths)
         return last_entry or {"status": "noop"}
 
     @app.post("/api/cleanup/plan")
@@ -654,20 +932,70 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         )
 
     @app.post("/api/cleanup/execute")
-    def api_execute_cleanup(body: PlanExecuteRequest) -> dict[str, Any]:
+    def api_execute_cleanup(body: PlanExecuteRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
         payload = consume_confirmed_plan(db, body.plan_id, "cleanup")
-        return move_tracks_to_trash(db, cfg.trash_dir, payload["track_ids"], action_name="cleanup")
+        entry = move_tracks_to_trash(db, cfg.trash_dir, payload["track_ids"], action_name="cleanup")
+        _schedule_library_updates(background_tasks, [str(p) for p in entry.get("targets", [])])
+        return entry
+
+    @app.post("/api/tracks/trash/plan")
+    def api_plan_trash_tracks(body: TracksTrashPlanRequest) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(tid.strip() for tid in body.track_ids if tid and tid.strip()))
+        found: list[dict[str, Any]] = []
+        for tid in unique_ids:
+            track = db.get_track(tid)
+            if track:
+                found.append(track)
+        if not found:
+            raise HTTPException(
+                status_code=404,
+                detail="Nenhuma faixa encontrada para mover para a lixeira.",
+            )
+        items = [
+            f"{t['artist']} - {t['title']}" if t.get("artist") else str(t.get("title") or t["id"])
+            for t in found
+        ]
+        return create_plan(
+            db,
+            "move_to_trash",
+            "Plano · mover para .trash",
+            items,
+            {"track_ids": [t["id"] for t in found]},
+        )
+
+    @app.post("/api/tracks/trash/execute")
+    def api_execute_trash_tracks(body: PlanExecuteRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
+        payload = consume_confirmed_plan(db, body.plan_id, "move_to_trash")
+        entry = move_tracks_to_trash(db, cfg.trash_dir, payload["track_ids"], action_name="move_to_trash")
+        _schedule_library_updates(background_tasks, [str(p) for p in entry.get("targets", [])])
+        return entry
 
     @app.get("/api/activity")
     def api_list_activity() -> list[dict[str, Any]]:
         return db.list_activity()
 
     @app.post("/api/activity/undo")
-    def api_undo_activity(body: UndoRequest) -> dict[str, Any]:
+    def api_undo_activity(body: UndoRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
         try:
-            return undo_activity(db, body.activity_id)
+            entry = undo_activity(db, body.activity_id)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        action = entry.get("action")
+        state = entry.get("before_state") or {}
+        affected_paths: list[str] = []
+        if action in ("move_to_trash", "cleanup"):
+            affected_paths.extend(str(p) for p in entry.get("targets", []))
+        elif action == "rename":
+            if state.get("old_path"):
+                affected_paths.append(str(state["old_path"]))
+            if state.get("new_path"):
+                affected_paths.append(str(state["new_path"]))
+        elif action == "write_tags" and state.get("path"):
+            affected_paths.append(str(state["path"]))
+        elif action == "embed_covers":
+            affected_paths.extend(str(p) for p in entry.get("targets", []))
+        _schedule_library_updates(background_tasks, affected_paths, rescan=(action == "embed_covers"))
+        return entry
 
     @app.post("/api/activity/purge")
     def api_purge_activity() -> dict[str, int]:
@@ -725,5 +1053,168 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     @app.post("/api/system/ytdlp-update")
     def api_ytdlp_update() -> dict[str, Any]:
         return update_ytdlp(cfg.ytdlp_dir)
+
+    def _player_error_response(exc: Exception) -> JSONResponse:
+        if isinstance(exc, NonLoopbackHostError):
+            msg = "Host do MPD deve usar apenas loopback (127.0.0.1, localhost ou ::1)."
+            return JSONResponse(status_code=422, content={"code": "NON_LOOPBACK_HOST", "detail": msg, "message": msg})
+        if isinstance(exc, LibraryOutsideMpdError):
+            msg = "Biblioteca fora do music_directory do MPD."
+            return JSONResponse(status_code=409, content={"code": "LIBRARY_OUTSIDE_MPD", "detail": msg, "message": msg})
+        if isinstance(exc, (MpdOfflineError, OSError, TimeoutError)):
+            msg = "MPD indisponível no momento."
+            return JSONResponse(status_code=503, content={"code": "MPD_OFFLINE", "detail": msg, "message": msg})
+        if isinstance(exc, MpdProtocolError):
+            logger.warning("MPD protocol error: %s", exc)
+            raw = str(exc).lower()
+            if "password" in raw or "permission" in raw or "[4@" in raw:
+                msg = "Falha de autenticação no MPD."
+            elif "no database" in raw:
+                msg = (
+                    "O MPD conectado não possui banco de dados (provavelmente o serviço global "
+                    "na porta 6600). Use o socket Unix ~/.config/mpd/socket em Configurações → MPD."
+                )
+            elif "no such directory" in raw or "[50@" in raw:
+                msg = (
+                    "Faixa não encontrada no banco do MPD. Confira se o socket Unix "
+                    "(~/.config/mpd/socket) está configurado em Configurações → MPD."
+                )
+            elif "[52@" in raw or "audio output" in raw:
+                msg = (
+                    "Erro na saída de áudio do MPD. Verifique o bloco audio_output "
+                    "(PipeWire/PulseAudio) em ~/.config/mpd/mpd.conf."
+                )
+            else:
+                msg = "O MPD recusou o comando solicitado."
+            return JSONResponse(status_code=400, content={"code": "MPD_PROTOCOL_ERROR", "detail": msg, "message": msg})
+        if isinstance(exc, ValueError):
+            raw = str(exc)
+            if "Faixa não encontrada" in raw:
+                msg = "Faixa não encontrada na biblioteca."
+                return JSONResponse(status_code=404, content={"code": "TRACK_NOT_FOUND", "detail": msg, "message": msg})
+            if "track_ids não pode estar vazio" in raw:
+                msg = "Selecione pelo menos uma faixa."
+            else:
+                msg = _sanitize_player_message(raw)
+            return JSONResponse(status_code=400, content={"code": "INVALID_PLAYER_REQUEST", "detail": msg, "message": msg})
+        msg = "Não foi possível concluir a operação no player."
+        return JSONResponse(status_code=500, content={"code": "PLAYER_ERROR", "detail": msg, "message": msg})
+
+    async def _run_player(op: Callable[[], Awaitable[Any]]) -> Any:
+        try:
+            return await op()
+        except (NonLoopbackHostError, LibraryOutsideMpdError, MpdOfflineError, MpdProtocolError, ValueError, OSError, TimeoutError) as exc:
+            return _player_error_response(exc)
+
+    player_router = APIRouter()
+
+    @player_router.get("/state")
+    async def player_get_state() -> dict[str, Any]:
+        return await playback.get_state()
+
+    @player_router.get("/queue")
+    async def player_get_queue() -> list[dict[str, Any]]:
+        return await playback.get_queue()
+
+    @player_router.get("/events")
+    async def player_events(request: Request) -> EventSourceResponse:
+        if (
+            playback._bg_task is None
+            or playback._bg_task.done()
+            or playback._state.get("status") == "play"
+        ):
+            await playback.get_state()
+        sub = playback.subscribe(emit_initial=True)
+
+        async def gen():
+            try:
+                async for snapshot in sub:
+                    if await request.is_disconnected():
+                        break
+                    yield {"event": "state", "data": json.dumps(snapshot, ensure_ascii=False)}
+            finally:
+                sub.close()
+
+        return EventSourceResponse(gen())
+
+    @player_router.get("/cover/{track_id}")
+    async def player_get_cover(track_id: str) -> Response:
+        try:
+            cover = await playback.read_cover(track_id)
+        except (LibraryOutsideMpdError, MpdOfflineError, MpdProtocolError, OSError, TimeoutError, ValueError) as exc:
+            return _player_error_response(exc)
+        if cover is None:
+            raise HTTPException(status_code=404, detail="Capa não encontrada.")
+        mime_type, data = cover
+        return Response(content=data, media_type=mime_type)
+
+    @player_router.post("/play")
+    async def player_play(body: PlayerPlayRequest) -> Any:
+        return await _run_player(lambda: playback.play(body.trackIds, start_index=body.startIndex))
+
+    @player_router.post("/enqueue")
+    async def player_enqueue(body: PlayerEnqueueRequest) -> Any:
+        return await _run_player(lambda: playback.enqueue(body.trackIds, mode=body.mode))
+
+    @player_router.post("/pause")
+    async def player_pause() -> Any:
+        return await _run_player(playback.pause)
+
+    @player_router.post("/resume")
+    async def player_resume() -> Any:
+        return await _run_player(playback.resume)
+
+    @player_router.post("/next")
+    async def player_next() -> Any:
+        return await _run_player(playback.next)
+
+    @player_router.post("/prev")
+    async def player_prev() -> Any:
+        return await _run_player(playback.prev)
+
+    @player_router.post("/seek")
+    async def player_seek(body: PlayerSeekRequest) -> Any:
+        return await _run_player(lambda: playback.seek(body.elapsedSec))
+
+    @player_router.post("/volume")
+    async def player_volume(body: PlayerVolumeRequest) -> Any:
+        return await _run_player(lambda: playback.set_volume(body.volume))
+
+    @player_router.post("/options")
+    async def player_options(body: PlayerOptionsRequest) -> Any:
+        return await _run_player(
+            lambda: playback.set_options(repeat=body.repeat, random=body.random, consume=body.consume)
+        )
+
+    @player_router.post("/queue/move")
+    async def player_move_queue_item(body: PlayerQueueMoveRequest) -> Any:
+        return await _run_player(lambda: playback.move_queue_item(body.fromPosition, body.toPosition))
+
+    @player_router.delete("/queue/{position}")
+    async def player_remove_queue_item(position: int) -> Any:
+        if position < 0:
+            msg = "Posição da fila inválida."
+            return JSONResponse(status_code=422, content={"code": "INVALID_PLAYER_REQUEST", "detail": msg, "message": msg})
+        return await _run_player(lambda: playback.remove_queue_item(position))
+
+    @player_router.delete("/queue")
+    async def player_clear_queue() -> Any:
+        return await _run_player(playback.clear_queue)
+
+    @player_router.get("/settings")
+    def player_get_settings() -> dict[str, Any]:
+        return playback.get_settings()
+
+    @player_router.post("/settings")
+    async def player_update_settings(body: MpdSettingsPatchRequest) -> Any:
+        patch = body.model_dump(exclude_unset=True)
+        return await _run_player(lambda: playback.update_settings(patch))
+
+    @player_router.post("/test")
+    async def player_test_connection() -> dict[str, Any]:
+        return await playback.test_connection()
+
+    app.include_router(player_router, prefix="/player")
+    app.include_router(player_router, prefix="/api/player", include_in_schema=False)
 
     return app

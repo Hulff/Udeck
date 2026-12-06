@@ -5,11 +5,15 @@ import sys
 import time
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
 API_ROOT = Path(__file__).resolve().parents[1]
 if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
+from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.db import Database  # noqa: E402
+from udeck_api.main import create_app  # noqa: E402
 from udeck_api.trash import (  # noqa: E402
     THIRTY_DAYS_SEC,
     move_tracks_to_trash,
@@ -104,3 +108,55 @@ def test_purge_expired_trash_after_30_days(tmp_path: Path) -> None:
     assert not trash_path.exists()
     assert db.list_activity() == []
     db.close()
+
+
+def test_tracks_trash_plan_execute_and_undo(tmp_path: Path) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    tid, src_path = _seed_track(app.state.db, cfg.music_dir, "reversible_song.mp3")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        not_found = client.post(
+            "/api/tracks/trash/plan",
+            json={"track_ids": ["does-not-exist"]},
+            headers=headers,
+        )
+        assert not_found.status_code == 404
+
+        plan_res = client.post(
+            "/api/tracks/trash/plan",
+            json={"track_ids": [tid, tid, "does-not-exist"]},
+            headers=headers,
+        )
+        assert plan_res.status_code == 200
+        plan = plan_res.json()
+        assert plan["kind"] == "move_to_trash"
+        assert plan["items"] == ["Old Artist - Old Title"]
+        assert src_path.exists()
+
+        exec_res = client.post(
+            "/api/tracks/trash/execute",
+            json={"plan_id": plan["plan_id"]},
+            headers=headers,
+        )
+        assert exec_res.status_code == 200
+        entry = exec_res.json()
+        assert entry["action"] == "move_to_trash"
+        assert not src_path.exists()
+        assert list(cfg.trash_dir.glob("reversible_song__*"))
+        assert client.get("/api/library", headers=headers).json() == []
+
+        undo_res = client.post(
+            "/api/activity/undo",
+            json={"activity_id": entry["id"]},
+            headers=headers,
+        )
+        assert undo_res.status_code == 200
+        assert undo_res.json()["undone"] is True
+        assert src_path.exists()
+        assert not list(cfg.trash_dir.glob("reversible_song__*"))
+        lib_after = client.get("/api/library", headers=headers).json()
+        assert len(lib_after) == 1
+        assert lib_after[0]["id"] == tid

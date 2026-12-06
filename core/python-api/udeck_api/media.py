@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from rapidfuzz import fuzz
 
+from . import covers
 from .rules import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -260,9 +261,10 @@ def probe_audio(path: Path) -> dict[str, Any]:
             return info
         data = json.loads(proc.stdout)
         fmt = data.get("format") or {}
-        tags = {str(k).lower(): str(v) for k, v in (fmt.get("tags") or {}).items()}
         streams = data.get("streams") or []
         audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
+        raw_tags = {**(audio_stream.get("tags") or {}), **(fmt.get("tags") or {})}
+        tags = {str(k).lower(): str(v) for k, v in raw_tags.items()}
         has_pic = any(
             s.get("codec_type") == "video" and (s.get("disposition") or {}).get("attached_pic") == 1
             for s in streams
@@ -316,6 +318,7 @@ def download_audio(
     js_runtime: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     on_log: Callable[[str], None] | None = None,
+    square_crop: bool = True,
 ) -> tuple[dict[str, Any], Path]:
     """Download audio (passthrough m4a/opus default; mp3 only when explicitly requested)."""
     if ytdlp_dir:
@@ -368,9 +371,20 @@ def download_audio(
             elif on_progress:
                 on_progress("converting", 90.0)
 
+    last_pp_state: dict[str, Any] = {"name": "", "filepath": "", "info": None}
+
     def postprocessor_hook(d: dict[str, Any]) -> None:
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("Download canceled by user")
+        pp_name = str(d.get("postprocessor") or "")
+        if pp_name:
+            last_pp_state["name"] = pp_name
+        pp_info = d.get("info_dict")
+        if isinstance(pp_info, dict):
+            fp = pp_info.get("filepath")
+            if fp:
+                last_pp_state["filepath"] = str(fp)
+                last_pp_state["info"] = pp_info
         pp_status = d.get("status")
         if on_event and pp_status in ("started", "processing", "finished"):
             on_event(
@@ -387,6 +401,7 @@ def download_audio(
         "outtmpl": str(music_dir / "%(title)s.%(ext)s"),
         "noplaylist": True,
         "overwrites": True,
+        "writethumbnail": True,
         "quiet": False,
         "no_warnings": False,
         "noprogress": True,
@@ -400,29 +415,72 @@ def download_audio(
         opts["format"] = "bestaudio/best"
         opts["postprocessors"] = [
             {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"},
-            {"key": "FFmpegMetadata"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+            {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
+            {"key": "EmbedThumbnail", "already_have_thumbnail": False},
         ]
     elif audio_format == "opus":
         opts["format"] = "bestaudio[ext=webm]/bestaudio[acodec=opus]/bestaudio"
-        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "opus"}]
+        opts["postprocessors"] = [
+            {"key": "FFmpegExtractAudio", "preferredcodec": "opus"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+            {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
+            {"key": "EmbedThumbnail", "already_have_thumbnail": False},
+        ]
     else:
         opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
         opts["postprocessors"] = [
             {"key": "FFmpegExtractAudio", "preferredcodec": "m4a"},
-            {"key": "FFmpegMetadata"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+            {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
+            {"key": "EmbedThumbnail", "already_have_thumbnail": False},
         ]
 
     if on_event:
         on_event({"stage": "resolving", "progress": None, "speed": None, "eta": None})
+    cover_warning: str | None = None
     with YoutubeDL(opts) as ydl:
-        info = _run_ydl_extract(ydl, url, download=True, collector=collector)
-        out_path: str | None = None
-        for item in info.get("requested_downloads") or []:
-            out_path = item.get("filepath") or out_path
-        if not out_path:
-            out_path = str(Path(ydl.prepare_filename(info)).with_suffix(f".{audio_format}"))
+        try:
+            info = _run_ydl_extract(ydl, url, download=True, collector=collector)
+            out_path: str | None = None
+            for item in info.get("requested_downloads") or []:
+                out_path = item.get("filepath") or out_path
+            if not out_path:
+                out_path = str(Path(ydl.prepare_filename(info)).with_suffix(f".{audio_format}"))
+        except Exception as exc:
+            if cancel_event and cancel_event.is_set():
+                raise
+            pp_name_low = last_pp_state["name"].lower()
+            err_low = str(exc).lower()
+            fallback_path = Path(last_pp_state["filepath"]) if last_pp_state["filepath"] else None
+            is_cover_pp_error = (
+                "thumbnail" in pp_name_low
+                or "embedthumbnail" in pp_name_low
+                or "thumbnail" in err_low
+            )
+            if is_cover_pp_error and fallback_path is not None and fallback_path.is_file():
+                info = dict(last_pp_state["info"] or {})
+                out_path = str(fallback_path)
+                cover_warning = "Download concluído, mas não foi possível embutir a capa."
+            else:
+                raise
 
-    return info, Path(out_path)
+    final_path = Path(out_path)
+    if cover_warning is None and final_path.is_file():
+        try:
+            embedded = covers.read_embedded_cover(final_path)
+            if embedded is not None:
+                _, raw_cover = embedded
+                jpeg_bytes = covers.prepare_cover_jpeg(raw_cover, square_crop=square_crop)
+                covers.embed_cover_bytes(final_path, jpeg_bytes)
+        except Exception:
+            cover_warning = "Download concluído, mas não foi possível embutir a capa."
+
+    if cover_warning:
+        info = dict(info or {})
+        info["_cover_warning"] = cover_warning
+
+    return info, final_path
 
 
 def update_ytdlp(ytdlp_dir: Path) -> dict[str, Any]:
