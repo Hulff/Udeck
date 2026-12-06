@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -64,12 +65,24 @@ class AppConfig:
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_DATA_DIR", "~/.local/share/udeck")).expanduser())
     music_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MUSIC_DIR", "~/Music/Udeck")).expanduser())
-    llm_url: str = field(default_factory=lambda: os.environ.get("UDECK_LLM_URL", "http://127.0.0.1:8080/v1/chat/completions"))
+    llm_url: str = field(default_factory=lambda: os.environ.get("UDECK_LLM_URL", "").strip())
+    llama_server_bin: Path | None = field(
+        default_factory=lambda: _env_optional_path("UDECK_LLAMA_SERVER_BIN")
+        or (Path(p) if (p := shutil.which("llama-server")) else None)
+    )
+    llm_port: int = field(default_factory=lambda: _env_int("UDECK_LLM_PORT", 8080))
     llm_assets_dir: Path = field(default_factory=lambda: REPO_ROOT / "packages" / "llm-assets")
     model_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MODEL_DIR", "~/.cache/udeck/models")).expanduser())
     model_name: str = os.environ.get("UDECK_MODEL_NAME", "qwen3-1.7b-q4_k_m")
     model_filename: str = os.environ.get("UDECK_MODEL_FILE", "Qwen3-1.7B-Q4_K_M.gguf")
-    llm_idle_unload_sec: int = 75
+    model_url: str = field(
+        default_factory=lambda: os.environ.get(
+            "UDECK_MODEL_URL",
+            "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        ).strip()
+    )
+    model_sha256: str = field(default_factory=lambda: os.environ.get("UDECK_MODEL_SHA256", "").strip())
+    llm_idle_unload_sec: int = field(default_factory=lambda: _env_int("UDECK_LLM_IDLE_UNLOAD_SEC", 300))
     ram_guard_multiplier: float = 2.0
     target_ctx: int = 768
     cookies_from_browser: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_COOKIES_FROM_BROWSER"))
@@ -96,6 +109,10 @@ class AppConfig:
     chat_retention_days: int = field(default_factory=lambda: _env_int("UDECK_CHAT_RETENTION_DAYS", 30))
     allowed_origins: tuple[str, ...] = field(default_factory=_allowed_origins)
     retention_days: int = 30
+
+    def __post_init__(self) -> None:
+        if not self.llm_url:
+            self.llm_url = f"http://127.0.0.1:{self.llm_port}/v1/chat/completions"
 
     @property
     def trash_dir(self) -> Path:

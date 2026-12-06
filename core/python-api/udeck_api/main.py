@@ -333,6 +333,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 logger.warning("Trash purge on startup failed: %s", exc)
             yield
         finally:
+            llm.shutdown()
             await playback.stop()
 
     app = FastAPI(title="Udeck Local API", version="0.1.0", lifespan=lifespan)
@@ -1379,6 +1380,18 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def api_llm_unload() -> dict[str, str]:
         llm.unload()
         return {"status": "unloaded"}
+
+    @app.post("/api/llm/download")
+    def api_llm_download() -> dict[str, Any]:
+        return {**llm.start_download(), "intent_llm_enabled": _is_llm_intent_enabled()}
+
+    @app.post("/api/llm/download/cancel")
+    def api_llm_download_cancel() -> dict[str, Any]:
+        return {**llm.cancel_download(), "intent_llm_enabled": _is_llm_intent_enabled()}
+
+    @app.delete("/api/llm/model")
+    def api_llm_delete_model() -> dict[str, Any]:
+        return {**llm.delete_model(), "intent_llm_enabled": _is_llm_intent_enabled()}
 
     @app.get("/api/chat/thread")
     def api_get_chat_state() -> dict[str, Any]:

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import AppConfig
 from .intent import IntentProposal, IntentSlots
@@ -53,8 +56,24 @@ def verify_file_sha256(path: Path, expected_sha256: str) -> bool:
     return h.hexdigest().lower() == expected_sha256.strip().lower()
 
 
-def download_gguf_resumable(url: str, dest_path: Path, expected_sha256: str) -> Path:
+class DownloadCancelledError(Exception):
+    """Raised when a GGUF model download is cancelled cooperatively."""
+
+
+def download_gguf_resumable(
+    url: str,
+    dest_path: Path,
+    expected_sha256: str,
+    *,
+    on_progress: Callable[[float], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Path:
     """Download GGUF with HTTP Range resume and mandatory SHA-256 check."""
+    if not expected_sha256 or not expected_sha256.strip():
+        raise ValueError("SHA-256 esperado não configurado para o modelo.")
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download cancelado.")
+
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
     existing_bytes = part_path.stat().st_size if part_path.exists() else 0
@@ -65,13 +84,42 @@ def download_gguf_resumable(url: str, dest_path: Path, expected_sha256: str) -> 
 
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
-        mode = "ab" if resp.status == 206 and existing_bytes > 0 else "wb"
+        status = getattr(resp, "status", 200)
+        resumed = status == 206 and existing_bytes > 0
+        mode = "ab" if resumed else "wb"
+        downloaded = existing_bytes if resumed else 0
+
+        resp_headers = getattr(resp, "headers", None)
+        raw_cl = resp_headers.get("Content-Length") if resp_headers is not None else None
+        total_bytes: int | None = None
+        if raw_cl is not None:
+            try:
+                cl_val = int(raw_cl)
+                if cl_val > 0:
+                    total_bytes = cl_val + (existing_bytes if resumed else 0)
+            except (TypeError, ValueError):
+                total_bytes = None
+
         with part_path.open(mode) as out:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelado.")
                 buf = resp.read(256 * 1024)
                 if not buf:
                     break
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelado.")
                 out.write(buf)
+                downloaded += len(buf)
+                if on_progress is not None and total_bytes and total_bytes > 0:
+                    pct = min(98.9, max(0.0, (downloaded / total_bytes) * 99.0))
+                    on_progress(round(pct, 1))
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download cancelado.")
+
+    if on_progress is not None:
+        on_progress(99.0)
 
     if not verify_file_sha256(part_path, expected_sha256):
         part_path.unlink(missing_ok=True)
@@ -166,22 +214,95 @@ def route_ask_fallback(text: str, context: dict[str, Any]) -> dict[str, Any]:
 
 
 class LlmRuntime:
-    """Manages local LLM health, RAM guard, idle unload tracking, and validated inference."""
+    """Manages local LLM health, RAM guard, llama-server subprocess, GGUF download, and validated inference."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+        self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
+        self._proc: subprocess.Popen[Any] | None = None
+        self._idle_timer: threading.Timer | None = None
         self.loaded = False
         self.last_used_at: float | None = None
+        self.download_state: str = "idle"
         self.download_progress_pct: float | None = None
+        self.download_error: str | None = None
+        self._download_cancel = threading.Event()
+        self._download_thread: threading.Thread | None = None
 
-    def status(self) -> dict[str, Any]:
+    def is_binary_available(self) -> bool:
+        bin_path = self.config.llama_server_bin
+        return bin_path is not None and bin_path.is_file() and os.access(bin_path, os.X_OK)
+
+    def _is_server_running_locked(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def is_server_running(self) -> bool:
+        with self._lock:
+            return self._is_server_running_locked()
+
+    def _health_url(self) -> str:
+        if "/v1/chat/completions" in self.config.llm_url:
+            return self.config.llm_url.replace("/v1/chat/completions", "/health", 1)
+        return f"http://127.0.0.1:{self.config.llm_port}/health"
+
+    def _probe_health(self, timeout: float = 1.0) -> bool:
+        req = urllib.request.Request(self._health_url(), method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return getattr(resp, "status", 200) == 200
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return False
+
+    def _cancel_idle_timer_locked(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _reset_idle_timer_locked(self) -> None:
+        self._cancel_idle_timer_locked()
+        timer = threading.Timer(max(1, self.config.llm_idle_unload_sec), self.unload)
+        timer.daemon = True
+        timer.start()
+        self._idle_timer = timer
+
+    def _reset_idle_timer(self) -> None:
+        with self._lock:
+            self._reset_idle_timer_locked()
+
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen[Any]) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _status_locked(self) -> dict[str, Any]:
         model_path = self.config.model_path
         installed = model_path.exists()
         size_mb = round(model_path.stat().st_size / (1024 * 1024), 1) if installed else 1056.1
         required_ram = round(size_mb * self.config.ram_guard_multiplier, 1)
         free_ram = get_free_ram_mb()
         can_load = installed and free_ram >= required_ram
-        if self.loaded and self.last_used_at and (time.time() - self.last_used_at) >= self.config.llm_idle_unload_sec:
+        running = self._is_server_running_locked()
+        if self._proc is not None and not running:
+            self._proc = None
+            self.loaded = False
+        if (
+            self.loaded
+            and not running
+            and self.last_used_at
+            and (time.time() - self.last_used_at) >= self.config.llm_idle_unload_sec
+        ):
             self.loaded = False
         return {
             "installed": installed,
@@ -194,11 +315,196 @@ class LlmRuntime:
             "can_load": can_load,
             "target_ctx": self.config.target_ctx,
             "download_progress_pct": self.download_progress_pct,
+            "llama_server_available": self.is_binary_available(),
+            "server_running": running,
+            "download_state": self.download_state,
+            "download_error": self.download_error,
         }
 
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return self._status_locked()
+
+    def ensure_started(self, timeout: float = 15.0) -> bool:
+        with self._start_lock:
+            with self._lock:
+                if self._is_server_running_locked():
+                    self.loaded = True
+                    self.last_used_at = time.time()
+                    self._reset_idle_timer_locked()
+                    return True
+                model_path = self.config.model_path
+                installed = model_path.exists()
+                size_mb = round(model_path.stat().st_size / (1024 * 1024), 1) if installed else 1056.1
+                required_ram = round(size_mb * self.config.ram_guard_multiplier, 1)
+                free_ram = get_free_ram_mb()
+                bin_path = self.config.llama_server_bin
+                if not installed or free_ram < required_ram or not self.is_binary_available() or bin_path is None:
+                    return False
+
+            if self._probe_health(timeout=0.5):
+                with self._lock:
+                    self.loaded = True
+                    self.last_used_at = time.time()
+                return True
+
+            proc = subprocess.Popen(
+                [
+                    str(bin_path),
+                    "-m",
+                    str(model_path),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(self.config.llm_port),
+                    "-c",
+                    str(self.config.target_ctx),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with self._lock:
+                self._proc = proc
+
+            deadline = time.monotonic() + max(0.1, timeout)
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                with self._lock:
+                    if self._proc is not proc:
+                        self._terminate_proc(proc)
+                        return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if self._probe_health(timeout=min(0.5, remaining)):
+                    with self._lock:
+                        if self._proc is not proc or proc.poll() is not None:
+                            return False
+                        self.loaded = True
+                        self.last_used_at = time.time()
+                        self._reset_idle_timer_locked()
+                        return True
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+                    self.loaded = False
+            self._terminate_proc(proc)
+            return False
+
     def unload(self) -> None:
-        self.loaded = False
-        self.last_used_at = None
+        with self._lock:
+            self._cancel_idle_timer_locked()
+            proc = self._proc
+            self._proc = None
+            self.loaded = False
+            self.last_used_at = None
+        if proc is not None:
+            self._terminate_proc(proc)
+
+    @staticmethod
+    def _format_download_error(exc: Exception) -> str:
+        if isinstance(exc, urllib.error.HTTPError):
+            return f"Falha ao baixar o modelo (HTTP {exc.code})."
+        if isinstance(exc, (urllib.error.URLError, TimeoutError)):
+            return "Falha de conexão ao baixar o modelo local."
+        if isinstance(exc, ValueError) and "SHA-256" in str(exc):
+            return "Falha na verificação SHA-256 do modelo baixado. O arquivo foi descartado."
+        return "Falha ao baixar o modelo local."
+
+    def start_download(self, url: str | None = None, expected_sha256: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if self.download_state in ("downloading", "verifying"):
+                return self._status_locked()
+            if self.config.model_path.exists():
+                return self._status_locked()
+            dl_url = (url if url is not None else self.config.model_url).strip()
+            dl_sha = (expected_sha256 if expected_sha256 is not None else self.config.model_sha256).strip()
+            if not dl_url or not dl_sha:
+                self.download_state = "error"
+                self.download_progress_pct = None
+                self.download_error = "URL ou SHA-256 do modelo não configurado."
+                return self._status_locked()
+
+            cancel_evt = threading.Event()
+            self._download_cancel = cancel_evt
+            self.download_state = "downloading"
+            self.download_progress_pct = 0.0
+            self.download_error = None
+            dest_path = self.config.model_path
+
+            def _run() -> None:
+                current = threading.current_thread()
+
+                def _on_progress(pct: float) -> None:
+                    with self._lock:
+                        if self._download_thread is current and not cancel_evt.is_set():
+                            if pct >= 99.0:
+                                self.download_state = "verifying"
+                            self.download_progress_pct = pct
+
+                try:
+                    download_gguf_resumable(
+                        dl_url,
+                        dest_path,
+                        dl_sha,
+                        on_progress=_on_progress,
+                        cancel_event=cancel_evt,
+                    )
+                    with self._lock:
+                        if self._download_thread is current and not cancel_evt.is_set():
+                            self.download_state = "idle"
+                            self.download_progress_pct = 100.0
+                            self.download_error = None
+                except DownloadCancelledError:
+                    with self._lock:
+                        if self._download_thread is current:
+                            self.download_state = "idle"
+                            self.download_progress_pct = None
+                            self.download_error = None
+                except Exception as exc:
+                    err_msg = self._format_download_error(exc)
+                    with self._lock:
+                        if self._download_thread is current and not cancel_evt.is_set():
+                            self.download_state = "error"
+                            self.download_progress_pct = None
+                            self.download_error = err_msg
+
+            thread = threading.Thread(target=_run, daemon=True, name="udeck-gguf-download")
+            self._download_thread = thread
+            thread.start()
+            return self._status_locked()
+
+    def cancel_download(self) -> dict[str, Any]:
+        with self._lock:
+            self._download_cancel.set()
+            thread = self._download_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        with self._lock:
+            self.download_state = "idle"
+            self.download_progress_pct = None
+            self.download_error = None
+            return self._status_locked()
+
+    def delete_model(self) -> dict[str, Any]:
+        self.cancel_download()
+        self.unload()
+        model_path = self.config.model_path
+        part_path = model_path.with_suffix(model_path.suffix + ".part")
+        model_path.unlink(missing_ok=True)
+        part_path.unlink(missing_ok=True)
+        with self._lock:
+            self.download_state = "idle"
+            self.download_progress_pct = None
+            self.download_error = None
+            return self._status_locked()
+
+    def shutdown(self) -> None:
+        self.cancel_download()
+        self.unload()
 
     def _can_invoke_llm(self) -> bool:
         st = self.status()
@@ -219,6 +525,10 @@ class LlmRuntime:
         grammar_path = self.config.llm_assets_dir / "grammars" / f"{task}.gbnf"
         if not prompt_path.exists() or not grammar_path.exists():
             return None, "unavailable"
+
+        if self.is_binary_available() and not self.is_server_running():
+            if not self.ensure_started(timeout=min(timeout, 15.0)):
+                return None, "unavailable"
 
         prompt_cfg = json.loads(prompt_path.read_text(encoding="utf-8"))
         grammar_text = grammar_path.read_text(encoding="utf-8")
@@ -254,8 +564,11 @@ class LlmRuntime:
             parsed = json.loads(content.strip())
             if not isinstance(parsed, dict):
                 return None, "invalid"
-            self.loaded = True
-            self.last_used_at = time.time()
+            with self._lock:
+                self.loaded = True
+                self.last_used_at = time.time()
+                if self._is_server_running_locked():
+                    self._reset_idle_timer_locked()
             return parsed, None
         except TimeoutError:
             return None, "timeout"
