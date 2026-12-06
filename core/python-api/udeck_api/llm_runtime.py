@@ -15,9 +15,14 @@ from typing import Any, Callable
 
 from .config import AppConfig
 from .intent import IntentProposal, IntentSlots
+from .platform_utils import get_free_ram_mb as _platform_get_free_ram_mb
+from .platform_utils import subprocess_kwargs
 from .rules import clean_title_noise, normalize_text
 
-PATH_LEAK_RE = re.compile(r"(~/[^\s\"']+|/[a-zA-Z0-9_.\-/]+|[a-zA-Z]:\\[^\s\"']+|\brm\s+-rf\b)", re.IGNORECASE)
+PATH_LEAK_RE = re.compile(
+    r"(~/[^\s\"']+|[a-zA-Z]:[/\\][^\s\"']+|/[a-zA-Z0-9_.\-/]+|\brm\s+-rf\b)",
+    re.IGNORECASE,
+)
 VALID_INTENTS = {
     "search",
     "download_result",
@@ -33,16 +38,8 @@ VALID_INTENTS = {
 
 
 def get_free_ram_mb() -> float:
-    """Read MemAvailable from /proc/meminfo on Linux; fall back cleanly if unavailable."""
-    meminfo = Path("/proc/meminfo")
-    try:
-        for line in meminfo.read_text(encoding="utf-8").splitlines():
-            if line.startswith("MemAvailable:"):
-                parts = line.split()
-                return round(int(parts[1]) / 1024.0, 1)
-    except OSError:
-        pass
-    return 4096.0
+    """Return available RAM in MiB for the active platform; fall back cleanly if unavailable."""
+    return _platform_get_free_ram_mb()
 
 
 def verify_file_sha256(path: Path, expected_sha256: str) -> bool:
@@ -362,6 +359,7 @@ class LlmRuntime:
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                **subprocess_kwargs(),
             )
             with self._lock:
                 self._proc = proc

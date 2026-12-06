@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from .platform_utils import subprocess_kwargs
 from mutagen.flac import Picture
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
@@ -124,7 +125,7 @@ def prepare_cover_jpeg(raw_bytes: bytes, *, square_crop: bool = True, timeout: f
     if square_crop:
         cmd.extend(["-vf", r"crop=min(iw\,ih):min(iw\,ih)"])
     cmd.extend(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"])
-    proc = subprocess.run(cmd, input=raw_bytes, capture_output=True, timeout=timeout)
+    proc = subprocess.run(cmd, input=raw_bytes, capture_output=True, timeout=timeout, **subprocess_kwargs())
     if proc.returncode != 0 or not proc.stdout or not proc.stdout.startswith(b"\xff\xd8"):
         raise RuntimeError("Não foi possível converter a imagem da capa.")
     return bytes(proc.stdout)

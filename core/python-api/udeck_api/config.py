@@ -4,10 +4,19 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+
+def _default_repo_root() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and meipass:
+        return Path(str(meipass))
+    return Path(__file__).resolve().parents[3]
+
+
+REPO_ROOT = _default_repo_root()
 
 
 def _allowed_origins() -> tuple[str, ...]:

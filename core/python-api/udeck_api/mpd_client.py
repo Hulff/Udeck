@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Self
 
+from .platform_utils import supports_unix_sockets
+
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:(?:/|$)")
@@ -192,6 +194,8 @@ def resolve_mpd_conf_music_dir(conf_paths: Iterable[Path] | None = None) -> Path
 
 def default_socket_candidates() -> list[Path]:
     """Return candidate local MPD Unix socket paths in priority order."""
+    if not supports_unix_sockets():
+        return []
     candidates: list[Path] = []
     env_sock = os.environ.get("UDECK_MPD_SOCKET", "").strip()
     if env_sock:
@@ -260,7 +264,7 @@ def discover_endpoint(
         if env_music_dir:
             music_dir = Path(env_music_dir).expanduser()
 
-    if socket_path is not None and str(socket_path).strip():
+    if socket_path is not None and str(socket_path).strip() and supports_unix_sockets():
         return MpdEndpoint(
             socket_path=Path(socket_path).expanduser(),
             host=validate_loopback_host(host or "127.0.0.1"),
@@ -269,7 +273,7 @@ def discover_endpoint(
             music_directory=music_dir,
         )
 
-    if host is None and port is None:
+    if host is None and port is None and supports_unix_sockets():
         for cand in default_socket_candidates():
             if cand.exists():
                 return MpdEndpoint(
@@ -324,7 +328,7 @@ class AsyncMpdClient:
         """Open connection to MPD, verify greeting banner, and authenticate if configured."""
         await self.close()
         try:
-            if self.endpoint.socket_path is not None:
+            if self.endpoint.socket_path is not None and supports_unix_sockets():
                 self.reader, self.writer = await asyncio.wait_for(
                     asyncio.open_unix_connection(str(self.endpoint.socket_path)),
                     timeout=self.timeout,

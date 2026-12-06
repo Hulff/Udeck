@@ -6,11 +6,11 @@ import os
 import socket
 import stat
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 from .mpd_client import MpdEndpoint
+from .platform_utils import subprocess_kwargs, supports_unix_sockets
 
 
 def _escape_conf_value(value: Path | str) -> str:
@@ -31,7 +31,7 @@ def render_mpd_conf(
     *,
     socket_path: Path | None = None,
     port: int | None = None,
-    platform: str = sys.platform,
+    platform: str | None = None,
 ) -> str:
     """Render a private loopback-only mpd.conf for Linux/POSIX or Windows."""
     music_dir = Path(music_dir).expanduser()
@@ -50,7 +50,7 @@ def render_mpd_conf(
         'auto_update "yes"',
     ]
 
-    if platform == "win32":
+    if not supports_unix_sockets(platform):
         resolved_port = int(port if port is not None else 6600)
         lines.append('bind_to_address "127.0.0.1"')
         lines.append(f'port "{resolved_port}"')
@@ -131,7 +131,7 @@ class ManagedMpdProcess:
             if state_dir is not None
             else Path("~/.local/share/udeck/mpd").expanduser()
         )
-        self._platform: str = platform or sys.platform
+        self._platform: str | None = platform
         self._proc: subprocess.Popen[bytes] | None = None
         self._endpoint: MpdEndpoint | None = None
         self._socket_path: Path | None = None
@@ -170,7 +170,7 @@ class ManagedMpdProcess:
 
         socket_path: Path | None = None
         port: int | None = None
-        if self._platform == "win32":
+        if not supports_unix_sockets(self._platform):
             port = _find_free_loopback_port()
             endpoint = MpdEndpoint(
                 host="127.0.0.1",
@@ -197,18 +197,11 @@ class ManagedMpdProcess:
         )
         conf_path.write_text(conf_text, encoding="utf-8")
 
-        popen_kwargs: dict[str, object] = {
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-        }
-        if self._platform == "win32":
-            create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if create_no_window:
-                popen_kwargs["creationflags"] = create_no_window
-
         proc = subprocess.Popen(
             [str(self.mpd_bin), "--no-daemon", str(conf_path)],
-            **popen_kwargs,  # type: ignore[arg-type]
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **subprocess_kwargs(self._platform),
         )
         self._proc = proc
         self._socket_path = socket_path

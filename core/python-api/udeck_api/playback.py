@@ -26,6 +26,7 @@ from .mpd_client import (
     validate_loopback_host,
 )
 from .mpd_managed import ManagedMpdProcess
+from .platform_utils import supports_unix_sockets
 
 logger = logging.getLogger(__name__)
 
@@ -593,10 +594,13 @@ class PlaybackService:
                 raise ValueError("Binário mpd não encontrado no sistema.")
 
         ext = self._external_endpoint
-        socket_path = ext.socket_path
+        socket_path = ext.socket_path if supports_unix_sockets() else None
         if "socketPath" in patch:
-            raw_sock = patch["socketPath"]
-            socket_path = Path(str(raw_sock)).expanduser() if raw_sock and str(raw_sock).strip() else None
+            if supports_unix_sockets():
+                raw_sock = patch["socketPath"]
+                socket_path = Path(str(raw_sock)).expanduser() if raw_sock and str(raw_sock).strip() else None
+            else:
+                socket_path = None
 
         host = ext.host
         if "host" in patch and patch["host"] is not None:
