@@ -35,9 +35,9 @@ Udeck/
 - **Phase 0 (Validation & Spike):** `PASS`
   - Qwen3 `0.6B` / `1.7B` `Q4_K_M` passed `>= +10 pp` intent accuracy (`78.3%` / `85.0%` vs. `68.3%` rules) and `< 2 s` route latency (`p95` `821 ms` / `1792 ms`), locking `target_ctx = 768` and `2.0x` RAM guard.
   - Android `youtubedl-android` (`0.18.1`) + `ffmpeg` + SAF `DocumentsContract.moveDocument` verified on physical device.
-- **Phase 1 (Contracts, Tokens & Python Core):** Implemented; final sign-off pending. Review found unwired model download/lifecycle paths, ignored duplicate action, missing CI, and other API gaps; see `PLAN.md` before treating Phase 1 as complete.
-- **Phase 2 (Desktop MVP):** In progress. `apps/desktop` runs as a local browser UI and connects to the Python API through a loopback-only dev proxy. Tauri hosting and model integration are deferred; Windows/Linux verification remains pending.
-- **Phase 3 (Android Port):** Planned (`apps/android`).
+- **v1.0 (Desktop Linux Local App):** Complete. `apps/desktop` runs as a local loopback browser UI backed by the FastAPI/SQLite/MPD Python core (`core/python-api`), with deterministic intent parsing, MusicBrainz album/latest discovery, batch downloads, library faceted search, duplicate detection, and reversible `.trash` deletion.
+- **Deferred to v1.1:** In-app GGUF downloader / `llama-server` lifecycle, GitHub Actions CI.
+- **Deferred to v2.0:** Tauri 2 wrapper, Windows support, Android port (`apps/android`), managed MPD sidecar.
 
 ## Setup & Tests
 
@@ -63,6 +63,14 @@ Individual suites:
 - `pnpm test:python` — `core/python-api` tests (library, duplicates, `.trash`/undo/purge, SSE, albums, intent & batch downloads)
 - `pnpm lint:python` — `ruff check core/python-api` (pyflakes/unused names/imports)
 - `pnpm --filter @udeck/desktop build` — TypeScript check + Vite/Tailwind v4 desktop bundle
+
+### Run Locally
+
+```bash
+pnpm dev:local
+```
+
+Requires the user MPD service to be running for playback (`systemctl --user status mpd.service`).
 
 ### Run Local Python API Sidecar
 

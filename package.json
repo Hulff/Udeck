@@ -10,6 +10,7 @@
     "test:python": "core/python-api/.venv/bin/pytest core/python-api/tests -v",
     "test:desktop": "pnpm --filter @udeck/desktop test",
     "test:all": "pnpm lint:python && pnpm test:phase0 && pnpm test:tokens && pnpm test:contracts && pnpm test:desktop && pnpm test:python",
+    "dev:local": "pnpm --filter @udeck/desktop dev:local",
     "bench:rules": "python3 benchmarks/run_benchmark.py --mode rules"
   }
 }

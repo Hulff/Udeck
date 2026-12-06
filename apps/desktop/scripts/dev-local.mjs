@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,9 +22,26 @@ function reservePort() {
   });
 }
 
+function resolvePythonBinary(apiDir) {
+  if (process.env.UDECK_PYTHON?.trim()) {
+    return process.env.UDECK_PYTHON;
+  }
+  const candidates = [
+    resolve(apiDir, ".venv/bin/python"),
+    resolve(apiDir, ".venv/Scripts/python.exe"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return "python3";
+}
+
 function awaitApiReady(child) {
   return new Promise((resolveReady, reject) => {
     let buffer = "";
+    const venvHint =
+      "Ensure core/python-api/.venv is set up:\n" +
+      "  python3 -m venv core/python-api/.venv && core/python-api/.venv/bin/pip install -r core/python-api/requirements.txt";
     const timeout = setTimeout(() => reject(new Error("Local API did not announce its port in time")), 15_000);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -37,10 +55,13 @@ function awaitApiReady(child) {
         resolveReady(info);
       } catch (error) { reject(error); }
     });
-    child.once("error", (error) => { clearTimeout(timeout); reject(error); });
+    child.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(new Error(`Failed to start local API (${error.message}). ${venvHint}`));
+    });
     child.once("exit", (code) => {
       clearTimeout(timeout);
-      reject(new Error(`Local API exited before startup (code ${code ?? "unknown"})`));
+      reject(new Error(`Local API exited before startup (code ${code ?? "unknown"}). ${venvHint}`));
     });
   });
 }
@@ -73,7 +94,7 @@ function hostOriginGuard(expectedHost, expectedOrigin) {
 
 const vitePort = await reservePort();
 const origin = `http://${host}:${vitePort}`;
-const python = process.env.UDECK_PYTHON ?? "python3";
+const python = resolvePythonBinary(apiDir);
 const api = spawn(python, ["-m", "udeck_api", "--port", "0"], {
   cwd: apiDir,
   env: {
