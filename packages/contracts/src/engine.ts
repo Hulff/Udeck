@@ -75,6 +75,9 @@ export interface UdeckEngine {
     }
   ): Promise<AskRouteResult>;
   getModelStatus(): Promise<ModelStatus>;
+  startModelDownload(): Promise<ModelStatus>;
+  cancelModelDownload(): Promise<ModelStatus>;
+  deleteModel(): Promise<ModelStatus>;
   unloadModel(): Promise<void>;
   updateYtdlp(): Promise<CommandStepLog>;
   listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse>;

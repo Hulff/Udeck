@@ -286,6 +286,10 @@ export const ModelStatusSchema = z.object({
   target_ctx: z.literal(768),
   download_progress_pct: z.number().nullable(),
   intent_llm_enabled: z.boolean().optional(),
+  llama_server_available: z.boolean().optional(),
+  server_running: z.boolean().optional(),
+  download_state: z.enum(["idle", "downloading", "verifying", "error"]).optional(),
+  download_error: z.string().nullable().optional(),
 });
 export type ModelStatus = z.infer<typeof ModelStatusSchema>;
 

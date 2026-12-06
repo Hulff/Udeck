@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   TrackSchema,
+  ModelStatusSchema,
   DownloadJobSchema,
   LlmDuplicateVerdictSchema,
   ChatSessionSchema,
@@ -752,5 +753,47 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(snapshotBefore.album).toBe("");
     expect(snapshotBefore.labels).toEqual([]);
     expect(deriveTrackTagsComplete(snapshotBefore)).toBe(false);
+  });
+
+  it("validates ModelStatusSchema with optional local LLM lifecycle fields", () => {
+    const base = {
+      installed: false,
+      loaded: false,
+      model_name: "Qwen3 0.6B",
+      gguf_size_mb: 378.3,
+      required_free_ram_mb: 757,
+      free_ram_mb: 4096,
+      can_load: true,
+      target_ctx: 768 as const,
+      download_progress_pct: null,
+    };
+    expect(ModelStatusSchema.parse(base).ram_guard_multiplier).toBe(2.0);
+
+    const downloading = ModelStatusSchema.parse({
+      ...base,
+      intent_llm_enabled: false,
+      llama_server_available: false,
+      server_running: false,
+      download_state: "downloading",
+      download_progress_pct: 42.5,
+      download_error: null,
+    });
+    expect(downloading.download_state).toBe("downloading");
+    expect(downloading.llama_server_available).toBe(false);
+
+    const errored = ModelStatusSchema.parse({
+      ...base,
+      download_state: "error",
+      download_error: "Falha ao verificar integridade SHA-256",
+    });
+    expect(errored.download_state).toBe("error");
+    expect(errored.download_error).toContain("SHA-256");
+
+    expect(() =>
+      ModelStatusSchema.parse({
+        ...base,
+        download_state: "paused",
+      })
+    ).toThrow();
   });
 });
