@@ -56,6 +56,7 @@ import {
   type PlanCard,
   type PlayerState,
   type QueueItem,
+  type ReviewAction,
   type SearchResult,
   type Track,
   type TrackTagsPatch,
@@ -564,47 +565,106 @@ export function App({
     );
   }
 
-  // Watch downloadJobs and post/update batch outcome messages in the originating chat
+  // Watch downloadJobs and post/update batch outcome & single-job review messages in the originating chat
   useEffect(() => {
     const batchIds = new Set<string>();
+    const singleJobs: DownloadJob[] = [];
     for (const job of downloadJobs) {
       const bId = getJobBatchId(job);
       if (bId) batchIds.add(bId);
+      else singleJobs.push(job);
     }
-    if (batchIds.size === 0) return;
 
     for (const batchId of batchIds) {
       const derived = deriveDownloadBatch(batchId, downloadJobs);
-      if (derived.status === "running") continue;
+      const targetChatId = derived.chatId;
+      const matchesActive = targetChatId === null || targetChatId === activeChatIdRef.current;
+      if (!matchesActive) continue;
 
+      const deterministicId = `batch-msg-${batchId}`;
+      const existingBatchMsg = messagesRef.current.find(
+        (m): m is AppChatMessage =>
+          m.role === "app" && (m.batchOutcome?.batchId === batchId || m.id === deterministicId),
+      );
+
+      if (derived.status === "running") {
+        if (existingBatchMsg && existingBatchMsg.batchOutcome && existingBatchMsg.text !== "Tentando novamente...") {
+          const runningSig = `running:${derived.completed}:${derived.failed}:${derived.needsReviewCount}:${derived.skipped}:${derived.active}`;
+          if (reportedBatchSignaturesRef.current.get(batchId) !== runningSig) {
+            reportedBatchSignaturesRef.current.set(batchId, runningSig);
+            const runningText = `${derived.completed} de ${derived.total} baixadas. Baixando faixas restantes…`;
+            setMessages((current) =>
+              current.map((m) =>
+                m.role === "app" && (m.batchOutcome?.batchId === batchId || m.id === deterministicId)
+                  ? {
+                      ...m,
+                      text: runningText,
+                      summary: runningText,
+                      outcome: runningText,
+                      status: "pending",
+                      collapsed: false,
+                      batchOutcome: {
+                        ...m.batchOutcome!,
+                        status: "running",
+                        completed: derived.completed,
+                        failed: derived.failed,
+                        skipped: derived.skipped,
+                        failedJobs: [],
+                      },
+                    }
+                  : m,
+              ),
+            );
+          }
+        }
+        continue;
+      }
+
+      const needsReviewJobs = derived.jobs.filter((j) => j.status === "needs_review");
       const failedJobs = derived.jobs
-        .filter((j) => ["error", "failed", "needs_review"].includes(j.status))
+        .filter((j) => j.status === "error" || j.status === "failed")
         .map((j) => ({
           jobId: j.job_id,
           query: j.query,
           errorMessage: getJobErrorMessage(j) || "Erro desconhecido",
         }));
 
-      const sig = `${derived.status}:${derived.completed}:${derived.failed}:${derived.skipped}`;
-      if (reportedBatchSignaturesRef.current.get(batchId) === sig) continue;
+      const reviewSigPart = needsReviewJobs
+        .map(
+          (j) =>
+            `${j.job_id}:${j.reviewReason ?? ""}:${Boolean(j.staleCandidates)}:${j.needs_review_candidates?.length ?? 0}:${j.query}`,
+        )
+        .join(",");
+      const sig = `${derived.status}:${derived.completed}:${derived.failed}:${derived.needsReviewCount}:${derived.skipped}:${reviewSigPart}`;
+      if (reportedBatchSignaturesRef.current.get(batchId) === sig && existingBatchMsg?.batchOutcome) continue;
       reportedBatchSignaturesRef.current.set(batchId, sig);
 
       let outcomeText: string;
-      if (derived.status === "completed") {
-        outcomeText = `${derived.completed} de ${derived.total} baixadas.`;
+      if (needsReviewJobs.length > 0) {
+        const reviewPart =
+          needsReviewJobs.length === 1
+            ? `1 precisa de revisão: ${needsReviewJobs[0].query}`
+            : `${needsReviewJobs.length} precisam de revisão`;
+        const failurePart =
+          failedJobs.length > 0
+            ? ` · ${failedJobs.length} ${failedJobs.length === 1 ? "falhou" : "falharam"}`
+            : "";
+        outcomeText = `${derived.completed} de ${derived.total} baixadas. ${reviewPart}${failurePart}.`;
       } else if (failedJobs.length > 0) {
         const verb = failedJobs.length === 1 ? "falhou" : "falharam";
         const detail = failedJobs.map((f) => `${f.query} (motivo: ${f.errorMessage})`).join("; ");
         outcomeText = `${derived.completed} de ${derived.total} baixadas. ${failedJobs.length} ${verb}: ${detail}.`;
-      } else {
+      } else if (derived.skipped > 0) {
         const noun = derived.skipped === 1 ? "ignorada" : "ignoradas";
         outcomeText = `${derived.completed} de ${derived.total} baixadas (${derived.skipped} ${noun}).`;
+      } else {
+        outcomeText = `${derived.completed} de ${derived.total} baixadas.`;
       }
 
       const outcome: AppBatchOutcome = {
         batchId,
         title: derived.title,
-        status: derived.status,
+        status: derived.status === "needs_review" ? "completed_with_errors" : derived.status,
         total: derived.total,
         completed: derived.completed,
         failed: derived.failed,
@@ -612,13 +672,10 @@ export function App({
         failedJobs,
       };
 
-      const targetChatId = derived.chatId;
-      const matchesActive = targetChatId === null || targetChatId === activeChatIdRef.current;
-      if (!matchesActive) continue;
-
       setMessages((current) => {
         const existingIdx = current.findIndex(
-          (m): m is AppChatMessage => m.role === "app" && m.batchOutcome?.batchId === batchId,
+          (m): m is AppChatMessage =>
+            m.role === "app" && (m.batchOutcome?.batchId === batchId || m.id === deterministicId),
         );
         if (existingIdx >= 0) {
           const next = [...current];
@@ -629,12 +686,13 @@ export function App({
             summary: outcomeText,
             outcome: outcomeText,
             status: derived.status === "completed" ? "confirmed" : "failed",
+            collapsed: false,
             batchOutcome: outcome,
           };
           return next;
         }
         const newMsg: AppChatMessage = {
-          id: makeId("batch-msg"),
+          id: deterministicId,
           role: "app",
           requestId: makeId("req"),
           userMessageId: "",
@@ -652,7 +710,86 @@ export function App({
         return [...current, newMsg];
       });
     }
-  }, [downloadJobs]);
+
+    for (const job of singleJobs) {
+      const targetChatId = job.chatId ?? null;
+      const matchesActive = targetChatId === null || targetChatId === activeChatIdRef.current;
+      if (!matchesActive) continue;
+
+      const deterministicId = `review-msg-${job.job_id}`;
+      const existingSingle = messagesRef.current.find(
+        (m): m is AppChatMessage =>
+          m.role === "app" && (m.planMeta?.singleReviewJobId === job.job_id || m.id === deterministicId),
+      );
+
+      if (job.status !== "needs_review" && !existingSingle) continue;
+
+      const nextText =
+        job.status === "needs_review"
+          ? `Revisão necessária: ${job.query}`
+          : job.status === "done"
+            ? `Concluído: ${job.query}.`
+            : job.status === "skipped"
+              ? `Ignorada: ${job.query}.`
+              : job.status === "canceled"
+                ? `Cancelado: ${job.query}.`
+                : job.status === "error" || job.status === "failed"
+                  ? `Falhou: ${job.query}.`
+                  : `Baixando: ${job.query}…`;
+      const nextStatus: AppChatMessage["status"] =
+        job.status === "done" || job.status === "skipped"
+          ? "confirmed"
+          : job.status === "canceled"
+            ? "cancelled"
+            : job.status === "error" || job.status === "failed"
+              ? "failed"
+              : "pending";
+
+      const singleSig = `single:${job.status}:${job.reviewReason ?? ""}:${Boolean(job.staleCandidates)}:${job.needs_review_candidates?.length ?? 0}:${job.query}`;
+      if (reportedBatchSignaturesRef.current.get(deterministicId) === singleSig && existingSingle?.planMeta?.singleReviewJobId) {
+        continue;
+      }
+      reportedBatchSignaturesRef.current.set(deterministicId, singleSig);
+
+      setMessages((current) => {
+        const idx = current.findIndex(
+          (m): m is AppChatMessage =>
+            m.role === "app" && (m.planMeta?.singleReviewJobId === job.job_id || m.id === deterministicId),
+        );
+        if (idx >= 0) {
+          const next = [...current];
+          const prev = next[idx] as AppChatMessage;
+          next[idx] = {
+            ...prev,
+            text: nextText,
+            summary: nextText,
+            outcome: nextText,
+            status: nextStatus,
+            collapsed: false,
+            planMeta: { ...prev.planMeta, singleReviewJobId: job.job_id },
+          };
+          return next;
+        }
+        const msg: AppChatMessage = {
+          id: deterministicId,
+          role: "app",
+          requestId: makeId("req"),
+          userMessageId: "",
+          text: nextText,
+          mode: "track",
+          normalizedQuery: job.query,
+          command: "",
+          timestamp: new Date().toISOString(),
+          status: nextStatus,
+          collapsed: false,
+          summary: nextText,
+          outcome: nextText,
+          planMeta: { singleReviewJobId: job.job_id },
+        };
+        return [...current, msg];
+      });
+    }
+  }, [downloadJobs, activeChatId, chatHydrationTick]);
 
   // Restore recent chats list, archived threads, and /chat/:id on mount
   useEffect(() => {
@@ -1286,6 +1423,69 @@ export function App({
       reportFailure("Não foi possível ignorar as faixas", error, () => void skipBatchJobs(batchId, jobIds, messageId));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleResolveReview(jobId: string, action: ReviewAction) {
+    if (!engine.resolveReview) return;
+    setBusy(true);
+    try {
+      const updated = await engine.resolveReview(jobId, action);
+      setDownloadJobs((current) =>
+        [updated, ...current.filter((item) => item.job_id !== updated.job_id)]
+          .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
+          .slice(0, 40),
+      );
+      if (activeChatIdRef.current) {
+        void refreshChatEvents(activeChatIdRef.current);
+      }
+      if (action.type === "keep_existing") {
+        notify.info({ title: "Mantida a faixa da biblioteca", description: updated.query });
+      } else if (action.type === "skip") {
+        notify.info({ title: "Faixa ignorada", description: updated.query });
+      } else if (action.type === "none_of_these") {
+        notify.info({ title: "Novas opções carregadas", description: updated.query });
+      } else if (updated.status === "needs_review") {
+        notify.info({ title: "Opções atualizadas", description: updated.query });
+      } else {
+        notify.success({ title: "Na fila", description: updated.query });
+      }
+    } catch (error) {
+      reportFailure("Não foi possível resolver a revisão", error, () => void handleResolveReview(jobId, action));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoToChatMessage(
+    chatId: string | null | undefined,
+    batchId: string | null | undefined,
+    jobId: string,
+  ) {
+    setDownloadsDrawerOpen(false);
+    if (pageRef.current !== "chat") {
+      setPage("chat");
+    }
+    if (chatId && chatId !== activeChatIdRef.current) {
+      await openExistingChat(chatId);
+    }
+    const scrollTarget = () => {
+      const selectors = batchId
+        ? [`[data-testid="batch-outcome-${batchId}"]`, `[data-testid="review-job-${jobId}"]`]
+        : [`[data-testid="review-job-${jobId}"]`, `[data-review-job-id="${jobId}"]`];
+      for (const selector of selectors) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el && typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          return true;
+        }
+      }
+      return false;
+    };
+    if (!scrollTarget()) {
+      window.setTimeout(() => {
+        scrollTarget();
+      }, 40);
     }
   }
 
@@ -2130,6 +2330,7 @@ export function App({
     setModePinned(false);
     setChatEvents([]);
     setChatContext({});
+    reportedBatchSignaturesRef.current.clear();
     creatingChatPromiseRef.current = null;
     const hadMessages = messagesRef.current.length > 0;
     shouldPersistChatRef.current = false;
@@ -2222,6 +2423,7 @@ export function App({
     setDraft("");
     setArtistInput("");
     creatingChatPromiseRef.current = null;
+    reportedBatchSignaturesRef.current.clear();
     shouldPersistChatRef.current = false;
     activeChatIdRef.current = chatId;
     setActiveChatId(chatId);
@@ -2416,6 +2618,8 @@ export function App({
       setPlan({ type: "cancel_batch", batchId, title, activeCount }),
     onCopyText: (label: string, text: string, id: string, setter: (value: string | null) => void) =>
       void copyText(label, text, id, setter),
+    onGoToChatMessage: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) =>
+      void handleGoToChatMessage(chatId, batchId, jobId),
   };
 
   async function handlePlayTracks(trackIds: string[], startIndex = 0, chatId: string | null = null) {
@@ -3094,6 +3298,8 @@ export function App({
                     onRetryBatchFailed={(batchId, msgId) => void retryBatchJobs(batchId, msgId)}
                     onSkipBatchFailed={(batchId, jobIds, msgId) => void skipBatchJobs(batchId, jobIds, msgId)}
                     onSearchAnotherVersion={(q) => void handleComposerSubmit(q, "track")}
+                    downloadJobs={downloadJobs}
+                    onResolveReview={(jobId, action) => void handleResolveReview(jobId, action)}
                     chatEvents={chatEvents}
                     onPinArtist={(artist) => void updateChatContext({ ...chatContextRef.current, artist })}
                     onRejectCandidates={(msg, shown) => void handleRejectCandidates(msg, shown)}

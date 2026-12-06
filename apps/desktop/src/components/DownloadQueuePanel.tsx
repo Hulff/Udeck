@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { deriveDownloadBatch, getJobBatchId, getJobErrorMessage, type DownloadJob } from "@udeck/contracts";
+import {
+  deriveDownloadBatch,
+  getJobBatchId,
+  getJobErrorMessage,
+  type DownloadJob,
+  type ReviewReason,
+} from "@udeck/contracts";
 
 export type GroupedDownloadEntry =
   | { type: "single"; job: DownloadJob }
@@ -62,6 +68,39 @@ interface DownloadQueuePanelProps {
   onCancelJob: (job: DownloadJob) => void;
   onRequestCancelBatch: (batchId: string, title: string, activeCount: number) => void;
   onCopyText: (label: string, text: string, id: string, setter: (v: string | null) => void) => void;
+  onGoToChatMessage?: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) => void;
+}
+
+const REVIEW_REASON_FRIENDLY_PT_BR: Record<ReviewReason, string> = {
+  no_confident_match: "Nenhuma opção confiável encontrada. Escolha no chat.",
+  ambiguous: "Mais de uma opção parecida. Escolha no chat.",
+  already_in_library: "Essa faixa já existe na sua biblioteca.",
+  duration_mismatch: "A duração encontrada difere da esperada.",
+};
+
+function sanitizeDiagnosticLine(line: string): string {
+  return line
+    .replace(/https?:\/\/[^\s"'<>]+|(?:www\.)?(?:youtube\.com|youtu\.be)\/[^\s"'<>]+/gi, "[link removido]")
+    .replace(/[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\)*[^\s\\/:*?"<>|]*/g, "[caminho]")
+    .replace(/(^|[\s=:"'(\[])(\/(?:[^\s/"'<>]+\/){2,}[^\s"'<>]*)/g, "$1[caminho]");
+}
+
+function getHumanReviewMessage(job: DownloadJob): string {
+  const raw = job.reviewMessage?.trim();
+  if (raw && !/NEEDS_REVIEW:|score=|https?:\/\/|youtube\.com|youtu\.be/i.test(raw)) {
+    return sanitizeDiagnosticLine(raw);
+  }
+  if (job.reviewReason && REVIEW_REASON_FRIENDLY_PT_BR[job.reviewReason]) {
+    return REVIEW_REASON_FRIENDLY_PT_BR[job.reviewReason];
+  }
+  return "Precisa de revisão no chat.";
+}
+
+function getHumanErrorMessage(job: DownloadJob): string | null {
+  const raw = getJobErrorMessage(job)?.trim();
+  if (!raw) return null;
+  if (/^NEEDS_REVIEW:/i.test(raw)) return null;
+  return sanitizeDiagnosticLine(raw);
 }
 
 function downloadStatusLabel(status: DownloadJob["status"]) {
@@ -75,7 +114,7 @@ function downloadStatusLabel(status: DownloadJob["status"]) {
     done: "Concluído",
     error: "Falhou",
     failed: "Falhou",
-    needs_review: "Revisar faixa",
+    needs_review: "Precisa de revisão",
     canceled: "Cancelado",
     skipped: "Ignorado",
   };
@@ -106,6 +145,7 @@ export function DownloadQueuePanel({
   onCancelJob,
   onRequestCancelBatch,
   onCopyText,
+  onGoToChatMessage,
 }: DownloadQueuePanelProps) {
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedBatches, setExpandedBatches] = useState<Record<string, boolean>>({});
@@ -119,18 +159,19 @@ export function DownloadQueuePanel({
   const topLevelCount = orderedEntries.length;
 
   const renderSingleCard = (job: DownloadJob) => {
-    const isFailed = job.status === "error" || job.status === "failed" || job.status === "needs_review";
-    const logLines = job.log_tail ?? [];
+    const isFailed = job.status === "error" || job.status === "failed";
+    const isNeedsReview = job.status === "needs_review";
+    const logLines = (job.log_tail ?? []).map(sanitizeDiagnosticLine);
     const isLogExpanded = expandedLogs[job.job_id] ?? (isFailed && logLines.length > 0);
     const stageKey = (job.stage ?? job.status) as DownloadJob["status"];
     const isIndeterminate = job.progress === null;
     const pct = Math.round(job.progress ?? job.progress_pct);
     const speedText = formatSpeed(job.speed);
     const etaText = formatEta(job.eta);
-    const shortError = getJobErrorMessage(job);
+    const shortError = isNeedsReview ? null : getHumanErrorMessage(job);
 
     return (
-      <article className="download-job" key={job.job_id}>
+      <article className="download-job" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
         <div className="download-job-main">
           <div className="download-job-title">
             <strong>{job.query}</strong>
@@ -153,6 +194,20 @@ export function DownloadQueuePanel({
           >
             <span style={isIndeterminate ? undefined : { width: `${pct}%` }} />
           </div>
+          {isNeedsReview && (
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
+              <p className="text-[12px] text-warning m-0 leading-snug">{getHumanReviewMessage(job)}</p>
+              {onGoToChatMessage && (
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
+                  onClick={() => onGoToChatMessage(job.chatId, getJobBatchId(job), job.job_id)}
+                >
+                  Ir para o chat
+                </button>
+              )}
+            </div>
+          )}
           {shortError && (
             <p className="job-error clamped">{shortError}</p>
           )}
@@ -248,8 +303,16 @@ export function DownloadQueuePanel({
           if (entry.type === "single") return renderSingleCard(entry.job);
           const { batchId, jobs: batchJobs } = entry;
           const derived = deriveDownloadBatch(batchId, batchJobs);
-          const { title, completed: doneCount, active: activeCount, failed: failedCount, skipped: skippedCount, progressPct: avgPct } = derived;
-          const isOpen = expandedBatches[batchId] ?? failedCount > 0;
+          const {
+            title,
+            completed: doneCount,
+            active: activeCount,
+            failed: failedCount,
+            needsReviewCount,
+            skipped: skippedCount,
+            progressPct: avgPct,
+          } = derived;
+          const isOpen = expandedBatches[batchId] ?? (failedCount > 0 || needsReviewCount > 0);
 
           return (
             <article className="download-job flex-col items-stretch" key={`batch-${batchId}`}>
@@ -263,6 +326,7 @@ export function DownloadQueuePanel({
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-text-muted mt-1" data-testid={`batch-counters-${batchId}`}>
                       <span className="text-accent">Concluídas: {doneCount}/{batchJobs.length}</span>
                       {activeCount > 0 && <span>· Em andamento: {activeCount}</span>}
+                      {needsReviewCount > 0 && <span className="text-warning">· Revisar: {needsReviewCount}</span>}
                       {failedCount > 0 && <span className="text-warning">· Falhas: {failedCount}</span>}
                       {skippedCount > 0 && <span>· Ignoradas/Canceladas: {skippedCount}</span>}
                     </div>

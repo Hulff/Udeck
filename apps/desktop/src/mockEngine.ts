@@ -2,6 +2,7 @@ import {
   applyChatContextToQuery,
   applyTrackTagsPatch,
   ChatEventSchema,
+  cleanTitleNoise,
   DEFAULT_CHAT_TITLE,
   deriveTrackTagsComplete,
   filterAndSortLibraryTracks,
@@ -12,6 +13,7 @@ import {
   MAX_CHAT_SESSIONS,
   MpdSettingsPatchSchema,
   normalizeText,
+  ReviewActionSchema,
   stripCommandWords,
   validateTrackTagsPatch,
   type ActivityLogEntry,
@@ -52,6 +54,9 @@ import {
   type PlayerOptionsPatch,
   type PlayerState,
   type QueueItem,
+  type ReviewAction,
+  type ReviewCandidate,
+  type ReviewReason,
   type SearchResult,
   type Track,
   type TrackTagsPatch,
@@ -79,6 +84,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat" | "listChatEvents" | "setChatContext" |
   "updateTrackTags" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
+  resolveReview?: UdeckEngine["resolveReview"];
   search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean, chatId?: string | null): Promise<SearchResult[]>;
   recordCandidateSelected?(chatId: string, candidate: SearchResult, position: number, refMessageId?: string): Promise<ChatEvent>;
   rejectCandidates?(chatId: string, rejectedIds: string[], refMessageId?: string, query?: string): Promise<ChatEvent>;
@@ -155,11 +161,369 @@ const MOCK_BACKFILL_COVER_URI =
   );
 let nextMockPlanId = 1;
 let nextMockJobId = 1;
+let nextMockCandidateId = 1;
 const mockJobs: DownloadJob[] = [];
+const mockCandidateMetadata = new Map<string, string>();
+const rejectedReviewCandidatesByJob = new Map<string, Set<string>>();
 const downloadListeners = new Set<(job: DownloadJob) => void>();
 
 function emitMockJob(job: DownloadJob) {
   for (const listener of downloadListeners) listener(job);
+}
+
+const DEFAULT_REVIEW_MESSAGES: Record<ReviewReason, string> = {
+  no_confident_match: "Nenhuma opção confiável encontrada. Escolha uma opção ou refine a busca.",
+  ambiguous: "Encontramos mais de uma opção parecida. Escolha qual baixar.",
+  already_in_library: "Essa faixa já existe na sua biblioteca.",
+  duration_mismatch: "A duração das opções encontradas difere da faixa esperada.",
+};
+
+function registerMockCandidate(cand: {
+  id?: string;
+  title: string;
+  artist?: string;
+  channel?: string;
+  durationSec?: number | null;
+  similarity?: number;
+  similarInLibrary?: boolean;
+  similarTrackTitle?: string | null;
+}): ReviewCandidate {
+  const id = cand.id?.trim() || `cand_${nextMockCandidateId++}`;
+  const artist = (cand.artist ?? cand.channel ?? "Artista").trim() || "Artista";
+  const durationSec = cand.durationSec ?? null;
+  mockCandidateMetadata.set(
+    id,
+    JSON.stringify({
+      title: cand.title,
+      artist,
+      durationSec,
+    }),
+  );
+  return {
+    id,
+    title: cand.title,
+    channel: artist,
+    artist,
+    duration_sec: durationSec,
+    durationSec,
+    similarity: cand.similarity,
+    similar_in_library: cand.similarInLibrary ?? false,
+    similar_track_title: cand.similarTrackTitle ?? null,
+  };
+}
+
+function buildMockQueryVariants(query: string): string[] {
+  const cleaned = stripCommandWords(query) || query.trim();
+  const denoised = cleanTitleNoise(cleaned, false);
+  const parts = cleaned.split(/\s+[-–—]\s+/).map((p) => p.trim()).filter(Boolean);
+  const variants = [cleaned, denoised];
+  if (parts.length >= 2) {
+    variants.push(`${parts[0]} ${parts[1]}`, `${parts[1]} ${parts[0]}`);
+  }
+  return [...new Set(variants.map((v) => v.trim()).filter(Boolean))];
+}
+
+function findExistingLibraryTrack(query: string): Track | undefined {
+  const normQ = normalizeText(cleanTitleNoise(query, false) || query);
+  if (!normQ) return undefined;
+  return library.find((t) => {
+    const normTitle = normalizeText(t.title);
+    const normArtistTitle = normalizeText(`${t.artist} ${t.title}`);
+    return (
+      (normTitle.length >= 4 && normQ === normTitle) ||
+      (normArtistTitle.length >= 6 && normQ === normArtistTitle)
+    );
+  });
+}
+
+function buildSyntheticReviewCandidates(
+  query: string,
+  reason: ReviewReason,
+  excludeIds: Set<string> = new Set(),
+  batchOffset = 0,
+): ReviewCandidate[] {
+  const base = stripCommandWords(query) || query.trim() || "Faixa";
+  const templates: Array<{ title: string; artist: string; durationSec: number; similarity: number }> =
+    reason === "duration_mismatch"
+      ? [
+          { title: `${base} (Versão Estendida)`, artist: "Arquivo Oficial", durationSec: 382, similarity: 0.89 },
+          { title: `${base} (Radio Edit)`, artist: "Estúdio Central", durationSec: 158, similarity: 0.85 },
+          { title: `${base} (Ao Vivo)`, artist: "Sessão Live", durationSec: 295, similarity: 0.81 },
+        ]
+      : reason === "ambiguous"
+        ? [
+            { title: `${base} (Studio Master)`, artist: "Oficial", durationSec: 242, similarity: 0.86 },
+            { title: `${base} (Remaster 2022)`, artist: "Archive Audio", durationSec: 245, similarity: 0.85 },
+            { title: `${base} (Album Version)`, artist: "Catálogo Original", durationSec: 241, similarity: 0.84 },
+          ]
+        : [
+            { title: `${base} (Versão Alternativa ${batchOffset + 1})`, artist: "Acervo Musical", durationSec: 234, similarity: 0.48 },
+            { title: `${base} (Acústico ${batchOffset + 1})`, artist: "Sessões", durationSec: 221, similarity: 0.44 },
+            { title: `${base} (Remix ${batchOffset + 1})`, artist: "Coleção Indie", durationSec: 256, similarity: 0.39 },
+          ];
+
+  return templates
+    .map((item, idx) =>
+      registerMockCandidate({
+        id: `cand_${nextMockCandidateId + idx + batchOffset * 3}`,
+        title: item.title,
+        artist: item.artist,
+        durationSec: item.durationSec,
+        similarity: item.similarity,
+      }),
+    )
+    .filter((cand) => !excludeIds.has(cand.id))
+    .slice(0, 3);
+}
+
+interface MockAutoResolveResult {
+  matched: boolean;
+  reviewReason?: ReviewReason;
+  reviewMessage?: string;
+  existingTrackId?: string | null;
+  candidates: ReviewCandidate[];
+  logLine?: string;
+}
+
+export function autoResolveMockTrack(
+  query: string,
+  opts?: {
+    expectedDurationSec?: number | null;
+    excludeIds?: Set<string>;
+    checkLibrary?: boolean;
+    attempt?: number;
+  },
+): MockAutoResolveResult {
+  const variants = buildMockQueryVariants(query);
+  const norm = normalizeText(variants[0] ?? query);
+  const attemptOffset = Math.max(0, (opts?.attempt ?? 1) - 1);
+
+  if (opts?.checkLibrary !== false) {
+    const existing = findExistingLibraryTrack(query);
+    if (existing || norm.includes("already in library") || norm.includes("ja na biblioteca")) {
+      return {
+        matched: false,
+        reviewReason: "already_in_library",
+        reviewMessage: DEFAULT_REVIEW_MESSAGES.already_in_library,
+        existingTrackId: existing?.id ?? library[0]?.id ?? "track-dreams",
+        candidates: [],
+        logLine: `NEEDS_REVIEW: reason=already_in_library query=${query}`,
+      };
+    }
+  }
+
+  if (norm.includes("ambiguous") || norm.includes("ambiguo")) {
+    const candidates = buildSyntheticReviewCandidates(query, "ambiguous", opts?.excludeIds, attemptOffset);
+    return {
+      matched: false,
+      reviewReason: "ambiguous",
+      reviewMessage: DEFAULT_REVIEW_MESSAGES.ambiguous,
+      candidates,
+      logLine: `NEEDS_REVIEW: score=0.85 margin=0.01 query=${query}`,
+    };
+  }
+
+  if (
+    norm.includes("power in the blood") ||
+    norm.includes("duration mismatch") ||
+    norm.includes("duracao")
+  ) {
+    const candidates = buildSyntheticReviewCandidates(query, "duration_mismatch", opts?.excludeIds, attemptOffset);
+    const expected = opts?.expectedDurationSec ?? 240;
+    const withinTolerance = candidates.some(
+      (c) => c.durationSec != null && Math.abs(c.durationSec - expected) <= 15,
+    );
+    if (!withinTolerance) {
+      return {
+        matched: false,
+        reviewReason: "duration_mismatch",
+        reviewMessage: DEFAULT_REVIEW_MESSAGES.duration_mismatch,
+        candidates,
+        logLine: `NEEDS_REVIEW: score=0.89 duration_delta>15s query=${query}`,
+      };
+    }
+  }
+
+  if (norm.includes("no confident match") || norm.includes("sem correspondencia")) {
+    const candidates = buildSyntheticReviewCandidates(query, "no_confident_match", opts?.excludeIds, attemptOffset);
+    return {
+      matched: false,
+      reviewReason: "no_confident_match",
+      reviewMessage: DEFAULT_REVIEW_MESSAGES.no_confident_match,
+      candidates,
+      logLine: `NEEDS_REVIEW: score=0.44 query=${query}`,
+    };
+  }
+
+  const chosen = registerMockCandidate({
+    title: variants[0] ?? query,
+    artist: "Oficial",
+    durationSec: opts?.expectedDurationSec ?? 240,
+    similarity: 0.96,
+  });
+  return {
+    matched: true,
+    candidates: [chosen],
+  };
+}
+
+function emitReviewEventsForJob(job: DownloadJob) {
+  if (!job.chatId || !job.reviewReason) return;
+  appendDemoChatEvent({
+    chatId: job.chatId,
+    type: "review_required",
+    actor: "engine",
+    refJobId: job.job_id,
+    payload: {
+      jobId: job.job_id,
+      reason: job.reviewReason,
+      trackTitle: job.query,
+      message: job.reviewMessage ?? DEFAULT_REVIEW_MESSAGES[job.reviewReason],
+    },
+  });
+  if (job.reviewReason === "already_in_library") {
+    appendDemoChatEvent({
+      chatId: job.chatId,
+      type: "already_in_library",
+      actor: "engine",
+      refJobId: job.job_id,
+      payload: { trackTitle: job.query },
+    });
+  } else if ((job.needs_review_candidates?.length ?? 0) > 0 && !job.staleCandidates) {
+    appendDemoChatEvent({
+      chatId: job.chatId,
+      type: "candidates_shown",
+      actor: "engine",
+      refJobId: job.job_id,
+      payload: {
+        candidates: (job.needs_review_candidates ?? []).slice(0, 3).map((c, idx) => ({
+          id: c.id,
+          title: c.title,
+          artist: ("artist" in c && c.artist) || c.channel || "Artista",
+          durationSec: ("durationSec" in c ? c.durationSec : undefined) ?? c.duration_sec ?? null,
+          similarity:
+            "similarity" in c && typeof c.similarity === "number"
+              ? c.similarity
+              : Math.max(0.4, Number((0.88 - idx * 0.05).toFixed(2))),
+        })),
+      },
+    });
+  }
+}
+
+function scheduleMockJobCompletion(jobId: string) {
+  setTimeout(() => {
+    const latestIdx = mockJobs.findIndex((item) => item.job_id === jobId);
+    if (latestIdx < 0 || mockJobs[latestIdx].status !== "queued") return;
+    const current = mockJobs[latestIdx];
+    const doneJob: DownloadJob = {
+      ...current,
+      status: "done",
+      stage: "done",
+      progress_pct: 100,
+      progress: 100,
+      output_path: `Music/${current.query}.${current.format}`,
+    };
+    mockJobs[latestIdx] = doneJob;
+    emitMockJob(doneJob);
+    if (doneJob.chatId) {
+      appendDemoChatEvent({
+        chatId: doneJob.chatId,
+        type: "download_completed",
+        actor: "engine",
+        refJobId: doneJob.job_id,
+        payload: { query: doneJob.query, relativePath: doneJob.output_path },
+      });
+    }
+  }, 60);
+}
+
+export interface SeedMockNeedsReviewOptions {
+  jobId?: string;
+  query: string;
+  batchId?: string | null;
+  chatId?: string | null;
+  albumTitle?: string | null;
+  albumArtist?: string | null;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  format?: DownloadFormat;
+  reviewReason: ReviewReason;
+  reviewMessage?: string;
+  existingTrackId?: string | null;
+  staleCandidates?: boolean;
+  candidates?: Array<{
+    id?: string;
+    title: string;
+    artist?: string;
+    channel?: string;
+    durationSec?: number | null;
+    similarity?: number;
+  }>;
+  logTail?: string[];
+}
+
+/** Seed a deterministic `needs_review` download job for tests and demo inspection. */
+export function seedMockNeedsReviewJob(options: SeedMockNeedsReviewOptions): DownloadJob {
+  const jobId = options.jobId ?? `mock-job-${nextMockJobId++}`;
+  const stale = Boolean(options.staleCandidates);
+  const candidates: ReviewCandidate[] = stale
+    ? []
+    : options.candidates
+      ? options.candidates.map((c) => registerMockCandidate(c))
+      : options.reviewReason === "already_in_library"
+        ? []
+        : buildSyntheticReviewCandidates(options.query, options.reviewReason);
+
+  const job: DownloadJob = {
+    job_id: jobId,
+    query: options.query,
+    source_url: "",
+    format: options.format ?? "m4a",
+    status: "needs_review",
+    stage: "needs_review",
+    progress_pct: 0,
+    progress: null,
+    album_batch_id: options.batchId ?? null,
+    batchId: options.batchId ?? null,
+    chatId: options.chatId ?? null,
+    attempt: 1,
+    album_title: options.albumTitle ?? null,
+    album_artist: options.albumArtist ?? null,
+    track_number: options.trackNumber ?? null,
+    disc_number: options.discNumber ?? null,
+    needs_review_candidates: candidates,
+    reviewReason: options.reviewReason,
+    reviewMessage: options.reviewMessage ?? DEFAULT_REVIEW_MESSAGES[options.reviewReason],
+    existingTrackId:
+      options.existingTrackId !== undefined
+        ? options.existingTrackId
+        : options.reviewReason === "already_in_library"
+          ? library[0]?.id ?? "track-dreams"
+          : null,
+    staleCandidates: stale,
+    log_tail: options.logTail ?? [`NEEDS_REVIEW: score=0.42 query=${options.query}`],
+    output_path: "",
+    error_message: null,
+    errorCode: null,
+    errorMessage: null,
+    created_at: new Date().toISOString(),
+  };
+  const existingIdx = mockJobs.findIndex((j) => j.job_id === job.job_id);
+  if (existingIdx >= 0) mockJobs[existingIdx] = job;
+  else mockJobs.unshift(job);
+  emitMockJob(job);
+  emitReviewEventsForJob(job);
+  return job;
+}
+
+/** Clear all mock download jobs and candidate metadata (useful in tests). */
+export function resetMockDownloads(): void {
+  mockJobs.length = 0;
+  mockCandidateMetadata.clear();
+  rejectedReviewCandidatesByJob.clear();
+  nextMockJobId = 1;
+  nextMockCandidateId = 1;
 }
 
 const activity: ActivityLogEntry[] = [
@@ -800,6 +1164,54 @@ export const mockEngine: PrototypePlaybackEngine = {
     const createdAt = new Date().toISOString();
     activity.unshift({ id: `mock-download-${activity.length}`, action: "download", targets: [input.title ?? input.query], before_state: {}, created_at: createdAt, expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(), undone: false });
     const shouldDemonstrateFailure = input.query.toLocaleLowerCase("pt-BR").includes("falha simulada");
+    const normQuery = normalizeText(input.query);
+    const hasReviewTrigger =
+      !input.source_url ||
+      normQuery.includes("power in the blood") ||
+      normQuery.includes("ambiguous") ||
+      normQuery.includes("ambiguo") ||
+      normQuery.includes("already in library") ||
+      normQuery.includes("ja na biblioteca") ||
+      normQuery.includes("duration mismatch") ||
+      normQuery.includes("duracao") ||
+      normQuery.includes("no confident match") ||
+      normQuery.includes("sem correspondencia");
+
+    if (!shouldDemonstrateFailure && hasReviewTrigger) {
+      const match = autoResolveMockTrack(input.query, { checkLibrary: !input.source_url || normQuery.includes("already in library") || normQuery.includes("ja na biblioteca") });
+      if (!match.matched && match.reviewReason) {
+        const reviewJob: DownloadJob = {
+          job_id: `mock-job-${nextMockJobId++}`,
+          query: input.query,
+          source_url: "",
+          format: input.format ?? "m4a",
+          status: "needs_review",
+          stage: "needs_review",
+          progress_pct: 0,
+          progress: null,
+          album_batch_id: input.batchId ?? null,
+          batchId: input.batchId ?? null,
+          chatId: input.chatId ?? null,
+          attempt: 1,
+          needs_review_candidates: match.candidates,
+          reviewReason: match.reviewReason,
+          reviewMessage: match.reviewMessage ?? DEFAULT_REVIEW_MESSAGES[match.reviewReason],
+          existingTrackId: match.existingTrackId ?? null,
+          staleCandidates: false,
+          log_tail: match.logLine ? [match.logLine] : [],
+          output_path: "",
+          error_message: null,
+          errorCode: null,
+          errorMessage: null,
+          created_at: createdAt,
+        };
+        mockJobs.unshift(reviewJob);
+        emitMockJob(reviewJob);
+        emitReviewEventsForJob(reviewJob);
+        return reviewJob;
+      }
+    }
+
     const errMsg = shouldDemonstrateFailure ? "Falha simulada para demonstrar a nova tentativa." : null;
     const job: DownloadJob = {
       job_id: `mock-job-${nextMockJobId++}`,
@@ -919,7 +1331,7 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
   async retryFailed(batchId) {
     const failed = mockJobs.filter(
-      (j) => (j.batchId ?? j.album_batch_id) === batchId && ["error", "failed", "needs_review"].includes(j.status)
+      (j) => (j.batchId ?? j.album_batch_id) === batchId && ["error", "failed"].includes(j.status)
     );
     for (const j of failed) {
       await this.retryJob(j.job_id);
@@ -934,21 +1346,357 @@ export const mockEngine: PrototypePlaybackEngine = {
       ...current,
       status: "skipped",
       stage: "skipped",
+      reviewReason: null,
+      reviewMessage: null,
+      needs_review_candidates: null,
+      staleCandidates: false,
       error_message: null,
       errorCode: null,
       errorMessage: null,
     };
     mockJobs[idx] = skipped;
     emitMockJob(skipped);
+    if (skipped.chatId) {
+      appendDemoChatEvent({
+        chatId: skipped.chatId,
+        type: "download_skipped",
+        actor: "user",
+        refJobId: skipped.job_id,
+        payload: { query: skipped.query },
+      });
+    }
     return skipped;
   },
+  async resolveReview(jobId: string, action: ReviewAction): Promise<DownloadJob> {
+    const parsedAction = ReviewActionSchema.parse(action);
+    const idx = mockJobs.findIndex((item) => item.job_id === jobId);
+    if (idx < 0) throw new Error("Trabalho de download não encontrado.");
+    const current = mockJobs[idx];
+
+    if (parsedAction.type === "skip" || parsedAction.type === "keep_existing") {
+      const skipped: DownloadJob = {
+        ...current,
+        status: "skipped",
+        stage: "skipped",
+        source_url: "",
+        reviewReason: null,
+        reviewMessage: null,
+        needs_review_candidates: null,
+        staleCandidates: false,
+        error_message: null,
+        errorCode: null,
+        errorMessage: null,
+      };
+      mockJobs[idx] = skipped;
+      emitMockJob(skipped);
+      if (skipped.chatId) {
+        appendDemoChatEvent({
+          chatId: skipped.chatId,
+          type: "download_skipped",
+          actor: "user",
+          refJobId: skipped.job_id,
+          payload: { query: skipped.query },
+        });
+      }
+      return skipped;
+    }
+
+    if (parsedAction.type === "download_anyway") {
+      const queued: DownloadJob = {
+        ...current,
+        status: "queued",
+        stage: "queued",
+        source_url: "",
+        progress_pct: 0,
+        progress: 0,
+        attempt: (current.attempt ?? 1) + 1,
+        reviewReason: null,
+        reviewMessage: null,
+        needs_review_candidates: null,
+        staleCandidates: false,
+        error_message: null,
+        errorCode: null,
+        errorMessage: null,
+      };
+      mockJobs[idx] = queued;
+      emitMockJob(queued);
+      if (queued.chatId) {
+        appendDemoChatEvent({
+          chatId: queued.chatId,
+          type: "download_queued",
+          actor: "user",
+          refJobId: queued.job_id,
+          payload: { query: queued.query, format: queued.format, attempt: queued.attempt ?? 1 },
+        });
+      }
+      scheduleMockJobCompletion(queued.job_id);
+      return queued;
+    }
+
+    if (parsedAction.type === "pick") {
+      const candidates = current.needs_review_candidates ?? [];
+      const chosenPos = candidates.findIndex((c) => c.id === parsedAction.candidateId);
+      const hasMetadata = mockCandidateMetadata.has(parsedAction.candidateId);
+      if (current.staleCandidates || !hasMetadata || chosenPos < 0) {
+        const staleJob: DownloadJob = {
+          ...current,
+          status: "needs_review",
+          stage: "needs_review",
+          staleCandidates: true,
+          needs_review_candidates: [],
+          reviewMessage: "As opções anteriores expiraram.",
+        };
+        mockJobs[idx] = staleJob;
+        emitMockJob(staleJob);
+        return staleJob;
+      }
+
+      const chosen = candidates[chosenPos];
+      const metaRaw = mockCandidateMetadata.get(parsedAction.candidateId);
+      const metaTitle = metaRaw ? (JSON.parse(metaRaw) as { title?: string }).title : undefined;
+      const resolvedTitle = chosen?.title || metaTitle || current.query;
+
+      if (current.chatId) {
+        appendDemoChatEvent({
+          chatId: current.chatId,
+          type: "candidate_selected",
+          actor: "user",
+          refJobId: current.job_id,
+          payload: {
+            chosenId: parsedAction.candidateId,
+            position: Math.max(0, chosenPos),
+            title: resolvedTitle,
+          },
+        });
+      }
+
+      const queued: DownloadJob = {
+        ...current,
+        status: "queued",
+        stage: "queued",
+        source_url: "",
+        progress_pct: 0,
+        progress: 0,
+        attempt: (current.attempt ?? 1) + 1,
+        reviewReason: null,
+        reviewMessage: null,
+        needs_review_candidates: null,
+        staleCandidates: false,
+        error_message: null,
+        errorCode: null,
+        errorMessage: null,
+      };
+      mockJobs[idx] = queued;
+      emitMockJob(queued);
+      if (queued.chatId) {
+        appendDemoChatEvent({
+          chatId: queued.chatId,
+          type: "download_queued",
+          actor: "engine",
+          refJobId: queued.job_id,
+          payload: { query: queued.query, format: queued.format, attempt: queued.attempt ?? 1 },
+        });
+      }
+      scheduleMockJobCompletion(queued.job_id);
+      return queued;
+    }
+
+    if (parsedAction.type === "none_of_these") {
+      const currentCandidates = current.needs_review_candidates ?? [];
+      const rejectedIds = currentCandidates.map((c) => c.id);
+      const rejectedSet = rejectedReviewCandidatesByJob.get(current.job_id) ?? new Set<string>();
+      for (const id of rejectedIds) rejectedSet.add(id);
+      rejectedReviewCandidatesByJob.set(current.job_id, rejectedSet);
+
+      const nextReason: ReviewReason =
+        current.reviewReason === "already_in_library"
+          ? "ambiguous"
+          : (current.reviewReason ?? "no_confident_match");
+      const nextAttempt = (current.attempt ?? 1) + 1;
+      const nextCandidates = buildSyntheticReviewCandidates(
+        current.query,
+        nextReason,
+        rejectedSet,
+        nextAttempt,
+      );
+
+      const updated: DownloadJob = {
+        ...current,
+        status: "needs_review",
+        stage: "needs_review",
+        source_url: "",
+        attempt: nextAttempt,
+        reviewReason: nextReason,
+        reviewMessage: "Novas opções encontradas. Escolha uma ou refine a busca.",
+        needs_review_candidates: nextCandidates,
+        staleCandidates: false,
+      };
+      mockJobs[idx] = updated;
+      emitMockJob(updated);
+      if (updated.chatId) {
+        appendDemoChatEvent({
+          chatId: updated.chatId,
+          type: "none_of_these",
+          actor: "user",
+          refJobId: updated.job_id,
+          payload: { rejectedIds },
+        });
+        appendDemoChatEvent({
+          chatId: updated.chatId,
+          type: "candidates_shown",
+          actor: "engine",
+          refJobId: updated.job_id,
+          payload: {
+            candidates: nextCandidates.slice(0, 3).map((c, cIdx) => ({
+              id: c.id,
+              title: c.title,
+              artist: c.artist || c.channel || "Artista",
+              durationSec: c.durationSec ?? c.duration_sec ?? null,
+              similarity: c.similarity ?? Math.max(0.4, Number((0.86 - cIdx * 0.05).toFixed(2))),
+            })),
+          },
+        });
+      }
+      return updated;
+    }
+
+    if (parsedAction.type === "refine") {
+      const refinedQuery = parsedAction.query.trim();
+      const rejectedSet = rejectedReviewCandidatesByJob.get(current.job_id) ?? new Set<string>();
+      const nextAttempt = (current.attempt ?? 1) + 1;
+
+      if (current.chatId) {
+        appendDemoChatEvent({
+          chatId: current.chatId,
+          type: "search_refined",
+          actor: "user",
+          refJobId: current.job_id,
+          payload: { query: refinedQuery, excludedCount: rejectedSet.size },
+        });
+      }
+
+      const match = autoResolveMockTrack(refinedQuery, {
+        excludeIds: rejectedSet,
+        checkLibrary: current.reviewReason !== "already_in_library",
+        attempt: nextAttempt,
+      });
+
+      if (!match.matched && match.reviewReason) {
+        const updatedReview: DownloadJob = {
+          ...current,
+          query: refinedQuery,
+          source_url: "",
+          status: "needs_review",
+          stage: "needs_review",
+          attempt: nextAttempt,
+          reviewReason: match.reviewReason,
+          reviewMessage: match.reviewMessage ?? DEFAULT_REVIEW_MESSAGES[match.reviewReason],
+          needs_review_candidates: match.candidates,
+          existingTrackId: match.existingTrackId ?? null,
+          staleCandidates: false,
+        };
+        mockJobs[idx] = updatedReview;
+        emitMockJob(updatedReview);
+        emitReviewEventsForJob(updatedReview);
+        return updatedReview;
+      }
+
+      const queued: DownloadJob = {
+        ...current,
+        query: refinedQuery,
+        source_url: "",
+        status: "queued",
+        stage: "queued",
+        progress_pct: 0,
+        progress: 0,
+        attempt: nextAttempt,
+        reviewReason: null,
+        reviewMessage: null,
+        needs_review_candidates: null,
+        staleCandidates: false,
+        error_message: null,
+        errorCode: null,
+        errorMessage: null,
+      };
+      mockJobs[idx] = queued;
+      emitMockJob(queued);
+      if (queued.chatId) {
+        appendDemoChatEvent({
+          chatId: queued.chatId,
+          type: "download_queued",
+          actor: "engine",
+          refJobId: queued.job_id,
+          payload: { query: queued.query, format: queued.format, attempt: nextAttempt },
+        });
+      }
+      scheduleMockJobCompletion(queued.job_id);
+      return queued;
+    }
+
+    // parsedAction.type === "retry"
+    const nextAttempt = (current.attempt ?? 1) + 1;
+    if (current.chatId) {
+      appendDemoChatEvent({
+        chatId: current.chatId,
+        type: "download_retried",
+        actor: "user",
+        refJobId: current.job_id,
+        payload: { query: current.query, attempt: nextAttempt },
+      });
+    }
+
+    if (current.staleCandidates && current.reviewReason && current.reviewReason !== "already_in_library") {
+      const rejectedSet = rejectedReviewCandidatesByJob.get(current.job_id) ?? new Set<string>();
+      const refreshedCandidates = buildSyntheticReviewCandidates(
+        current.query,
+        current.reviewReason,
+        rejectedSet,
+        nextAttempt,
+      );
+      const refreshed: DownloadJob = {
+        ...current,
+        status: "needs_review",
+        stage: "needs_review",
+        source_url: "",
+        attempt: nextAttempt,
+        needs_review_candidates: refreshedCandidates,
+        reviewMessage: DEFAULT_REVIEW_MESSAGES[current.reviewReason],
+        staleCandidates: false,
+      };
+      mockJobs[idx] = refreshed;
+      emitMockJob(refreshed);
+      emitReviewEventsForJob(refreshed);
+      return refreshed;
+    }
+
+    const queued: DownloadJob = {
+      ...current,
+      status: "queued",
+      stage: "queued",
+      source_url: "",
+      progress_pct: 0,
+      progress: 0,
+      attempt: nextAttempt,
+      reviewReason: null,
+      reviewMessage: null,
+      needs_review_candidates: null,
+      staleCandidates: false,
+      error_message: null,
+      errorCode: null,
+      errorMessage: null,
+    };
+    mockJobs[idx] = queued;
+    emitMockJob(queued);
+    scheduleMockJobCompletion(queued.job_id);
+    return queued;
+  },
   async deleteDownloadJob(jobId) {
-    const index = mockJobs.findIndex((item) => item.job_id === jobId && ["done", "error", "canceled"].includes(item.status));
+    const index = mockJobs.findIndex((item) => item.job_id === jobId && ["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(item.status));
     if (index >= 0) mockJobs.splice(index, 1);
   },
   async clearDownloadLogs() {
     for (let i = mockJobs.length - 1; i >= 0; i -= 1) {
-      if (["done", "error", "canceled"].includes(mockJobs[i].status)) mockJobs.splice(i, 1);
+      if (["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(mockJobs[i].status)) mockJobs.splice(i, 1);
     }
   },
   subscribeDownloads(onEvent) {

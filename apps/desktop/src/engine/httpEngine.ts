@@ -21,6 +21,7 @@ import {
   PlanCardSchema,
   PlayerStateSchema,
   QueueItemSchema,
+  ReviewActionSchema,
   SearchResultSchema,
   TrackSchema,
   normalizeText,
@@ -65,6 +66,7 @@ import {
   type PlayerOptionsPatch,
   type PlayerState,
   type QueueItem,
+  type ReviewAction,
   type SearchResult,
   type Track,
   type UdeckEngine,
@@ -190,6 +192,15 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
 
   async skipJob(jobId: string): Promise<DownloadJob> {
     return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+  }
+
+  async resolveReview(jobId: string, action: ReviewAction): Promise<DownloadJob> {
+    const parsedAction = ReviewActionSchema.parse(action);
+    const row = await this.call<unknown>(`/api/jobs/${encodeURIComponent(jobId)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify(parsedAction),
+    });
+    return DownloadJobSchema.parse(row);
   }
 
   async deleteDownloadJob(jobId: string): Promise<void> {

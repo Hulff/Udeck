@@ -16,14 +16,19 @@ import {
 } from "lucide-react";
 import {
   formatChatEventPtBr,
+  getJobBatchId,
   type AlbumCandidate,
   type AppChatMessage,
   type ArtistCandidate,
+  type ChatCandidateSnapshot,
   type ChatEvent,
   type ChatMessage,
+  type DownloadJob,
   type IntentMode,
+  type ReviewAction,
   type SearchResult,
 } from "@udeck/contracts";
+import { ReviewJobCard } from "./ReviewJobCard";
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -45,6 +50,8 @@ interface ChatMessageListProps {
   onRetryBatchFailed?: (batchId: string, messageId: string) => void;
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
   onSearchAnotherVersion?: (query: string) => void;
+  downloadJobs?: DownloadJob[];
+  onResolveReview?: (jobId: string, action: ReviewAction) => void;
   chatEvents?: ChatEvent[];
   onPinArtist?: (artist: string) => void;
   onRejectCandidates?: (message: AppChatMessage, results: SearchResult[]) => void;
@@ -99,6 +106,8 @@ export function ChatMessageList({
   onRetryBatchFailed,
   onSkipBatchFailed,
   onSearchAnotherVersion,
+  downloadJobs = [],
+  onResolveReview,
   chatEvents = [],
   onPinArtist,
   onRejectCandidates,
@@ -214,9 +223,22 @@ export function ChatMessageList({
 
             const isLatestInteractive = msg.id === latestPendingAppId && !msg.collapsed && msg.status === "pending";
 
-            // Batch outcome message in chat (updated in place on retry / skip)
+            const findFallbackCandidatesForJob = (jobId: string): ChatCandidateSnapshot[] => {
+              for (let i = chatEvents.length - 1; i >= 0; i -= 1) {
+                const ev = chatEvents[i];
+                if (ev.type === "candidates_shown" && ev.refJobId === jobId) {
+                  return ev.payload.candidates;
+                }
+              }
+              return [];
+            };
+
+            // Batch outcome message in chat (updated in place on retry / skip / review resolution)
             if (msg.batchOutcome) {
               const outcome = msg.batchOutcome;
+              const batchReviewJobs = downloadJobs.filter(
+                (j) => getJobBatchId(j) === outcome.batchId && j.status === "needs_review",
+              );
               const hasFailures = outcome.status === "completed_with_errors" && outcome.failedJobs.length > 0;
               const batchTrackIds =
                 outcome.completed > 0
@@ -229,6 +251,7 @@ export function ChatMessageList({
               return (
                 <div
                   key={msg.id}
+                  id={`batch-outcome-${outcome.batchId}`}
                   data-testid={`batch-outcome-${outcome.batchId}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
@@ -238,6 +261,19 @@ export function ChatMessageList({
                     </span>
                     <p className="text-[13px] text-text leading-relaxed">{msg.text}</p>
                   </div>
+                  {batchReviewJobs.length > 0 && onResolveReview && (
+                    <div className="grid gap-2.5">
+                      {batchReviewJobs.map((reviewJob) => (
+                        <ReviewJobCard
+                          key={reviewJob.job_id}
+                          job={reviewJob}
+                          busy={busy}
+                          fallbackCandidates={findFallbackCandidatesForJob(reviewJob.job_id)}
+                          onResolveReview={onResolveReview}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {(canPlayBatch || hasFailures) && (
                     <div className="flex flex-wrap gap-2">
                       {canPlayBatch && (onPlayTracks || onPlayTrackByTitleOrId) && (
@@ -300,6 +336,31 @@ export function ChatMessageList({
                         </>
                       )}
                     </div>
+                  )}
+                </div>
+              );
+            }
+
+            // Single-job review message in chat (updated in place on resolution)
+            const singleReviewJobId =
+              typeof msg.planMeta?.singleReviewJobId === "string" ? msg.planMeta.singleReviewJobId : null;
+            if (singleReviewJobId) {
+              const liveReviewJob = downloadJobs.find((j) => j.job_id === singleReviewJobId);
+              return (
+                <div
+                  key={msg.id}
+                  id={`review-job-${singleReviewJobId}`}
+                  data-testid={`single-review-${singleReviewJobId}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                >
+                  <p className="text-[13px] text-text m-0 leading-relaxed">{msg.text}</p>
+                  {liveReviewJob?.status === "needs_review" && onResolveReview && (
+                    <ReviewJobCard
+                      job={liveReviewJob}
+                      busy={busy}
+                      fallbackCandidates={findFallbackCandidatesForJob(liveReviewJob.job_id)}
+                      onResolveReview={onResolveReview}
+                    />
                   )}
                 </div>
               );
