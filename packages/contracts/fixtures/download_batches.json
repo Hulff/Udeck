@@ -7,5 +7,91 @@
   "failedJobId": "job-12",
   "failedQuery": "Polyphia - X",
   "errorMessage": "Indisponível no YouTube",
-  "errorCode": "YT_UNAVAILABLE"
+  "errorCode": "YT_UNAVAILABLE",
+  "precedenceCases": [
+    {
+      "name": "running_beats_needs_review_and_failed",
+      "statuses": ["done", "downloading", "needs_review", "error"],
+      "expected": {
+        "status": "running",
+        "total": 4,
+        "completed": 1,
+        "failed": 1,
+        "needsReviewCount": 1,
+        "skipped": 0,
+        "active": 1,
+        "progressPct": 25
+      }
+    },
+    {
+      "name": "running_status_aliases_beat_needs_review_and_failed",
+      "statuses": ["completed", "retrying", "started", "running", "needs_review", "failed"],
+      "expected": {
+        "status": "running",
+        "total": 6,
+        "completed": 1,
+        "failed": 1,
+        "needsReviewCount": 1,
+        "skipped": 0,
+        "active": 3,
+        "progressPct": 17
+      }
+    },
+    {
+      "name": "needs_review_beats_completed_with_errors_and_not_counted_as_failed_or_completed",
+      "statuses": ["done", "done", "needs_review", "error", "skipped"],
+      "expected": {
+        "status": "needs_review",
+        "total": 5,
+        "completed": 2,
+        "failed": 1,
+        "needsReviewCount": 1,
+        "skipped": 1,
+        "active": 0,
+        "progressPct": 40
+      }
+    },
+    {
+      "name": "completed_with_errors_when_failed_without_running_or_review",
+      "statuses": ["done", "failed", "canceled"],
+      "expected": {
+        "status": "completed_with_errors",
+        "total": 3,
+        "completed": 1,
+        "failed": 1,
+        "needsReviewCount": 0,
+        "skipped": 1,
+        "active": 0,
+        "progressPct": 33
+      }
+    },
+    {
+      "name": "completed_when_needs_review_resolved_to_skipped",
+      "statuses": ["done", "done", "skipped"],
+      "expected": {
+        "status": "completed",
+        "total": 3,
+        "completed": 2,
+        "failed": 0,
+        "needsReviewCount": 0,
+        "skipped": 1,
+        "active": 0,
+        "progressPct": 67
+      }
+    },
+    {
+      "name": "completed_when_needs_review_resolved_to_done",
+      "statuses": ["done", "done", "done"],
+      "expected": {
+        "status": "completed",
+        "total": 3,
+        "completed": 3,
+        "failed": 0,
+        "needsReviewCount": 0,
+        "skipped": 0,
+        "active": 0,
+        "progressPct": 100
+      }
+    }
+  ]
 }

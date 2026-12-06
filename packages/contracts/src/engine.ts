@@ -12,6 +12,7 @@ import type {
   CommandStepLog,
   ModelStatus,
   AskRouteResult,
+  ReviewAction,
 } from "./schemas.js";
 import type { LibraryFilters, LibraryQueryResult } from "./libraryFilter.js";
 import type { ChatContext, ChatEventsResponse } from "./chatEvents.js";
@@ -40,6 +41,7 @@ export interface UdeckEngine {
   retryJob(jobId: string): Promise<DownloadJob>;
   retryFailed(batchId: string): Promise<DownloadJob[]>;
   skipJob(jobId: string): Promise<DownloadJob>;
+  resolveReview(jobId: string, action: ReviewAction): Promise<DownloadJob>;
   subscribeDownloads(onEvent: (job: DownloadJob) => void): () => void;
   listLibrary(query?: string): Promise<Track[]>;
   queryLibrary(

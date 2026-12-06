@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { DownloadJobSchema, type DownloadJob } from "./schemas.js";
+import { DownloadJobSchema, ReviewReasonSchema, type DownloadJob } from "./schemas.js";
 
 export const DownloadBatchStatusSchema = z.enum([
   "running",
-  "completed",
+  "needs_review",
   "completed_with_errors",
+  "completed",
 ]);
 export type DownloadBatchStatus = z.infer<typeof DownloadBatchStatusSchema>;
 
@@ -16,6 +17,8 @@ export const DownloadBatchSchema = z.object({
   total: z.number().int().min(0),
   completed: z.number().int().min(0),
   failed: z.number().int().min(0),
+  needsReviewCount: z.number().int().min(0),
+  needsReview: z.number().int().min(0).optional(),
   skipped: z.number().int().min(0),
   active: z.number().int().min(0),
   progressPct: z.number().min(0).max(100),
@@ -55,6 +58,13 @@ export const DownloadJobJsonSchema = {
     album_batch_id: { type: ["string", "null"] },
     chatId: { type: ["string", "null"] },
     attempt: { type: "integer", minimum: 1 },
+    reviewReason: {
+      type: ["string", "null"],
+      enum: [...ReviewReasonSchema.options, null],
+    },
+    reviewMessage: { type: ["string", "null"] },
+    existingTrackId: { type: ["string", "null"] },
+    staleCandidates: { type: "boolean" },
     output_path: { type: "string" },
     error_message: { type: ["string", "null"] },
     errorCode: { type: ["string", "null"] },
@@ -67,15 +77,32 @@ export const DownloadBatchJsonSchema = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   title: "DownloadBatch",
   type: "object",
-  required: ["batchId", "title", "status", "total", "completed", "failed", "skipped", "active", "progressPct", "jobs"],
+  required: [
+    "batchId",
+    "title",
+    "status",
+    "total",
+    "completed",
+    "failed",
+    "needsReviewCount",
+    "skipped",
+    "active",
+    "progressPct",
+    "jobs",
+  ],
   properties: {
     batchId: { type: "string" },
     title: { type: "string" },
     chatId: { type: ["string", "null"] },
-    status: { type: "string", enum: ["running", "completed", "completed_with_errors"] },
+    status: {
+      type: "string",
+      enum: ["running", "needs_review", "completed_with_errors", "completed"],
+    },
     total: { type: "integer", minimum: 0 },
     completed: { type: "integer", minimum: 0 },
     failed: { type: "integer", minimum: 0 },
+    needsReviewCount: { type: "integer", minimum: 0 },
+    needsReview: { type: "integer", minimum: 0 },
     skipped: { type: "integer", minimum: 0 },
     active: { type: "integer", minimum: 0 },
     progressPct: { type: "number", minimum: 0, maximum: 100 },
@@ -83,17 +110,21 @@ export const DownloadBatchJsonSchema = {
   },
 } as const;
 
-const ACTIVE_STATUSES = new Set([
+const ACTIVE_STATUSES = new Set<string>([
   "queued",
   "resolving",
   "downloading",
   "converting",
   "tagging",
   "indexing",
+  "retrying",
+  "started",
+  "running",
 ]);
 
-const FAILED_STATUSES = new Set(["error", "failed", "needs_review"]);
-const SKIPPED_STATUSES = new Set(["skipped", "canceled"]);
+const COMPLETED_STATUSES = new Set<string>(["done", "completed"]);
+const FAILED_STATUSES = new Set<string>(["error", "failed"]);
+const SKIPPED_STATUSES = new Set<string>(["skipped", "canceled"]);
 
 export function getJobBatchId(job: Pick<DownloadJob, "batchId" | "album_batch_id">): string | null {
   return job.batchId ?? job.album_batch_id ?? null;
@@ -106,16 +137,21 @@ export function getJobErrorMessage(job: Pick<DownloadJob, "errorMessage" | "erro
 export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): DownloadBatch {
   const children = jobs.filter((j) => getJobBatchId(j) === batchId);
   const total = children.length;
-  const completed = children.filter((j) => j.status === "done").length;
+  const completed = children.filter((j) => COMPLETED_STATUSES.has(j.status)).length;
   const failed = children.filter((j) => FAILED_STATUSES.has(j.status)).length;
+  const needsReviewCount = children.filter((j) => j.status === "needs_review").length;
   const skipped = children.filter((j) => SKIPPED_STATUSES.has(j.status)).length;
   const active = children.filter((j) => ACTIVE_STATUSES.has(j.status)).length;
 
   let status: DownloadBatchStatus = "running";
-  if (total > 0 && completed === total) {
-    status = "completed";
-  } else if (active === 0 && (failed > 0 || skipped > 0)) {
+  if (total === 0 || active > 0) {
+    status = "running";
+  } else if (needsReviewCount > 0) {
+    status = "needs_review";
+  } else if (failed > 0) {
     status = "completed_with_errors";
+  } else if (completed + skipped === total) {
+    status = "completed";
   }
 
   const progressPct = total === 0 ? 0 : Math.round((completed / total) * 100);
@@ -130,6 +166,8 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
     total,
     completed,
     failed,
+    needsReviewCount,
+    needsReview: needsReviewCount,
     skipped,
     active,
     progressPct,

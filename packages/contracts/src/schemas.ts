@@ -47,6 +47,25 @@ export type DownloadStatus = z.infer<typeof DownloadStatusSchema>;
 export const DownloadFormatSchema = z.enum(["m4a", "opus", "mp3"]);
 export type DownloadFormat = z.infer<typeof DownloadFormatSchema>;
 
+export const ReviewReasonSchema = z.enum([
+  "no_confident_match",
+  "ambiguous",
+  "already_in_library",
+  "duration_mismatch",
+]);
+export type ReviewReason = z.infer<typeof ReviewReasonSchema>;
+
+export const ReviewActionSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("pick"), candidateId: z.string().min(1) }).strict(),
+  z.object({ type: z.literal("none_of_these") }).strict(),
+  z.object({ type: z.literal("refine"), query: z.string().min(1) }).strict(),
+  z.object({ type: z.literal("retry") }).strict(),
+  z.object({ type: z.literal("skip") }).strict(),
+  z.object({ type: z.literal("keep_existing") }).strict(),
+  z.object({ type: z.literal("download_anyway") }).strict(),
+]);
+export type ReviewAction = z.infer<typeof ReviewActionSchema>;
+
 export const SearchResultSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -58,6 +77,22 @@ export const SearchResultSchema = z.object({
   similar_track_title: z.string().nullable(),
 });
 export type SearchResult = z.infer<typeof SearchResultSchema>;
+
+export const ReviewCandidateSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  channel: z.string().optional(),
+  artist: z.string().optional(),
+  duration_sec: z.number().nullable().optional(),
+  durationSec: z.number().nullable().optional(),
+  url: z.string().optional(),
+  thumbnail_url: z.string().nullable().optional(),
+  similar_in_library: z.boolean().optional(),
+  similar_track_title: z.string().nullable().optional(),
+  similarity: z.number().min(0).max(1).optional(),
+  score: z.number().optional(),
+});
+export type ReviewCandidate = z.infer<typeof ReviewCandidateSchema>;
 
 export const DownloadJobSchema = z.object({
   job_id: z.string(),
@@ -82,7 +117,14 @@ export const DownloadJobSchema = z.object({
   track_number: z.number().int().nullable().optional(),
   disc_number: z.number().int().nullable().optional(),
   year: z.number().int().nullable().optional(),
-  needs_review_candidates: z.array(SearchResultSchema).nullable().optional(),
+  needs_review_candidates: z
+    .array(z.union([SearchResultSchema, ReviewCandidateSchema]))
+    .nullable()
+    .optional(),
+  reviewReason: ReviewReasonSchema.nullable().optional(),
+  reviewMessage: z.string().nullable().optional(),
+  existingTrackId: z.string().nullable().optional(),
+  staleCandidates: z.boolean().optional(),
   output_path: z.string(),
   cover_warning: z.string().nullable().optional(),
   error_message: z.string().nullable(),

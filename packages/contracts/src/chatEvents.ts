@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { normalizeText } from "./rules.js";
+import { ReviewReasonSchema, type ReviewReason } from "./schemas.js";
 
 export const ChatContextSchema = z.object({
   artist: z.string().nullable().optional(),
@@ -128,6 +129,18 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     ...ChatEventBase,
+    type: z.literal("review_required"),
+    payload: z
+      .object({
+        jobId: z.string().min(1),
+        reason: ReviewReasonSchema,
+        trackTitle: z.string().optional(),
+        message: z.string().optional(),
+      })
+      .strict(),
+  }),
+  z.object({
+    ...ChatEventBase,
     type: z.literal("batch_summary"),
     payload: z.object({ batchId: z.string(), completed: z.number().int().min(0), total: z.number().int().min(0), failed: z.number().int().min(0) }),
   }),
@@ -245,6 +258,13 @@ export function filterRejectedCandidates<T extends { id: string }>(
   return items.filter((item) => !rejected.has(item.id));
 }
 
+const REVIEW_REASON_LABELS_PT_BR: Record<ReviewReason, string> = {
+  no_confident_match: "Revisão necessária: nenhuma opção confiável encontrada",
+  ambiguous: "Revisão necessária: escolha a melhor opção",
+  already_in_library: "Revisão necessária: faixa já está na biblioteca",
+  duration_mismatch: "Revisão necessária: duração diferente da esperada",
+};
+
 export function formatChatEventPtBr(event: ChatEvent): { label: string; detail?: string } {
   switch (event.type) {
     case "search_performed":
@@ -289,6 +309,13 @@ export function formatChatEventPtBr(event: ChatEvent): { label: string; detail?:
       return { label: `Ignorada: ${event.payload.query}` };
     case "download_cancelled":
       return { label: `Cancelado: ${event.payload.query}` };
+    case "review_required": {
+      const label = REVIEW_REASON_LABELS_PT_BR[event.payload.reason];
+      const parts = [event.payload.trackTitle?.trim(), event.payload.message?.trim()].filter(
+        (part): part is string => Boolean(part)
+      );
+      return parts.length > 0 ? { label, detail: parts.join(" · ") } : { label };
+    }
     case "batch_summary":
       return { label: `Resumo do lote: ${event.payload.completed}/${event.payload.total} baixadas` };
     case "tags_edited":

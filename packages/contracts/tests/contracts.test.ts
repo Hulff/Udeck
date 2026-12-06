@@ -18,6 +18,9 @@ import {
   DownloadBatchSchema,
   DownloadBatchJsonSchema,
   DownloadJobJsonSchema,
+  ReviewReasonSchema,
+  ReviewActionSchema,
+  formatChatEventPtBr,
   applyChatContextToQuery,
   applyTrackTagsPatch,
   deriveDownloadBatch,
@@ -365,7 +368,7 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(completedBatch.progressPct).toBe(100);
     expect(completedBatch.status).toBe("completed");
 
-    // (c) Skip closes the batch as completed_with_errors
+    // (c) Skip closes the batch as completed (skipped is not an error)
     const skippedJobs = jobs.map((j) =>
       j.job_id === fx.failedJobId
         ? { ...j, status: "skipped" as const, error_message: null, errorCode: null, errorMessage: null }
@@ -374,7 +377,229 @@ describe("Contracts & Rules Parity Tests", () => {
     const skippedBatch = deriveDownloadBatch(fx.batchId, skippedJobs);
     expect(skippedBatch.active).toBe(0);
     expect(skippedBatch.skipped).toBe(1);
-    expect(skippedBatch.status).toBe("completed_with_errors");
+    expect(skippedBatch.needsReviewCount).toBe(0);
+    expect(skippedBatch.status).toBe("completed");
+  });
+
+  it("derives DownloadBatch status precedence and counts for needs_review parity cases", () => {
+    const fixturePath = path.resolve(
+      import.meta.dirname,
+      "../fixtures/download_batches.json"
+    );
+    const fx = JSON.parse(fs.readFileSync(fixturePath, "utf-8")) as {
+      batchId: string;
+      title: string;
+      chatId: string;
+      precedenceCases: Array<{
+        name: string;
+        statuses: string[];
+        expected: {
+          status: "running" | "needs_review" | "completed_with_errors" | "completed";
+          total: number;
+          completed: number;
+          failed: number;
+          needsReviewCount: number;
+          skipped: number;
+          active: number;
+          progressPct: number;
+        };
+      }>;
+    };
+
+    expect(fx.precedenceCases.length).toBeGreaterThanOrEqual(4);
+    expect(DownloadBatchJsonSchema.required).toContain("needsReviewCount");
+
+    for (const c of fx.precedenceCases) {
+      const jobs = c.statuses.map((status, idx) => ({
+        job_id: `${c.name}-job-${idx + 1}`,
+        query: `Artist - Track ${idx + 1}`,
+        source_url: "",
+        format: "m4a" as const,
+        status: status as DownloadJob["status"],
+        progress_pct: status === "done" || status === "completed" ? 100 : 0,
+        album_batch_id: `${fx.batchId}-${c.name}`,
+        batchId: `${fx.batchId}-${c.name}`,
+        chatId: fx.chatId,
+        album_title: fx.title,
+        output_path: status === "done" || status === "completed" ? `/music/${idx + 1}.m4a` : "",
+        error_message: status === "error" || status === "failed" ? "Erro" : null,
+        created_at: 1760000000 + idx,
+      }));
+
+      const derived = deriveDownloadBatch(`${fx.batchId}-${c.name}`, jobs);
+      expect(derived.status, c.name).toBe(c.expected.status);
+      expect(derived.total, c.name).toBe(c.expected.total);
+      expect(derived.completed, c.name).toBe(c.expected.completed);
+      expect(derived.failed, c.name).toBe(c.expected.failed);
+      expect(derived.needsReviewCount, c.name).toBe(c.expected.needsReviewCount);
+      expect(derived.needsReview, c.name).toBe(c.expected.needsReviewCount);
+      expect(derived.skipped, c.name).toBe(c.expected.skipped);
+      expect(derived.active, c.name).toBe(c.expected.active);
+      expect(derived.progressPct, c.name).toBe(c.expected.progressPct);
+
+      const allStandardStatuses = c.statuses.every((s) =>
+        [
+          "queued",
+          "resolving",
+          "downloading",
+          "converting",
+          "tagging",
+          "indexing",
+          "done",
+          "error",
+          "failed",
+          "needs_review",
+          "canceled",
+          "skipped",
+        ].includes(s)
+      );
+      if (allStandardStatuses) {
+        expect(DownloadBatchSchema.parse(derived)).toEqual(derived);
+      }
+    }
+  });
+
+  it("validates ReviewReasonSchema, ReviewActionSchema, DownloadJob review fields, and review_required ChatEvent", () => {
+    const reasons = [
+      "no_confident_match",
+      "ambiguous",
+      "already_in_library",
+      "duration_mismatch",
+    ] as const;
+    for (const reason of reasons) {
+      expect(ReviewReasonSchema.parse(reason)).toBe(reason);
+    }
+    expect(() => ReviewReasonSchema.parse("unknown_reason")).toThrow();
+
+    const validActions = [
+      { type: "pick", candidateId: "cand-1" },
+      { type: "none_of_these" },
+      { type: "refine", query: "Polyphia Playing God studio" },
+      { type: "retry" },
+      { type: "skip" },
+      { type: "keep_existing" },
+      { type: "download_anyway" },
+    ] as const;
+    for (const action of validActions) {
+      expect(ReviewActionSchema.parse(action)).toEqual(action);
+    }
+
+    expect(() => ReviewActionSchema.parse({ type: "pick", candidateId: "" })).toThrow();
+    expect(() => ReviewActionSchema.parse({ type: "refine", query: "" })).toThrow();
+    expect(() =>
+      ReviewActionSchema.parse({
+        type: "pick",
+        candidateId: "cand-1",
+        videoId: "dQw4w9WgXcQ",
+      })
+    ).toThrow();
+    expect(() =>
+      ReviewActionSchema.parse({
+        type: "pick",
+        candidateId: "cand-1",
+        url: "https://youtube.com/watch?v=123",
+      })
+    ).toThrow();
+    expect(() =>
+      ReviewActionSchema.parse({
+        type: "pick",
+        candidateId: "cand-1",
+        source_url: "https://youtube.com/watch?v=123",
+      })
+    ).toThrow();
+
+    const reviewJob = DownloadJobSchema.parse({
+      job_id: "job-review-1",
+      query: "Polyphia - Reverie",
+      source_url: "",
+      format: "m4a",
+      status: "needs_review",
+      progress_pct: 0,
+      reviewReason: "ambiguous",
+      reviewMessage: "Escolha entre as opções encontradas.",
+      existingTrackId: "track-42",
+      staleCandidates: false,
+      needs_review_candidates: [
+        {
+          id: "cand-opaque-1",
+          title: "Polyphia - Reverie (Official Audio)",
+          channel: "Polyphia",
+          duration_sec: 242,
+        },
+      ],
+      output_path: "",
+      error_message: null,
+      created_at: 1760000001,
+    });
+    expect(reviewJob.reviewReason).toBe("ambiguous");
+    expect(reviewJob.existingTrackId).toBe("track-42");
+    expect(reviewJob.staleCandidates).toBe(false);
+    expect(reviewJob.needs_review_candidates).toHaveLength(1);
+
+    for (const reason of reasons) {
+      const ev = ChatEventSchema.parse({
+        id: `ev-rev-${reason}`,
+        chatId: "chat-1",
+        ts: "2026-12-06T05:30:00.000Z",
+        type: "review_required",
+        actor: "engine",
+        refJobId: "job-review-1",
+        payload: {
+          jobId: "job-review-1",
+          reason,
+          trackTitle: "Polyphia - Reverie",
+          message: "Verifique a opção antes de baixar.",
+        },
+      });
+      expect(ev.type).toBe("review_required");
+      const formatted = formatChatEventPtBr(ev);
+      expect(formatted.label).toContain("Revisão necessária");
+      expect(formatted.label).not.toMatch(/NEEDS_REVIEW|score=|https?:\/\/|\//i);
+      expect(formatted.detail).toBe("Polyphia - Reverie · Verifique a opção antes de baixar.");
+    }
+
+    expect(() =>
+      ChatEventSchema.parse({
+        id: "ev-rev-bad-url",
+        chatId: "chat-1",
+        ts: "2026-12-06T05:30:00.000Z",
+        actor: "engine",
+        type: "review_required",
+        payload: {
+          jobId: "job-review-1",
+          reason: "no_confident_match",
+          url: "https://youtube.com/watch?v=x",
+        },
+      })
+    ).toThrow();
+    expect(() =>
+      ChatEventSchema.parse({
+        id: "ev-rev-bad-vid",
+        chatId: "chat-1",
+        ts: "2026-12-06T05:30:00.000Z",
+        actor: "engine",
+        type: "review_required",
+        payload: {
+          jobId: "job-review-1",
+          reason: "no_confident_match",
+          videoId: "x",
+        },
+      })
+    ).toThrow();
+    expect(() =>
+      ChatEventSchema.parse({
+        id: "ev-rev-bad-thumb",
+        chatId: "chat-1",
+        ts: "2026-12-06T05:30:00.000Z",
+        actor: "engine",
+        type: "review_required",
+        payload: {
+          jobId: "job-review-1",
+          reason: "no_confident_match",
+          thumbnailUrl: "https://i.ytimg.com/vi/x/hqdefault.jpg",
+        },
+      })
+    ).toThrow();
   });
 
   it("validates ChatEvent log, selection, none_of_these rejection, context_changed, and download_failed", () => {
