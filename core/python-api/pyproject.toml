@@ -16,11 +16,13 @@ dependencies = [
   "mutagen>=1.47.0",
   "rapidfuzz>=3.10.0",
   "httpx>=0.27.0",
+  "pillow>=10.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
   "ruff>=0.8.0",
+  "pytest>=8.0.0",
 ]
 
 [tool.ruff]

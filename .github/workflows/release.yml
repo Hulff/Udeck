@@ -1,0 +1,46 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libchromaprint-tools
+      - run: pnpm install --frozen-lockfile
+      - name: Python deps
+        run: |
+          python -m venv core/python-api/.venv
+          core/python-api/.venv/bin/pip install --upgrade pip
+          core/python-api/.venv/bin/pip install -e "core/python-api[dev]"
+      - name: Gate
+        run: |
+          pnpm lint:python
+          pnpm test:all
+      - run: pnpm --filter @udeck/desktop build
+      - name: Package
+        run: |
+          mkdir -p out/udeck
+          cp -r apps/desktop/dist out/udeck/web
+          cp -r core/python-api out/udeck/python-api
+          cp -r packages/llm-assets out/udeck/llm-assets
+          rm -rf out/udeck/python-api/.venv out/udeck/python-api/tests
+          find out/udeck/python-api \( -name "__pycache__" -o -name ".pytest_cache" \) -prune -exec rm -rf {} +
+          tar -czf udeck-${{ github.ref_name }}-linux.tar.gz -C out udeck
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: udeck-*.tar.gz
