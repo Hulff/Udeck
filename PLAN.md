@@ -281,6 +281,45 @@ Udeck/
   all other tags, logs one undoable batch entry, runs MPD `rescan <uri>` on touched files, and
   refreshes `tagsComplete` and authenticated Library covers.
 
+
+### Download review (needs_review) (Phase 1.1 / 1.3 / 2.3)
+
+- **Problem:** a job that cannot be resolved with confidence has no user flow; the Downloads
+  panel shows "Escolha uma opção" with no options and leaks the raw `NEEDS_REVIEW: score=...` log.
+- **New job status `needs_review`** with `reviewReason`: `no_confident_match` | `ambiguous` |
+  `already_in_library` | `duration_mismatch`. It is not `failed`: failed stays for technical errors.
+- **Batch derivation (never stored):** precedence `running` > `needs_review` >
+  `completed_with_errors` > `completed`. A `needs_review` child counts as not completed and not
+  failed; the UI shows "Revisar: N" instead of "Falhas: N".
+- **Deterministic auto-resolve (zero LLM) before asking:** query variants (strip "(Official Music
+  Video)", "(Visualizer)", "(Lyric Video)"; "artist title"; "title audio"), duration check against
+  the expected value, auto-accept only if exactly one candidate is above threshold AND the margin
+  over the second is >= configured gap. Ties at the top score => `ambiguous`, never auto-pick.
+  If the best match is an existing library track => `already_in_library`.
+- **Candidates:** top 3 as `candidates_shown` snapshot (`id` opaque, `title`, `artist`,
+  `durationSec`, `similarity`). The id->source map lives in memory with TTL only. After an API
+  restart a stale snapshot cannot be resolved: the card offers "Buscar de novo". No videoId,
+  url or thumbnail url in contracts, DB, events or logs.
+- **Engine:** `resolveReview(jobId, action)`, action = `pick{candidateId}` | `none_of_these` |
+  `refine{query}` | `retry` | `skip` | `keep_existing` | `download_anyway` (the last two only for
+  `already_in_library`). Every action reuses the same `jobId`/`batchId` and increments `attempt`
+  when it re-queues. `skip` => `skipped` and closes the batch.
+- **Events:** add `review_required{jobId, reason}`; reuse `candidates_shown`,
+  `candidate_selected`, `none_of_these` (rejected ids excluded from the next search),
+  `search_refined`, `download_retried`, `download_skipped`, `already_in_library`.
+- **UI:** Downloads panel stays read-only: item shows amber "Precisa de revisão" + link "Ir para
+  o chat" (scrolls to the message). The chat receives the batch result message ("11 de 12
+  baixadas. 1 precisa de revisão: <faixa>") with the same 3 candidate cards and "Nenhum destes"
+  as Quick Search, plus "Buscar com outro termo" (prefilled editable query) and "Ignorar". For
+  `already_in_library`: "Manter a existente" / "Baixar mesmo assim" / "Buscar outra versão".
+- **Messages:** human text per `reviewReason`; raw detail only inside "Ver detalhes", without
+  paths or sources.
+- **Persistence:** `needs_review` survives restarts; the chat message is re-rendered from events.
+- **Fixtures/tests:** batch derivation with `needs_review`; retry/resolve keeps `batchId`;
+  auto-accept margin and tie => ambiguous; already_in_library; no source leak in events/logs.
+- **Not in scope:** audio preview, thumbnails of candidates, pasting a link.
+
+
 ## Local Prerequisites
 
 - **Already installed:** Python 3.14.10, Node v24.22.3, pnpm 12.23.0, Cargo/Rust 1.100.0, ffmpeg/ffprobe n9.1, Java 17.
