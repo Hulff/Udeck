@@ -139,7 +139,8 @@ class AskRouteRequest(BaseModel):
 
 
 class LlmSettingsRequest(BaseModel):
-    intent_llm_enabled: bool
+    intent_llm_enabled: bool | None = None
+    intent_mode: Literal["quick", "hybrid", "llm"] | None = None
 
 
 class UndoRequest(BaseModel):
@@ -681,6 +682,29 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             return False
         return cfg.llm_intent_enabled
 
+    def _get_intent_mode() -> Literal["quick", "hybrid", "llm"]:
+        raw = db.get_setting("intent_mode")
+        if raw == "quick":
+            return "quick"
+        if raw == "hybrid":
+            return "hybrid"
+        if raw == "llm":
+            return "llm"
+        return "hybrid" if _is_llm_intent_enabled() else "quick"
+
+    def _llm_status_payload(status: dict[str, Any] | None = None) -> dict[str, Any]:
+        mode = _get_intent_mode()
+        base = llm.status() if status is None else status
+        return {**base, "intent_mode": mode, "intent_llm_enabled": mode != "quick"}
+
+    def _llm_fallback_notice(err_reason: str | None, *, rules_fallback: bool) -> str:
+        suffix = "usando regras locais." if rules_fallback else "buscando como música."
+        if err_reason == "timeout":
+            return f"O modelo local demorou demais; {suffix}"
+        if err_reason == "invalid":
+            return f"Não foi possível usar a sugestão do modelo; {suffix}"
+        return f"Modelo local indisponível; {suffix}"
+
     @app.post("/api/intent/parse")
     def api_parse_intent(body: IntentParseRequest) -> dict[str, Any]:
         known_artists: list[str] = []
@@ -688,20 +712,34 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             known_artists = db.suggest_metadata("artist", "", limit=500)
         except Exception:
             known_artists = []
-        proposal = parse_intent(
-            body.text,
-            mode=body.mode,
-            has_active_plan=body.has_active_plan,
-            known_artists=known_artists,
-        )
-        if (
-            body.mode is None
-            and proposal.source == "default"
-            and _is_llm_intent_enabled()
-            and not is_plausible_plain_track_search(
-                body.text, has_active_plan=body.has_active_plan
+
+        intent_mode = _get_intent_mode()
+        if body.mode is not None or intent_mode != "llm":
+            proposal = parse_intent(
+                body.text,
+                mode=body.mode,
+                has_active_plan=body.has_active_plan,
+                known_artists=known_artists,
             )
-        ):
+            if (
+                body.mode is None
+                and intent_mode == "hybrid"
+                and proposal.source == "default"
+                and not is_plausible_plain_track_search(
+                    body.text, has_active_plan=body.has_active_plan
+                )
+            ):
+                llm_proposal, err_reason = llm.parse_album_intent(
+                    body.text,
+                    has_active_plan=body.has_active_plan,
+                )
+                if llm_proposal is not None:
+                    proposal = llm_proposal
+                else:
+                    proposal.fallback_notice = _llm_fallback_notice(
+                        err_reason, rules_fallback=False
+                    )
+        else:
             llm_proposal, err_reason = llm.parse_album_intent(
                 body.text,
                 has_active_plan=body.has_active_plan,
@@ -709,16 +747,15 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             if llm_proposal is not None:
                 proposal = llm_proposal
             else:
-                if err_reason == "timeout":
-                    proposal.fallback_notice = (
-                        "O modelo local demorou demais; buscando como música."
-                    )
-                elif err_reason == "invalid":
-                    proposal.fallback_notice = "Não foi possível usar a sugestão do modelo; buscando como música."
-                else:
-                    proposal.fallback_notice = (
-                        "Modelo local indisponível; buscando como música."
-                    )
+                proposal = parse_intent(
+                    body.text,
+                    mode=None,
+                    has_active_plan=body.has_active_plan,
+                    known_artists=known_artists,
+                )
+                proposal.fallback_notice = _llm_fallback_notice(
+                    err_reason, rules_fallback=True
+                )
 
         if cfg.diagnostic_intent_log:
             logger.info(
@@ -1789,12 +1826,26 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.get("/api/llm/status")
     def api_llm_status() -> dict[str, Any]:
-        return {**llm.status(), "intent_llm_enabled": _is_llm_intent_enabled()}
+        return _llm_status_payload()
 
     @app.post("/api/llm/settings")
     def api_llm_settings(body: LlmSettingsRequest) -> dict[str, Any]:
-        db.set_setting("llm_intent_enabled", "1" if body.intent_llm_enabled else "0")
-        return {**llm.status(), "intent_llm_enabled": body.intent_llm_enabled}
+        if body.intent_mode is not None:
+            db.set_setting("intent_mode", body.intent_mode)
+            db.set_setting(
+                "llm_intent_enabled", "0" if body.intent_mode == "quick" else "1"
+            )
+        elif body.intent_llm_enabled is not None:
+            mode: Literal["quick", "hybrid"] = (
+                "hybrid" if body.intent_llm_enabled else "quick"
+            )
+            db.set_setting("intent_mode", mode)
+            db.set_setting("llm_intent_enabled", "1" if body.intent_llm_enabled else "0")
+        else:
+            raise HTTPException(
+                status_code=422, detail="Informe intent_mode ou intent_llm_enabled."
+            )
+        return _llm_status_payload()
 
     @app.post("/api/llm/unload")
     def api_llm_unload() -> dict[str, str]:
@@ -1803,15 +1854,15 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.post("/api/llm/download")
     def api_llm_download() -> dict[str, Any]:
-        return {**llm.start_download(), "intent_llm_enabled": _is_llm_intent_enabled()}
+        return _llm_status_payload(llm.start_download())
 
     @app.post("/api/llm/download/cancel")
     def api_llm_download_cancel() -> dict[str, Any]:
-        return {**llm.cancel_download(), "intent_llm_enabled": _is_llm_intent_enabled()}
+        return _llm_status_payload(llm.cancel_download())
 
     @app.delete("/api/llm/model")
     def api_llm_delete_model() -> dict[str, Any]:
-        return {**llm.delete_model(), "intent_llm_enabled": _is_llm_intent_enabled()}
+        return _llm_status_payload(llm.delete_model())
 
     @app.get("/api/chat/thread")
     def api_get_chat_state() -> dict[str, Any]:

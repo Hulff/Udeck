@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   TrackSchema,
+  IntentEngineModeSchema,
   ModelStatusSchema,
   MpdSettingsSchema,
   MpdSettingsPatchSchema,
@@ -795,6 +796,37 @@ describe("Contracts & Rules Parity Tests", () => {
       ModelStatusSchema.parse({
         ...base,
         download_state: "paused",
+      })
+    ).toThrow();
+  });
+
+  it("validates ModelStatusSchema intent_mode values", () => {
+    const base = {
+      installed: false,
+      loaded: false,
+      model_name: "Qwen3 0.6B",
+      gguf_size_mb: 378.3,
+      required_free_ram_mb: 757,
+      free_ram_mb: 4096,
+      can_load: true,
+      target_ctx: 768 as const,
+      download_progress_pct: null,
+    };
+
+    for (const mode of ["quick", "hybrid", "llm"] as const) {
+      expect(IntentEngineModeSchema.parse(mode)).toBe(mode);
+      const parsed = ModelStatusSchema.parse({
+        ...base,
+        intent_mode: mode,
+        intent_llm_enabled: mode !== "quick",
+      });
+      expect(parsed.intent_mode).toBe(mode);
+    }
+
+    expect(() =>
+      ModelStatusSchema.parse({
+        ...base,
+        intent_mode: "auto",
       })
     ).toThrow();
   });

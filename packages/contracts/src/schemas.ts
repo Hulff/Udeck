@@ -274,6 +274,9 @@ export const CommandStepLogSchema = z.object({
 });
 export type CommandStepLog = z.infer<typeof CommandStepLogSchema>;
 
+export const IntentEngineModeSchema = z.enum(["quick", "hybrid", "llm"]);
+export type IntentEngineMode = z.infer<typeof IntentEngineModeSchema>;
+
 export const ModelStatusSchema = z.object({
   installed: z.boolean(),
   loaded: z.boolean(),
@@ -286,6 +289,7 @@ export const ModelStatusSchema = z.object({
   target_ctx: z.literal(768),
   download_progress_pct: z.number().nullable(),
   intent_llm_enabled: z.boolean().optional(),
+  intent_mode: IntentEngineModeSchema.optional(),
   llama_server_available: z.boolean().optional(),
   server_running: z.boolean().optional(),
   download_state: z.enum(["idle", "downloading", "verifying", "error"]).optional(),

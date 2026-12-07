@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AlbumTrackItem, DownloadJob, ModelStatus } from "@udeck/contracts";
+import type { AlbumTrackItem, DownloadJob, IntentEngineMode, ModelStatus } from "@udeck/contracts";
 import { App } from "../src/App";
 import { mockEngine, type PrototypeEngine } from "../src/mockEngine";
 
@@ -58,6 +58,7 @@ function makeTestEngine(
   retryBatchSpy: ReturnType<typeof vi.fn>;
   searchSpy: ReturnType<typeof vi.fn>;
   confirmAlbumSpy: ReturnType<typeof vi.fn>;
+  setIntentModeSpy: ReturnType<typeof vi.fn>;
   setLlmIntentEnabledSpy: ReturnType<typeof vi.fn>;
 } {
   let listener: ((job: DownloadJob) => void) | null = null;
@@ -74,6 +75,7 @@ function makeTestEngine(
     target_ctx: 768,
     download_progress_pct: null,
     intent_llm_enabled: false,
+    intent_mode: "quick",
     llama_server_available: true,
     server_running: false,
     download_state: "idle",
@@ -112,8 +114,21 @@ function makeTestEngine(
       similar_track_title: null,
     },
   ]);
+  const setIntentModeSpy = vi.fn(async (mode: IntentEngineMode) => {
+    currentModelStatus = {
+      ...currentModelStatus,
+      intent_mode: mode,
+      intent_llm_enabled: mode !== "quick",
+    };
+    return { ...currentModelStatus };
+  });
   const setLlmIntentEnabledSpy = vi.fn(async (enabled: boolean) => {
-    currentModelStatus = { ...currentModelStatus, intent_llm_enabled: enabled };
+    const mode: IntentEngineMode = enabled ? "hybrid" : "quick";
+    currentModelStatus = {
+      ...currentModelStatus,
+      intent_mode: mode,
+      intent_llm_enabled: enabled,
+    };
     return { ...currentModelStatus };
   });
   const confirmAlbumSpy = vi.fn(async () => {
@@ -144,6 +159,7 @@ function makeTestEngine(
     async getModelStatus() {
       return { ...currentModelStatus };
     },
+    setIntentMode: setIntentModeSpy,
     setLlmIntentEnabled: setLlmIntentEnabledSpy,
     async searchAlbums(album, artist) {
       return {
@@ -220,6 +236,7 @@ function makeTestEngine(
     retryBatchSpy,
     searchSpy,
     confirmAlbumSpy,
+    setIntentModeSpy,
     setLlmIntentEnabledSpy,
   };
 }
@@ -430,70 +447,127 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
   });
 
-  it("toggles Quick Mode in composer footer in demo mode with 44px hit target and aria-pressed", async () => {
-    const { engine, setLlmIntentEnabledSpy } = makeTestEngine([]);
+  it("switches 3-way intent mode (Quick / Hybrid / LLM) in composer footer in demo mode with 44px hit targets and aria-pressed", async () => {
+    const { engine, setIntentModeSpy } = makeTestEngine([]);
     render(<App initialEngineMode="demo" engineOverride={engine} />);
 
-    const toggle = await screen.findByTestId("quick-mode-toggle");
-    expect(toggle.className).toContain("min-h-[44px]");
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(toggle).toHaveTextContent("Quick Mode");
+    const group = await screen.findByTestId("intent-mode-toggle");
+    expect(group).toHaveAttribute("role", "group");
+    expect(group).toHaveAttribute("aria-label", "Modo de interpretação");
 
-    fireEvent.click(toggle);
-    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
-    expect(toggle).toHaveTextContent("Quick Mode + Modelo local");
+    const quickBtn = screen.getByTestId("intent-mode-quick");
+    const hybridBtn = screen.getByTestId("intent-mode-hybrid");
+    const llmBtn = screen.getByTestId("intent-mode-llm");
 
-    fireEvent.click(toggle);
-    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(false));
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
-    expect(toggle).toHaveTextContent("Quick Mode");
+    for (const btn of [quickBtn, hybridBtn, llmBtn]) {
+      expect(btn.className).toContain("min-h-[44px]");
+    }
+    expect(quickBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hybridBtn).toHaveAttribute("aria-pressed", "false");
+    expect(llmBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(hybridBtn);
+    await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("hybrid"));
+    await waitFor(() => expect(hybridBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(quickBtn).toHaveAttribute("aria-pressed", "false");
+    expect(llmBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(llmBtn);
+    await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("llm"));
+    await waitFor(() => expect(llmBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(quickBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hybridBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(quickBtn);
+    await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("quick"));
+    await waitFor(() => expect(quickBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(hybridBtn).toHaveAttribute("aria-pressed", "false");
+    expect(llmBtn).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("toggles Quick Mode in Settings 'Modo de conversa' card and updates subtitle dynamically", async () => {
-    const { engine, setLlmIntentEnabledSpy } = makeTestEngine([], {
+  it("switches 3-way intent mode in Settings 'Modo de conversa' card and updates subtitle and API hint dynamically", async () => {
+    const { engine, setIntentModeSpy } = makeTestEngine([], {
       installed: true,
       llama_server_available: true,
       can_load: true,
       intent_llm_enabled: false,
+      intent_mode: "quick",
     });
-    render(<App initialEngineMode="api" engineOverride={engine} />);
+    const { container } = render(<App initialEngineMode="api" engineOverride={engine} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
 
-    const toggle = await screen.findByTestId("settings-quick-mode-toggle");
-    expect(toggle.className).toContain("min-h-[44px]");
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByText("Quick Mode ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+    const group = await screen.findByTestId("settings-intent-mode-toggle");
+    await screen.findByText("Pronto");
+    expect(group).toHaveAttribute("role", "group");
+    expect(group).toHaveAttribute("aria-label", "Modo de interpretação");
 
-    fireEvent.click(toggle);
-    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
-    expect(screen.getByText("Quick Mode + modelo local ativo.")).toBeInTheDocument();
+    const quickBtn = screen.getByTestId("settings-intent-mode-quick");
+    const hybridBtn = screen.getByTestId("settings-intent-mode-hybrid");
+    const llmBtn = screen.getByTestId("settings-intent-mode-llm");
 
-    fireEvent.click(toggle);
-    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(false));
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
-    expect(screen.getByText("Quick Mode ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+    for (const btn of [quickBtn, hybridBtn, llmBtn]) {
+      expect(btn.className).toContain("min-h-[44px]");
+    }
+    expect(quickBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Modo Quick ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+
+    fireEvent.click(hybridBtn);
+    await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("hybrid"));
+    await waitFor(() => expect(hybridBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByText("Modo Hybrid ativo (regras + modelo local para pedidos complexos).")).toBeInTheDocument();
+
+    fireEvent.click(llmBtn);
+    await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("llm"));
+    await waitFor(() => expect(llmBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByText("Modo LLM ativo (interpretação prioritária pelo modelo local).")).toBeInTheDocument();
+
+    fireEvent.click(quickBtn);
+    await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("quick"));
+    await waitFor(() => expect(quickBtn).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByText("Modo Quick ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
+    expect(container.querySelector(".mock-hint")?.textContent).toBe("API local · Quick");
+
+    fireEvent.click(await screen.findByTestId("intent-mode-hybrid"));
+    await waitFor(() => expect(container.querySelector(".mock-hint")?.textContent).toBe("API local · Hybrid"));
+
+    fireEvent.click(screen.getByTestId("intent-mode-llm"));
+    await waitFor(() => expect(container.querySelector(".mock-hint")?.textContent).toBe("API local · LLM"));
+
+    fireEvent.click(screen.getByTestId("intent-mode-quick"));
+    await waitFor(() => expect(container.querySelector(".mock-hint")?.textContent).toBe("API local · Quick"));
   });
 
-  it("keeps aria-pressed='false' and shows a friendly notice when clicking quick-mode-toggle in API mode with model uninstalled", async () => {
-    const { engine, setLlmIntentEnabledSpy } = makeTestEngine([], {
+  it("keeps Quick pressed and shows a friendly notice when clicking Hybrid or LLM in API mode with model uninstalled", async () => {
+    const { engine, setIntentModeSpy } = makeTestEngine([], {
       installed: false,
       intent_llm_enabled: false,
+      intent_mode: "quick",
     });
     render(<App initialEngineMode="api" engineOverride={engine} />);
 
-    const toggle = await screen.findByTestId("quick-mode-toggle");
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+    const quickBtn = await screen.findByTestId("intent-mode-quick");
+    const hybridBtn = screen.getByTestId("intent-mode-hybrid");
+    const llmBtn = screen.getByTestId("intent-mode-llm");
+    await waitFor(() => expect(quickBtn).toHaveAttribute("aria-pressed", "true"));
 
-    fireEvent.click(toggle);
-
-    expect(setLlmIntentEnabledSpy).not.toHaveBeenCalled();
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(await screen.findByText("Quick Mode ativo (modelo local indisponível)")).toBeInTheDocument();
+    fireEvent.click(hybridBtn);
+    expect(setIntentModeSpy).not.toHaveBeenCalled();
+    expect(quickBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hybridBtn).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByText("Modo Quick ativo (modelo local indisponível)")).toBeInTheDocument();
     expect(
-      screen.getByText(/Abra Configurações e clique em "Baixar modelo"/),
+      screen.getByText(/Abra Configurações e clique em "Baixar modelo" para ativar o modo Hybrid/),
+    ).toBeInTheDocument();
+
+    fireEvent.click(llmBtn);
+    expect(setIntentModeSpy).not.toHaveBeenCalled();
+    expect(quickBtn).toHaveAttribute("aria-pressed", "true");
+    expect(llmBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      await screen.findByText(/Abra Configurações e clique em "Baixar modelo" para ativar o modo LLM/),
     ).toBeInTheDocument();
   });
 });

@@ -39,6 +39,7 @@ import {
   type DuplicateAction,
   type DuplicateGroup,
   type EnqueueMode,
+  type IntentEngineMode,
   type IntentMode,
   type IntentProposal,
   type LibraryFilters,
@@ -112,6 +113,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   confirmTrackBatch?: UdeckEngine["confirmTrackBatch"];
   cancelBatch(batchId: string): Promise<DownloadJob[]>;
   retryBatch(batchId: string): Promise<DownloadJob[]>;
+  setIntentMode?(mode: IntentEngineMode): Promise<ModelStatus>;
   setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus>;
   getChatState(): Promise<ChatStateResponse>;
   saveActiveThread(input: { id: string; title: string; messages: PersistedChatMessage[] }): Promise<ChatThread>;
@@ -537,7 +539,7 @@ const activity: ActivityLogEntry[] = [
   { id: "mock-tags", action: "write_tags", targets: ["Dreams", "Under Pressure"], before_state: {}, created_at: "2026-12-04T11:46:00Z", expires_at: "2027-01-03T11:46:00Z", undone: false },
 ];
 
-let mockLlmIntentEnabled = false;
+let mockIntentMode: IntentEngineMode = "quick";
 let mockModelStatus: ModelStatus = {
   installed: false,
   loaded: false,
@@ -550,11 +552,20 @@ let mockModelStatus: ModelStatus = {
   target_ctx: 768,
   download_progress_pct: null,
   intent_llm_enabled: false,
+  intent_mode: "quick",
   llama_server_available: true,
   server_running: false,
   download_state: "idle",
   download_error: null,
 };
+
+function snapshotMockModelStatus(): ModelStatus {
+  return {
+    ...mockModelStatus,
+    intent_mode: mockIntentMode,
+    intent_llm_enabled: mockIntentMode !== "quick",
+  };
+}
 
 const DEMO_CHAT_STORAGE_KEY = "udeck.demo.chat.v1";
 const DEMO_CHAT_SESSIONS_STORAGE_KEY = "udeck.demo.chatSessions.v1";
@@ -2341,11 +2352,15 @@ export const mockEngine: PrototypePlaybackEngine = {
     return entry;
   },
   async getModelStatus() {
-    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+    return snapshotMockModelStatus();
+  },
+  async setIntentMode(mode: IntentEngineMode) {
+    mockIntentMode = mode;
+    return snapshotMockModelStatus();
   },
   async setLlmIntentEnabled(enabled: boolean) {
-    mockLlmIntentEnabled = enabled;
-    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+    mockIntentMode = enabled ? "hybrid" : "quick";
+    return snapshotMockModelStatus();
   },
   async startModelDownload() {
     mockModelStatus = {
@@ -2355,7 +2370,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       download_progress_pct: 100,
       download_error: null,
     };
-    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+    return snapshotMockModelStatus();
   },
   async cancelModelDownload() {
     mockModelStatus = {
@@ -2364,7 +2379,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       download_progress_pct: null,
       download_error: null,
     };
-    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+    return snapshotMockModelStatus();
   },
   async deleteModel() {
     mockModelStatus = {
@@ -2376,7 +2391,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       download_progress_pct: null,
       download_error: null,
     };
-    return { ...mockModelStatus, intent_llm_enabled: mockLlmIntentEnabled };
+    return snapshotMockModelStatus();
   },
   async unloadModel() {
     mockModelStatus = {

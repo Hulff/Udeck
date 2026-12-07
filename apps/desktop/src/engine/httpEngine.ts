@@ -53,6 +53,7 @@ import {
   type DuplicateAction,
   type DuplicateGroup,
   type EnqueueMode,
+  type IntentEngineMode,
   type IntentMode,
   type IntentProposal,
   type LibraryFilters,
@@ -469,6 +470,15 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
 
   async getModelStatus(): Promise<ModelStatus> {
     return ModelStatusSchema.parse(await this.call("/api/llm/status"));
+  }
+
+  async setIntentMode(mode: IntentEngineMode): Promise<ModelStatus> {
+    return ModelStatusSchema.parse(
+      await this.call("/api/llm/settings", {
+        method: "POST",
+        body: JSON.stringify({ intent_mode: mode }),
+      }),
+    );
   }
 
   async setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus> {

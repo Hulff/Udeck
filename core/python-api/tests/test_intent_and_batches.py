@@ -15,7 +15,7 @@ if str(API_ROOT) not in sys.path:
 
 from udeck_api.albums import RateLimiter, match_youtube_track  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
-from udeck_api.intent import parse_intent  # noqa: E402
+from udeck_api.intent import IntentProposal, IntentSlots, parse_intent  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
 
 
@@ -660,3 +660,151 @@ def test_shared_artist_inference_and_known_library_artists(tmp_path: Path) -> No
         ]
         assert body["slots"]["artist"] == "7 minutoz"
         assert "artist" not in body["inferred_slots"]
+
+
+def test_llm_settings_three_way_intent_mode_and_legacy_boolean(tmp_path: Path) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        # Default when disabled -> quick
+        st0 = client.get("/api/llm/status", headers=headers).json()
+        assert st0["intent_mode"] == "quick"
+        assert st0["intent_llm_enabled"] is False
+
+        # Missing both fields -> 422
+        bad = client.post("/api/llm/settings", json={}, headers=headers)
+        assert bad.status_code == 422
+
+        # Explicit 3-way modes
+        for mode, expected_enabled in (("hybrid", True), ("llm", True), ("quick", False)):
+            res = client.post("/api/llm/settings", json={"intent_mode": mode}, headers=headers)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["intent_mode"] == mode
+            assert body["intent_llm_enabled"] is expected_enabled
+            assert client.get("/api/llm/status", headers=headers).json()["intent_mode"] == mode
+
+        # Legacy boolean mapping
+        res_true = client.post("/api/llm/settings", json={"intent_llm_enabled": True}, headers=headers)
+        assert res_true.status_code == 200
+        assert res_true.json()["intent_mode"] == "hybrid"
+        assert res_true.json()["intent_llm_enabled"] is True
+
+        res_false = client.post("/api/llm/settings", json={"intent_llm_enabled": False}, headers=headers)
+        assert res_false.status_code == 200
+        assert res_false.json()["intent_mode"] == "quick"
+        assert res_false.json()["intent_llm_enabled"] is False
+
+        # Persist across app reload
+        client.post("/api/llm/settings", json={"intent_mode": "llm"}, headers=headers)
+
+    reloaded = create_app(cfg)
+    with TestClient(reloaded) as client2:
+        st_reloaded = client2.get("/api/llm/status", headers=headers).json()
+        assert st_reloaded["intent_mode"] == "llm"
+        assert st_reloaded["intent_llm_enabled"] is True
+
+
+def test_intent_parse_three_way_modes_and_llm_safe_fallback(tmp_path: Path, monkeypatch) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    llm_calls: list[tuple[str, bool]] = []
+    next_result: dict[str, tuple[IntentProposal | None, str | None]] = {
+        "value": (
+            IntentProposal(
+                intent="download_album",
+                slots=IntentSlots(album="Fear of the Dark", artist="Iron Maiden"),
+                source="llm",
+                mode=None,
+                inferred_slots=["artist"],
+                needs_choice=[],
+            ),
+            None,
+        )
+    }
+
+    def fake_parse_album_intent(text: str, *, has_active_plan: bool = False):
+        llm_calls.append((text, has_active_plan))
+        return next_result["value"]
+
+    monkeypatch.setattr(app.state.llm, "parse_album_intent", fake_parse_album_intent)
+
+    with TestClient(app) as client:
+        # 1. quick mode: never invokes LLM even for conversational input
+        client.post("/api/llm/settings", json={"intent_mode": "quick"}, headers=headers)
+        r_quick = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden por favor"},
+            headers=headers,
+        )
+        assert r_quick.status_code == 200
+        assert r_quick.json()["source"] == "default"
+        assert r_quick.json()["intent"] == "search_track"
+        assert llm_calls == []
+
+        # 2. hybrid mode: skips LLM on plain track & rule match, invokes LLM on conversational default
+        client.post("/api/llm/settings", json={"intent_mode": "hybrid"}, headers=headers)
+        r_hybrid_plain = client.post(
+            "/api/intent/parse",
+            json={"text": "Under Pressure Queen"},
+            headers=headers,
+        )
+        assert r_hybrid_plain.status_code == 200
+        assert r_hybrid_plain.json()["source"] == "default"
+        assert llm_calls == []
+
+        r_hybrid_conv = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden por favor"},
+            headers=headers,
+        )
+        assert r_hybrid_conv.status_code == 200
+        assert r_hybrid_conv.json()["source"] == "llm"
+        assert r_hybrid_conv.json()["intent"] == "download_album"
+        assert len(llm_calls) == 1
+
+        # 3. llm mode: calls LLM first even for plain track search; explicit chip mode stays deterministic
+        llm_calls.clear()
+        client.post("/api/llm/settings", json={"intent_mode": "llm"}, headers=headers)
+
+        r_llm_chip = client.post(
+            "/api/intent/parse",
+            json={"text": "Fear of the Dark - Iron Maiden", "mode": "album"},
+            headers=headers,
+        )
+        assert r_llm_chip.status_code == 200
+        assert r_llm_chip.json()["source"] == "mode"
+        assert llm_calls == []
+
+        r_llm_first = client.post(
+            "/api/intent/parse",
+            json={"text": "Under Pressure Queen"},
+            headers=headers,
+        )
+        assert r_llm_first.status_code == 200
+        assert r_llm_first.json()["source"] == "llm"
+        assert r_llm_first.json()["intent"] == "download_album"
+        assert len(llm_calls) == 1
+
+        # 4. llm mode safe fallback to local rules on timeout / invalid / unavailable
+        for err_reason, expected_notice in (
+            ("timeout", "O modelo local demorou demais; usando regras locais."),
+            ("invalid", "Não foi possível usar a sugestão do modelo; usando regras locais."),
+            ("unavailable", "Modelo local indisponível; usando regras locais."),
+        ):
+            next_result["value"] = (None, err_reason)
+            r_fb = client.post(
+                "/api/intent/parse",
+                json={"text": "baixar álbum Master of Puppets da banda Metallica"},
+                headers=headers,
+            )
+            assert r_fb.status_code == 200
+            body_fb = r_fb.json()
+            assert body_fb["intent"] == "download_album"
+            assert body_fb["source"] == "rules"
+            assert body_fb["slots"]["album"] == "Master of Puppets"
+            assert body_fb["slots"]["artist"] == "Metallica"
+            assert body_fb["fallback_notice"] == expected_notice

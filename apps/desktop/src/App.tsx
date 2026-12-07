@@ -48,6 +48,7 @@ import {
   type DownloadJob,
   type DuplicateGroup,
   type EnqueueMode,
+  type IntentEngineMode,
   type IntentMode,
   type ModelStatus,
   type MpdConnectionTestResult,
@@ -310,6 +311,40 @@ function pushPageUrl(nextPage: Exclude<Page, "chat">, replace = false): void {
   }
 }
 
+const INTENT_MODE_LIST: readonly IntentEngineMode[] = ["quick", "hybrid", "llm"];
+const INTENT_MODE_OPTIONS: Record<
+  IntentEngineMode,
+  {
+    label: string;
+    title: string;
+    settingsSubtitle: string;
+    notifyTitle: string;
+    notifyDescription: string;
+  }
+> = {
+  quick: {
+    label: "Quick",
+    title: "Quick: somente regras determinísticas e MusicBrainz",
+    settingsSubtitle: "Modo Quick ativo (somente regras e MusicBrainz).",
+    notifyTitle: "Modo Quick ativo",
+    notifyDescription: "Somente regras determinísticas e chips de modo.",
+  },
+  hybrid: {
+    label: "Hybrid",
+    title: "Hybrid: regras primeiro; modelo local para pedidos complexos",
+    settingsSubtitle: "Modo Hybrid ativo (regras + modelo local para pedidos complexos).",
+    notifyTitle: "Modo Hybrid ativo",
+    notifyDescription: "Regras primeiro; modelo local apenas fora das regras.",
+  },
+  llm: {
+    label: "LLM",
+    title: "LLM: interpretação prioritária pelo modelo local",
+    settingsSubtitle: "Modo LLM ativo (interpretação prioritária pelo modelo local).",
+    notifyTitle: "Modo LLM ativo",
+    notifyDescription: "Pedidos interpretados prioritariamente pelo modelo local.",
+  },
+};
+
 export function App({
   initialEngineMode = "api",
   engineOverride,
@@ -356,6 +391,9 @@ export function App({
   const [streamRevision, setStreamRevision] = useState(0);
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
   const [llmBusy, setLlmBusy] = useState(false);
+  const activeIntentMode: IntentEngineMode =
+    modelStatus?.intent_mode ?? (modelStatus?.intent_llm_enabled ? "hybrid" : "quick");
+  const activeIntentMeta = INTENT_MODE_OPTIONS[activeIntentMode];
   const [filter, setFilter] = useState("Tudo");
   const [menuOpen, setMenuOpen] = useState(false);
   const [trashSelected, setTrashSelected] = useState(true);
@@ -3297,16 +3335,17 @@ export function App({
     }
   }
 
-  async function updateIntentLlmEnabled(next: boolean) {
+  async function updateIntentMode(next: IntentEngineMode) {
     setLlmBusy(true);
     try {
-      const updated = await engine.setLlmIntentEnabled(next);
+      const updated = engine.setIntentMode
+        ? await engine.setIntentMode(next)
+        : await engine.setLlmIntentEnabled(next !== "quick");
       setModelStatus(updated);
+      const meta = INTENT_MODE_OPTIONS[next];
       notify.success({
-        title: next ? "Modelo local ativado" : "Modelo local desligado",
-        description: next
-          ? "Usado apenas em pedidos fora das regras."
-          : "Somente regras determinísticas e chips de modo.",
+        title: meta.notifyTitle,
+        description: meta.notifyDescription,
       });
     } catch (error: unknown) {
       reportFailure("Não foi possível salvar a preferência", error);
@@ -3315,10 +3354,14 @@ export function App({
     }
   }
 
-  async function handleQuickModeToggle() {
-    if (llmBusy) return;
-    if (modelStatus?.intent_llm_enabled) {
-      await updateIntentLlmEnabled(false);
+  async function updateIntentLlmEnabled(next: boolean) {
+    await updateIntentMode(next ? "hybrid" : "quick");
+  }
+
+  async function handleIntentModeChange(next: IntentEngineMode) {
+    if (llmBusy || next === activeIntentMode) return;
+    if (next === "quick") {
+      await updateIntentMode("quick");
       return;
     }
     const isModelReady = Boolean(
@@ -3327,7 +3370,7 @@ export function App({
       modelStatus?.can_load !== false,
     );
     if (isModelReady || engineMode === "demo") {
-      await updateIntentLlmEnabled(true);
+      await updateIntentMode(next);
       return;
     }
     const description = !modelStatus
@@ -3335,11 +3378,11 @@ export function App({
       : modelStatus.installed && modelStatus.llama_server_available === false
         ? 'O binário llama-server não foi encontrado. Instale-o em Configurações na seção "Modelo local (opcional)".'
         : modelStatus.installed && modelStatus.can_load === false
-          ? "RAM livre insuficiente para carregar o modelo local. O Quick Mode continua ativo normalmente."
-          : 'O modelo local não está instalado. Abra Configurações e clique em "Baixar modelo" para ativar o modo combinado.';
+          ? "RAM livre insuficiente para carregar o modelo local. O modo Quick continua ativo normalmente."
+          : `O modelo local não está instalado. Abra Configurações e clique em "Baixar modelo" para ativar o modo ${INTENT_MODE_OPTIONS[next].label}.`;
     notify.info({
-      id: "quick-mode:model-unavailable",
-      title: "Quick Mode ativo (modelo local indisponível)",
+      id: "intent-mode:model-unavailable",
+      title: "Modo Quick ativo (modelo local indisponível)",
       description,
     });
   }
@@ -3918,32 +3961,17 @@ export function App({
                       )}
                     </div>
                     <div className="composer-footer">
-                      <button
-                        type="button"
-                        data-testid="quick-mode-toggle"
-                        aria-pressed={Boolean(modelStatus?.intent_llm_enabled)}
+                      <IntentModeSegmentedControl
+                        activeMode={activeIntentMode}
                         disabled={llmBusy}
-                        onClick={() => void handleQuickModeToggle()}
-                        title={
-                          modelStatus?.intent_llm_enabled
-                            ? "Clique para voltar ao Quick Mode (somente regras e MusicBrainz)"
-                            : "Clique para ativar Quick Mode + Modelo local"
-                        }
-                        className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
-                          modelStatus?.intent_llm_enabled
-                            ? "border-accent bg-surface-raised text-accent"
-                            : "border-border-strong bg-bg text-accent hover:border-accent"
-                        }`}
-                      >
-                        <Zap size={14} aria-hidden="true" />
-                        <span>{modelStatus?.intent_llm_enabled ? "Quick Mode + Modelo local" : "Quick Mode"}</span>
-                      </button>
+                        groupTestId="intent-mode-toggle"
+                        buttonTestIdPrefix="intent-mode"
+                        onSelect={(mode) => void handleIntentModeChange(mode)}
+                      />
                       <span className="mock-hint">
                         {engineMode === "demo"
                           ? "modo demonstração"
-                          : modelStatus?.intent_llm_enabled
-                            ? "API local · Modelo opcional"
-                            : "API local · Quick Mode"}
+                          : `API local · ${activeIntentMeta.label}`}
                       </span>
                       {!isWideDesktop && hasDownloads && (
                         <button
@@ -4285,27 +4313,15 @@ export function App({
                     <div className="settings-card">
                       <div>
                         <strong>Modo de conversa</strong>
-                        <span>
-                          {modelStatus?.intent_llm_enabled
-                            ? "Quick Mode + modelo local ativo."
-                            : "Quick Mode ativo (somente regras e MusicBrainz)."}
-                        </span>
+                        <span>{activeIntentMeta.settingsSubtitle}</span>
                       </div>
-                      <button
-                        type="button"
-                        data-testid="settings-quick-mode-toggle"
-                        aria-pressed={Boolean(modelStatus?.intent_llm_enabled)}
+                      <IntentModeSegmentedControl
+                        activeMode={activeIntentMode}
                         disabled={llmBusy}
-                        onClick={() => void handleQuickModeToggle()}
-                        className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-full border px-3.5 text-[12px] font-semibold transition-colors whitespace-nowrap ${
-                          modelStatus?.intent_llm_enabled
-                            ? "border-accent bg-surface-raised text-accent"
-                            : "border-border-strong bg-bg text-accent hover:border-accent"
-                        }`}
-                      >
-                        <Zap size={14} aria-hidden="true" />
-                        <span>{modelStatus?.intent_llm_enabled ? "Quick Mode + Modelo local" : "Quick Mode"}</span>
-                      </button>
+                        groupTestId="settings-intent-mode-toggle"
+                        buttonTestIdPrefix="settings-intent-mode"
+                        onSelect={(mode) => void handleIntentModeChange(mode)}
+                      />
                     </div>
                     <div className="settings-card">
                       <div>
@@ -5358,6 +5374,52 @@ export function App({
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function IntentModeSegmentedControl({
+  activeMode,
+  disabled,
+  groupTestId,
+  buttonTestIdPrefix,
+  onSelect,
+}: {
+  activeMode: IntentEngineMode;
+  disabled: boolean;
+  groupTestId: string;
+  buttonTestIdPrefix: string;
+  onSelect: (mode: IntentEngineMode) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Modo de interpretação"
+      data-testid={groupTestId}
+      className="inline-flex items-center rounded-full border border-border-strong bg-bg p-0.5 gap-0.5"
+    >
+      {INTENT_MODE_LIST.map((mode) => {
+        const option = INTENT_MODE_OPTIONS[mode];
+        const selected = activeMode === mode;
+        return (
+          <button
+            key={mode}
+            type="button"
+            data-testid={`${buttonTestIdPrefix}-${mode}`}
+            aria-pressed={selected}
+            disabled={disabled}
+            title={option.title}
+            onClick={() => onSelect(mode)}
+            className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold transition-colors whitespace-nowrap ${
+              selected
+                ? "bg-surface-raised text-accent border border-accent"
+                : "border border-transparent text-text-muted hover:text-text"
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
