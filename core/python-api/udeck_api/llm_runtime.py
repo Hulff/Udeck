@@ -4,12 +4,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
+import shutil
 import subprocess
+import sys
+import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -126,6 +132,267 @@ def download_gguf_resumable(
     return dest_path
 
 
+DEFAULT_LLAMA_SERVER_VERSION = "b13034"
+DEFAULT_LLAMA_SERVER_URLS: dict[str, str] = {
+    "linux": (
+        f"https://github.com/ggml-org/llama.cpp/releases/download/{DEFAULT_LLAMA_SERVER_VERSION}/"
+        f"llama-{DEFAULT_LLAMA_SERVER_VERSION}-bin-ubuntu-x64.tar.gz"
+    ),
+    "win32": (
+        f"https://github.com/ggml-org/llama.cpp/releases/download/{DEFAULT_LLAMA_SERVER_VERSION}/"
+        f"llama-{DEFAULT_LLAMA_SERVER_VERSION}-bin-win-cpu-x64.zip"
+    ),
+}
+_SHARED_LIB_RE = re.compile(r"\.so(\.[0-9]+)+$")
+
+
+def _llama_server_executable_name() -> str:
+    return "llama-server.exe" if sys.platform == "win32" else "llama-server"
+
+
+def _is_executable_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if sys.platform == "win32":
+        return True
+    return os.access(path, os.X_OK)
+
+
+def resolve_llama_server_bin(config: AppConfig) -> Path | None:
+    """Resolve the llama-server binary with strict priority: env > managed > config/PATH."""
+    env_raw = os.environ.get("UDECK_LLAMA_SERVER_BIN", "").strip()
+    if env_raw:
+        env_path = Path(env_raw).expanduser()
+        if env_path.is_file():
+            return env_path
+
+    managed_path = config.data_dir / "bin" / _llama_server_executable_name()
+    if _is_executable_file(managed_path):
+        return managed_path
+
+    if config.llama_server_bin is not None:
+        cfg_path = Path(config.llama_server_bin).expanduser()
+        if _is_executable_file(cfg_path):
+            return cfg_path
+
+    which_raw = shutil.which("llama-server")
+    if which_raw:
+        which_path = Path(which_raw)
+        if _is_executable_file(which_path):
+            return which_path
+
+    return None
+
+
+def _default_llama_server_url() -> str:
+    arch = platform.machine().lower()
+    if arch not in ("x86_64", "amd64"):
+        raise ValueError("Plataforma não suportada para download automático do llama-server.")
+    if sys.platform.startswith("linux"):
+        return DEFAULT_LLAMA_SERVER_URLS["linux"]
+    if sys.platform == "win32":
+        return DEFAULT_LLAMA_SERVER_URLS["win32"]
+    raise ValueError("Plataforma não suportada para download automático do llama-server.")
+
+
+def _validate_archive_member_path(raw_name: str, dest_root: Path) -> Path:
+    if not raw_name or "\x00" in raw_name:
+        raise ValueError("Caminho inválido no arquivo compactado.")
+    norm = raw_name.replace("\\", "/")
+    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+        raise ValueError("Caminho inválido no arquivo compactado.")
+    parts = [part for part in norm.split("/") if part]
+    if ".." in parts:
+        raise ValueError("Caminho inválido no arquivo compactado.")
+    filename = parts[-1] if parts else ""
+    if not filename:
+        return dest_root
+    resolved = (dest_root / filename).resolve()
+    if not resolved.is_relative_to(dest_root):
+        raise ValueError("Caminho inválido no arquivo compactado.")
+    return resolved
+
+
+def _is_runtime_binary_or_lib(filename: str) -> bool:
+    lower = filename.lower()
+    if lower == _llama_server_executable_name():
+        return True
+    if lower.endswith(".dll") or lower.endswith(".so"):
+        return True
+    return bool(_SHARED_LIB_RE.search(lower))
+
+
+def _extract_llama_server_zip(archive_path: Path, dest_dir: Path) -> Path:
+    dest_root = dest_dir.resolve()
+    staging_dir = dest_dir / ".extract-staging"
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    target_name = _llama_server_executable_name()
+    extracted_files: list[Path] = []
+    try:
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            infos = zf.infolist()
+            for info in infos:
+                _validate_archive_member_path(info.filename, dest_root)
+            for info in infos:
+                if info.is_dir():
+                    continue
+                filename = Path(info.filename.replace("\\", "/")).name
+                if not filename or not _is_runtime_binary_or_lib(filename):
+                    continue
+                staged_file = staging_dir / filename
+                with zf.open(info, "r") as src, staged_file.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_files.append(staged_file)
+
+        dest_bin = dest_dir / target_name
+        found_bin = any(p.name.lower() == target_name for p in extracted_files)
+        if not found_bin:
+            raise ValueError("Binário llama-server não encontrado no arquivo baixado.")
+
+        for staged in extracted_files:
+            final_path = dest_dir / staged.name
+            staged.replace(final_path)
+            if sys.platform != "win32":
+                final_path.chmod(0o755)
+        return dest_bin
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def _extract_llama_server_tar(archive_path: Path, dest_dir: Path) -> Path:
+    dest_root = dest_dir.resolve()
+    staging_dir = dest_dir / ".extract-staging"
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    target_name = _llama_server_executable_name()
+    extracted_files: list[Path] = []
+    symlinks: list[tuple[str, str]] = []
+    try:
+        with tarfile.open(archive_path, "r:*") as tf:
+            members = tf.getmembers()
+            for member in members:
+                _validate_archive_member_path(member.name, dest_root)
+                if member.issym() or member.islnk():
+                    link_norm = (member.linkname or "").replace("\\", "/")
+                    if not link_norm or "\x00" in link_norm or link_norm.startswith("/"):
+                        raise ValueError("Caminho inválido no arquivo compactado.")
+                    if len(link_norm) >= 2 and link_norm[1] == ":":
+                        raise ValueError("Caminho inválido no arquivo compactado.")
+                    if ".." in link_norm.split("/"):
+                        raise ValueError("Caminho inválido no arquivo compactado.")
+            for member in members:
+                filename = Path(member.name.replace("\\", "/")).name
+                if not filename or not _is_runtime_binary_or_lib(filename):
+                    continue
+                if member.issym() or member.islnk():
+                    link_target = Path(member.linkname.replace("\\", "/")).name
+                    if link_target:
+                        symlinks.append((filename, link_target))
+                    continue
+                if not member.isfile():
+                    continue
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                staged_file = staging_dir / filename
+                with src, staged_file.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_files.append(staged_file)
+
+        dest_bin = dest_dir / target_name
+        found_bin = any(p.name.lower() == target_name for p in extracted_files)
+        if not found_bin:
+            raise ValueError("Binário llama-server não encontrado no arquivo baixado.")
+
+        for staged in extracted_files:
+            final_path = dest_dir / staged.name
+            staged.replace(final_path)
+            if sys.platform != "win32":
+                final_path.chmod(0o755)
+        for link_name, link_target in symlinks:
+            link_path = dest_dir / link_name
+            if link_path.exists() or link_path.is_symlink():
+                link_path.unlink()
+            if sys.platform != "win32":
+                os.symlink(link_target, link_path)
+        return dest_bin
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def download_and_extract_llama_server(
+    dest_dir: Path,
+    *,
+    url: str | None = None,
+    expected_sha256: str | None = None,
+    on_progress: Callable[[float], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Path:
+    """Download and safely extract managed llama-server and shared libraries into dest_dir."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelledError("Download cancelado.")
+
+    dl_url = (url if url is not None else os.environ.get("UDECK_LLAMA_SERVER_URL", "")).strip()
+    if not dl_url:
+        dl_url = _default_llama_server_url()
+
+    raw_sha = expected_sha256 if expected_sha256 is not None else os.environ.get("UDECK_LLAMA_SERVER_SHA256", "")
+    dl_sha = raw_sha.strip() or None
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    url_path = urllib.parse.urlparse(dl_url).path.lower()
+    suffix = ".zip" if url_path.endswith(".zip") else ".tar.gz"
+    archive_path = dest_dir / f".llama-server-download{suffix}.part"
+
+    try:
+        req = urllib.request.Request(dl_url, headers={"User-Agent": "Udeck/1.1"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            resp_headers = getattr(resp, "headers", None)
+            raw_cl = resp_headers.get("Content-Length") if resp_headers is not None else None
+            total_bytes: int | None = None
+            if raw_cl is not None:
+                try:
+                    cl_val = int(raw_cl)
+                    if cl_val > 0:
+                        total_bytes = cl_val
+                except (TypeError, ValueError):
+                    total_bytes = None
+
+            downloaded = 0
+            with archive_path.open("wb") as out:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelado.")
+                    buf = resp.read(256 * 1024)
+                    if not buf:
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelado.")
+                    out.write(buf)
+                    downloaded += len(buf)
+                    if on_progress is not None and total_bytes and total_bytes > 0:
+                        pct = min(98.9, max(0.0, (downloaded / total_bytes) * 99.0))
+                        on_progress(round(pct, 1))
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelado.")
+
+        if on_progress is not None:
+            on_progress(99.0)
+
+        if dl_sha is not None and not verify_file_sha256(archive_path, dl_sha):
+            raise ValueError("SHA-256 verification failed for downloaded llama-server")
+
+        if zipfile.is_zipfile(archive_path):
+            return _extract_llama_server_zip(archive_path, dest_dir)
+        if url_path.endswith(".zip"):
+            raise ValueError("Arquivo zip do llama-server inválido.")
+        return _extract_llama_server_tar(archive_path, dest_dir)
+    finally:
+        archive_path.unlink(missing_ok=True)
+
+
 def sanitize_untrusted_text(value: str) -> str:
     """Strip file paths and shell injection fragments from LLM string fields."""
     if not value:
@@ -228,8 +495,8 @@ class LlmRuntime:
         self._download_thread: threading.Thread | None = None
 
     def is_binary_available(self) -> bool:
-        bin_path = self.config.llama_server_bin
-        return bin_path is not None and bin_path.is_file() and os.access(bin_path, os.X_OK)
+        bin_path = resolve_llama_server_bin(self.config)
+        return bin_path is not None and _is_executable_file(bin_path)
 
     def _is_server_running_locked(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -335,8 +602,8 @@ class LlmRuntime:
                 size_mb = round(model_path.stat().st_size / (1024 * 1024), 1) if installed else 1056.1
                 required_ram = round(size_mb * self.config.ram_guard_multiplier, 1)
                 free_ram = get_free_ram_mb()
-                bin_path = self.config.llama_server_bin
-                if not installed or free_ram < required_ram or not self.is_binary_available() or bin_path is None:
+                bin_path = resolve_llama_server_bin(self.config)
+                if not installed or free_ram < required_ram or bin_path is None or not _is_executable_file(bin_path):
                     return False
 
             if self._probe_health(timeout=0.5):
@@ -344,6 +611,16 @@ class LlmRuntime:
                     self.loaded = True
                     self.last_used_at = time.time()
                 return True
+
+            popen_kwargs = dict(subprocess_kwargs())
+            if sys.platform.startswith("linux"):
+                env = os.environ.copy()
+                lib_dir = str(bin_path.parent)
+                existing_ld = env.get("LD_LIBRARY_PATH", "").strip()
+                ld_parts = [p for p in existing_ld.split(os.pathsep) if p]
+                if lib_dir not in ld_parts:
+                    env["LD_LIBRARY_PATH"] = os.pathsep.join([lib_dir, *ld_parts])
+                popen_kwargs["env"] = env
 
             proc = subprocess.Popen(
                 [
@@ -359,7 +636,7 @@ class LlmRuntime:
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                **subprocess_kwargs(),
+                **popen_kwargs,
             )
             with self._lock:
                 self._proc = proc
@@ -403,7 +680,22 @@ class LlmRuntime:
             self._terminate_proc(proc)
 
     @staticmethod
-    def _format_download_error(exc: Exception) -> str:
+    def _format_download_error(exc: Exception, *, target: str = "model") -> str:
+        if target == "binary":
+            if isinstance(exc, urllib.error.HTTPError):
+                return f"Falha ao baixar o llama-server (HTTP {exc.code})."
+            if isinstance(exc, (urllib.error.URLError, TimeoutError)):
+                return "Falha de conexão ao baixar o llama-server."
+            if isinstance(exc, ValueError):
+                msg = str(exc)
+                if "SHA-256" in msg:
+                    return "Falha na verificação SHA-256 do arquivo baixado. O arquivo foi descartado."
+                if "Plataforma" in msg:
+                    return "Plataforma não suportada para download automático do llama-server."
+                if "não encontrado" in msg or "inválido" in msg or "compactado" in msg:
+                    return "Arquivo do llama-server inválido ou incompleto."
+            return "Falha ao instalar o llama-server."
+
         if isinstance(exc, urllib.error.HTTPError):
             return f"Falha ao baixar o modelo (HTTP {exc.code})."
         if isinstance(exc, (urllib.error.URLError, TimeoutError)):
@@ -416,15 +708,24 @@ class LlmRuntime:
         with self._lock:
             if self.download_state in ("downloading", "verifying"):
                 return self._status_locked()
-            if self.config.model_path.exists():
+            need_model = not self.config.model_path.exists()
+            need_binary = not self.is_binary_available()
+            if not need_model and not need_binary:
                 return self._status_locked()
-            dl_url = (url if url is not None else self.config.model_url).strip()
-            dl_sha = (expected_sha256 if expected_sha256 is not None else self.config.model_sha256).strip()
-            if not dl_url or not dl_sha:
-                self.download_state = "error"
-                self.download_progress_pct = None
-                self.download_error = "URL ou SHA-256 do modelo não configurado."
-                return self._status_locked()
+
+            if need_model:
+                dl_url = (url if url is not None else self.config.model_url).strip()
+                dl_sha = (expected_sha256 if expected_sha256 is not None else self.config.model_sha256).strip()
+                if not dl_url or not dl_sha:
+                    self.download_state = "error"
+                    self.download_progress_pct = None
+                    self.download_error = "URL ou SHA-256 do modelo não configurado."
+                    return self._status_locked()
+                target_kind = "model"
+            else:
+                dl_url = url.strip() if url is not None else None
+                dl_sha = expected_sha256.strip() if expected_sha256 is not None else None
+                target_kind = "binary"
 
             cancel_evt = threading.Event()
             self._download_cancel = cancel_evt
@@ -432,6 +733,7 @@ class LlmRuntime:
             self.download_progress_pct = 0.0
             self.download_error = None
             dest_path = self.config.model_path
+            bin_dir = self.config.data_dir / "bin"
 
             def _run() -> None:
                 current = threading.current_thread()
@@ -444,13 +746,22 @@ class LlmRuntime:
                             self.download_progress_pct = pct
 
                 try:
-                    download_gguf_resumable(
-                        dl_url,
-                        dest_path,
-                        dl_sha,
-                        on_progress=_on_progress,
-                        cancel_event=cancel_evt,
-                    )
+                    if target_kind == "model":
+                        download_gguf_resumable(
+                            dl_url or "",
+                            dest_path,
+                            dl_sha or "",
+                            on_progress=_on_progress,
+                            cancel_event=cancel_evt,
+                        )
+                    else:
+                        download_and_extract_llama_server(
+                            bin_dir,
+                            url=dl_url,
+                            expected_sha256=dl_sha,
+                            on_progress=_on_progress,
+                            cancel_event=cancel_evt,
+                        )
                     with self._lock:
                         if self._download_thread is current and not cancel_evt.is_set():
                             self.download_state = "idle"
@@ -463,14 +774,15 @@ class LlmRuntime:
                             self.download_progress_pct = None
                             self.download_error = None
                 except Exception as exc:
-                    err_msg = self._format_download_error(exc)
+                    err_msg = self._format_download_error(exc, target=target_kind)
                     with self._lock:
                         if self._download_thread is current and not cancel_evt.is_set():
                             self.download_state = "error"
                             self.download_progress_pct = None
                             self.download_error = err_msg
 
-            thread = threading.Thread(target=_run, daemon=True, name="udeck-gguf-download")
+            thread_name = "udeck-gguf-download" if target_kind == "model" else "udeck-llama-server-download"
+            thread = threading.Thread(target=_run, daemon=True, name=thread_name)
             self._download_thread = thread
             thread.start()
             return self._status_locked()

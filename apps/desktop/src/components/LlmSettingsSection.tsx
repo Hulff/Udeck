@@ -117,10 +117,26 @@ export function LlmSettingsSection({
       )}
 
       {status?.llama_server_available === false && (
-        <p className="m-0 rounded-[8px] border border-border-strong bg-bg px-3 py-2 text-[12px] text-text-muted leading-relaxed">
-          O binário <code className="font-mono text-text">llama-server</code> não foi encontrado no PATH. O Udeck
-          continua funcionando normalmente com regras determinísticas e MusicBrainz.
-        </p>
+        <div className="rounded-[8px] border border-border-strong bg-bg px-3 py-2.5 grid gap-2.5">
+          <p className="m-0 text-[12px] text-text-muted leading-relaxed">
+            O binário <code className="font-mono text-text">llama-server</code> não foi encontrado no PATH.{" "}
+            {status.installed
+              ? 'Clique em "Instalar llama-server" para instalar o runtime local automaticamente. O Udeck continua funcionando normalmente sem ele, usando regras determinísticas e MusicBrainz.'
+              : "O Udeck continua funcionando normalmente com regras determinísticas e MusicBrainz."}
+          </p>
+          {status.installed && !isDownloading && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="primary-button min-h-[44px]"
+                disabled={busy}
+                onClick={() => void onStartDownload()}
+              >
+                Instalar llama-server
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {isDownloading && (

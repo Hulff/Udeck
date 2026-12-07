@@ -129,7 +129,43 @@ describe("LlmSettingsSection", () => {
 
     expect(screen.getByText("Binário llama-server não encontrado")).toBeInTheDocument();
     expect(screen.getByText(/não foi encontrado no PATH/)).toBeInTheDocument();
+    expect(screen.getByText(/O Udeck continua funcionando normalmente sem ele/)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Usar modelo local" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Remover modelo" })).toBeEnabled();
+
+    const installBtn = screen.getByRole("button", { name: "Instalar llama-server" });
+    expect(installBtn.className).toContain("min-h-[44px]");
+    fireEvent.click(installBtn);
+    expect(handlers.onStartDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Instalar llama-server when model is not installed or already downloading", () => {
+    const handlers = makeHandlers();
+    const { rerender } = render(
+      <LlmSettingsSection
+        status={makeStatus({
+          installed: false,
+          llama_server_available: false,
+        })}
+        {...handlers}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Instalar llama-server" })).not.toBeInTheDocument();
+
+    rerender(
+      <LlmSettingsSection
+        status={makeStatus({
+          installed: true,
+          llama_server_available: false,
+          download_state: "downloading",
+          download_progress_pct: 55,
+        })}
+        {...handlers}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Instalar llama-server" })).not.toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
   });
 });
