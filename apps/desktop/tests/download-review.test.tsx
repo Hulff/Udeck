@@ -513,4 +513,300 @@ describe("Download review (needs_review) Stage 3", () => {
       }),
     );
   });
+
+  it("renders ReviewJobCard immediately while batch is running and resolves without clearing or blocking remaining tracks", async () => {
+    const chat = await mockEngine.createChat({ title: "Non-blocking batch", firstMessage: "baixar álbum" });
+    const batchId = "batch-running-review-1";
+    const listeners = new Set<(job: DownloadJob) => void>();
+    const emitJob = (job: DownloadJob) => {
+      for (const listener of listeners) listener(job);
+    };
+
+    const track1Downloading: DownloadJob = {
+      job_id: "job-nb-1",
+      query: "Artist - Track 1",
+      source_url: "",
+      format: "m4a",
+      status: "downloading",
+      stage: "downloading",
+      progress_pct: 45,
+      progress: 45,
+      album_batch_id: batchId,
+      batchId,
+      chatId: chat.id,
+      attempt: 1,
+      album_title: "Non-blocking Album",
+      album_artist: "Artist",
+      track_number: 1,
+      disc_number: 1,
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000001000).toISOString(),
+    };
+    const track2Review = seedMockNeedsReviewJob({
+      jobId: "job-nb-2",
+      query: "Artist - Track 2",
+      batchId,
+      chatId: chat.id,
+      albumTitle: "Non-blocking Album",
+      albumArtist: "Artist",
+      trackNumber: 2,
+      reviewReason: "ambiguous",
+    });
+    const track3Queued: DownloadJob = {
+      job_id: "job-nb-3",
+      query: "Artist - Track 3",
+      source_url: "",
+      format: "m4a",
+      status: "queued",
+      stage: "queued",
+      progress_pct: 0,
+      progress: 0,
+      album_batch_id: batchId,
+      batchId,
+      chatId: chat.id,
+      attempt: 1,
+      album_title: "Non-blocking Album",
+      album_artist: "Artist",
+      track_number: 3,
+      disc_number: 1,
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000003000).toISOString(),
+    };
+
+    const resolveSpy = vi.fn(async (jobId: string, action: ReviewAction) => {
+      const queuedAgain: DownloadJob = {
+        ...track2Review,
+        job_id: jobId,
+        status: "queued",
+        stage: "queued",
+        attempt: 2,
+        reviewReason: null,
+        reviewMessage: null,
+        needs_review_candidates: null,
+      };
+      emitJob(queuedAgain);
+      return queuedAgain;
+    });
+
+    const engine: PrototypeEngine = {
+      ...mockEngine,
+      subscribeDownloads: (cb) => {
+        listeners.add(cb);
+        cb(track1Downloading);
+        cb(track2Review);
+        cb(track3Queued);
+        return () => {
+          listeners.delete(cb);
+        };
+      },
+      resolveReview: resolveSpy,
+    };
+
+    window.history.replaceState({}, "", `/chat/${encodeURIComponent(chat.id)}`);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // Review card appears immediately while Track 1 is still downloading and Track 3 is queued
+    const outcomeCard = await screen.findByTestId(`batch-outcome-${batchId}`);
+    expect(outcomeCard).toHaveTextContent(
+      "0 de 3 baixadas · 1 precisa de revisão (Artist - Track 2) enquanto as demais continuam",
+    );
+    expect(within(outcomeCard).getByTestId("review-job-job-nb-2")).toBeInTheDocument();
+    expect(within(outcomeCard).queryByRole("button", { name: "Tocar" })).not.toBeInTheDocument();
+
+    // Track 1 completes while Track 3 starts downloading and Track 2 is still awaiting review
+    act(() => {
+      emitJob({ ...track1Downloading, status: "done", stage: "done", progress_pct: 100, progress: 100, output_path: "Music/Track1.m4a" });
+      emitJob({ ...track3Queued, status: "downloading", stage: "downloading", progress_pct: 20, progress: 20 });
+    });
+
+    await waitFor(() => {
+      expect(outcomeCard).toHaveTextContent(
+        "1 de 3 baixadas · 1 precisa de revisão (Artist - Track 2) enquanto as demais continuam",
+      );
+    });
+    expect(screen.getAllByTestId(`batch-outcome-${batchId}`)).toHaveLength(1);
+
+    // Resolve Track 2 while Track 3 is still downloading -> batch card remains running in place
+    const pickBtn = within(outcomeCard).getAllByRole("button", { name: /Escolher/i })[0];
+    fireEvent.click(pickBtn);
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith("job-nb-2", {
+        type: "pick",
+        candidateId: track2Review.needs_review_candidates![0].id,
+      });
+    });
+
+    await waitFor(() => {
+      expect(outcomeCard).toHaveTextContent("1 de 3 baixadas. Baixando faixas restantes…");
+    });
+    expect(within(outcomeCard).queryByTestId("review-job-job-nb-2")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId(`batch-outcome-${batchId}`)).toHaveLength(1);
+
+    // Finish Track 2 and Track 3 -> batch completes cleanly
+    act(() => {
+      emitJob({ ...track2Review, status: "done", stage: "done", progress_pct: 100, progress: 100, needs_review_candidates: null, output_path: "Music/Track2.m4a" });
+      emitJob({ ...track3Queued, status: "done", stage: "done", progress_pct: 100, progress: 100, output_path: "Music/Track3.m4a" });
+    });
+
+    await waitFor(() => {
+      expect(outcomeCard).toHaveTextContent("3 de 3 baixadas.");
+    });
+  });
+
+  it("updates multiple needs_review tracks in place during a running batch without duplicate messages and isolates per-job resolving state", async () => {
+    const chat = await mockEngine.createChat({ title: "Multi non-blocking", firstMessage: "baixar álbum" });
+    const batchId = "batch-running-multi-review";
+    const listeners = new Set<(job: DownloadJob) => void>();
+    const emitJob = (job: DownloadJob) => {
+      for (const listener of listeners) listener(job);
+    };
+
+    const track1Downloading: DownloadJob = {
+      job_id: "job-nbm-1",
+      query: "Artist - Track 1",
+      source_url: "",
+      format: "m4a",
+      status: "downloading",
+      stage: "downloading",
+      progress_pct: 50,
+      progress: 50,
+      album_batch_id: batchId,
+      batchId,
+      chatId: chat.id,
+      attempt: 1,
+      album_title: "Multi Review Album",
+      album_artist: "Artist",
+      track_number: 1,
+      disc_number: 1,
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000011000).toISOString(),
+    };
+    const track2Review = seedMockNeedsReviewJob({
+      jobId: "job-nbm-2",
+      query: "Artist - Track 2",
+      batchId,
+      chatId: chat.id,
+      albumTitle: "Multi Review Album",
+      albumArtist: "Artist",
+      trackNumber: 2,
+      reviewReason: "ambiguous",
+    });
+    const track3Queued: DownloadJob = {
+      job_id: "job-nbm-3",
+      query: "Artist - Track 3",
+      source_url: "",
+      format: "m4a",
+      status: "queued",
+      stage: "queued",
+      progress_pct: 0,
+      progress: 0,
+      album_batch_id: batchId,
+      batchId,
+      chatId: chat.id,
+      attempt: 1,
+      album_title: "Multi Review Album",
+      album_artist: "Artist",
+      track_number: 3,
+      disc_number: 1,
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000013000).toISOString(),
+    };
+
+    let releaseFirstResolve!: (job: DownloadJob) => void;
+    const firstResolvePromise = new Promise<DownloadJob>((resolve) => {
+      releaseFirstResolve = resolve;
+    });
+    const resolveCalls: string[] = [];
+
+    const engine: PrototypeEngine = {
+      ...mockEngine,
+      subscribeDownloads: (cb) => {
+        listeners.add(cb);
+        cb(track1Downloading);
+        cb(track2Review);
+        cb(track3Queued);
+        return () => {
+          listeners.delete(cb);
+        };
+      },
+      resolveReview: vi.fn((jobId: string) => {
+        resolveCalls.push(jobId);
+        if (jobId === "job-nbm-2") {
+          return firstResolvePromise;
+        }
+        return Promise.resolve({
+          ...track3Queued,
+          job_id: jobId,
+          status: "skipped",
+          stage: "skipped",
+          needs_review_candidates: null,
+        });
+      }),
+    };
+
+    window.history.replaceState({}, "", `/chat/${encodeURIComponent(chat.id)}`);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const outcomeCard = await screen.findByTestId(`batch-outcome-${batchId}`);
+    expect(outcomeCard).toHaveTextContent(
+      "0 de 3 baixadas · 1 precisa de revisão (Artist - Track 2) enquanto as demais continuam",
+    );
+
+    // Track 3 transitions to needs_review while Track 1 is still downloading
+    const track3Review = seedMockNeedsReviewJob({
+      jobId: "job-nbm-3",
+      query: "Artist - Track 3",
+      batchId,
+      chatId: chat.id,
+      albumTitle: "Multi Review Album",
+      albumArtist: "Artist",
+      trackNumber: 3,
+      reviewReason: "no_confident_match",
+    });
+    act(() => {
+      emitJob(track3Review);
+    });
+
+    await waitFor(() => {
+      expect(outcomeCard).toHaveTextContent("0 de 3 baixadas · 2 precisam de revisão enquanto as demais continuam");
+    });
+    expect(screen.getAllByTestId(`batch-outcome-${batchId}`)).toHaveLength(1);
+    const card2 = within(outcomeCard).getByTestId("review-job-job-nbm-2");
+    const card3 = within(outcomeCard).getByTestId("review-job-job-nbm-3");
+
+    // Start resolving card 2 (in flight) -> card 2 buttons become disabled, sibling card 3 stays interactive
+    fireEvent.click(within(card2).getByRole("button", { name: "Ignorar" }));
+
+    await waitFor(() => {
+      expect(within(card2).getByRole("button", { name: "Ignorar" })).toBeDisabled();
+    });
+    expect(within(card3).getByRole("button", { name: "Ignorar" })).not.toBeDisabled();
+
+    // Resolving sibling card 3 works immediately even while card 2 is still in flight
+    fireEvent.click(within(card3).getByRole("button", { name: "Ignorar" }));
+    await waitFor(() => {
+      expect(resolveCalls).toEqual(["job-nbm-2", "job-nbm-3"]);
+    });
+
+    // Complete first resolve while Track 1 is still downloading
+    await act(async () => {
+      releaseFirstResolve({
+        ...track2Review,
+        status: "skipped",
+        stage: "skipped",
+        needs_review_candidates: null,
+      });
+      await firstResolvePromise;
+    });
+
+    await waitFor(() => {
+      expect(outcomeCard).toHaveTextContent("0 de 3 baixadas. Baixando faixas restantes…");
+    });
+    expect(screen.getAllByTestId(`batch-outcome-${batchId}`)).toHaveLength(1);
+  });
 });

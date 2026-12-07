@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -555,3 +556,179 @@ def test_candidate_store_ttl_expiration_with_fake_clock(tmp_path: Path) -> None:
     now[0] += 2.0
     assert store.has(cid) is False
     assert store.get(cid) is None
+
+
+def test_nonblocking_review_concurrency_releases_semaphore_and_resolves_independently(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """REV-02: needs_review releases semaphore immediately; sibling tracks finish and resolve_review runs without interrupting active downloads."""
+    track2_downloading = threading.Event()
+    track2_release = threading.Event()
+    download_counter = 0
+    download_lock = threading.Lock()
+
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        if "Track One Ambiguous" in query:
+            return [
+                {
+                    "id": "amb1",
+                    "title": "Artist - Track One Ambiguous",
+                    "channel": "Artist",
+                    "duration_sec": 200,
+                    "url": "https://www.youtube.com/watch?v=amb001",
+                },
+                {
+                    "id": "amb2",
+                    "title": "Artist - Track One Ambiguous (Alt)",
+                    "channel": "Artist",
+                    "duration_sec": 201,
+                    "url": "https://www.youtube.com/watch?v=amb002",
+                },
+            ]
+        if "Track Two Slow" in query:
+            return [
+                {
+                    "id": "slow2",
+                    "title": "Artist - Track Two Slow",
+                    "channel": "Artist - Topic",
+                    "duration_sec": 200,
+                    "url": "https://www.youtube.com/watch?v=slow002",
+                }
+            ]
+        if "Track Three Fast" in query:
+            return [
+                {
+                    "id": "fast3",
+                    "title": "Artist - Track Three Fast",
+                    "channel": "Artist - Topic",
+                    "duration_sec": 200,
+                    "url": "https://www.youtube.com/watch?v=fast003",
+                }
+            ]
+        return []
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if "slow002" in url:
+            if on_progress:
+                on_progress("downloading", 35.0)
+            track2_downloading.set()
+            released = track2_release.wait(timeout=10.0)
+            assert released, "Track 2 release event timed out"
+            if on_progress:
+                on_progress("downloading", 85.0)
+        with download_lock:
+            nonlocal download_counter
+            download_counter += 1
+            idx = download_counter
+        out = music_dir / f"concurrent-track-{idx}.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"audio-bytes")
+        return {"id": f"dl-{idx}", "title": f"Track {idx}", "artist": "Artist"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 200,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Track",
+            "artist": "Artist",
+            "album": "Concurrent Album",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=2)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+
+    try:
+        with TestClient(app) as client:
+            plan = client.post(
+                "/api/albums/plan",
+                json={
+                    "title": "Concurrent Album",
+                    "artist": "Artist",
+                    "year": 2026,
+                    "tracks": [
+                        {
+                            "position": 1,
+                            "track_number": 1,
+                            "disc": 1,
+                            "title": "Track One Ambiguous",
+                            "artist": "Artist",
+                            "duration_ms": 200000,
+                        },
+                        {
+                            "position": 2,
+                            "track_number": 2,
+                            "disc": 1,
+                            "title": "Track Two Slow",
+                            "artist": "Artist",
+                            "duration_ms": 200000,
+                        },
+                        {
+                            "position": 3,
+                            "track_number": 3,
+                            "disc": 1,
+                            "title": "Track Three Fast",
+                            "artist": "Artist",
+                            "duration_ms": 200000,
+                        },
+                    ],
+                },
+                headers=headers,
+            ).json()
+
+            conf = client.post(
+                "/api/albums/confirm",
+                json={
+                    "plan_id": plan["plan_id"],
+                    "selected_positions": [1, 2, 3],
+                    "chat_id": "chat-concurrent-review",
+                },
+                headers=headers,
+            )
+            assert conf.status_code == 200
+            jobs_by_pos = {j["track_number"]: j["job_id"] for j in conf.json()["jobs"]}
+
+            # Track 1 enters needs_review and releases semaphore immediately, so Track 3 finishes to done
+            # even while Track 2 is still blocked in downloading.
+            j1 = _wait_for_job_status(client, headers, jobs_by_pos[1], {"needs_review"})
+            assert track2_downloading.wait(timeout=5.0), "Track 2 did not enter downloading state"
+            j2_running = _wait_for_job_status(client, headers, jobs_by_pos[2], {"downloading"})
+            j3_done = _wait_for_job_status(client, headers, jobs_by_pos[3], {"done"})
+            assert j2_running["status"] == "downloading"
+            assert j3_done["status"] == "done"
+
+            # Resolve Track 1 while Track 2 is STILL downloading -> Track 1 downloads & finishes without interrupting Track 2
+            cand_id = j1["needs_review_candidates"][0]["id"]
+            resolve_resp = client.post(
+                f"/api/jobs/{jobs_by_pos[1]}/resolve",
+                json={"type": "pick", "candidateId": cand_id},
+                headers=headers,
+            )
+            assert resolve_resp.status_code == 200
+            assert resolve_resp.json()["job_id"] == jobs_by_pos[1]
+            j1_done = _wait_for_job_status(client, headers, jobs_by_pos[1], {"done"})
+            assert j1_done["status"] == "done"
+
+            j2_still_running = client.get(f"/api/jobs/{jobs_by_pos[2]}", headers=headers).json()
+            assert j2_still_running["status"] == "downloading"
+
+            # Unblock Track 2 and verify entire batch completes
+            track2_release.set()
+            j2_done = _wait_for_job_status(client, headers, jobs_by_pos[2], {"done"})
+            assert j2_done["status"] == "done"
+
+            all_jobs = client.get("/api/jobs", headers=headers).json()
+            batch_jobs = [j for j in all_jobs if j.get("batchId") == conf.json()["album_batch_id"]]
+            derived = derive_download_batch(batch_jobs)
+            assert derived["status"] == "completed"
+            assert derived["completed"] == 3
+    finally:
+        track2_release.set()

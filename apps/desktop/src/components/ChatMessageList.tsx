@@ -51,6 +51,7 @@ interface ChatMessageListProps {
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
   onSearchAnotherVersion?: (query: string) => void;
   downloadJobs?: DownloadJob[];
+  resolvingReviewJobIds?: Set<string>;
   onResolveReview?: (jobId: string, action: ReviewAction) => void;
   chatEvents?: ChatEvent[];
   onPinArtist?: (artist: string) => void;
@@ -107,6 +108,7 @@ export function ChatMessageList({
   onSkipBatchFailed,
   onSearchAnotherVersion,
   downloadJobs = [],
+  resolvingReviewJobIds,
   onResolveReview,
   chatEvents = [],
   onPinArtist,
@@ -267,7 +269,7 @@ export function ChatMessageList({
                         <ReviewJobCard
                           key={reviewJob.job_id}
                           job={reviewJob}
-                          busy={busy}
+                          busy={resolvingReviewJobIds ? resolvingReviewJobIds.has(reviewJob.job_id) : busy}
                           fallbackCandidates={findFallbackCandidatesForJob(reviewJob.job_id)}
                           onResolveReview={onResolveReview}
                         />
@@ -357,7 +359,7 @@ export function ChatMessageList({
                   {liveReviewJob?.status === "needs_review" && onResolveReview && (
                     <ReviewJobCard
                       job={liveReviewJob}
-                      busy={busy}
+                      busy={resolvingReviewJobIds ? resolvingReviewJobIds.has(liveReviewJob.job_id) : busy}
                       fallbackCandidates={findFallbackCandidatesForJob(liveReviewJob.job_id)}
                       onResolveReview={onResolveReview}
                     />
