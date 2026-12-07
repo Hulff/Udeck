@@ -8,8 +8,8 @@ import socket
 
 import uvicorn
 
-from .config import AppConfig
-from .main import create_app
+from udeck_api.config import AppConfig
+from udeck_api.main import create_app
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -44,7 +44,9 @@ def main() -> int:
         print(json.dumps({"host": cfg.host, "port": bound_port}), flush=True)
 
     app = create_app(cfg)
-    uvicorn.Server(uvicorn.Config(app, fd=sock.fileno(), log_level="warning")).run()
+    uvicorn.Server(
+        uvicorn.Config(app, host=cfg.host, port=bound_port, log_level="warning")
+    ).run(sockets=[sock])
     return 0
 
 

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shlex
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -105,10 +110,85 @@ def build_command(
         str(dist),
         "--paths",
         str(API_ROOT),
+        "--collect-submodules",
+        "udeck_api",
+        "--collect-submodules",
+        "uvicorn",
+        "--collect-submodules",
+        "anyio",
         "--add-data",
         f"{assets}{sep}packages/llm-assets",
         str(entry),
     ]
+
+
+def smoke_test_binary(binary_path: Path, *, timeout_sec: float = 20.0) -> None:
+    """Spawn the bundled sidecar binary and verify UDECK_READY + /api/health."""
+    if not binary_path.is_file():
+        raise FileNotFoundError(f"Bundled sidecar not found: {binary_path}")
+
+    with tempfile.TemporaryDirectory(prefix="udeck-sidecar-smoke-") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        data_dir = tmp_path / "data"
+        music_dir = tmp_path / "music"
+        music_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["UDECK_READY_LINE"] = "1"
+        env["UDECK_DATA_DIR"] = str(data_dir)
+        env["UDECK_MUSIC_DIR"] = str(music_dir)
+
+        kwargs: dict[str, object] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "env": env,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+        proc = subprocess.Popen(
+            [str(binary_path), "--host", "127.0.0.1", "--port", "0"],
+            **kwargs,  # type: ignore[arg-type]
+        )
+        try:
+            assert proc.stdout is not None
+            ready_line = proc.stdout.readline().strip()
+            if not ready_line.startswith("UDECK_READY "):
+                _, err = proc.communicate(timeout=5)
+                raise RuntimeError(
+                    f"Sidecar did not emit UDECK_READY (got {ready_line!r}, stderr={err!r})"
+                )
+            payload = json.loads(ready_line.split(" ", 1)[1])
+            host = payload["host"]
+            port = int(payload["port"])
+            token = payload["token"]
+
+            url = f"http://{host}:{port}/api/health"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            deadline = time.monotonic() + timeout_sec
+            last_err: Exception | None = None
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        if resp.status == 200:
+                            print(f"Smoke test OK: {url} -> 200")
+                            return
+                except Exception as exc:
+                    last_err = exc
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.15)
+            raise RuntimeError(f"Sidecar health check failed ({last_err!r})")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,6 +202,11 @@ def main(argv: list[str] | None = None) -> int:
         "--target-triple",
         default=None,
         help="Override detected Rust target triple (e.g. x86_64-pc-windows-msvc).",
+    )
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Boot the built sidecar binary and verify UDECK_READY + /api/health after bundling.",
     )
     args = parser.parse_args(argv)
 
@@ -141,7 +226,11 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     proc = subprocess.run(cmd, check=False, **kwargs)  # type: ignore[arg-type]
-    return int(proc.returncode)
+    if proc.returncode != 0:
+        return int(proc.returncode)
+    if args.smoke_test:
+        smoke_test_binary(output_path)
+    return 0
 
 
 if __name__ == "__main__":

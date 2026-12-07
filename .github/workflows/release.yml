@@ -68,11 +68,11 @@ jobs:
           pnpm --filter @udeck/desktop build
       - name: Bundle Python sidecar (Linux)
         if: matrix.platform == 'linux'
-        run: core/python-api/.venv/bin/python scripts/build-sidecar.py
+        run: core/python-api/.venv/bin/python scripts/build-sidecar.py --smoke-test
       - name: Bundle Python sidecar (Windows)
         if: matrix.platform == 'windows'
         shell: bash
-        run: core/python-api/.venv/Scripts/python.exe scripts/build-sidecar.py
+        run: core/python-api/.venv/Scripts/python.exe scripts/build-sidecar.py --smoke-test
       - name: Build and release Tauri bundle
         uses: tauri-apps/tauri-action@v0
         env:

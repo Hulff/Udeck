@@ -23,6 +23,13 @@ if str(TESTS_DIR) not in sys.path:
 
 from test_mpd_client_and_playback import MockMpdServer, MockMpdState  # noqa: E402
 from udeck_api import llm_runtime, media, mpd_managed, platform_utils  # noqa: E402
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _prime_host_asyncio_policy() -> None:
+    """Initialize host asyncio policy before tests monkeypatch sys.platform='win32'."""
+    loop = asyncio.new_event_loop()
+    loop.close()
 from udeck_api.main import _sanitize_player_message  # noqa: E402
 from udeck_api.mpd_client import AsyncMpdClient, MpdEndpoint, discover_endpoint  # noqa: E402
 from udeck_api.mpd_managed import ManagedMpdProcess  # noqa: E402
@@ -338,3 +345,19 @@ def test_probe_audio_uses_utf8_and_trigger_update_bounds_offline_tcp(
     svc = PlaybackService(tmp_path, endpoint=MpdEndpoint(host="127.0.0.1", port=6600), command_timeout=5.0)
     asyncio.run(svc.trigger_update("track.m4a"))
     assert connect_attempts == 1
+
+
+def test_sidecar_entrypoint_is_pyinstaller_and_windows_safe() -> None:
+    main_src = (API_ROOT / "udeck_api" / "__main__.py").read_text(encoding="utf-8")
+    assert "from ." not in main_src
+    assert "from udeck_api.config import AppConfig" in main_src
+    assert "from udeck_api.main import create_app" in main_src
+    assert "fd=sock.fileno()" not in main_src
+    assert "sockets=[sock]" in main_src
+
+    mod = _load_build_sidecar_module()
+    cmd = mod.build_command(target_triple="x86_64-pc-windows-msvc", platform="win32", python_executable="python.exe")
+    pairs = list(zip(cmd, cmd[1:]))
+    assert ("--collect-submodules", "udeck_api") in pairs
+    assert ("--collect-submodules", "uvicorn") in pairs
+    assert ("--collect-submodules", "anyio") in pairs
