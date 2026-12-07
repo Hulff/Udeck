@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .covers import remove_embedded_cover
-from .db import Database
+from .db import _UNSET, Database
 
 THIRTY_DAYS_SEC = 30 * 24 * 60 * 60
 
@@ -26,31 +26,66 @@ def _bump_mtime_if_unchanged(path: Path, prev_mtime_sec: int | None) -> None:
         pass
 
 
-def _read_audio_tags(path: Path) -> dict[str, str]:
+def _parse_int_tag(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    head = text.split("/", 1)[0].strip()
+    return int(head) if head.isdigit() else None
+
+
+def _parse_year_tag(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if len(text) >= 4 and text[:4].isdigit():
+        return int(text[:4])
+    return None
+
+
+def _read_audio_tags(path: Path) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "artist": "",
+        "title": "",
+        "album": "",
+        "album_artist": "",
+        "track_number": None,
+        "disc_number": None,
+        "year": None,
+        "genre": "",
+    }
     try:
         import mutagen
 
         audio = mutagen.File(str(path), easy=True)
         if audio is None:
-            return {"artist": "", "title": "", "album": ""}
+            return empty
         return {
             "artist": str((audio.get("artist") or [""])[0]),
             "title": str((audio.get("title") or [""])[0]),
             "album": str((audio.get("album") or [""])[0]),
+            "album_artist": str((audio.get("albumartist") or [""])[0]),
+            "track_number": _parse_int_tag((audio.get("tracknumber") or [None])[0]),
+            "disc_number": _parse_int_tag((audio.get("discnumber") or [None])[0]),
+            "year": _parse_year_tag((audio.get("date") or [None])[0]),
+            "genre": str((audio.get("genre") or [""])[0]),
         }
     except Exception:
-        return {"artist": "", "title": "", "album": ""}
+        return empty
 
 
 def _write_audio_tags(
     path: Path,
-    artist: str | None,
-    title: str | None,
-    album: str | None = None,
-    album_artist: str | None = None,
-    track_number: int | None = None,
-    disc_number: int | None = None,
-    year: int | None = None,
+    artist: Any = _UNSET,
+    title: Any = _UNSET,
+    album: Any = _UNSET,
+    album_artist: Any = _UNSET,
+    track_number: Any = _UNSET,
+    disc_number: Any = _UNSET,
+    year: Any = _UNSET,
+    genre: Any = _UNSET,
 ) -> None:
     try:
         import mutagen
@@ -58,21 +93,40 @@ def _write_audio_tags(
         audio = mutagen.File(str(path), easy=True)
         if audio is None:
             return
-        tag_map: list[tuple[str, str | None]] = [
-            ("artist", artist if artist else None),
-            ("title", title if title else None),
-            ("album", album if album else None),
-            ("albumartist", album_artist if album_artist else None),
-            ("tracknumber", str(track_number) if track_number is not None else None),
-            ("discnumber", str(disc_number) if disc_number is not None else None),
-            ("date", str(year) if year is not None else None),
+        str_tags: list[tuple[str, Any]] = [
+            ("artist", artist),
+            ("title", title),
+            ("album", album),
+            ("albumartist", album_artist),
+            ("genre", genre),
         ]
-        for key, value in tag_map:
-            if value is not None:
-                try:
-                    audio[key] = [value]
-                except Exception:
-                    pass
+        for key, value in str_tags:
+            if value is _UNSET or value is None:
+                continue
+            text = str(value)
+            try:
+                if text == "":
+                    audio.pop(key, None)
+                else:
+                    audio[key] = [text]
+            except Exception:
+                pass
+
+        int_tags: list[tuple[str, Any]] = [
+            ("tracknumber", track_number),
+            ("discnumber", disc_number),
+            ("date", year),
+        ]
+        for key, value in int_tags:
+            if value is _UNSET:
+                continue
+            try:
+                if value is None:
+                    audio.pop(key, None)
+                else:
+                    audio[key] = [str(value)]
+            except Exception:
+                pass
         audio.save()
     except Exception:
         pass
@@ -144,23 +198,21 @@ def rename_track(db: Database, track_id: str, new_stem: str, now: int | None = N
     return entry
 
 
-def write_track_tags(
+def _apply_track_tag_update(
     db: Database,
-    track_id: str,
-    artist: str | None = None,
-    title: str | None = None,
-    album: str | None = None,
-    album_artist: str | None = None,
-    track_number: int | None = None,
-    disc_number: int | None = None,
-    year: int | None = None,
-    now: int | None = None,
-    retention_days: int = 30,
+    track: dict[str, Any],
+    *,
+    artist: Any = _UNSET,
+    title: Any = _UNSET,
+    album: Any = _UNSET,
+    album_artist: Any = _UNSET,
+    track_number: Any = _UNSET,
+    disc_number: Any = _UNSET,
+    year: Any = _UNSET,
+    genre: Any = _UNSET,
+    labels: Any = _UNSET,
 ) -> dict[str, Any]:
-    """Write audio metadata tags and store prior tag snapshot for undo."""
-    track = db.get_track(track_id)
-    if not track:
-        raise FileNotFoundError(f"Track not found: {track_id}")
+    track_id = track["id"]
     path = Path(track["path"])
     prev_mtime_sec = int(path.stat().st_mtime) if path.exists() else None
     disk_tags = _read_audio_tags(path)
@@ -168,43 +220,135 @@ def write_track_tags(
         "artist": disk_tags["artist"] or track["artist"],
         "title": disk_tags["title"] or track["title"],
         "album": disk_tags["album"] or track.get("album", ""),
+        "album_artist": disk_tags["album_artist"] or track.get("album_artist", ""),
+        "track_number": (
+            disk_tags["track_number"]
+            if disk_tags["track_number"] is not None
+            else track.get("track_number")
+        ),
+        "disc_number": (
+            disk_tags["disc_number"]
+            if disk_tags["disc_number"] is not None
+            else track.get("disc_number")
+        ),
+        "year": (
+            disk_tags["year"]
+            if disk_tags["year"] is not None
+            else track.get("year")
+        ),
+        "genre": disk_tags["genre"] or track.get("genre", ""),
+        "labels": list(track.get("labels") or []),
     }
 
     _write_audio_tags(
         path,
-        artist,
-        title,
-        album,
+        artist=artist,
+        title=title,
+        album=album,
         album_artist=album_artist,
         track_number=track_number,
         disc_number=disc_number,
         year=year,
+        genre=genre,
     )
     _bump_mtime_if_unchanged(path, prev_mtime_sec)
+
     updates: dict[str, Any] = {}
-    if artist is not None and artist != "":
+    if artist is not _UNSET and artist is not None:
         updates["artist"] = artist
-    if title is not None and title != "":
+    if title is not _UNSET and title is not None and title != "":
         updates["title"] = title
-    if album is not None and album != "":
+    if album is not _UNSET and album is not None:
         updates["album"] = album
-    if album_artist is not None and album_artist != "":
+    if album_artist is not _UNSET and album_artist is not None:
         updates["album_artist"] = album_artist
-    if track_number is not None:
+    if track_number is not _UNSET:
         updates["track_number"] = track_number
-    if disc_number is not None:
+    if disc_number is not _UNSET:
         updates["disc_number"] = disc_number
-    if year is not None:
+    if year is not _UNSET:
         updates["year"] = year
+    if genre is not _UNSET and genre is not None:
+        updates["genre"] = genre
+    if labels is not _UNSET and labels is not None:
+        updates["labels"] = list(labels)
+    if path.is_file():
+        updates["file_size_bytes"] = path.stat().st_size
+
     if updates:
         db.update_track_metadata(track_id, **updates)
+
+    return {"track_id": track_id, "path": str(path), "tags": before_tags}
+
+
+def write_track_tags(
+    db: Database,
+    track_id: str,
+    artist: Any = _UNSET,
+    title: Any = _UNSET,
+    album: Any = _UNSET,
+    album_artist: Any = _UNSET,
+    track_number: Any = _UNSET,
+    disc_number: Any = _UNSET,
+    year: Any = _UNSET,
+    genre: Any = _UNSET,
+    labels: Any = _UNSET,
+    now: int | None = None,
+    retention_days: int = 30,
+) -> dict[str, Any]:
+    """Write audio metadata tags and store prior tag snapshot for undo."""
+    track = db.get_track(track_id)
+    if not track:
+        raise FileNotFoundError(f"Track not found: {track_id}")
+    snapshot = _apply_track_tag_update(
+        db,
+        track,
+        artist=artist,
+        title=title,
+        album=album,
+        album_artist=album_artist,
+        track_number=track_number,
+        disc_number=disc_number,
+        year=year,
+        genre=genre,
+        labels=labels,
+    )
 
     ts = int(now if now is not None else time.time())
     entry = {
         "id": uuid.uuid4().hex,
         "action": "write_tags",
-        "targets": [str(path)],
-        "before_state": {"track_id": track_id, "path": str(path), "tags": before_tags},
+        "targets": [snapshot["path"]],
+        "before_state": snapshot,
+        "created_at": ts,
+        "expires_at": ts + max(1, retention_days) * 86_400,
+        "undone": False,
+    }
+    db.insert_activity(entry)
+    return entry
+
+
+def bulk_write_track_tags(
+    db: Database,
+    items: list[tuple[dict[str, Any], dict[str, Any]]],
+    *,
+    now: int | None = None,
+    retention_days: int = 30,
+) -> dict[str, Any]:
+    """Write audio metadata tags across multiple tracks with a single undoable activity entry."""
+    snapshots: list[dict[str, Any]] = []
+    targets: list[str] = []
+    for track, fields in items:
+        snap = _apply_track_tag_update(db, track, **fields)
+        snapshots.append(snap)
+        targets.append(snap["path"])
+
+    ts = int(now if now is not None else time.time())
+    entry = {
+        "id": uuid.uuid4().hex,
+        "action": "write_tags",
+        "targets": targets,
+        "before_state": {"tracks": snapshots},
         "created_at": ts,
         "expires_at": ts + max(1, retention_days) * 86_400,
         "undone": False,
@@ -237,17 +381,43 @@ def undo_activity(db: Database, activity_id: str | None = None) -> dict[str, Any
             shutil.move(str(new_p), str(old_p))
         db.update_track_metadata(state["track_id"], path=str(old_p))
     elif action == "write_tags":
-        tags = state["tags"]
-        path = Path(state["path"])
-        prev_mtime_sec = int(path.stat().st_mtime) if path.exists() else None
-        _write_audio_tags(path, tags.get("artist", ""), tags.get("title", ""), tags.get("album", ""))
-        _bump_mtime_if_unchanged(path, prev_mtime_sec)
-        db.update_track_metadata(
-            state["track_id"],
-            artist=tags.get("artist", ""),
-            title=tags.get("title", ""),
-            album=tags.get("album", ""),
-        )
+        items = state.get("tracks") if isinstance(state.get("tracks"), list) else [state]
+        for item in items:
+            tags = item["tags"]
+            path = Path(item["path"])
+            prev_mtime_sec = int(path.stat().st_mtime) if path.exists() else None
+            _write_audio_tags(
+                path,
+                artist=tags.get("artist", ""),
+                title=tags.get("title", ""),
+                album=tags.get("album", ""),
+                album_artist=tags.get("album_artist", "") if "album_artist" in tags else _UNSET,
+                track_number=tags.get("track_number") if "track_number" in tags else _UNSET,
+                disc_number=tags.get("disc_number") if "disc_number" in tags else _UNSET,
+                year=tags.get("year") if "year" in tags else _UNSET,
+                genre=tags.get("genre", "") if "genre" in tags else _UNSET,
+            )
+            _bump_mtime_if_unchanged(path, prev_mtime_sec)
+            db_updates: dict[str, Any] = {
+                "artist": tags.get("artist", ""),
+                "title": tags.get("title", ""),
+                "album": tags.get("album", ""),
+            }
+            if "album_artist" in tags:
+                db_updates["album_artist"] = tags.get("album_artist", "")
+            if "track_number" in tags:
+                db_updates["track_number"] = tags.get("track_number")
+            if "disc_number" in tags:
+                db_updates["disc_number"] = tags.get("disc_number")
+            if "year" in tags:
+                db_updates["year"] = tags.get("year")
+            if "genre" in tags:
+                db_updates["genre"] = tags.get("genre", "")
+            if "labels" in tags:
+                db_updates["labels"] = tags.get("labels") or []
+            if path.is_file():
+                db_updates["file_size_bytes"] = path.stat().st_size
+            db.update_track_metadata(item["track_id"], **db_updates)
     elif action == "embed_covers":
         for item in state.get("tracks", []):
             path = Path(item["path"])

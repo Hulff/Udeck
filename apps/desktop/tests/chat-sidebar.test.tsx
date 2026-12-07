@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatSession } from "@udeck/contracts";
 import { App } from "../src/App";
+import { resetMockChatSessions } from "../src/mockEngine";
 
 const DEMO_CHAT_SESSIONS_KEY = "udeck.demo.chatSessions.v1";
 
@@ -20,7 +21,60 @@ function getRecentsSection(): HTMLElement {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetMockChatSessions(true);
   window.history.replaceState({}, "", "/chat");
+});
+
+describe("Default chat sessions state", () => {
+  it("starts empty without auto-seeding mock demo chats on a fresh install", async () => {
+    window.localStorage.clear();
+    render(<App initialEngineMode="demo" />);
+
+    const recents = getRecentsSection();
+    await waitFor(() => {
+      expect(within(recents).queryByRole("button", { name: "Under Pressure Queen" })).not.toBeInTheDocument();
+    });
+    expect(getStoredSessionTitles()).toEqual([]);
+  });
+
+  it("purges legacy demo-chat-* entries on first load while preserving real user chats", async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem(
+      DEMO_CHAT_SESSIONS_KEY,
+      JSON.stringify([
+        {
+          session: {
+            id: "demo-chat-under-pressure",
+            title: "Under Pressure Queen",
+            createdAt: "2026-12-05T02:55:00.000Z",
+            updatedAt: "2026-12-05T03:00:00.000Z",
+            messageCount: 2,
+          },
+          messages: [],
+          threadMessages: [],
+        },
+        {
+          session: {
+            id: "user-chat-1",
+            title: "Meu chat real",
+            createdAt: "2026-12-06T10:00:00.000Z",
+            updatedAt: "2026-12-06T10:05:00.000Z",
+            messageCount: 1,
+          },
+          messages: [],
+          threadMessages: [],
+        },
+      ]),
+    );
+    render(<App initialEngineMode="demo" />);
+
+    const recents = getRecentsSection();
+    await waitFor(() => {
+      expect(within(recents).getByRole("button", { name: "Meu chat real" })).toBeInTheDocument();
+    });
+    expect(within(recents).queryByRole("button", { name: "Under Pressure Queen" })).not.toBeInTheDocument();
+    expect(getStoredSessionTitles()).toEqual(["Meu chat real"]);
+  });
 });
 
 describe("Sidebar recent chats list, URL routing, and management", () => {

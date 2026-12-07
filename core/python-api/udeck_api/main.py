@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime
 import inspect
 import json
 import logging
@@ -49,6 +52,7 @@ from .rules import normalize_text
 from .scanner import find_duplicate_groups, reconcile_library, scan_library_dir
 from .security import LocalSecurityMiddleware, consume_confirmed_plan, create_plan
 from .trash import (
+    bulk_write_track_tags,
     move_tracks_to_trash,
     purge_expired_trash,
     rename_track,
@@ -211,6 +215,25 @@ class CoverSettingsRequest(BaseModel):
     square_crop: bool
 
 
+class TrackTagsPatchRequest(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    albumArtist: str | None = None
+    album: str | None = None
+    year: int | None = None
+    trackNumber: int | None = None
+    genre: str | None = None
+    coverRef: str | None = None
+    labels: list[str] | None = None
+
+
+class BulkEditPlanRequest(BaseModel):
+    trackIds: list[str] = Field(min_length=1)
+    patch: TrackTagsPatchRequest
+    addLabels: list[str] | None = None
+    removeLabels: list[str] | None = None
+
+
 _ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\][^\s\"']+|/(?:[^\s/\"']+/)+[^\s\"']*)")
 
 
@@ -239,6 +262,105 @@ def _with_cover_ref(track: dict[str, Any]) -> dict[str, Any]:
         **track,
         "coverRef": f"/api/tracks/{track['id']}/cover" if has_cover else None,
     }
+
+
+def _normalize_tag_text(value: str) -> str:
+    return " ".join(value.strip().split())
+
+
+def _normalize_feat_form(value: str) -> str:
+    collapsed = _normalize_tag_text(value)
+    if not collapsed:
+        return ""
+    collapsed = re.sub(
+        r"\(\s*(?:ft\.?|feat\.?|featuring)\s+([^)]+)\)",
+        r"(feat. \1)",
+        collapsed,
+        flags=re.IGNORECASE,
+    )
+    collapsed = re.sub(
+        r"\b(?:ft\.?|feat\.?|featuring)\b\.?\s*",
+        "feat. ",
+        collapsed,
+        flags=re.IGNORECASE,
+    )
+    return " ".join(collapsed.split())
+
+
+def _normalize_labels_list(labels: list[str] | None) -> list[str]:
+    if not labels:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in labels:
+        clean = _normalize_tag_text(raw)
+        if not clean:
+            continue
+        key = clean.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(clean)
+    return out
+
+
+def _extract_track_tag_patch(
+    patch: TrackTagsPatchRequest,
+) -> tuple[dict[str, Any], str | None]:
+    fields_set = patch.model_fields_set
+    current_year = datetime.now().year
+    tag_kwargs: dict[str, Any] = {}
+
+    if "title" in fields_set:
+        if patch.title is None or not _normalize_tag_text(patch.title):
+            raise HTTPException(
+                status_code=400, detail="O título não pode ficar vazio."
+            )
+        tag_kwargs["title"] = _normalize_feat_form(patch.title)
+    if "artist" in fields_set:
+        tag_kwargs["artist"] = _normalize_feat_form(patch.artist or "")
+    if "albumArtist" in fields_set:
+        tag_kwargs["album_artist"] = _normalize_feat_form(patch.albumArtist or "")
+    if "album" in fields_set:
+        tag_kwargs["album"] = _normalize_tag_text(patch.album or "")
+    if "year" in fields_set:
+        if patch.year is not None and (patch.year < 1900 or patch.year > current_year):
+            raise HTTPException(
+                status_code=400,
+                detail=f"O ano deve estar entre 1900 e {current_year}.",
+            )
+        tag_kwargs["year"] = patch.year
+    if "trackNumber" in fields_set:
+        if patch.trackNumber is not None and patch.trackNumber < 1:
+            raise HTTPException(
+                status_code=400,
+                detail="O número da faixa deve ser um inteiro positivo.",
+            )
+        tag_kwargs["track_number"] = patch.trackNumber
+    if "genre" in fields_set:
+        tag_kwargs["genre"] = _normalize_tag_text(patch.genre or "")
+    if "labels" in fields_set:
+        tag_kwargs["labels"] = _normalize_labels_list(patch.labels)
+
+    cover_ref = patch.coverRef if "coverRef" in fields_set else None
+    return tag_kwargs, cover_ref
+
+
+def _decode_data_image_uri(cover_ref: str | None) -> bytes | None:
+    if not isinstance(cover_ref, str) or not cover_ref.startswith("data:image/"):
+        return None
+    header, sep, b64_payload = cover_ref.partition(",")
+    if not sep or ";base64" not in header.lower():
+        raise HTTPException(
+            status_code=400, detail="Formato de imagem de capa inválido."
+        )
+    try:
+        raw_bytes = base64.b64decode(b64_payload, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(status_code=400, detail="Imagem de capa inválida.") from exc
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Imagem de capa vazia.")
+    return raw_bytes
 
 
 def _match_cleanup_filter(track: dict[str, Any], flt: CleanupFilterInput) -> bool:
@@ -880,6 +1002,18 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         stats = reconcile_library(db, cfg.music_dir, cfg.trash_dir)
         return {**stats, "tracks": [_with_cover_ref(t) for t in db.list_tracks()]}
 
+    @app.get("/api/library/labels")
+    def api_list_library_labels() -> list[str]:
+        return db.list_labels()
+
+    @app.get("/api/library/metadata/suggest")
+    def api_suggest_library_metadata(
+        field: Literal["artist", "album", "genre", "label", "year"],
+        q: str = "",
+        limit: int = Query(default=12, ge=1, le=50),
+    ) -> list[str]:
+        return db.suggest_metadata(field, q, limit=limit)
+
     @app.get("/api/tracks/{track_id}/cover")
     def api_get_track_cover(track_id: str) -> Response:
         track = db.get_track(track_id)
@@ -1282,6 +1416,154 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         )
         return entry
 
+    @app.post("/api/tracks/tags/bulk")
+    def api_bulk_update_track_tags(
+        body: BulkEditPlanRequest, background_tasks: BackgroundTasks
+    ) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(body.trackIds))
+        tracks_by_id: list[dict[str, Any]] = []
+        for tid in unique_ids:
+            track = db.get_track(tid)
+            if not track:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Faixa não encontrada. Atualize a biblioteca.",
+                )
+            tracks_by_id.append(track)
+
+        base_kwargs, cover_ref = _extract_track_tag_patch(body.patch)
+        raw_cover = _decode_data_image_uri(cover_ref)
+        jpeg_bytes: bytes | None = None
+        if raw_cover is not None:
+            for track in tracks_by_id:
+                if not Path(track["path"]).is_file():
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Arquivo de áudio não encontrado no disco.",
+                    )
+            try:
+                square_crop = covers.get_square_crop_setting(db)
+                jpeg_bytes = covers.prepare_cover_jpeg(
+                    raw_cover, square_crop=square_crop
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Não foi possível processar a imagem de capa.",
+                ) from exc
+
+        add_labels = _normalize_labels_list(body.addLabels)
+        remove_set = {lbl.casefold() for lbl in _normalize_labels_list(body.removeLabels)}
+        has_label_ops = (
+            "labels" in base_kwargs or bool(add_labels) or bool(remove_set)
+        )
+
+        items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for track in tracks_by_id:
+            per_track_kwargs = dict(base_kwargs)
+            if has_label_ops:
+                current_labels = (
+                    list(base_kwargs["labels"])
+                    if "labels" in base_kwargs
+                    else list(track.get("labels") or [])
+                )
+                if add_labels:
+                    current_labels = _normalize_labels_list(
+                        [*current_labels, *add_labels]
+                    )
+                if remove_set:
+                    current_labels = [
+                        lbl for lbl in current_labels if lbl.casefold() not in remove_set
+                    ]
+                per_track_kwargs["labels"] = current_labels
+            items.append((track, per_track_kwargs))
+
+        entry = bulk_write_track_tags(
+            db, items, retention_days=cfg.retention_days
+        )
+
+        if jpeg_bytes is not None:
+            for track in tracks_by_id:
+                dest_path = Path(track["path"])
+                try:
+                    covers.embed_cover_bytes(dest_path, jpeg_bytes)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Não foi possível gravar a imagem de capa.",
+                    ) from exc
+                file_size = dest_path.stat().st_size if dest_path.is_file() else 0
+                db.update_track_metadata(
+                    track["id"], has_cover=1, file_size_bytes=file_size
+                )
+
+        affected_paths = [str(track["path"]) for track in tracks_by_id]
+        _schedule_library_updates(background_tasks, affected_paths, rescan=True)
+        updated_tracks = [
+            _with_cover_ref(updated)
+            for track in tracks_by_id
+            if (updated := db.get_track(track["id"])) is not None
+        ]
+        return {"updated": updated_tracks, "activityId": entry["id"]}
+
+    @app.patch("/api/tracks/{track_id}/tags")
+    def api_update_track_tags(
+        track_id: str,
+        body: TrackTagsPatchRequest,
+        background_tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
+        track = db.get_track(track_id)
+        if not track:
+            raise HTTPException(
+                status_code=404,
+                detail="Faixa não encontrada. Atualize a biblioteca.",
+            )
+        tag_kwargs, cover_ref = _extract_track_tag_patch(body)
+        raw_cover = _decode_data_image_uri(cover_ref)
+        jpeg_bytes: bytes | None = None
+        dest_path = Path(track["path"])
+        if raw_cover is not None:
+            if not dest_path.is_file():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Arquivo de áudio não encontrado no disco.",
+                )
+            try:
+                square_crop = covers.get_square_crop_setting(db)
+                jpeg_bytes = covers.prepare_cover_jpeg(
+                    raw_cover, square_crop=square_crop
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Não foi possível processar a imagem de capa.",
+                ) from exc
+
+        write_track_tags(
+            db,
+            track_id,
+            **tag_kwargs,
+            retention_days=cfg.retention_days,
+        )
+
+        if jpeg_bytes is not None:
+            try:
+                covers.embed_cover_bytes(dest_path, jpeg_bytes)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Não foi possível gravar a imagem de capa.",
+                ) from exc
+            file_size = dest_path.stat().st_size if dest_path.is_file() else 0
+            db.update_track_metadata(
+                track_id, has_cover=1, file_size_bytes=file_size
+            )
+
+        _schedule_library_updates(background_tasks, [track["path"]], rescan=True)
+        updated = db.get_track(track_id)
+        assert updated is not None
+        return _with_cover_ref(updated)
+
     @app.post("/api/tracks/trash/plan")
     def api_plan_trash_tracks(body: TracksTrashPlanRequest) -> dict[str, Any]:
         unique_ids = list(
@@ -1352,12 +1634,18 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 affected_paths.append(str(state["old_path"]))
             if state.get("new_path"):
                 affected_paths.append(str(state["new_path"]))
-        elif action == "write_tags" and state.get("path"):
-            affected_paths.append(str(state["path"]))
+        elif action == "write_tags":
+            if state.get("path"):
+                affected_paths.append(str(state["path"]))
+            for item in state.get("tracks", []) or []:
+                if isinstance(item, dict) and item.get("path"):
+                    affected_paths.append(str(item["path"]))
         elif action == "embed_covers":
             affected_paths.extend(str(p) for p in entry.get("targets", []))
         _schedule_library_updates(
-            background_tasks, affected_paths, rescan=(action == "embed_covers")
+            background_tasks,
+            affected_paths,
+            rescan=(action in ("embed_covers", "write_tags")),
         )
         return entry
 

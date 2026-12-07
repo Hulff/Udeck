@@ -417,4 +417,187 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.keyDown(rows[0], { key: "Enter" });
     expect(await screen.findByRole("dialog", { name: "Editar tags" })).toBeInTheDocument();
   });
+
+  it("opens custom tag suggestion listbox on focus for Artista, Álbum, Artista do álbum, and Gênero, filters accent-insensitively, and marks dirty on click", async () => {
+    const { engine } = makeMetadataTestEngine([
+      {
+        id: "s1",
+        path: "Music/TrackOne.m4a",
+        title: "Track One",
+        artist: "Polyphia",
+        album: "",
+        year: 2022,
+        genre: "Rock",
+        labels: [],
+        duration_sec: 190,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 4_500_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000002,
+      },
+      {
+        id: "s2",
+        path: "Music/TrackTwo.m4a",
+        title: "Track Two",
+        artist: "Daft Punk",
+        album: "Discovery",
+        year: 2001,
+        genre: "Eletrônica",
+        labels: ["Estudo"],
+        duration_sec: 210,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 5_100_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000001,
+      },
+    ]);
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Track One");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Editar" })[0]);
+    const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
+    expect(drawer.querySelector("datalist")).toBeNull();
+
+    // 1. Artista already has "Polyphia" -> focusing still shows all suggestions ("Polyphia" and "Daft Punk")
+    const artistInput = within(drawer).getByLabelText("Artista");
+    fireEvent.focus(artistInput);
+    const artistList = await within(drawer).findByRole("listbox");
+    expect(within(artistList).getByRole("option", { name: "Polyphia" })).toBeInTheDocument();
+    const daftOption = within(artistList).getByRole("option", { name: "Daft Punk" });
+    expect(daftOption).toHaveClass("min-h-[44px]");
+
+    // Clicking via mouseDown populates field and marks drawer dirty
+    fireEvent.mouseDown(daftOption);
+    expect(artistInput).toHaveValue("Daft Punk");
+    expect(within(drawer).queryByRole("listbox")).not.toBeInTheDocument();
+    expect(within(drawer).getByText("Alterações não salvas")).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "Salvar" })).not.toBeDisabled();
+
+    // 2. Artista do álbum has its own live artist suggestions
+    const albumArtistInput = within(drawer).getByLabelText("Artista do álbum");
+    fireEvent.focus(albumArtistInput);
+    const albumArtistList = await within(drawer).findByRole("listbox");
+    expect(within(albumArtistList).getByRole("option", { name: "Polyphia" })).toBeInTheDocument();
+    fireEvent.blur(albumArtistInput);
+    expect(within(drawer).queryByRole("listbox")).not.toBeInTheDocument();
+
+    // 3. Álbum is empty -> focusing shows suggestions immediately; clicking populates field
+    const albumInput = within(drawer).getByLabelText("Álbum");
+    fireEvent.focus(albumInput);
+    const albumList = await within(drawer).findByRole("listbox");
+    const discoveryOption = within(albumList).getByRole("option", { name: "Discovery" });
+    fireEvent.click(discoveryOption);
+    expect(albumInput).toHaveValue("Discovery");
+    expect(within(drawer).queryByRole("listbox")).not.toBeInTheDocument();
+
+    // 4. Gênero already has "Rock" -> focusing shows all genres; typing accent-insensitively matches "Eletrônica"
+    const genreInput = within(drawer).getByLabelText("Gênero");
+    fireEvent.focus(genreInput);
+    const genreList = await within(drawer).findByRole("listbox");
+    expect(within(genreList).getByRole("option", { name: "Rock" })).toBeInTheDocument();
+    expect(within(genreList).getByRole("option", { name: "Jazz" })).toBeInTheDocument();
+    expect(within(genreList).getByRole("option", { name: "Eletrônica" })).toBeInTheDocument();
+
+    fireEvent.change(genreInput, { target: { value: "eletronica" } });
+    const filteredGenreList = await within(drawer).findByRole("listbox");
+    expect(within(filteredGenreList).getByRole("option", { name: "Eletrônica" })).toBeInTheDocument();
+    expect(within(filteredGenreList).queryByRole("option", { name: "Jazz" })).not.toBeInTheDocument();
+  });
+
+  it("navigates suggestions with ArrowDown + Enter, closes dropdown on Escape without discarding drawer, and adds label chip immediately on select", async () => {
+    const { engine } = makeMetadataTestEngine([
+      {
+        id: "k1",
+        path: "Music/K1.m4a",
+        title: "Faixa Um",
+        artist: "Polyphia",
+        album: "NLND",
+        year: 2018,
+        genre: "Rock",
+        labels: [],
+        duration_sec: 180,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 4_000_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000002,
+      },
+      {
+        id: "k2",
+        path: "Music/K2.m4a",
+        title: "Faixa Dois",
+        artist: "Chico Buarque",
+        album: "Construção",
+        year: 1971,
+        genre: "MPB",
+        labels: ["Estudo", "Ao vivo"],
+        duration_sec: 240,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 5_000_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000001,
+      },
+    ]);
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Faixa Um");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Editar" })[0]);
+    const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
+
+    // ArrowDown + Enter selects second artist ("Chico Buarque")
+    const artistInput = within(drawer).getByLabelText("Artista");
+    fireEvent.focus(artistInput);
+    await within(drawer).findByRole("listbox");
+    fireEvent.keyDown(artistInput, { key: "ArrowDown" });
+    fireEvent.keyDown(artistInput, { key: "ArrowDown" });
+    fireEvent.keyDown(artistInput, { key: "Enter" });
+    expect(artistInput).toHaveValue("Chico Buarque");
+    expect(within(drawer).queryByRole("listbox")).not.toBeInTheDocument();
+    expect(within(drawer).getByText("Alterações não salvas")).toBeInTheDocument();
+
+    // Escape closes open suggestion listbox without triggering discard prompt or closing drawer
+    const genreInput = within(drawer).getByLabelText("Gênero");
+    fireEvent.focus(genreInput);
+    expect(await within(drawer).findByRole("listbox")).toBeInTheDocument();
+    fireEvent.keyDown(genreInput, { key: "Escape" });
+    expect(within(drawer).queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Editar tags" })).toBeInTheDocument();
+    expect(within(drawer).queryByRole("alert")).not.toBeInTheDocument();
+
+    // Selecting a label suggestion adds chip immediately and clears input
+    const labelInput = within(drawer).getByLabelText("Nova etiqueta");
+    fireEvent.focus(labelInput);
+    const labelList = await within(drawer).findByRole("listbox");
+    fireEvent.mouseDown(within(labelList).getByRole("option", { name: "Estudo" }));
+    expect(within(drawer).getByRole("button", { name: "Remover etiqueta Estudo" })).toBeInTheDocument();
+    expect(labelInput).toHaveValue("");
+
+    // ArrowDown + Enter on label suggestion also adds chip immediately
+    fireEvent.focus(labelInput);
+    await within(drawer).findByRole("listbox");
+    fireEvent.keyDown(labelInput, { key: "ArrowDown" });
+    fireEvent.keyDown(labelInput, { key: "ArrowDown" });
+    fireEvent.keyDown(labelInput, { key: "Enter" });
+    expect(within(drawer).getByRole("button", { name: "Remover etiqueta Ao vivo" })).toBeInTheDocument();
+    expect(labelInput).toHaveValue("");
+  });
 });

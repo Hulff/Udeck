@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TagSuggestionInput } from "@/components/TagSuggestionInput";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 
 interface TrackTagEditorDrawerProps {
@@ -35,6 +36,55 @@ function resolveSharedValue<T>(items: Track[], getter: (t: Track) => T): { mixed
   const first = getter(items[0]);
   const allSame = items.every((t) => getter(t) === first);
   return allSame ? { mixed: false, value: first } : { mixed: true, value: undefined };
+}
+
+function useMetadataSuggestions(
+  field: MetadataSuggestField,
+  query: string,
+  suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>,
+): string[] {
+  const [baseSuggestions, setBaseSuggestions] = useState<string[]>([]);
+  const [querySuggestions, setQuerySuggestions] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void suggestMetadata(field, "")
+      .then((items) => {
+        if (!cancelled) setBaseSuggestions(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [field, suggestMetadata]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!query.trim()) {
+      setQuerySuggestions([]);
+      return;
+    }
+    void suggestMetadata(field, query)
+      .then((items) => {
+        if (!cancelled) setQuerySuggestions(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [field, query, suggestMetadata]);
+
+  return useMemo(() => {
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const item of [...querySuggestions, ...baseSuggestions]) {
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      merged.push(trimmed);
+    }
+    return merged;
+  }, [baseSuggestions, querySuggestions]);
 }
 
 /** Format track path for display without ever exposing an absolute filesystem path. */
@@ -107,26 +157,29 @@ export function TrackTagEditorDrawer({
   const [saving, setSaving] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
-  const [artistSuggestions, setArtistSuggestions] = useState<string[]>([]);
-  const [albumSuggestions, setAlbumSuggestions] = useState<string[]>([]);
-  const [genreSuggestions, setGenreSuggestions] = useState<string[]>([]);
-  const [labelSuggestions, setLabelSuggestions] = useState<string[]>([]);
+  const artistSuggestions = useMetadataSuggestions("artist", artist, suggestMetadata);
+  const albumArtistSuggestions = useMetadataSuggestions("artist", albumArtist, suggestMetadata);
+  const albumSuggestions = useMetadataSuggestions("album", album, suggestMetadata);
+  const genreSuggestions = useMetadataSuggestions("genre", genre, suggestMetadata);
+  const labelSuggestions = useMetadataSuggestions("label", labelDraft, suggestMetadata);
 
-  useEffect(() => {
-    void suggestMetadata("artist", artist).then(setArtistSuggestions).catch(() => undefined);
-  }, [artist, suggestMetadata]);
-
-  useEffect(() => {
-    void suggestMetadata("album", album).then(setAlbumSuggestions).catch(() => undefined);
-  }, [album, suggestMetadata]);
-
-  useEffect(() => {
-    void suggestMetadata("genre", genre).then(setGenreSuggestions).catch(() => undefined);
-  }, [genre, suggestMetadata]);
-
-  useEffect(() => {
-    void suggestMetadata("label", labelDraft).then(setLabelSuggestions).catch(() => undefined);
-  }, [labelDraft, suggestMetadata]);
+  const yearSuggestions = useMemo(() => {
+    const trackYears = tracks
+      .map((t) => t.year)
+      .filter((y): y is number => typeof y === "number" && Number.isInteger(y))
+      .sort((a, b) => b - a)
+      .map((y) => String(y));
+    const currentYear = new Date().getFullYear();
+    const defaults = [
+      String(currentYear),
+      String(currentYear - 1),
+      String(currentYear - 2),
+      String(currentYear - 3),
+      "2020",
+      "2010",
+    ];
+    return Array.from(new Set([...trackYears, ...defaults])).slice(0, 8);
+  }, [tracks]);
 
   const labelsDirty = isBulk
     ? addLabels.length > 0
@@ -270,6 +323,16 @@ export function TrackTagEditorDrawer({
           event.preventDefault();
           titleInputRef.current?.focus();
         }}
+        onEscapeKeyDown={(event) => {
+          const target = event.target;
+          const isComboboxOpen =
+            target instanceof HTMLElement &&
+            target.getAttribute("role") === "combobox" &&
+            target.getAttribute("aria-expanded") === "true";
+          if (isComboboxOpen || formRef.current?.querySelector('[role="listbox"]')) {
+            event.preventDefault();
+          }
+        }}
         onKeyDown={(event) => {
           if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
             event.preventDefault();
@@ -361,22 +424,16 @@ export function TrackTagEditorDrawer({
 
               <div>
                 <Label htmlFor={`${baseId}-artist`}>Artista</Label>
-                <Input
+                <TagSuggestionInput
                   id={`${baseId}-artist`}
-                  type="text"
-                  list={`${baseId}-suggest-artist`}
                   value={artist}
+                  suggestions={artistSuggestions}
                   placeholder={isBulk && sharedArtist.mixed ? "Vários valores" : "Nome do artista"}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     markDirty("artist");
-                    setArtist(e.target.value);
+                    setArtist(val);
                   }}
                 />
-                <datalist id={`${baseId}-suggest-artist`}>
-                  {artistSuggestions.map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
               </div>
             </section>
 
@@ -388,52 +445,46 @@ export function TrackTagEditorDrawer({
 
               <div>
                 <Label htmlFor={`${baseId}-album-artist`}>Artista do álbum</Label>
-                <Input
+                <TagSuggestionInput
                   id={`${baseId}-album-artist`}
-                  type="text"
                   value={albumArtist}
+                  suggestions={albumArtistSuggestions}
                   placeholder={isBulk && sharedAlbumArtist.mixed ? "Vários valores" : "Artista principal do álbum"}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     markDirty("albumArtist");
-                    setAlbumArtist(e.target.value);
+                    setAlbumArtist(val);
                   }}
                 />
               </div>
 
               <div>
                 <Label htmlFor={`${baseId}-album`}>Álbum</Label>
-                <Input
+                <TagSuggestionInput
                   id={`${baseId}-album`}
-                  type="text"
-                  list={`${baseId}-suggest-album`}
                   value={album}
+                  suggestions={albumSuggestions}
                   placeholder={isBulk && sharedAlbum.mixed ? "Vários valores" : "Nome do álbum"}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     markDirty("album");
-                    setAlbum(e.target.value);
+                    setAlbum(val);
                   }}
                 />
-                <datalist id={`${baseId}-suggest-album`}>
-                  {albumSuggestions.map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label htmlFor={`${baseId}-year`}>Ano</Label>
-                  <Input
+                  <TagSuggestionInput
                     id={`${baseId}-year`}
-                    type="text"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     value={yearText}
+                    suggestions={yearSuggestions}
                     aria-invalid={Boolean(errors.year)}
                     placeholder={isBulk && sharedYear.mixed ? "Vários valores" : "2024"}
-                    onChange={(e) => {
+                    onChange={(val) => {
                       markDirty("year");
-                      setYearText(e.target.value);
+                      setYearText(val);
                     }}
                   />
                   {errors.year && <small className="field-error mt-1 block">{errors.year}</small>}
@@ -467,22 +518,16 @@ export function TrackTagEditorDrawer({
 
               <div>
                 <Label htmlFor={`${baseId}-genre`}>Gênero</Label>
-                <Input
+                <TagSuggestionInput
                   id={`${baseId}-genre`}
-                  type="text"
-                  list={`${baseId}-suggest-genre`}
                   value={genre}
+                  suggestions={genreSuggestions}
                   placeholder={isBulk && sharedGenre.mixed ? "Vários valores" : "Ex.: Rock, Jazz"}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     markDirty("genre");
-                    setGenre(e.target.value);
+                    setGenre(val);
                   }}
                 />
-                <datalist id={`${baseId}-suggest-genre`}>
-                  {genreSuggestions.map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
               </div>
             </section>
 
@@ -497,30 +542,31 @@ export function TrackTagEditorDrawer({
               <div>
                 <Label htmlFor={`${baseId}-label`}>Etiquetas</Label>
                 <div className="flex gap-2">
-                  <Input
-                    id={`${baseId}-label`}
-                    type="text"
-                    list={`${baseId}-suggest-label`}
-                    value={labelDraft}
-                    placeholder="Nova etiqueta..."
-                    aria-label="Nova etiqueta"
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val.includes(",")) {
-                        const parts = val.split(",");
-                        for (const p of parts.slice(0, -1)) addLabelValue(p);
-                        setLabelDraft(parts[parts.length - 1] ?? "");
-                      } else {
-                        setLabelDraft(val);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === ",") {
-                        e.preventDefault();
-                        addLabelValue(labelDraft);
-                      }
-                    }}
-                  />
+                  <div className="min-w-0 flex-1">
+                    <TagSuggestionInput
+                      id={`${baseId}-label`}
+                      value={labelDraft}
+                      suggestions={labelSuggestions}
+                      placeholder="Nova etiqueta..."
+                      aria-label="Nova etiqueta"
+                      onChange={(val) => {
+                        if (val.includes(",")) {
+                          const parts = val.split(",");
+                          for (const p of parts.slice(0, -1)) addLabelValue(p);
+                          setLabelDraft(parts[parts.length - 1] ?? "");
+                        } else {
+                          setLabelDraft(val);
+                        }
+                      }}
+                      onSelectSuggestion={(val) => addLabelValue(val)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === ",") {
+                          e.preventDefault();
+                          addLabelValue(labelDraft);
+                        }
+                      }}
+                    />
+                  </div>
                   <Button
                     type="button"
                     variant="secondary"
@@ -531,11 +577,6 @@ export function TrackTagEditorDrawer({
                     <Plus size={16} />
                   </Button>
                 </div>
-                <datalist id={`${baseId}-suggest-label`}>
-                  {labelSuggestions.map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
                 {(isBulk ? addLabels : labels).length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {(isBulk ? addLabels : labels).map((lbl) => (

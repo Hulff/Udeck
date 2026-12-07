@@ -55,6 +55,24 @@ def reconcile_library(db: Database, music_dir: Path, trash_dir: Path) -> dict[st
             "title": title,
             "artist": artist,
             "album": album,
+            "album_artist": tags.get("album_artist") or (existing.get("album_artist", "") if existing else ""),
+            "track_number": (
+                tags.get("track_number")
+                if tags.get("track_number") is not None
+                else (existing.get("track_number") if existing else None)
+            ),
+            "disc_number": (
+                tags.get("disc_number")
+                if tags.get("disc_number") is not None
+                else (existing.get("disc_number") if existing else None)
+            ),
+            "year": (
+                tags.get("year")
+                if tags.get("year") is not None
+                else (existing.get("year") if existing else None)
+            ),
+            "genre": tags.get("genre") or (existing.get("genre", "") if existing else ""),
+            "labels": list(existing.get("labels") or []) if existing else [],
             "duration_sec": probed["duration_sec"],
             "bitrate_kbps": probed["bitrate_kbps"],
             "codec": probed["codec"],

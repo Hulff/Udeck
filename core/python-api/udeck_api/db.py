@@ -5,10 +5,21 @@ import json
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_UNSET = object()
+
+
+def _fold_text(value: str) -> str:
+    """Fold case and strip combining accents for metadata matching."""
+    nfkd = unicodedata.normalize("NFKD", value)
+    stripped = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(stripped.casefold().split())
 
 
 class Database:
@@ -128,6 +139,8 @@ class Database:
             ("track_number", "INTEGER"),
             ("disc_number", "INTEGER"),
             ("year", "INTEGER"),
+            ("genre", "TEXT NOT NULL DEFAULT ''"),
+            ("labels_json", "TEXT NOT NULL DEFAULT '[]'"),
         ):
             if col_name not in track_cols:
                 self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {col_name} {col_def}")
@@ -157,14 +170,34 @@ class Database:
 
     # --- Tracks ---
     def upsert_track(self, track: dict[str, Any]) -> str:
+        raw_labels = track.get("labels")
+        if raw_labels is None and "labels_json" in track:
+            labels_json = str(track["labels_json"] or "[]")
+        else:
+            clean_labels = [
+                str(lbl).strip()
+                for lbl in (raw_labels or [])
+                if isinstance(lbl, str) and lbl.strip()
+            ]
+            labels_json = json.dumps(clean_labels, ensure_ascii=False)
+        album_artist = (
+            track.get("album_artist")
+            if "album_artist" in track
+            else track.get("albumArtist", "")
+        )
+        track_number = (
+            track.get("track_number")
+            if "track_number" in track
+            else track.get("trackNumber")
+        )
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO tracks (
                     id, path, title, artist, album, album_artist, track_number, disc_number, year,
-                    duration_sec, bitrate_kbps, codec, file_size_bytes, has_cover, fingerprint,
-                    is_live, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    genre, labels_json, duration_sec, bitrate_kbps, codec, file_size_bytes,
+                    has_cover, fingerprint, is_live, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     title=excluded.title,
                     artist=excluded.artist,
@@ -173,6 +206,8 @@ class Database:
                     track_number=COALESCE(excluded.track_number, tracks.track_number),
                     disc_number=COALESCE(excluded.disc_number, tracks.disc_number),
                     year=COALESCE(excluded.year, tracks.year),
+                    genre=COALESCE(NULLIF(excluded.genre, ''), tracks.genre),
+                    labels_json=CASE WHEN excluded.labels_json != '[]' THEN excluded.labels_json ELSE tracks.labels_json END,
                     duration_sec=excluded.duration_sec,
                     bitrate_kbps=excluded.bitrate_kbps,
                     codec=excluded.codec,
@@ -188,10 +223,12 @@ class Database:
                     track["title"],
                     track["artist"],
                     track.get("album", ""),
-                    track.get("album_artist", ""),
-                    track.get("track_number"),
+                    album_artist or "",
+                    track_number,
                     track.get("disc_number"),
                     track.get("year"),
+                    track.get("genre", "") or "",
+                    labels_json,
                     int(track.get("duration_sec", 0)),
                     int(track.get("bitrate_kbps", 0)),
                     track.get("codec", ""),
@@ -208,16 +245,43 @@ class Database:
             return str(row["id"]) if row else str(track["id"])
 
     def _row_to_track(self, row: sqlite3.Row) -> dict[str, Any]:
+        album_artist = str(row["album_artist"] or "")
+        track_number = row["track_number"]
+        genre = str(row["genre"] or "")
+        try:
+            raw_labels = json.loads(row["labels_json"] or "[]")
+            labels = (
+                [str(lbl) for lbl in raw_labels if isinstance(lbl, str) and lbl.strip()]
+                if isinstance(raw_labels, list)
+                else []
+            )
+        except (TypeError, ValueError):
+            labels = []
+        title = row["title"]
+        artist = row["artist"]
+        album = row["album"]
+        year = row["year"]
+        tags_complete = bool(
+            str(title or "").strip()
+            and str(artist or "").strip()
+            and str(album or "").strip()
+            and year is not None
+        )
         return {
             "id": row["id"],
             "path": row["path"],
-            "title": row["title"],
-            "artist": row["artist"],
-            "album": row["album"],
-            "album_artist": row["album_artist"] or "",
-            "track_number": row["track_number"],
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "album_artist": album_artist,
+            "albumArtist": album_artist,
+            "track_number": track_number,
+            "trackNumber": track_number,
             "disc_number": row["disc_number"],
-            "year": row["year"],
+            "year": year,
+            "genre": genre,
+            "labels": labels,
+            "tagsComplete": tags_complete,
             "duration_sec": row["duration_sec"],
             "bitrate_kbps": row["bitrate_kbps"],
             "codec": row["codec"],
@@ -266,14 +330,139 @@ class Database:
             self._conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
             self._conn.commit()
 
-    def update_track_metadata(self, track_id: str, **fields: Any) -> None:
-        if not fields:
+    def update_track_metadata(
+        self,
+        track_id: str,
+        *,
+        title: Any = _UNSET,
+        artist: Any = _UNSET,
+        album: Any = _UNSET,
+        album_artist: Any = _UNSET,
+        track_number: Any = _UNSET,
+        disc_number: Any = _UNSET,
+        year: Any = _UNSET,
+        genre: Any = _UNSET,
+        labels: Any = _UNSET,
+        **fields: Any,
+    ) -> None:
+        updates: dict[str, Any] = {}
+        if title is not _UNSET:
+            updates["title"] = "" if title is None else str(title)
+        if artist is not _UNSET:
+            updates["artist"] = "" if artist is None else str(artist)
+        if album is not _UNSET:
+            updates["album"] = "" if album is None else str(album)
+        if album_artist is not _UNSET:
+            updates["album_artist"] = "" if album_artist is None else str(album_artist)
+        if track_number is not _UNSET:
+            updates["track_number"] = track_number
+        if disc_number is not _UNSET:
+            updates["disc_number"] = disc_number
+        if year is not _UNSET:
+            updates["year"] = year
+        if genre is not _UNSET:
+            updates["genre"] = "" if genre is None else str(genre)
+        if labels is not _UNSET:
+            clean_labels = [
+                str(lbl).strip()
+                for lbl in (labels or [])
+                if isinstance(lbl, str) and lbl.strip()
+            ]
+            updates["labels_json"] = json.dumps(clean_labels, ensure_ascii=False)
+
+        for key, value in fields.items():
+            if value is _UNSET:
+                continue
+            if key == "albumArtist":
+                updates["album_artist"] = "" if value is None else str(value)
+            elif key == "trackNumber":
+                updates["track_number"] = value
+            else:
+                updates[key] = value
+
+        if not updates:
             return
-        cols = ", ".join(f"{k} = ?" for k in fields)
-        vals = list(fields.values()) + [track_id]
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [track_id]
         with self._lock:
             self._conn.execute(f"UPDATE tracks SET {cols} WHERE id = ?", vals)
             self._conn.commit()
+
+    def list_labels(self) -> list[str]:
+        """Return sorted unique labels across present tracks."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT labels_json FROM tracks WHERE status != 'missing'"
+            ).fetchall()
+        seen: dict[str, str] = {}
+        for row in rows:
+            try:
+                parsed = json.loads(row["labels_json"] or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(parsed, list):
+                continue
+            for raw in parsed:
+                if not isinstance(raw, str):
+                    continue
+                clean = " ".join(raw.split())
+                if not clean:
+                    continue
+                key = clean.casefold()
+                if key not in seen:
+                    seen[key] = clean
+        return sorted(seen.values(), key=lambda s: (s.casefold(), s))
+
+    def suggest_metadata(self, field: str, query: str = "", limit: int = 12) -> list[str]:
+        """Suggest distinct metadata values ranked by prefix/substring match, frequency, and name."""
+        norm_field = (field or "").strip().lower()
+        if norm_field not in {"artist", "album", "genre", "label", "year"}:
+            raise ValueError(f"Unsupported suggest field: {field}")
+        if limit <= 0:
+            return []
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT artist, album, genre, labels_json, year FROM tracks WHERE status != 'missing'"
+            ).fetchall()
+
+        counts: Counter[str] = Counter()
+        for row in rows:
+            if norm_field == "label":
+                try:
+                    parsed = json.loads(row["labels_json"] or "[]")
+                except (TypeError, ValueError):
+                    parsed = []
+                if isinstance(parsed, list):
+                    for raw in parsed:
+                        if isinstance(raw, str):
+                            val = " ".join(raw.split())
+                            if val:
+                                counts[val] += 1
+            elif norm_field == "year":
+                if row["year"] is not None:
+                    counts[str(row["year"])] += 1
+            else:
+                raw = row[norm_field]
+                if isinstance(raw, str):
+                    val = " ".join(raw.split())
+                    if val:
+                        counts[val] += 1
+
+        norm_q = _fold_text(query)
+        if not norm_q:
+            ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold(), item[0]))
+            return [val for val, _ in ranked[:limit]]
+
+        matched: list[tuple[int, int, str, str]] = []
+        for val, count in counts.items():
+            folded = _fold_text(val)
+            if norm_q not in folded:
+                continue
+            rank = 0 if folded.startswith(norm_q) else 1
+            matched.append((rank, -count, val.casefold(), val))
+        matched.sort()
+        return [item[3] for item in matched[:limit]]
 
     # --- Download Jobs ---
     def save_job(self, job: dict[str, Any]) -> None:

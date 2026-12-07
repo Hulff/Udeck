@@ -759,23 +759,41 @@ function hasLocalStorage(): boolean {
   }
 }
 
+const DEMO_CHAT_SESSIONS_PURGED_SEEDS_KEY = "udeck.demo.chatSessions.purgedSeeds.v1";
+const LEGACY_SEEDED_CHAT_IDS = new Set([
+  "demo-chat-under-pressure",
+  "demo-chat-fear-of-the-dark",
+  "demo-chat-polyphia-latest",
+  "demo-chat-daft-punk",
+  "demo-chat-tom-jobim",
+]);
+
 function loadDemoChatSessions(): StoredMockChatSession[] {
   if (hasLocalStorage()) {
     try {
       const raw = window.localStorage.getItem(DEMO_CHAT_SESSIONS_STORAGE_KEY);
       if (raw === null) {
-        const seeded = makeSeededChatSessions();
-        window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(seeded));
-        return seeded;
+        window.localStorage.setItem(DEMO_CHAT_SESSIONS_PURGED_SEEDS_KEY, "1");
+        window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, "[]");
+        return [];
       }
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
-        return parsed as StoredMockChatSession[];
+        const list = parsed as StoredMockChatSession[];
+        if (!window.localStorage.getItem(DEMO_CHAT_SESSIONS_PURGED_SEEDS_KEY)) {
+          window.localStorage.setItem(DEMO_CHAT_SESSIONS_PURGED_SEEDS_KEY, "1");
+          const cleaned = list.filter((entry) => !LEGACY_SEEDED_CHAT_IDS.has(entry?.session?.id));
+          if (cleaned.length !== list.length) {
+            window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(cleaned));
+            return cleaned;
+          }
+        }
+        return list;
       }
     } catch { /* ignore storage errors */ }
   }
   if (inMemorySessionFallback === null) {
-    inMemorySessionFallback = makeSeededChatSessions();
+    inMemorySessionFallback = [];
   }
   return inMemorySessionFallback;
 }
@@ -808,11 +826,12 @@ function saveDemoChatSessions(sessions: StoredMockChatSession[]): void {
   inMemorySessionFallback = kept;
 }
 
-/** Reset mock chat sessions store (re-seeds by default, or leaves empty when seed=false). */
-export function resetMockChatSessions(seed = true): void {
+/** Reset mock chat sessions store (empty by default; pass seed=true in tests that need fixtures). */
+export function resetMockChatSessions(seed = false): void {
   const next = seed ? makeSeededChatSessions() : [];
   if (hasLocalStorage()) {
     try {
+      window.localStorage.setItem(DEMO_CHAT_SESSIONS_PURGED_SEEDS_KEY, "1");
       if (seed) {
         window.localStorage.setItem(DEMO_CHAT_SESSIONS_STORAGE_KEY, JSON.stringify(next));
       } else {

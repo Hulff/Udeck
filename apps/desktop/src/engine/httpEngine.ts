@@ -646,19 +646,34 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   }
 
   async updateTrackTags(id: string, patch: TrackTagsPatch): Promise<Track> {
-    return mockEngine.updateTrackTags(id, patch);
+    const row = await this.call<unknown>(`/api/tracks/${encodeURIComponent(id)}/tags`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    return mapTrackCover(TrackSchema.parse(row), this.baseUrl);
   }
 
   async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {
-    return mockEngine.bulkUpdateTags(plan);
+    const res = await this.call<{ updated: unknown; activityId: unknown }>("/api/tracks/tags/bulk", {
+      method: "POST",
+      body: JSON.stringify(plan),
+    });
+    const updated = TrackSchema.array()
+      .parse(res.updated)
+      .map((track) => mapTrackCover(track, this.baseUrl));
+    const activityId = typeof res.activityId === "string" ? res.activityId : String(res.activityId ?? "");
+    return { updated, activityId };
   }
 
   async listLabels(): Promise<string[]> {
-    return mockEngine.listLabels();
+    const rows = await this.call<unknown>("/api/library/labels");
+    return Array.isArray(rows) ? rows.map((item) => String(item)) : [];
   }
 
   async suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]> {
-    return mockEngine.suggestMetadata(field, query);
+    const params = new URLSearchParams({ field, q: query });
+    const rows = await this.call<unknown>(`/api/library/metadata/suggest?${params.toString()}`);
+    return Array.isArray(rows) ? rows.map((item) => String(item)) : [];
   }
 
   async getPlayerState(): Promise<PlayerState> {
