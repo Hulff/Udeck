@@ -123,7 +123,7 @@ def build_command(
 
 
 def smoke_test_binary(binary_path: Path, *, timeout_sec: float = 20.0) -> None:
-    """Spawn the bundled sidecar binary and verify UDECK_READY + /api/health."""
+    """Spawn the bundled sidecar binary and verify UDECK_READY + /health."""
     if not binary_path.is_file():
         raise FileNotFoundError(f"Bundled sidecar not found: {binary_path}")
 
@@ -165,7 +165,7 @@ def smoke_test_binary(binary_path: Path, *, timeout_sec: float = 20.0) -> None:
             port = int(payload["port"])
             token = payload["token"]
 
-            url = f"http://{host}:{port}/api/health"
+            url = f"http://{host}:{port}/health"
             req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
             deadline = time.monotonic() + timeout_sec
             last_err: Exception | None = None
@@ -206,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--smoke-test",
         action="store_true",
-        help="Boot the built sidecar binary and verify UDECK_READY + /api/health after bundling.",
+        help="Boot the built sidecar binary and verify UDECK_READY + /health after bundling.",
     )
     args = parser.parse_args(argv)
 
