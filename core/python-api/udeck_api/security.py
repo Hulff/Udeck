@@ -55,7 +55,7 @@ class LocalSecurityMiddleware(BaseHTTPMiddleware):
             if origin:
                 resp.headers["Access-Control-Allow-Origin"] = origin
                 resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
-                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, PUT, DELETE, OPTIONS"
             return resp
 
         auth_header = request.headers.get("authorization", "")

@@ -3238,29 +3238,29 @@ export function App({
                       <div className="welcome-icon">
                         <AudioLines size={27} />
                       </div>
-                      <p className="eyebrow">SUA MÚSICA, ORGANIZADA</p>
+                      <p className="eyebrow">Sua música, organizada</p>
                       <h1>O que vamos ouvir?</h1>
                       <p className="welcome-copy">
                         Busque uma música, encontre um álbum completo ou peça as últimas faixas de um artista.
                       </p>
                       <div className="suggestions">
                         <button type="button" onClick={() => void handleComposerSubmit("Under Pressure Queen")}>
-                          <span>BUSCAR</span>
+                          <span>Buscar</span>
                           <small>“Under Pressure Queen”</small>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleComposerSubmit("baixar álbum Fear of the Dark de Iron Maiden", "album")}
                         >
-                          <span>ÁLBUM</span>
+                          <span>Álbum</span>
                           <small>“Álbum Fear of the Dark”</small>
                         </button>
                         <button type="button" onClick={() => void navigate("library")}>
-                          <span>BIBLIOTECA</span>
+                          <span>Biblioteca</span>
                           <small>“O que eu já tenho?”</small>
                         </button>
                         <button type="button" onClick={() => void navigate("duplicates")}>
-                          <span>ORGANIZAR</span>
+                          <span>Organizar</span>
                           <small>“Revisar duplicados”</small>
                         </button>
                       </div>
@@ -3600,9 +3600,9 @@ export function App({
                 {page === "library" && (
                   <section className="content-page library-page-shell">
                     <PageHeading
-                      kicker="SUA COLEÇÃO"
+                      kicker="Sua coleção"
                       title="Biblioteca"
-                      description="Músicas registradas na biblioteca local."
+                      description="Músicas registradas na biblioteca local"
                       onRefresh={() => void refreshActivePage("library")}
                       refreshing={refreshing}
                       actions={
@@ -3666,7 +3666,7 @@ export function App({
                 {page === "duplicates" && (
                   <section className="content-page">
                     <PageHeading
-                      kicker="REVISÃO ASSISTIDA"
+                      kicker="Revisão assistida"
                       title="Duplicados"
                       description="Compare as cópias. Você decide o que acontece."
                       onRefresh={() => void refreshActivePage("duplicates")}
@@ -3686,7 +3686,7 @@ export function App({
                             1 grupo · confiança: {group.confidence_tier === "high" ? "alta" : "possível"}
                             {group.llm_verdict ? ` (${group.llm_verdict.confidence.toFixed(2)})` : ""}
                           </span>
-                          <span className="tier">SINAIS: {group.signals.join(" · ")}</span>
+                          <span className="tier">Sinais: {group.signals.join(" · ")}</span>
                         </div>
                         <div className="duplicate-grid">
                           {group.copies.map((copy) => {
@@ -3700,11 +3700,11 @@ export function App({
                                 <div className="duplicate-label">
                                   {keep ? (
                                     <>
-                                      <Check size={15} /> MANTER
+                                      <Check size={15} /> Manter
                                     </>
                                   ) : (
                                     <>
-                                      <Trash2 size={15} /> CANDIDATA À LIXEIRA
+                                      <Trash2 size={15} /> Candidata à lixeira
                                     </>
                                   )}
                                 </div>
@@ -3761,7 +3761,7 @@ export function App({
                 {page === "history" && (
                   <section className="content-page">
                     <PageHeading
-                      kicker="ATIVIDADE LOCAL"
+                      kicker="Atividade local"
                       title="Histórico"
                       description="Acompanhe ações locais e reverta quando necessário."
                       onRefresh={() => void refreshActivePage("history")}
@@ -3867,7 +3867,7 @@ export function App({
                 {page === "settings" && (
                   <section className="content-page">
                     <PageHeading
-                      kicker="PREFERÊNCIAS"
+                      kicker="Preferências"
                       title="Configurações"
                       description="Preferências do cliente desktop."
                     />
@@ -4077,7 +4077,7 @@ export function App({
                         <input
                           type="checkbox"
                           aria-label="Cortar capa em quadrado"
-                          className="h-4 w-4 accent-[var(--color-accent)] cursor-pointer"
+                          className="h-4 w-4 shrink-0 cursor-pointer"
                           checked={coverSquareCrop}
                           disabled={coverSettingsBusy}
                           onChange={(event) => {
@@ -4449,22 +4449,22 @@ export function App({
           <section ref={dialogRef} tabIndex={-1} className="plan-card" role="dialog" aria-modal="true" aria-labelledby="plan-title">
             <div className="plan-heading">
               <span>
-                PLANO ·{" "}
+                Plano ·{" "}
                 {plan.type === "duplicates" || plan.type === "trash_tracks"
-                  ? "MOVER PARA .TRASH"
+                  ? "Mover para .trash"
                   : plan.type === "embed_covers"
-                    ? "ATUALIZAR CAPAS"
+                    ? "Atualizar capas"
                     : plan.type === "remove_index"
-                    ? "REMOVER DO ÍNDICE"
+                    ? "Remover do índice"
                     : plan.type === "cancel_batch"
-                      ? "CANCELAR LOTE"
+                      ? "Cancelar lote"
                       : plan.type === "clear_chat"
-                        ? "LIMPAR CONVERSA"
+                        ? "Limpar conversa"
                         : plan.type === "bulk_edit"
-                          ? "EDITAR TAGS EM LOTE"
+                          ? "Editar tags em lote"
                           : plan.type === "retry"
-                            ? "NOVA TENTATIVA"
-                            : "DOWNLOAD"}
+                            ? "Nova tentativa"
+                            : "Download"}
               </span>
               <button type="button" className="icon-button" aria-label="Cancelar" onClick={cancelActivePlan} disabled={busy}>
                 <X />

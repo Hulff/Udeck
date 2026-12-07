@@ -338,7 +338,7 @@ export function TrackTagEditorDrawer({
           <div className="flex-1 space-y-5 overflow-y-auto p-4">
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Faixa</h3>
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Faixa</h3>
                 <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
               </div>
 
@@ -382,7 +382,7 @@ export function TrackTagEditorDrawer({
 
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Álbum</h3>
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Álbum</h3>
                 <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
               </div>
 
@@ -461,7 +461,7 @@ export function TrackTagEditorDrawer({
 
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Classificação</h3>
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Classificação</h3>
                 <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
               </div>
 
@@ -488,7 +488,7 @@ export function TrackTagEditorDrawer({
 
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">
                   Somente biblioteca
                 </h3>
                 <span className="text-[11px] text-text-muted">não altera o arquivo</span>
@@ -561,7 +561,7 @@ export function TrackTagEditorDrawer({
 
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-text">Capa</h3>
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Capa</h3>
                 <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
               </div>
 

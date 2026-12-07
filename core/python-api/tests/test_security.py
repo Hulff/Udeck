@@ -61,6 +61,12 @@ def test_blocks_dns_rebinding_host_and_untrusted_origin(tmp_path: Path) -> None:
     assert good_origin.status_code == 200
     assert good_origin.headers["access-control-allow-origin"] == "tauri://localhost"
 
+    preflight = client.options("/api/tracks/1/tags", headers={"Origin": "tauri://localhost"})
+    assert preflight.status_code == 204
+    allow_methods = {m.strip() for m in preflight.headers["access-control-allow-methods"].split(",")}
+    assert "PATCH" in allow_methods
+    assert "DELETE" in allow_methods
+
 
 def test_destructive_endpoints_require_confirmed_single_use_plan(tmp_path: Path) -> None:
     client, cfg = _make_client(tmp_path)

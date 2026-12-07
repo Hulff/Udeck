@@ -6,7 +6,21 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (!trimmed) return null;
   if (/^(file:|data:text|javascript:)/i.test(trimmed)) return null;
   if (/[?&](token|access_token|auth|key|secret)=/i.test(trimmed)) return null;
-  if (/^https?:\/\//i.test(trimmed) || /^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) {
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]") &&
+        trimmed.includes("..")
+      ) {
+        return null;
+      }
+      return trimmed;
+    } catch {
+      return null;
+    }
+  }
+  if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) {
     return trimmed;
   }
   const apiMatch = trimmed.match(SAFE_API_TRACK_COVER_RE);

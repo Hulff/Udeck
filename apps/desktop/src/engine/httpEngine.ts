@@ -71,23 +71,51 @@ import {
   type Track,
   type UdeckEngine,
 } from "@udeck/contracts";
+import { registerCoverAuthProvider } from "../lib/coverLoader";
 import { mockEngine, type CoverBackfillResult } from "../mockEngine";
 
-function mapTrackCover(track: Track): Track {
+const FORBIDDEN_COVER_QUERY_RE = /[?&](token|access_token|auth|key|secret)=/i;
+
+/** Normalize a track cover reference against the active API base URL without embedding tokens. */
+export function normalizeTrackCoverRef(
+  track: Pick<Track, "id" | "has_cover" | "coverRef">,
+  baseUrl = "/local-api",
+): string | null {
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, "") || "/local-api";
   const rawCover = track.coverRef?.trim() ?? "";
   if (rawCover.startsWith("/api/")) {
-    if (rawCover.includes("..") || /[?&](token|access_token|auth|key|secret)=/i.test(rawCover)) {
-      return { ...track, coverRef: null };
+    if (rawCover.includes("..") || FORBIDDEN_COVER_QUERY_RE.test(rawCover)) {
+      return null;
     }
-    return { ...track, coverRef: `/local-api${rawCover}` };
+    return `${normalizedBase}${rawCover}`;
   }
   if (rawCover.startsWith("/local-api/")) {
-    return track;
+    if (rawCover.includes("..") || FORBIDDEN_COVER_QUERY_RE.test(rawCover)) {
+      return null;
+    }
+    if (normalizedBase !== "/local-api") {
+      return `${normalizedBase}${rawCover.slice("/local-api".length)}`;
+    }
+    return rawCover;
+  }
+  if (rawCover && FORBIDDEN_COVER_QUERY_RE.test(rawCover)) {
+    return null;
   }
   if (track.has_cover && !rawCover) {
-    return { ...track, coverRef: `/local-api/api/tracks/${encodeURIComponent(track.id)}/cover` };
+    return `${normalizedBase}/api/tracks/${encodeURIComponent(track.id)}/cover`;
   }
-  return track;
+  return track.coverRef ?? null;
+}
+
+function mapTrackCover(track: Track, baseUrl: string): Track {
+  const nextCoverRef = normalizeTrackCoverRef(track, baseUrl);
+  if (nextCoverRef === track.coverRef) {
+    return track;
+  }
+  if (nextCoverRef === null && track.coverRef === undefined) {
+    return track;
+  }
+  return { ...track, coverRef: nextCoverRef };
 }
 
 export interface HttpEngineOptions {
@@ -103,6 +131,7 @@ export type DownloadStreamStatus = "connecting" | "connected" | "disconnected";
 /** FastAPI implementation for desktop. The host owns sidecar startup and credentials. */
 export class HttpEngine implements UdeckEngine, PlaybackEngine {
   private readonly baseUrl: string;
+  private readonly token?: string;
   private readonly authorization?: string;
   private readonly request: typeof fetch;
   private readonly searchCache = new Map<string, { expiresAt: number; data: SearchResult[] }>();
@@ -117,11 +146,23 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
         throw new Error("Udeck API must use a loopback address");
       }
       if (!options.token?.trim()) throw new Error("Udeck API token is required for direct loopback access");
+      const trimmedToken = options.token.trim();
       this.baseUrl = url.toString().replace(/\/$/, "");
-      this.authorization = `Bearer ${options.token}`;
+      this.token = trimmedToken;
+      this.authorization = `Bearer ${trimmedToken}`;
+      registerCoverAuthProvider({
+        baseUrl: this.baseUrl,
+        token: trimmedToken,
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      });
     }
     const fetchImpl = options.fetch ?? globalThis.fetch;
     this.request = (input, init) => fetchImpl.call(globalThis, input, init);
+  }
+
+  getCoverAuthConfig(): { baseUrl: string; token: string } | null {
+    if (!this.token || this.baseUrl === "/local-api") return null;
+    return { baseUrl: this.baseUrl, token: this.token };
   }
 
   private async call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -275,7 +316,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     const params = new URLSearchParams();
     if (query) params.set("q", query);
     const rows = await this.call<unknown>(`/api/library${params.size ? `?${params}` : ""}`);
-    return TrackSchema.array().parse(rows).map(mapTrackCover);
+    return TrackSchema.array().parse(rows).map((track) => mapTrackCover(track, this.baseUrl));
   }
 
   async queryLibrary(
@@ -319,7 +360,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
       signal: options.signal,
     });
     const parsed = LibraryQueryResultSchema.parse(payload);
-    return { ...parsed, items: parsed.items.map(mapTrackCover) };
+    return { ...parsed, items: parsed.items.map((track) => mapTrackCover(track, this.baseUrl)) };
   }
 
   async scanLibrary(): Promise<{ scanned: number; added: number; removed: number }> {
@@ -328,7 +369,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
 
   async refreshLibrary(): Promise<Track[]> {
     const res = await this.call<{ tracks: unknown }>("/api/library/refresh", { method: "POST" });
-    return TrackSchema.array().parse(res.tracks).map(mapTrackCover);
+    return TrackSchema.array().parse(res.tracks).map((track) => mapTrackCover(track, this.baseUrl));
   }
 
   async removeTrackFromIndex(trackId: string): Promise<void> {

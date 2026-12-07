@@ -12,7 +12,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { formatClock, formatRemainingClock, resolveSafeCoverUrl } from "../lib/media";
+import { formatClock, formatRemainingClock } from "../lib/media";
+import { CoverImage } from "./CoverImage";
 import {
   computeDisplayedElapsed,
   getPlayerSongId,
@@ -91,7 +92,6 @@ export function NowPlayingBar({
 
   const title = currentTrack?.title || matchedQueueItem?.title || "Nenhuma faixa em reprodução";
   const artist = currentTrack?.artist || matchedQueueItem?.artist || "Artista desconhecido";
-  const coverSrc = resolveSafeCoverUrl(currentTrack?.coverRef);
 
   const isPlaying = clock.isPlaying;
   const fallbackDurationSec = currentTrack?.durationSec ?? matchedQueueItem?.durationSec ?? null;
@@ -147,11 +147,12 @@ export function NowPlayingBar({
             className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-[10px] border-0 bg-transparent px-1.5 py-1 text-left transition-colors hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:max-w-[260px]"
           >
             <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-raised text-text-muted">
-              {coverSrc ? (
-                <img src={coverSrc} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <Music2 size={18} aria-hidden="true" />
-              )}
+              <CoverImage
+                src={currentTrack?.coverRef}
+                alt=""
+                className="h-full w-full object-cover"
+                fallback={<Music2 size={18} aria-hidden="true" />}
+              />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] font-semibold text-text" title={title}>

@@ -41,7 +41,7 @@ import {
   getMissingTagFields,
   type LibraryViewMode,
 } from "../lib/libraryViews";
-import { resolveSafeCoverUrl } from "../lib/media";
+import { CoverImage } from "./CoverImage";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
@@ -1203,10 +1203,10 @@ export function LibraryView({
               </label>
               <span aria-hidden="true" />
               <span>Título</span>
-              <span>Álbum</span>
-              <span>Ano</span>
-              <span className="text-right">Duração</span>
-              <span className="text-right">Tags</span>
+              <span className="library-col-album">Álbum</span>
+              <span className="library-col-year">Ano</span>
+              <span className="library-col-duration text-right">Duração</span>
+              <span className="library-col-tags text-right">Tags</span>
               <span aria-hidden="true" />
             </div>
 
@@ -1220,7 +1220,6 @@ export function LibraryView({
                 const missingTooltip = formatMissingTagsTooltip(missingFields);
                 const fmt = (normalizeTrackFormat(track) ?? track.codec ?? "").toLowerCase();
                 const showFormatChip = !isMissing && !allSameFormat && Boolean(fmt) && fmt !== majorityFormat;
-                const coverImageSrc = resolveSafeCoverUrl(track.coverRef);
                 const mobileMeta = [
                   track.artist || "Artista desconhecido",
                   track.album || "",
@@ -1263,24 +1262,30 @@ export function LibraryView({
                         title={`Tocar ${track.title}`}
                         onClick={() => onPlayTracks([track.id], 0)}
                       >
-                        {coverImageSrc ? (
-                          <img src={coverImageSrc} alt="" className="h-full w-full rounded-[6px] object-cover" />
-                        ) : (
-                          <Music2 size={16} className="text-text-muted" />
-                        )}
+                        <CoverImage
+                          src={track.coverRef}
+                          alt=""
+                          className="h-full w-full rounded-[6px] object-cover"
+                          fallback={<Music2 size={16} className="text-text-muted" />}
+                        />
                         <span className="library-cover-play-overlay" aria-hidden="true">
                           <Play size={14} fill="currentColor" />
                         </span>
                       </button>
                     ) : (
                       <div className="library-cover-40">
-                        {coverImageSrc ? (
-                          <img src={coverImageSrc} alt="" className="h-full w-full rounded-[6px] object-cover" />
-                        ) : isMissing ? (
-                          <TriangleAlert size={16} className="text-warning" />
-                        ) : (
-                          <Music2 size={16} className="text-text-muted" />
-                        )}
+                        <CoverImage
+                          src={track.coverRef}
+                          alt=""
+                          className="h-full w-full rounded-[6px] object-cover"
+                          fallback={
+                            isMissing ? (
+                              <TriangleAlert size={16} className="text-warning" />
+                            ) : (
+                              <Music2 size={16} className="text-text-muted" />
+                            )
+                          }
+                        />
                       </div>
                     )}
 

@@ -19,7 +19,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { formatClock, formatQueueDuration, formatRemainingClock, resolveSafeCoverUrl } from "../lib/media";
+import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
+import { CoverImage } from "./CoverImage";
 import {
   computeDisplayedElapsed,
   getPlayerSongId,
@@ -109,21 +110,21 @@ export function PlayerView({
       >
         <div className="grid min-h-[420px] grid-cols-1 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-8">
           <div className="flex flex-col items-center gap-4 rounded-[12px] border border-border bg-surface p-5 lg:items-start">
-            <div className="h-32 w-32 animate-pulse rounded-[12px] bg-surface-raised sm:h-44 sm:w-44 lg:h-[280px] lg:w-[280px]" />
-            <div className="h-5 w-48 animate-pulse rounded-[8px] bg-surface-raised" />
-            <div className="h-4 w-36 animate-pulse rounded-[8px] bg-surface-raised" />
-            <div className="h-3 w-full animate-pulse rounded-[8px] bg-surface-raised" />
+            <div className="h-32 w-32 rounded-[12px] bg-surface-raised sm:h-44 sm:w-44 lg:h-[280px] lg:w-[280px]" />
+            <div className="h-5 w-48 rounded-[8px] bg-surface-raised" />
+            <div className="h-4 w-36 rounded-[8px] bg-surface-raised" />
+            <div className="h-3 w-full rounded-[8px] bg-surface-raised" />
             <div className="flex gap-3">
-              <div className="h-11 w-11 animate-pulse rounded-[10px] bg-surface-raised" />
-              <div className="h-11 w-11 animate-pulse rounded-full bg-surface-raised" />
-              <div className="h-11 w-11 animate-pulse rounded-[10px] bg-surface-raised" />
+              <div className="h-11 w-11 rounded-[10px] bg-surface-raised" />
+              <div className="h-11 w-11 rounded-full bg-surface-raised" />
+              <div className="h-11 w-11 rounded-[10px] bg-surface-raised" />
             </div>
           </div>
           <div className="grid content-start gap-3 rounded-[12px] border border-border bg-surface p-5">
-            <div className="h-5 w-40 animate-pulse rounded-[8px] bg-surface-raised" />
-            <div className="h-14 w-full animate-pulse rounded-[10px] bg-surface-raised" />
-            <div className="h-14 w-full animate-pulse rounded-[10px] bg-surface-raised" />
-            <div className="h-14 w-full animate-pulse rounded-[10px] bg-surface-raised" />
+            <div className="h-5 w-40 rounded-[8px] bg-surface-raised" />
+            <div className="h-14 w-full rounded-[10px] bg-surface-raised" />
+            <div className="h-14 w-full rounded-[10px] bg-surface-raised" />
+            <div className="h-14 w-full rounded-[10px] bg-surface-raised" />
           </div>
         </div>
       </section>
@@ -242,7 +243,6 @@ export function PlayerView({
   const albumPart = currentTrackMeta?.album?.trim() || "";
   const yearPart = currentTrackMeta?.year ? String(currentTrackMeta.year) : "";
   const albumYear = [albumPart, yearPart].filter(Boolean).join(" · ");
-  const coverSrc = resolveSafeCoverUrl(currentTrackMeta?.coverRef);
 
   const isPlaying = clock.isPlaying;
   const fallbackDurationSec = currentTrackMeta?.duration_sec ?? matchedQueueItem?.durationSec ?? null;
@@ -275,18 +275,19 @@ export function PlayerView({
           className="flex flex-col items-center gap-4 rounded-[12px] border border-border bg-surface p-4 sm:p-5 lg:items-stretch"
         >
           <div className="flex w-full items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-accent">
+            <span className="text-[11px] font-semibold tracking-normal text-text-muted">
               Tocando agora
             </span>
           </div>
 
           <div className="flex w-full flex-col items-center gap-3 sm:flex-row sm:items-center sm:gap-5 lg:flex-col lg:items-center lg:gap-4">
             <div className="grid h-28 w-28 shrink-0 place-items-center overflow-hidden rounded-[12px] border border-border bg-surface-raised text-text-muted sm:h-36 sm:w-36 lg:h-[280px] lg:w-[280px]">
-              {coverSrc ? (
-                <img src={coverSrc} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <Music2 size={42} aria-hidden="true" />
-              )}
+              <CoverImage
+                src={currentTrackMeta?.coverRef}
+                alt=""
+                className="h-full w-full object-cover"
+                fallback={<Music2 size={42} aria-hidden="true" />}
+              />
             </div>
 
             <div className="grid w-full min-w-0 gap-1 text-center sm:text-left lg:text-center">
@@ -485,7 +486,6 @@ export function PlayerView({
             {queue.map((item, idx) => {
               const isCurrent = idx === activeIndex;
               const itemTrack = item.trackId ? tracksById.get(item.trackId) : undefined;
-              const itemCover = resolveSafeCoverUrl(itemTrack?.coverRef);
               const showUpNextAfter = isCurrent && idx < queue.length - 1;
               const isDragTarget = dragOverIndex === idx;
 
@@ -588,11 +588,12 @@ export function PlayerView({
                       </span>
 
                       <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[6px] border border-border bg-surface-raised text-text-muted">
-                        {itemCover ? (
-                          <img src={itemCover} alt="" className="h-full w-full object-cover" />
-                        ) : (
-                          <Music2 size={16} aria-hidden="true" />
-                        )}
+                        <CoverImage
+                          src={itemTrack?.coverRef}
+                          alt=""
+                          className="h-full w-full object-cover"
+                          fallback={<Music2 size={16} aria-hidden="true" />}
+                        />
                       </span>
 
                       <span className="min-w-0 flex-1">
@@ -643,7 +644,7 @@ export function PlayerView({
                         aria-label="Remover da fila"
                         title={`Remover ${item.title} da fila`}
                         onClick={() => onRemoveItem(item.position)}
-                        className="player-row-remove inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[8px] border-0 bg-transparent text-text-muted transition-all hover:bg-surface hover:text-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                        className="player-row-remove inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[8px] border-0 bg-transparent text-text-muted transition-[color,background-color,opacity] hover:bg-surface hover:text-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                       >
                         <Trash2 size={15} aria-hidden="true" />
                       </button>
@@ -652,7 +653,7 @@ export function PlayerView({
                   {showUpNextAfter && (
                     <li
                       role="presentation"
-                      className="px-2 pt-2.5 pb-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted"
+                      className="px-2 pt-2.5 pb-0.5 text-[11px] font-semibold tracking-normal text-text-muted"
                     >
                       Tocando a seguir
                     </li>

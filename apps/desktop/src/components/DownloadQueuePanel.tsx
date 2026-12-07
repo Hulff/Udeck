@@ -271,25 +271,25 @@ export function DownloadQueuePanel({
   };
 
   return (
-    <section className="downloads-panel flex-1 min-h-0 flex flex-col overflow-hidden" aria-label="Fila de downloads">
-      <header className="sticky top-0 z-10 bg-bg border-b border-border px-4 py-3 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <h2 className="text-[14px] font-semibold text-text m-0">Downloads</h2>
-          <span className="text-[12px] text-text-muted">·</span>
-          <span className="text-[12px] text-text-muted whitespace-nowrap" data-testid="downloads-count">
+    <section className="downloads-panel flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden" aria-label="Fila de downloads">
+      <header className="sticky top-0 z-10 bg-bg border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0 max-w-full">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <h2 className="text-[14px] font-semibold text-text m-0 truncate">Downloads</h2>
+          <span className="text-[12px] text-text-muted shrink-0">·</span>
+          <span className="text-[12px] text-text-muted whitespace-nowrap shrink-0" data-testid="downloads-count">
             {topLevelCount} {topLevelCount === 1 ? "item" : "itens"}
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {jobs.some((job) => ["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(job.status)) && (
-            <button type="button" className="secondary-button min-h-[44px] px-3 text-[12px]" onClick={onClearLogs} disabled={busy || hasOpenPlan}>
+            <button type="button" className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0" onClick={onClearLogs} disabled={busy || hasOpenPlan}>
               Limpar
             </button>
           )}
           {variant === "drawer" && onCloseDrawer && (
             <button
               type="button"
-              className="icon-button w-[44px] h-[44px]"
+              className="icon-button w-[44px] h-[44px] shrink-0"
               aria-label="Fechar downloads"
               onClick={onCloseDrawer}
             >
@@ -315,9 +315,9 @@ export function DownloadQueuePanel({
           const isOpen = expandedBatches[batchId] ?? (failedCount > 0 || needsReviewCount > 0);
 
           return (
-            <article className="download-job flex-col items-stretch" key={`batch-${batchId}`}>
-              <div className="sticky top-0 z-[5] bg-surface pb-2 grid gap-2">
-                <div className="flex items-start justify-between gap-2">
+            <article className="download-job flex-col items-stretch min-w-0 max-w-full" key={`batch-${batchId}`}>
+              <div className="sticky top-0 z-[5] bg-surface pb-2 grid gap-2 min-w-0 max-w-full">
+                <div className="flex items-start justify-between gap-2 min-w-0">
                   <div className="min-w-0 flex-1">
                     <div className="download-job-title">
                       <strong title={title}>{title}</strong>
@@ -358,7 +358,7 @@ export function DownloadQueuePanel({
                 )}
               </div>
               {isOpen && (
-                <div className="max-h-[280px] overflow-y-auto pr-1 space-y-2 border-t border-border pt-2">
+                <div className="max-h-[280px] overflow-y-auto overflow-x-hidden pr-1 space-y-2 border-t border-border pt-2 min-w-0 max-w-full">
                   {batchJobs.map(renderSingleCard)}
                 </div>
               )}

@@ -6,7 +6,7 @@ import {
   getGridFillerSpan,
   getMissingTagFields,
 } from "../lib/libraryViews";
-import { resolveSafeCoverUrl } from "../lib/media";
+import { CoverImage } from "./CoverImage";
 
 export interface LibraryGridViewProps {
   tracks: Track[];
@@ -57,7 +57,6 @@ export function LibraryGridView({
           const isIncomplete = !isMissing && !trackHasCompleteTags(track);
           const missingFields = isIncomplete ? getMissingTagFields(track) : [];
           const missingTooltip = formatMissingTagsTooltip(missingFields);
-          const coverImageSrc = resolveSafeCoverUrl(track.coverRef);
           const subtitle = [
             track.artist || "Artista desconhecido",
             track.album?.trim() || "",
@@ -83,11 +82,12 @@ export function LibraryGridView({
             >
               <div className="library-grid-cover-wrap">
                 <div className="library-grid-cover-inner">
-                  {coverImageSrc ? (
-                    <img src={coverImageSrc} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    <Music2 size={28} className="text-text-muted" aria-hidden="true" />
-                  )}
+                  <CoverImage
+                    src={track.coverRef}
+                    alt=""
+                    className="h-full w-full object-cover"
+                    fallback={<Music2 size={28} className="text-text-muted" aria-hidden="true" />}
+                  />
                 </div>
 
                 <div className="library-grid-top-overlay">

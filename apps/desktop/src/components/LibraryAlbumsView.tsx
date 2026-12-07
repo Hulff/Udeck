@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
 import { ListPlus, Music2, Pencil, Play, Trash2 } from "lucide-react";
+import { CoverImage } from "./CoverImage";
 import {
   formatMissingTagsTooltip,
   getMissingTagFields,
@@ -79,11 +80,12 @@ export function LibraryAlbumsView({
           >
             <div className="flex flex-wrap items-start gap-4">
               <div className="w-[88px] h-[88px] rounded-[8px] bg-surface-raised shrink-0 overflow-hidden grid place-items-center">
-                {group.coverRef ? (
-                  <img src={group.coverRef} alt="" className="h-full w-full object-cover" />
-                ) : (
-                  <Music2 size={28} className="text-text-muted" aria-hidden="true" />
-                )}
+                <CoverImage
+                  src={group.coverRef}
+                  alt=""
+                  className="h-full w-full object-cover"
+                  fallback={<Music2 size={28} className="text-text-muted" aria-hidden="true" />}
+                />
               </div>
 
               <div className="min-w-0 flex-1 grid gap-1.5">

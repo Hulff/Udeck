@@ -256,7 +256,7 @@ export function ChatMessageList({
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
                   <div className="grid gap-1">
-                    <span className="text-[11px] uppercase tracking-[0.06em] text-text-muted">
+                    <span className="text-[11px] tracking-normal text-text-muted">
                       {outcome.title}
                     </span>
                     <p className="text-[13px] text-text leading-relaxed">{msg.text}</p>
@@ -562,7 +562,7 @@ export function ChatMessageList({
                     </div>
                     {artists.length > 1 && (
                       <div className="flex flex-wrap items-center gap-2" aria-label="Filtrar por artista">
-                        <span className="text-[11px] text-text-muted uppercase tracking-[0.06em]">Artista:</span>
+                        <span className="text-[11px] text-text-muted tracking-normal">Artista:</span>
                         {artists.map((artistName) => (
                           <button
                             key={artistName}

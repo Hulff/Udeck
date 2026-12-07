@@ -112,8 +112,8 @@ export function AlbumPlanCard({
         aria-modal="true"
         aria-labelledby="album-plan-title"
       >
-        <div className="flex items-center justify-between text-accent text-[11px] font-bold tracking-[0.09em]">
-          <span>{state.mode === "latest" ? "PLANO · BAIXAR MÚSICAS" : "PLANO · BAIXAR ÁLBUM"}</span>
+        <div className="flex items-center justify-between text-accent text-[11px] font-semibold tracking-normal">
+          <span>{state.mode === "latest" ? "Plano · Baixar músicas" : "Plano · Baixar álbum"}</span>
           <button
             type="button"
             className="icon-button w-[44px] h-[44px]"
@@ -126,7 +126,7 @@ export function AlbumPlanCard({
         </div>
 
         <div className="flex items-center gap-3.5 mt-2 mb-3">
-          <div className="w-14 h-14 flex-none rounded-[9px] bg-surface-raised border border-border overflow-hidden grid place-items-center text-text-muted">
+          <div className="w-14 h-14 flex-none rounded-[10px] bg-surface-raised border border-border overflow-hidden grid place-items-center text-text-muted">
             {coverUrl ? (
               <img
                 src={coverUrl}
@@ -293,7 +293,7 @@ export function AlbumPlanCard({
                   checked={checked}
                   disabled={busy}
                   onChange={(e) => onToggleTrack(tr.position, e.target.checked)}
-                  className="w-4 h-4 accent-[#3DD6B0] shrink-0"
+                  className="w-4 h-4 shrink-0"
                 />
                 <span className="w-6 text-[12px] text-text-muted tabular-nums shrink-0">{tr.position}</span>
                 <div className="min-w-0 flex-1">
