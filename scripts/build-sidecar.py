@@ -127,7 +127,9 @@ def smoke_test_binary(binary_path: Path, *, timeout_sec: float = 20.0) -> None:
     if not binary_path.is_file():
         raise FileNotFoundError(f"Bundled sidecar not found: {binary_path}")
 
-    with tempfile.TemporaryDirectory(prefix="udeck-sidecar-smoke-") as tmp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="udeck-sidecar-smoke-", ignore_cleanup_errors=True
+    ) as tmp_dir:
         tmp_path = Path(tmp_dir)
         data_dir = tmp_path / "data"
         music_dir = tmp_path / "music"
@@ -183,7 +185,15 @@ def smoke_test_binary(binary_path: Path, *, timeout_sec: float = 20.0) -> None:
             raise RuntimeError(f"Sidecar health check failed ({last_err!r})")
         finally:
             if proc.poll() is None:
-                proc.terminate()
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        capture_output=True,
+                        check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    )
+                else:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
