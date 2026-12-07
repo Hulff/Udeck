@@ -59,6 +59,7 @@ import {
   type ReviewAction,
   type SearchResult,
   type Track,
+  type TrackBatchPlanResponse,
   type TrackTagsPatch,
   type UserChatMessage,
 } from "@udeck/contracts";
@@ -104,6 +105,13 @@ type DownloadStreamState = "inactive" | "connecting" | "connected" | "disconnect
 interface BoundAlbumPlanState extends AlbumPlanState {
   messageId?: string;
   requestId?: string;
+}
+
+interface BoundTrackBatchPlanState {
+  messageId?: string;
+  requestId?: string;
+  plan: TrackBatchPlanResponse;
+  selectedPositions: number[];
 }
 
 export interface AppProps {
@@ -206,9 +214,16 @@ function useIsWideDesktop(): boolean {
   return wide;
 }
 
-function summarizePendingAppMessage(msg: AppChatMessage, openAlbumPlan?: BoundAlbumPlanState | null): string {
+function summarizePendingAppMessage(
+  msg: AppChatMessage,
+  openAlbumPlan?: BoundAlbumPlanState | null,
+  openTrackBatchPlan?: BoundTrackBatchPlanState | null,
+): string {
   if (openAlbumPlan && openAlbumPlan.messageId === msg.id) {
     return `Plano pendente · ${openAlbumPlan.plan.title}`;
+  }
+  if (openTrackBatchPlan && openTrackBatchPlan.messageId === msg.id) {
+    return `Plano pendente · ${openTrackBatchPlan.plan.title}`;
   }
   if (msg.planTitle) return `Plano pendente · ${msg.planTitle}`;
   if ((msg.results?.length ?? 0) > 0) {
@@ -298,6 +313,7 @@ export function App({
   const [refreshing, setRefreshing] = useState(false);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
   const [albumPlan, setAlbumPlan] = useState<BoundAlbumPlanState | null>(null);
+  const [trackBatchPlan, setTrackBatchPlan] = useState<BoundTrackBatchPlanState | null>(null);
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
   const [library, setLibrary] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
@@ -1210,6 +1226,7 @@ export function App({
         setActiveThreadId(makeId("thread"));
         setPlan(null);
         setAlbumPlan(null);
+        setTrackBatchPlan(null);
         setPage("chat");
         pushChatUrl(null);
         void refreshRecentChats();
@@ -1416,8 +1433,14 @@ export function App({
       setPlan(null);
       return;
     }
-    const targetMsgId = albumPlan?.messageId ?? (plan && (plan.type === "download" || plan.type === "retry") ? plan.messageId : undefined);
-    const targetReqId = albumPlan?.requestId ?? (plan && (plan.type === "download" || plan.type === "retry") ? plan.requestId : undefined);
+    const targetMsgId =
+      albumPlan?.messageId ??
+      trackBatchPlan?.messageId ??
+      (plan && (plan.type === "download" || plan.type === "retry") ? plan.messageId : undefined);
+    const targetReqId =
+      albumPlan?.requestId ??
+      trackBatchPlan?.requestId ??
+      (plan && (plan.type === "download" || plan.type === "retry") ? plan.requestId : undefined);
     if (targetMsgId && targetReqId) {
       updateAppMessage(targetMsgId, targetReqId, (msg) => ({
         ...msg,
@@ -1433,6 +1456,7 @@ export function App({
     }
     setPlan(null);
     setAlbumPlan(null);
+    setTrackBatchPlan(null);
   }
 
   async function cancelDownloadJob(job: DownloadJob) {
@@ -1831,6 +1855,74 @@ export function App({
     }
   }
 
+  async function runTrackBatchFlowForMessage(
+    appMsgId: string,
+    requestId: string,
+    tracks: string[],
+    signal?: AbortSignal,
+  ) {
+    if (engineMode === "api" && connection !== "connected") {
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: "Busca indisponível: conecte a API local ou escolha a demonstração em Configurações.",
+      }));
+      return;
+    }
+
+    if (!engine.planTrackBatch) {
+      await runTrackSearchForMessage(appMsgId, requestId, tracks.join(" "), { signal });
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const planRes = await engine.planTrackBatch({
+        queries: tracks,
+        audio_format: preferredFormat,
+      });
+      if (signal?.aborted) return;
+
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        normalizedQuery: tracks.join(", "),
+        command: `Planejar ${planRes.items.length} ${planRes.items.length === 1 ? "faixa" : "faixas"}`,
+        planKind: "album",
+        planTitle: planRes.title,
+        summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
+        canReopen: true,
+      }));
+
+      const currentTurn = messagesRef.current.find((m) => m.id === appMsgId);
+      if (currentTurn && currentTurn.role === "app" && (currentTurn.collapsed || currentTurn.requestId !== requestId)) {
+        return;
+      }
+
+      setTrackBatchPlan({
+        messageId: appMsgId,
+        requestId,
+        plan: planRes,
+        selectedPositions: planRes.items.filter((it) => it.selected !== false).map((it) => it.position),
+      });
+    } catch (error) {
+      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      const msgText = error instanceof Error ? error.message : "Não foi possível montar o plano das faixas.";
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        loading: false,
+        status: "failed",
+        errorMessage: msgText,
+      }));
+      reportFailure("Não foi possível planejar as faixas", error, () =>
+        void runTrackBatchFlowForMessage(appMsgId, requestId, tracks, signal),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runTrackSearchForMessage(
     appMsgId: string,
     requestId: string,
@@ -2174,6 +2266,11 @@ export function App({
         return;
       }
 
+      if (proposal.intent === "download_tracks" && (proposal.slots.tracks?.length ?? 0) >= 2) {
+        await runTrackBatchFlowForMessage(appMsgId, requestId, proposal.slots.tracks!, opts?.signal);
+        return;
+      }
+
       const normalizedTrackQuery = proposal.slots.track || stripped;
       await runTrackSearchForMessage(appMsgId, requestId, normalizedTrackQuery, {
         refresh: opts?.refresh,
@@ -2243,14 +2340,16 @@ export function App({
       summary: "",
     };
 
-    // Snapshot open albumPlan before closing unconfirmed modals
+    // Snapshot open modals before closing unconfirmed modals
     const openAlbumSnapshot = albumPlan;
+    const openTrackBatchSnapshot = trackBatchPlan;
 
     // Clear draft immediately, preserve focus, reset mode chip unless pinned
     setDraft("");
     setArtistInput("");
     setPlan(null);
     setAlbumPlan(null);
+    setTrackBatchPlan(null);
     if (!modePinned && overrideMode === undefined) {
       setInputMode(null);
     }
@@ -2266,7 +2365,7 @@ export function App({
             loading: false,
             collapsed: true,
             canReopen: Boolean(m.normalizedQuery || m.planTitle) && !m.emptyQueryPrompt && !m.unsupportedModeMessage,
-            summary: summarizePendingAppMessage(m, openAlbumSnapshot),
+            summary: summarizePendingAppMessage(m, openAlbumSnapshot, openTrackBatchSnapshot),
           };
         }
         return m;
@@ -2321,8 +2420,11 @@ export function App({
     const rawQuery = userTurn?.text || msg.normalizedQuery;
     const modeToUse = userTurn?.mode ?? msg.mode;
 
+    const openAlbumSnapshot = albumPlan;
+    const openTrackBatchSnapshot = trackBatchPlan;
     setPlan(null);
     setAlbumPlan(null);
+    setTrackBatchPlan(null);
     shouldPersistChatRef.current = true;
     setMessages((current) =>
       current.map((item) => {
@@ -2346,7 +2448,7 @@ export function App({
             loading: false,
             collapsed: true,
             canReopen: Boolean(item.normalizedQuery || item.planTitle),
-            summary: summarizePendingAppMessage(item, albumPlan),
+            summary: summarizePendingAppMessage(item, openAlbumSnapshot, openTrackBatchSnapshot),
           };
         }
         return item;
@@ -2357,6 +2459,62 @@ export function App({
       refresh: true,
       signal: ctrl.signal,
     });
+  }
+
+  async function confirmTrackBatchPlan() {
+    if (!trackBatchPlan || !engine.confirmTrackBatch) return;
+    if (trackBatchPlan.messageId && trackBatchPlan.requestId) {
+      const targetMsg = messagesRef.current.find(
+        (m): m is AppChatMessage => m.id === trackBatchPlan.messageId && m.role === "app",
+      );
+      if (!targetMsg || targetMsg.requestId !== trackBatchPlan.requestId || targetMsg.status !== "pending") {
+        setTrackBatchPlan(null);
+        notify.info({
+          id: "plan:stale-track-batch",
+          title: "Plano expirado",
+          description: "Este plano expirou. Abra novamente para confirmar.",
+        });
+        return;
+      }
+    }
+
+    setBusy(true);
+    try {
+      const res = await engine.confirmTrackBatch({
+        plan_id: trackBatchPlan.plan.plan_id,
+        selected_positions: trackBatchPlan.selectedPositions,
+        format: preferredFormat,
+        chat_id: activeChatIdRef.current,
+      });
+      setDownloadJobs((current) => {
+        const ids = new Set(res.jobs.map((j) => j.job_id));
+        return [...res.jobs, ...current.filter((j) => !ids.has(j.job_id))]
+          .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
+          .slice(0, 40);
+      });
+      const count = res.jobs.length;
+      const summary = `Baixando ${trackBatchPlan.plan.title} · ${count} ${count === 1 ? "faixa" : "faixas"}`;
+      if (trackBatchPlan.messageId && trackBatchPlan.requestId) {
+        updateAppMessage(trackBatchPlan.messageId, trackBatchPlan.requestId, (msg) => ({
+          ...msg,
+          status: "confirmed",
+          collapsed: true,
+          canReopen: false,
+          summary,
+          outcome: summary,
+        }));
+      }
+      const planTitle = trackBatchPlan.plan.title;
+      setTrackBatchPlan(null);
+      notify.success({
+        title: "Lote na fila",
+        description: `${count} ${count === 1 ? "faixa" : "faixas"} · ${planTitle}`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível iniciar o lote", error, () => void confirmTrackBatchPlan());
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function confirmAlbumPlan() {
@@ -2421,6 +2579,7 @@ export function App({
     setMenuOpen(false);
     setPlan(null);
     setAlbumPlan(null);
+    setTrackBatchPlan(null);
     setDraft("");
     setArtistInput("");
     setInputMode(null);
@@ -2517,6 +2676,7 @@ export function App({
     setMenuOpen(false);
     setPlan(null);
     setAlbumPlan(null);
+    setTrackBatchPlan(null);
     setDraft("");
     setArtistInput("");
     creatingChatPromiseRef.current = null;
@@ -2578,6 +2738,7 @@ export function App({
         setMessages([]);
         setPlan(null);
         setAlbumPlan(null);
+        setTrackBatchPlan(null);
         setPage("chat");
         pushChatUrl(null);
       }
@@ -2671,6 +2832,7 @@ export function App({
       setMenuOpen(false);
       setPlan(null);
       setAlbumPlan(null);
+      setTrackBatchPlan(null);
       if (next.page !== "chat") {
         void popStateHandlersRef.current.navigate(next.page, { skipPushState: true });
         return;
@@ -2707,7 +2869,7 @@ export function App({
   const downloadPanelProps = {
     jobs: downloadJobs,
     busy,
-    hasOpenPlan: Boolean(plan || albumPlan),
+    hasOpenPlan: Boolean(plan || albumPlan || trackBatchPlan),
     jobActionId,
     onClearLogs: () => void clearDownloadLogs(),
     onCancelJob: (job: DownloadJob) => void cancelDownloadJob(job),
@@ -4839,6 +5001,148 @@ export function App({
           onConfirm={() => void confirmAlbumPlan()}
           onClose={cancelActivePlan}
         />
+      )}
+
+      {trackBatchPlan && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !busy) cancelActivePlan();
+          }}
+        >
+          <section
+            tabIndex={-1}
+            data-testid="track-batch-plan-card"
+            className="w-[min(640px,100%)] max-h-[90vh] flex flex-col bg-surface border border-accent rounded-[12px] p-5 text-text overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="track-batch-plan-title"
+          >
+            <div className="flex items-center justify-between text-accent text-[11px] font-semibold tracking-normal">
+              <span>Plano · Baixar músicas</span>
+              <button
+                type="button"
+                className="icon-button w-[44px] h-[44px]"
+                aria-label="Cancelar"
+                onClick={cancelActivePlan}
+                disabled={busy}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3.5 mt-2 mb-3">
+              <div className="w-12 h-12 flex-none rounded-[10px] bg-surface-raised border border-border grid place-items-center text-text-muted">
+                <Music2 size={20} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 id="track-batch-plan-title" className="text-[18px] font-semibold leading-tight truncate">
+                  {trackBatchPlan.plan.title}
+                </h2>
+                <p className="text-[13px] text-text-muted mt-0.5">
+                  {trackBatchPlan.selectedPositions.length} de {trackBatchPlan.plan.items.length}{" "}
+                  {trackBatchPlan.plan.items.length === 1 ? "faixa selecionada" : "faixas selecionadas"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] text-[12px]"
+                  onClick={() =>
+                    setTrackBatchPlan((current) =>
+                      current
+                        ? { ...current, selectedPositions: current.plan.items.map((it) => it.position) }
+                        : null,
+                    )
+                  }
+                  disabled={busy}
+                >
+                  Selecionar tudo
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] text-[12px]"
+                  onClick={() =>
+                    setTrackBatchPlan((current) => (current ? { ...current, selectedPositions: [] } : null))
+                  }
+                  disabled={busy}
+                >
+                  Limpar
+                </button>
+              </div>
+              <span className="text-[12px] text-text-muted">
+                Formato: {preferredFormat.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto border border-border rounded-[10px] bg-bg divide-y divide-border">
+              {trackBatchPlan.plan.items.map((item) => {
+                const checked = trackBatchPlan.selectedPositions.includes(item.position);
+                return (
+                  <label
+                    key={item.position}
+                    className="flex items-center gap-3 min-h-[44px] px-3 py-2 cursor-pointer hover:bg-surface-raised/60"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={busy}
+                      onChange={(e) => {
+                        const isChecked = e.target.checked;
+                        setTrackBatchPlan((current) => {
+                          if (!current) return null;
+                          const next = isChecked
+                            ? [...new Set([...current.selectedPositions, item.position])].sort((a, b) => a - b)
+                            : current.selectedPositions.filter((pos) => pos !== item.position);
+                          return { ...current, selectedPositions: next };
+                        });
+                      }}
+                      className="w-4 h-4 shrink-0"
+                    />
+                    <span className="w-6 text-[12px] text-text-muted tabular-nums shrink-0">{item.position}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-medium text-text truncate">{item.title || item.query}</div>
+                      {item.artist && (
+                        <div className="text-[11px] text-text-muted truncate">{item.artist}</div>
+                      )}
+                    </div>
+                    {item.already_in_library && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] bg-surface-raised text-text-muted border border-border shrink-0">
+                        Já na biblioteca
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 mt-4 pt-3 border-t border-border">
+              <small className="text-[11px] text-text-muted">Nenhum download inicia antes de confirmar.</small>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px]"
+                  onClick={cancelActivePlan}
+                  disabled={busy}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="primary-button min-h-[44px]"
+                  onClick={() => void confirmTrackBatchPlan()}
+                  disabled={busy || trackBatchPlan.selectedPositions.length === 0}
+                >
+                  {busy ? "Enfileirando…" : "Confirmar"}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

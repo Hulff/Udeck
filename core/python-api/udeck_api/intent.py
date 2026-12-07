@@ -13,6 +13,7 @@ class IntentSlots(BaseModel):
     """Unified nullable slots shared by deterministic rules and optional local LLM."""
 
     track: str | None = None
+    tracks: list[str] | None = None
     album: str | None = None
     artist: str | None = None
     count: int | None = None
@@ -25,7 +26,14 @@ class IntentSlots(BaseModel):
 class IntentProposal(BaseModel):
     """Structured interpretation returned by the classifier (user validates before any download)."""
 
-    intent: Literal["search_track", "download_album", "download_latest", "edit_selection", "other"]
+    intent: Literal[
+        "search_track",
+        "download_tracks",
+        "download_album",
+        "download_latest",
+        "edit_selection",
+        "other",
+    ]
     slots: IntentSlots
     source: Literal["mode", "rules", "llm", "default"]
     mode: Literal["track", "album", "latest"] | None = None
@@ -42,10 +50,212 @@ _ALBUM_PREFIX_RE = re.compile(
     r"^(?:todas?\s+(?:as\s+)?(?:m[uú]sicas|faixas)\s+(?:do|da|de)\s+)?(?:o\s+|a\s+)?(?:[aá]lbum|album|disco|ep|single)\s+",
     re.IGNORECASE,
 )
+_LIST_FILLER_PREFIX_RE = re.compile(
+    r"^(?:(?:todas?\s+)?(?:as\s+)?(?:m[uú]sicas|faixas)|essas\s+(?:m[uú]sicas|faixas)|(?:the\s+|these\s+)?(?:songs|tracks))(?:\s*:\s*|\s+)",
+    re.IGNORECASE,
+)
 _ALBUM_SPLIT_RE = re.compile(
     r"^(.+)\s+(?:da\s+banda|do\s+artista|dos|das|de|da|do|by|[-–—])\s+(.+)$",
     re.IGNORECASE,
 )
+
+# Protected single-song / artist phrases containing 'and' / 'e' / '&' / ',' that must not be split
+_PROTECTED_PHRASE_PATTERNS = (
+    r"bruce\s+springsteen\s+(?:and|&)\s+the\s+e\s+street\s+band",
+    r"nick\s+cave\s+(?:and|&)\s+the\s+bad\s+seeds",
+    r"tom\s+petty\s+(?:and|&)\s+the\s+heartbreakers",
+    r"bob\s+marley\s+(?:and|&)\s+the\s+wailers",
+    r"florence\s+(?:and|&|\+)\s+the\s+machine",
+    r"huey\s+lewis\s+(?:and|&)\s+the\s+news",
+    r"echo\s+(?:and|&)\s+the\s+bunnymen",
+    r"zez[eé]\s+di\s+camargo\s+e\s+luciano",
+    r"crosby,?\s+stills,?\s+nash\s+(?:and|&)\s+young",
+    r"emerson,?\s+lake\s+(?:and|&)\s+palmer",
+    r"blood,?\s+sweat\s+(?:and|&)\s+tears",
+    r"peter,?\s+paul\s+(?:and|&)\s+mary",
+    r"earth,?\s+wind\s+(?:and|&)\s+fire",
+    r"crosby,?\s+stills\s+(?:and|&)\s+nash",
+    r"angus\s+(?:and|&)\s+julia\s+stone",
+    r"milion[aá]rio\s+e\s+jos[eé]\s+rico",
+    r"chit[aã]ozinho\s+e\s+xoror[oó]",
+    r"ike\s+(?:and|&)\s+tina\s+turner",
+    r"simon\s+(?:and|&)\s+garfunkel",
+    r"kool\s+(?:and|&)\s+the\s+gang",
+    r"belle\s+(?:and|&)\s+sebastian",
+    r"claudinho\s+e\s+buchecha",
+    r"fernando\s+e\s+sorocaba",
+    r"henrique\s+e\s+juliano",
+    r"pride\s+(?:and|&)\s+prejudice",
+    r"young\s+(?:and|&)\s+beautiful",
+    r"smoke\s+(?:and|&)\s+mirrors",
+    r"leandro\s+e\s+leonardo",
+    r"maiara\s+e\s+mara[ií]sa",
+    r"eduardo\s+e\s+m[oô]nica",
+    r"mumford\s+(?:and|&)\s+sons",
+    r"fast\s+(?:and|&)\s+furious",
+    r"flesh\s+(?:and|&)\s+blood",
+    r"rhythm\s+(?:and|&)\s+blues",
+    r"salt\s+(?:and|&)\s+pepper",
+    r"bread\s+(?:and|&)\s+butter",
+    r"brooks\s+(?:and|&)\s+dunn",
+    r"matheus\s+e\s+kauan",
+    r"simone\s+e\s+simaria",
+    r"bruno\s+e\s+marrone",
+    r"jorge\s+e\s+mateus",
+    r"tonico\s+e\s+tinoco",
+    r"garota\s+de\s+ipanema",
+    r"aquarela\s+do\s+brasil",
+    r"chega\s+de\s+saudade",
+    r"[aá]guas\s+de\s+mar[cç]o",
+    r"faroeste\s+caboclo",
+    r"tempo\s+e\s+espa[cç]o",
+    r"alma\s+e\s+cora[cç][aã]o",
+    r"guns\s+(?:and|&)\s+roses",
+    r"rock\s+(?:and|&|'n')\s+roll",
+    r"hall\s+(?:and|&)\s+oates",
+    r"tegan\s+(?:and|&)\s+sara",
+    r"sonny\s+(?:and|&)\s+cher",
+    r"iron\s+(?:and|&)\s+wine",
+    r"hide\s+(?:and|&)\s+seek",
+    r"black\s+(?:and|&)\s+white",
+    r"day\s+(?:and|&)\s+night",
+    r"life\s+(?:and|&)\s+death",
+    r"fire\s+(?:and|&)\s+ice",
+    r"love\s+(?:and|&)\s+hate",
+    r"back\s+(?:and|&)\s+forth",
+    r"peace\s+(?:and|&)\s+love",
+    r"heart\s+(?:and|&)\s+soul",
+    r"body\s+(?:and|&)\s+soul",
+    r"cat\s+(?:and|&)\s+mouse",
+    r"here\s+(?:and|&)\s+there",
+    r"now\s+(?:and|&)\s+then",
+    r"sandy\s+e\s+j[uú]nior",
+    r"victor\s+e\s+l[eé]o",
+    r"romeu\s+e\s+julieta",
+    r"pais\s+e\s+filhos",
+    r"fogo\s+e\s+paix[aã]o",
+    r"branco\s+e\s+preto",
+    r"preto\s+e\s+branco",
+    r"carne\s+e\s+osso",
+    r"noite\s+e\s+dia",
+    r"vida\s+e\s+morte",
+    r"p[aã]o\s+e\s+circo",
+    r"paz\s+e\s+amor",
+    r"sol\s+e\s+chuva",
+    r"c[eé]u\s+e\s+mar",
+    r"amor\s+e\s+f[eé]",
+    r"sam\s+(?:and|&)\s+dave",
+    r"she\s+(?:and|&)\s+him",
+    r"tom\s+(?:and|&)\s+jerry",
+    r"up\s+(?:and|&)\s+down",
+    r"you\s+(?:and|&)\s+i",
+    r"me\s+(?:and|&)\s+you",
+    r"to\s+(?:and|&)\s+fro",
+    r"in\s+(?:and|&)\s+out",
+    r"up\s+(?:and|&)\s+out",
+)
+_PROTECTED_PHRASE_RE = re.compile(
+    r"\b(?:" + "|".join(_PROTECTED_PHRASE_PATTERNS) + r")\b",
+    re.IGNORECASE,
+)
+_GENERIC_LIST_LABELS = {"musicas", "faixas", "tracks", "songs", "lista", "list"}
+_SINGLE_SIDE_STOPWORDS = {
+    "a",
+    "o",
+    "as",
+    "os",
+    "um",
+    "uma",
+    "uns",
+    "umas",
+    "e",
+    "ou",
+    "de",
+    "da",
+    "do",
+    "das",
+    "dos",
+    "em",
+    "na",
+    "no",
+    "nas",
+    "nos",
+    "com",
+    "sem",
+    "por",
+    "para",
+    "pra",
+    "pro",
+    "ao",
+    "aos",
+    "the",
+    "an",
+    "and",
+    "or",
+    "of",
+    "in",
+    "on",
+    "at",
+    "to",
+    "for",
+    "by",
+    "with",
+    "from",
+    "me",
+    "my",
+    "i",
+    "you",
+    "eu",
+    "tu",
+    "vc",
+    "ele",
+    "ela",
+    "se",
+    "te",
+    "it",
+    "is",
+    "be",
+    "am",
+    "are",
+}
+_NON_MULTI_TRACK_TOKENS = {
+    "disco",
+    "cd",
+    "ep",
+    "album",
+    "inteiro",
+    "completo",
+    "discografia",
+    "lancou",
+    "lancamento",
+    "lancamentos",
+    "ultimo",
+    "ultima",
+    "ultimos",
+    "ultimas",
+    "latest",
+    "newest",
+    "whole",
+    "entire",
+    "exceto",
+    "except",
+    "menos",
+    "tirando",
+    "pulando",
+    "pula",
+    "skip",
+    "metade",
+}
+_NUMERIC_ITEM_RE = re.compile(r"^(?:(?:a|o|as|os|the|faixa|track)\s+)?\d{1,2}$", re.IGNORECASE)
+_CONJUNCTION_SPLIT_RE = re.compile(r"(\s+(?:and|e|&)\s+)", re.IGNORECASE)
+_TRAILING_SHARED_ARTIST_RE = re.compile(
+    r"^(.+?)\s+(?:do\s+artista|da\s+banda|dos|das|do|da|de|by)\s+(.+)$",
+    re.IGNORECASE,
+)
+_LEADING_ARTIST_COLON_RE = re.compile(r"^([^:;\n,]{2,60}):(?!//)\s*(.+)$")
+_DASH_SPLIT_RE = re.compile(r"^(.+?)\s+[-–—]\s+(.+)$")
+_HAS_DASH_RE = re.compile(r"\s[-–—]\s")
+_URL_RE = re.compile(r"https?://", re.IGNORECASE)
 
 # Selection edit rules (pt-BR + English)
 _EXCLUDE_RE = re.compile(
@@ -90,6 +300,180 @@ def _strip_fillers(text: str, strip_album_prefix: bool = False) -> str:
             break
         cleaned = updated
     return cleaned
+
+
+def _restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
+    out = text
+    for token, original in placeholders.items():
+        out = out.replace(token, original)
+    return out
+
+
+def _is_short_stopword_side(side: str, placeholders: dict[str, str]) -> bool:
+    restored = _restore_placeholders(side, placeholders).strip(" \"'.,")
+    if not restored:
+        return True
+    if _NUMERIC_ITEM_RE.match(restored):
+        return True
+    words = restored.split()
+    if len(words) != 1:
+        return False
+    norm = normalize_text(words[0])
+    return not norm or norm in _SINGLE_SIDE_STOPWORDS
+
+
+def _split_conjunctions(segment: str, placeholders: dict[str, str]) -> list[str]:
+    parts = _CONJUNCTION_SPLIT_RE.split(segment)
+    if len(parts) == 1:
+        return [segment]
+    out: list[str] = []
+    current = parts[0]
+    idx = 1
+    while idx < len(parts):
+        delim = parts[idx]
+        nxt = parts[idx + 1] if idx + 1 < len(parts) else ""
+        if _is_short_stopword_side(current, placeholders) or _is_short_stopword_side(
+            nxt, placeholders
+        ):
+            current = f"{current}{delim}{nxt}"
+        else:
+            out.append(current)
+            current = nxt
+        idx += 2
+    out.append(current)
+    return out
+
+
+def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
+    """Deterministically parse multi-track queries with shared-artist and false-split protection."""
+    cleaned = _strip_fillers(raw_text)
+    if not cleaned:
+        return None
+    while True:
+        updated = _LIST_FILLER_PREFIX_RE.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    if not cleaned:
+        return None
+
+    # Do not split URLs
+    if _URL_RE.search(cleaned) and not re.search(r"[;\n,]", cleaned):
+        return None
+
+    # Do not hijack album / latest / selection-edit requests into multi-track
+    if set(normalize_text(cleaned).split()) & _NON_MULTI_TRACK_TOKENS:
+        return None
+
+    # Pattern B1: leading shared artist via colon ("jbomb: near death and mark of the beast")
+    leading_artist: str | None = None
+    working = cleaned
+    m_colon = _LEADING_ARTIST_COLON_RE.match(working)
+    if m_colon:
+        candidate_artist = m_colon.group(1).strip(" \"'")
+        rest = m_colon.group(2).strip()
+        if rest:
+            if normalize_text(candidate_artist) in _GENERIC_LIST_LABELS:
+                working = rest
+            elif len(candidate_artist.split()) <= 5:
+                leading_artist = candidate_artist
+                working = rest
+
+    # Mask protected single-song / artist phrases before splitting
+    placeholders: dict[str, str] = {}
+
+    def _mask(match: re.Match[str]) -> str:
+        token = f"__UDECK_PROT_{len(placeholders)}__"
+        placeholders[token] = match.group(0)
+        return token
+
+    masked = _PROTECTED_PHRASE_RE.sub(_mask, working)
+
+    # First split on explicit punctuation/newline list separators
+    coarse_parts = [p.strip() for p in re.split(r"[;\n,]+", masked) if p.strip()]
+    if len(coarse_parts) > 1:
+        coarse_parts = [
+            re.sub(r"^(?:and|e|&)\s+", "", p, flags=re.IGNORECASE).strip()
+            if idx > 0
+            else p
+            for idx, p in enumerate(coarse_parts)
+        ]
+        coarse_parts = [p for p in coarse_parts if p]
+
+    # Then split each piece on conjunctions ('and', 'e', '&') unless false-split guarded
+    segments: list[str] = []
+    for piece in coarse_parts:
+        for sub in _split_conjunctions(piece, placeholders):
+            sub_clean = sub.strip(" \"'")
+            if sub_clean:
+                segments.append(sub_clean)
+
+    if len(segments) < 2:
+        return None
+
+    # Propagate shared artist
+    resolved: list[str] = []
+    if leading_artist:
+        for seg in segments:
+            item = _restore_placeholders(seg, placeholders).strip(" \"'")
+            if not item:
+                continue
+            if _HAS_DASH_RE.search(item):
+                resolved.append(item)
+            else:
+                resolved.append(f"{leading_artist} - {item}")
+    else:
+        # Pattern A: trailing shared artist ("X e Y do artista Z" / "X and Y by Z" / "Tempo Perdido e Pais e Filhos da Legião Urbana")
+        trailing_match = _TRAILING_SHARED_ARTIST_RE.match(segments[-1])
+        has_dash_earlier = any(
+            _HAS_DASH_RE.search(_restore_placeholders(s, placeholders))
+            for s in segments[:-1]
+        )
+        if trailing_match and not has_dash_earlier:
+            last_song = _restore_placeholders(trailing_match.group(1), placeholders).strip(" \"'")
+            shared_artist = _restore_placeholders(trailing_match.group(2), placeholders).strip(" \"'")
+            if last_song and shared_artist:
+                for seg in segments[:-1]:
+                    song = _restore_placeholders(seg, placeholders).strip(" \"'")
+                    if song:
+                        resolved.append(f"{shared_artist} - {song}")
+                resolved.append(f"{shared_artist} - {last_song}")
+
+        # Pattern B2: leading shared artist with dash ("jbomb - near death, mark of the beast")
+        if not resolved:
+            first_restored = _restore_placeholders(segments[0], placeholders).strip(" \"'")
+            lead_dash = _DASH_SPLIT_RE.match(first_restored)
+            other_has_dash = any(
+                _HAS_DASH_RE.search(_restore_placeholders(s, placeholders))
+                for s in segments[1:]
+            )
+            if lead_dash and not other_has_dash:
+                shared_artist = lead_dash.group(1).strip(" \"'")
+                first_song = lead_dash.group(2).strip(" \"'")
+                if shared_artist and first_song:
+                    resolved.append(f"{shared_artist} - {first_song}")
+                    for seg in segments[1:]:
+                        song = _restore_placeholders(seg, placeholders).strip(" \"'")
+                        if song:
+                            resolved.append(f"{shared_artist} - {song}")
+
+        # Pattern C / independent track segments
+        if not resolved:
+            for seg in segments:
+                item = _restore_placeholders(seg, placeholders).strip(" \"'")
+                if item:
+                    resolved.append(item)
+
+    # Deduplicate preserving order
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in resolved:
+        key = normalize_text(item)
+        if key and key not in seen:
+            seen.add(key)
+            deduped.append(item)
+
+    return deduped if len(deduped) >= 2 else None
 
 
 def parse_album_and_artist(raw: str) -> tuple[str, str | None]:
@@ -298,6 +682,14 @@ def parse_intent(
         )
 
     if mode == "track":
+        multi_tracks = _extract_multi_track_queries(raw)
+        if multi_tracks:
+            return IntentProposal(
+                intent="download_tracks",
+                slots=IntentSlots(tracks=multi_tracks),
+                source="mode",
+                mode=mode,
+            )
         cleaned = _strip_fillers(raw)
         if not cleaned:
             return IntentProposal(
@@ -366,6 +758,16 @@ def parse_intent(
             source="rules",
             mode=mode,
             inferred_slots=["count", "kind"],
+        )
+
+    # (b.5) Deterministic multi-track list parsing (only after album/latest/edit rules fail to match)
+    multi_tracks = _extract_multi_track_queries(raw)
+    if multi_tracks:
+        return IntentProposal(
+            intent="download_tracks",
+            slots=IntentSlots(tracks=multi_tracks),
+            source="rules",
+            mode=mode,
         )
 
     # (c) Default: plain track search with filler stripping

@@ -298,6 +298,7 @@ export type IntentMode = z.infer<typeof IntentModeSchema>;
 
 export const IntentSlotsSchema = z.object({
   track: z.string().nullable().optional(),
+  tracks: z.array(z.string()).nullable().optional(),
   album: z.string().nullable().optional(),
   artist: z.string().nullable().optional(),
   count: z.number().int().nullable().optional(),
@@ -309,7 +310,7 @@ export const IntentSlotsSchema = z.object({
 export type IntentSlots = z.infer<typeof IntentSlotsSchema>;
 
 export const IntentProposalSchema = z.object({
-  intent: z.enum(["search_track", "download_album", "download_latest", "edit_selection", "other"]),
+  intent: z.enum(["search_track", "download_tracks", "download_album", "download_latest", "edit_selection", "other"]),
   slots: IntentSlotsSchema,
   source: z.enum(["mode", "rules", "llm", "default"]),
   mode: IntentModeSchema.nullable().optional(),
@@ -453,3 +454,31 @@ export const AlbumConfirmResponseSchema = z.object({
   jobs: z.array(DownloadJobSchema),
 });
 export type AlbumConfirmResponse = z.infer<typeof AlbumConfirmResponseSchema>;
+
+export const TrackBatchPlanItemSchema = z.object({
+  position: z.number().int(),
+  title: z.string(),
+  artist: z.string(),
+  query: z.string(),
+  selected: z.boolean().default(true),
+  already_in_library: z.boolean().default(false),
+});
+export type TrackBatchPlanItem = z.infer<typeof TrackBatchPlanItemSchema>;
+
+export const TrackBatchPlanResponseSchema = z.object({
+  plan_id: z.string(),
+  kind: z.literal("track_batch"),
+  title: z.string(),
+  expires_at: z.union([z.number().int(), z.string()]).optional(),
+  items: z.array(TrackBatchPlanItemSchema),
+});
+export type TrackBatchPlanResponse = z.infer<typeof TrackBatchPlanResponseSchema>;
+
+export const TrackBatchConfirmResponseSchema = z.object({
+  batch_id: z.string(),
+  album_batch_id: z.string().optional(),
+  title: z.string().optional(),
+  total_tracks: z.number().int().optional(),
+  jobs: z.array(DownloadJobSchema),
+});
+export type TrackBatchConfirmResponse = z.infer<typeof TrackBatchConfirmResponseSchema>;

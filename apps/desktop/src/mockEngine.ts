@@ -59,6 +59,8 @@ import {
   type ReviewReason,
   type SearchResult,
   type Track,
+  type TrackBatchPlanItem,
+  type TrackBatchPlanResponse,
   type TrackTagsPatch,
   type UdeckEngine,
 } from "@udeck/contracts";
@@ -106,6 +108,8 @@ export type PrototypeEngine = Pick<UdeckEngine,
   getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
   planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse>;
   confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat; chat_id?: string | null }): Promise<AlbumConfirmResponse>;
+  planTrackBatch?: UdeckEngine["planTrackBatch"];
+  confirmTrackBatch?: UdeckEngine["confirmTrackBatch"];
   cancelBatch(batchId: string): Promise<DownloadJob[]>;
   retryBatch(batchId: string): Promise<DownloadJob[]>;
   setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus>;
@@ -153,6 +157,7 @@ const pendingDuplicatePlans = new Map<string, PlanCard>();
 const pendingMockTrashPlans = new Map<string, { plan: PlanCard; trackIds: string[] }>();
 const pendingMockCoverPlans = new Map<string, { plan: PlanCard; trackIds: string[] }>();
 const pendingMockAlbumPlans = new Map<string, AlbumPlanResponse>();
+const pendingMockTrackBatchPlans = new Map<string, TrackBatchPlanResponse>();
 let mockCoverSquareCrop = true;
 const MOCK_BACKFILL_COVER_URI =
   "data:image/svg+xml," +
@@ -1131,6 +1136,245 @@ export function setMockMpdOffline(offline: boolean): void {
   emitPlayerState();
 }
 
+function extractMockMultiTrackQueries(rawText: string): string[] | null {
+  let cleaned = stripCommandWords(rawText).trim();
+  const listPrefixRe = /^(?:(?:todas?\s+)?(?:as\s+)?(?:m[uú]sicas|faixas)|essas\s+(?:m[uú]sicas|faixas)|(?:the\s+|these\s+)?(?:songs|tracks))(?:\s*:\s*|\s+)/i;
+  while (listPrefixRe.test(cleaned)) {
+    cleaned = cleaned.replace(listPrefixRe, "").trim();
+  }
+  if (!cleaned) return null;
+  if (/https?:\/\//i.test(cleaned) && !/[;\n,]/.test(cleaned)) return null;
+
+  const genericLabels = new Set(["musicas", "faixas", "tracks", "songs", "lista", "list"]);
+  let leadingArtist: string | null = null;
+  let working = cleaned;
+  const colonMatch = working.match(/^([^:;\n,]{2,60}):(?!\/\/)\s*(.+)$/);
+  if (colonMatch) {
+    const candArtist = colonMatch[1].replace(/^["'\s]+|["'\s]+$/g, "");
+    const rest = colonMatch[2].trim();
+    if (rest) {
+      if (genericLabels.has(normalizeText(candArtist))) {
+        working = rest;
+      } else if (candArtist.split(/\s+/).length <= 5) {
+        leadingArtist = candArtist;
+        working = rest;
+      }
+    }
+  }
+
+  const protectedPatterns = [
+    "bruce\\s+springsteen\\s+(?:and|&)\\s+the\\s+e\\s+street\\s+band",
+    "nick\\s+cave\\s+(?:and|&)\\s+the\\s+bad\\s+seeds",
+    "tom\\s+petty\\s+(?:and|&)\\s+the\\s+heartbreakers",
+    "bob\\s+marley\\s+(?:and|&)\\s+the\\s+wailers",
+    "florence\\s+(?:and|&|\\+)\\s+the\\s+machine",
+    "huey\\s+lewis\\s+(?:and|&)\\s+the\\s+news",
+    "echo\\s+(?:and|&)\\s+the\\s+bunnymen",
+    "zez[eé]\\s+di\\s+camargo\\s+e\\s+luciano",
+    "crosby,?\\s+stills,?\\s+nash\\s+(?:and|&)\\s+young",
+    "emerson,?\\s+lake\\s+(?:and|&)\\s+palmer",
+    "blood,?\\s+sweat\\s+(?:and|&)\\s+tears",
+    "peter,?\\s+paul\\s+(?:and|&)\\s+mary",
+    "earth,?\\s+wind\\s+(?:and|&)\\s+fire",
+    "crosby,?\\s+stills\\s+(?:and|&)\\s+nash",
+    "angus\\s+(?:and|&)\\s+julia\\s+stone",
+    "milion[aá]rio\\s+e\\s+jos[eé]\\s+rico",
+    "chit[aã]ozinho\\s+e\\s+xoror[oó]",
+    "ike\\s+(?:and|&)\\s+tina\\s+turner",
+    "simon\\s+(?:and|&)\\s+garfunkel",
+    "kool\\s+(?:and|&)\\s+the\\s+gang",
+    "belle\\s+(?:and|&)\\s+sebastian",
+    "claudinho\\s+e\\s+buchecha",
+    "fernando\\s+e\\s+sorocaba",
+    "henrique\\s+e\\s+juliano",
+    "pride\\s+(?:and|&)\\s+prejudice",
+    "young\\s+(?:and|&)\\s+beautiful",
+    "smoke\\s+(?:and|&)\\s+mirrors",
+    "leandro\\s+e\\s+leonardo",
+    "maiara\\s+e\\s+mara[ií]sa",
+    "eduardo\\s+e\\s+m[oô]nica",
+    "mumford\\s+(?:and|&)\\s+sons",
+    "fast\\s+(?:and|&)\\s+furious",
+    "flesh\\s+(?:and|&)\\s+blood",
+    "rhythm\\s+(?:and|&)\\s+blues",
+    "salt\\s+(?:and|&)\\s+pepper",
+    "bread\\s+(?:and|&)\\s+butter",
+    "brooks\\s+(?:and|&)\\s+dunn",
+    "matheus\\s+e\\s+kauan",
+    "simone\\s+e\\s+simaria",
+    "bruno\\s+e\\s+marrone",
+    "jorge\\s+e\\s+mateus",
+    "tonico\\s+e\\s+tinoco",
+    "garota\\s+de\\s+ipanema",
+    "aquarela\\s+do\\s+brasil",
+    "chega\\s+de\\s+saudade",
+    "[aá]guas\\s+de\\s+mar[cç]o",
+    "faroeste\\s+caboclo",
+    "tempo\\s+e\\s+espa[cç]o",
+    "alma\\s+e\\s+cora[cç][aã]o",
+    "guns\\s+(?:and|&)\\s+roses",
+    "rock\\s+(?:and|&|'n')\\s+roll",
+    "hall\\s+(?:and|&)\\s+oates",
+    "tegan\\s+(?:and|&)\\s+sara",
+    "sonny\\s+(?:and|&)\\s+cher",
+    "iron\\s+(?:and|&)\\s+wine",
+    "hide\\s+(?:and|&)\\s+seek",
+    "black\\s+(?:and|&)\\s+white",
+    "day\\s+(?:and|&)\\s+night",
+    "life\\s+(?:and|&)\\s+death",
+    "fire\\s+(?:and|&)\\s+ice",
+    "love\\s+(?:and|&)\\s+hate",
+    "back\\s+(?:and|&)\\s+forth",
+    "peace\\s+(?:and|&)\\s+love",
+    "heart\\s+(?:and|&)\\s+soul",
+    "body\\s+(?:and|&)\\s+soul",
+    "cat\\s+(?:and|&)\\s+mouse",
+    "here\\s+(?:and|&)\\s+there",
+    "now\\s+(?:and|&)\\s+then",
+    "sandy\\s+e\\s+j[uú]nior",
+    "victor\\s+e\\s+l[eé]o",
+    "romeu\\s+e\\s+julieta",
+    "pais\\s+e\\s+filhos",
+    "fogo\\s+e\\s+paix[aã]o",
+    "branco\\s+e\\s+preto",
+    "preto\\s+e\\s+branco",
+    "carne\\s+e\\s+osso",
+    "noite\\s+e\\s+dia",
+    "vida\\s+e\\s+morte",
+    "p[aã]o\\s+e\\s+circo",
+    "paz\\s+e\\s+amor",
+    "sol\\s+e\\s+chuva",
+    "c[eé]u\\s+e\\s+mar",
+    "amor\\s+e\\s+f[eé]",
+    "sam\\s+(?:and|&)\\s+dave",
+    "she\\s+(?:and|&)\\s+him",
+    "tom\\s+(?:and|&)\\s+jerry",
+    "up\\s+(?:and|&)\\s+down",
+    "you\\s+(?:and|&)\\s+i",
+    "me\\s+(?:and|&)\\s+you",
+    "to\\s+(?:and|&)\\s+fro",
+    "in\\s+(?:and|&)\\s+out",
+    "up\\s+(?:and|&)\\s+out",
+  ];
+  const protectedRe = new RegExp(`\\b(?:${protectedPatterns.join("|")})\\b`, "gi");
+  const placeholders = new Map<string, string>();
+  const masked = working.replace(protectedRe, (match) => {
+    const token = `__UDECK_PROT_${placeholders.size}__`;
+    placeholders.set(token, match);
+    return token;
+  });
+  const restore = (text: string) => {
+    let out = text;
+    for (const [token, orig] of placeholders.entries()) out = out.replaceAll(token, orig);
+    return out;
+  };
+  const stopwords = new Set([
+    "a", "o", "as", "os", "um", "uma", "uns", "umas", "e", "ou", "de", "da", "do", "das", "dos",
+    "em", "na", "no", "nas", "nos", "com", "sem", "por", "para", "pra", "pro", "ao", "aos",
+    "the", "an", "and", "or", "of", "in", "on", "at", "to", "for", "by", "with", "from",
+    "me", "my", "i", "you", "eu", "tu", "vc", "ele", "ela", "se", "te", "it", "is", "be", "am", "are",
+  ]);
+  const isShortStop = (side: string) => {
+    const r = restore(side).replace(/^["'\s.,]+|["'\s.,]+$/g, "");
+    if (!r) return true;
+    const words = r.split(/\s+/);
+    if (words.length !== 1) return false;
+    const norm = normalizeText(words[0]);
+    return !norm || stopwords.has(norm);
+  };
+
+  let coarse = masked.split(/[;\n,]+/).map((p) => p.trim()).filter(Boolean);
+  if (coarse.length > 1) {
+    coarse = coarse
+      .map((p, idx) => (idx > 0 ? p.replace(/^(?:and|e|&)\s+/i, "").trim() : p))
+      .filter(Boolean);
+  }
+
+  const segments: string[] = [];
+  for (const piece of coarse) {
+    const parts = piece.split(/(\s+(?:and|e|&)\s+)/i);
+    if (parts.length === 1) {
+      const s = piece.replace(/^["'\s]+|["'\s]+$/g, "");
+      if (s) segments.push(s);
+      continue;
+    }
+    let current = parts[0];
+    for (let i = 1; i < parts.length; i += 2) {
+      const delim = parts[i];
+      const nxt = parts[i + 1] ?? "";
+      if (isShortStop(current) || isShortStop(nxt)) {
+        current = `${current}${delim}${nxt}`;
+      } else {
+        const s = current.replace(/^["'\s]+|["'\s]+$/g, "");
+        if (s) segments.push(s);
+        current = nxt;
+      }
+    }
+    const last = current.replace(/^["'\s]+|["'\s]+$/g, "");
+    if (last) segments.push(last);
+  }
+
+  if (segments.length < 2) return null;
+
+  const resolved: string[] = [];
+  if (leadingArtist) {
+    for (const seg of segments) {
+      const item = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
+      if (!item) continue;
+      resolved.push(/\s[-–—]\s/.test(item) ? item : `${leadingArtist} - ${item}`);
+    }
+  } else {
+    const trailingMatch = segments[segments.length - 1].match(
+      /^(.+?)\s+(?:do\s+artista|da\s+banda|dos|das|do|da|de|by)\s+(.+)$/i,
+    );
+    const hasDashEarlier = segments.slice(0, -1).some((s) => /\s[-–—]\s/.test(restore(s)));
+    if (trailingMatch && !hasDashEarlier) {
+      const lastSong = restore(trailingMatch[1]).replace(/^["'\s]+|["'\s]+$/g, "");
+      const sharedArtist = restore(trailingMatch[2]).replace(/^["'\s]+|["'\s]+$/g, "");
+      if (lastSong && sharedArtist) {
+        for (const seg of segments.slice(0, -1)) {
+          const song = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
+          if (song) resolved.push(`${sharedArtist} - ${song}`);
+        }
+        resolved.push(`${sharedArtist} - ${lastSong}`);
+      }
+    }
+    if (resolved.length === 0) {
+      const firstRestored = restore(segments[0]).replace(/^["'\s]+|["'\s]+$/g, "");
+      const leadDash = firstRestored.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+      const otherHasDash = segments.slice(1).some((s) => /\s[-–—]\s/.test(restore(s)));
+      if (leadDash && !otherHasDash) {
+        const sharedArtist = leadDash[1].replace(/^["'\s]+|["'\s]+$/g, "");
+        const firstSong = leadDash[2].replace(/^["'\s]+|["'\s]+$/g, "");
+        if (sharedArtist && firstSong) {
+          resolved.push(`${sharedArtist} - ${firstSong}`);
+          for (const seg of segments.slice(1)) {
+            const song = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
+            if (song) resolved.push(`${sharedArtist} - ${song}`);
+          }
+        }
+      }
+    }
+    if (resolved.length === 0) {
+      for (const seg of segments) {
+        const item = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
+        if (item) resolved.push(item);
+      }
+    }
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const item of resolved) {
+    const key = normalizeText(item);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      deduped.push(item);
+    }
+  }
+  return deduped.length >= 2 ? deduped : null;
+}
+
 export const mockEngine: PrototypePlaybackEngine = {
   async search(query, limit = 3, signal, _refresh = false, chatId = null) {
     if (signal?.aborted) {
@@ -2001,6 +2245,10 @@ export const mockEngine: PrototypePlaybackEngine = {
       return { intent: "edit_selection", slots: { range: [1, Number(rangeMatch[1])] }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
     }
     if (mode === "track") {
+      const multiTracks = extractMockMultiTrackQueries(raw);
+      if (multiTracks) {
+        return { intent: "download_tracks", slots: { tracks: multiTracks }, source: "mode", mode, inferred_slots: [], needs_choice: [] };
+      }
       const cleaned = stripCommandWords(raw);
       if (!cleaned) {
         return { intent: "other", slots: { track: null }, source: "mode", mode, inferred_slots: [], needs_choice: ["query"] };
@@ -2036,6 +2284,10 @@ export const mockEngine: PrototypePlaybackEngine = {
         inferred_slots: count === 1 ? ["kind"] : [],
         needs_choice: count === 1 ? ["kind"] : [],
       };
+    }
+    const multiTracks = extractMockMultiTrackQueries(raw);
+    if (multiTracks) {
+      return { intent: "download_tracks", slots: { tracks: multiTracks }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
     }
     const cleanedDefault = stripCommandWords(raw);
     if (!cleanedDefault) {
@@ -2181,6 +2433,77 @@ export const mockEngine: PrototypePlaybackEngine = {
       return job;
     });
     return { album_batch_id: batchId, album_title: plan.title, artist: plan.artist, total_tracks: created.length, jobs: created };
+  },
+  async planTrackBatch(input) {
+    const queries = input.queries.map((q) => q.trim()).filter(Boolean);
+    const items: TrackBatchPlanItem[] = queries.map((q, idx) => {
+      const dash = q.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+      const artist = dash ? dash[1].trim() : "";
+      const title = dash ? dash[2].trim() : q;
+      const existing = findExistingLibraryTrack(q) ?? (artist ? findExistingLibraryTrack(`${artist} ${title}`) : undefined);
+      return {
+        position: idx + 1,
+        title,
+        artist,
+        query: q,
+        selected: true,
+        already_in_library: Boolean(existing),
+      };
+    });
+    const title = input.title?.trim() || `${items.length} faixas selecionadas`;
+    const plan: TrackBatchPlanResponse = {
+      plan_id: `mock-track-batch-plan-${nextMockPlanId++}`,
+      kind: "track_batch",
+      title,
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+      items,
+    };
+    pendingMockTrackBatchPlans.set(plan.plan_id, plan);
+    return plan;
+  },
+  async confirmTrackBatch(input) {
+    const plan = pendingMockTrackBatchPlans.get(input.plan_id);
+    if (!plan) throw new Error("Plano expirado ou desconhecido.");
+    pendingMockTrackBatchPlans.delete(input.plan_id);
+    const posSet = new Set(input.selected_positions);
+    const chosen = plan.items.filter((it) => posSet.has(it.position));
+    if (chosen.length === 0) throw new Error("Selecione pelo menos uma faixa para baixar.");
+    const batchId = `mock-batch-${nextMockPlanId++}`;
+    const fmt = input.format ?? "m4a";
+    const created: DownloadJob[] = chosen.map((it) => {
+      const job: DownloadJob = {
+        job_id: `mock-job-${nextMockJobId++}`,
+        query: it.query,
+        source_url: `mock://track-batch/${batchId}/${it.position}`,
+        format: fmt,
+        status: "queued",
+        stage: "queued",
+        progress_pct: 0,
+        progress: 0,
+        album_batch_id: batchId,
+        batchId,
+        chatId: input.chat_id ?? null,
+        attempt: 1,
+        album_title: plan.title,
+        album_artist: "",
+        track_number: it.position,
+        disc_number: 1,
+        output_path: `Music/${it.title}.${fmt}`,
+        error_message: null,
+        created_at: new Date().toISOString(),
+      };
+      mockJobs.unshift(job);
+      emitMockJob(job);
+      scheduleMockJobCompletion(job.job_id);
+      return job;
+    });
+    return {
+      batch_id: batchId,
+      album_batch_id: batchId,
+      title: plan.title,
+      total_tracks: created.length,
+      jobs: created,
+    };
   },
   async cancelBatch(batchId) {
     const updated: DownloadJob[] = [];

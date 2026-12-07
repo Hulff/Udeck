@@ -23,6 +23,8 @@ import {
   QueueItemSchema,
   ReviewActionSchema,
   SearchResultSchema,
+  TrackBatchConfirmResponseSchema,
+  TrackBatchPlanResponseSchema,
   TrackSchema,
   normalizeText,
   resolveAddedDateBounds,
@@ -69,6 +71,8 @@ import {
   type ReviewAction,
   type SearchResult,
   type Track,
+  type TrackBatchConfirmResponse,
+  type TrackBatchPlanResponse,
   type UdeckEngine,
 } from "@udeck/contracts";
 import { registerCoverAuthProvider } from "../lib/coverLoader";
@@ -596,6 +600,27 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   }): Promise<AlbumConfirmResponse> {
     return AlbumConfirmResponseSchema.parse(
       await this.call("/api/albums/confirm", { method: "POST", body: JSON.stringify(input) }),
+    );
+  }
+
+  async planTrackBatch(input: {
+    queries: string[];
+    title?: string;
+    audio_format?: DownloadFormat;
+  }): Promise<TrackBatchPlanResponse> {
+    return TrackBatchPlanResponseSchema.parse(
+      await this.call("/api/tracks/batch/plan", { method: "POST", body: JSON.stringify(input) }),
+    );
+  }
+
+  async confirmTrackBatch(input: {
+    plan_id: string;
+    selected_positions: number[];
+    format?: DownloadFormat;
+    chat_id?: string | null;
+  }): Promise<TrackBatchConfirmResponse> {
+    return TrackBatchConfirmResponseSchema.parse(
+      await this.call("/api/tracks/batch/confirm", { method: "POST", body: JSON.stringify(input) }),
     );
   }
 

@@ -391,3 +391,177 @@ def test_intent_diagnostic_log_and_report_script(tmp_path: Path) -> None:
     assert "Total logged inputs : 1" in proc.stdout
     assert "Rule fallthroughs   : 1 (100.0%)" in proc.stdout
     assert "download_album=1" in proc.stdout
+
+
+def test_multi_track_intent_parsing_and_false_split_guards() -> None:
+    # Pattern C: inline artist in first segment
+    p_inline = parse_intent("near death jbomb and mark of the beast")
+    assert p_inline.intent == "download_tracks"
+    assert p_inline.source == "rules"
+    assert p_inline.slots.tracks == ["near death jbomb", "mark of the beast"]
+
+    # Pattern A: trailing shared artist + protected 'Pais e Filhos' phrase
+    p_trailing_pt = parse_intent("baixa Tempo Perdido e Pais e Filhos da Legião Urbana")
+    assert p_trailing_pt.intent == "download_tracks"
+    assert p_trailing_pt.source == "rules"
+    assert p_trailing_pt.slots.tracks == [
+        "Legião Urbana - Tempo Perdido",
+        "Legião Urbana - Pais e Filhos",
+    ]
+
+    p_trailing_do = parse_intent("baixa X e Y do artista Z")
+    assert p_trailing_do.intent == "download_tracks"
+    assert p_trailing_do.slots.tracks == ["Z - X", "Z - Y"]
+
+    p_trailing_en = parse_intent("X and Y by Z")
+    assert p_trailing_en.intent == "download_tracks"
+    assert p_trailing_en.slots.tracks == ["Z - X", "Z - Y"]
+
+    # Pattern B: leading shared artist (colon and dash forms)
+    p_lead_colon = parse_intent("jbomb: near death and mark of the beast")
+    assert p_lead_colon.intent == "download_tracks"
+    assert p_lead_colon.slots.tracks == ["jbomb - near death", "jbomb - mark of the beast"]
+
+    p_lead_dash = parse_intent("jbomb - near death, mark of the beast")
+    assert p_lead_dash.intent == "download_tracks"
+    assert p_lead_dash.slots.tracks == ["jbomb - near death", "jbomb - mark of the beast"]
+
+    # Explicit track mode supports multi-track too
+    p_mode_track = parse_intent("Creep; Karma Police", mode="track")
+    assert p_mode_track.intent == "download_tracks"
+    assert p_mode_track.source == "mode"
+    assert p_mode_track.slots.tracks == ["Creep", "Karma Police"]
+
+    # Negative / false-split protection
+    p_guns = parse_intent("guns and roses sweet child o mine")
+    assert p_guns.intent == "search_track"
+    assert p_guns.slots.tracks is None
+    assert p_guns.slots.track == "guns and roses sweet child o mine"
+
+    for single_query in (
+        "rock and roll led zeppelin",
+        "eduardo e monica legiao urbana",
+        "me and you",
+        "earth, wind & fire - september",
+    ):
+        p_single = parse_intent(single_query)
+        assert p_single.intent == "search_track", f"False split on {single_query!r}: {p_single}"
+        assert p_single.slots.tracks is None
+
+    # Album mode / album rule takes precedence over multi-track
+    p_album = parse_intent("baixe o álbum Black and White de The Stranglers")
+    assert p_album.intent == "download_album"
+
+
+def test_track_batch_plan_and_confirm_flow(tmp_path: Path, monkeypatch) -> None:
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": f"yt-{abs(hash(query)) % 1000}",
+                "title": query,
+                "channel": "Topic",
+                "duration_sec": 200,
+                "url": f"https://yt/{abs(hash(query)) % 1000}",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / f"{url.rsplit('/', 1)[-1]}.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"audio-bytes")
+        return {"id": url.rsplit("/", 1)[-1], "title": "Track", "artist": "Artist"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 200,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": p.stem,
+            "artist": "",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=2)
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(cfg)
+
+    existing_file = cfg.music_dir / "Tempo Perdido.m4a"
+    existing_file.write_bytes(b"existing")
+    app.state.db.upsert_track(
+        {
+            "id": "existing-tp",
+            "path": str(existing_file),
+            "title": "Tempo Perdido",
+            "artist": "Legião Urbana",
+        }
+    )
+
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer tok"}
+        intent_res = client.post(
+            "/api/intent/parse",
+            json={"text": "baixa Tempo Perdido e Pais e Filhos da Legião Urbana"},
+            headers=headers,
+        )
+        assert intent_res.status_code == 200
+        intent_body = intent_res.json()
+        assert intent_body["intent"] == "download_tracks"
+        queries = intent_body["slots"]["tracks"]
+        assert queries == ["Legião Urbana - Tempo Perdido", "Legião Urbana - Pais e Filhos"]
+        # Nothing downloaded on intent parse
+        assert client.get("/api/downloads", headers=headers).json() == []
+
+        plan_res = client.post(
+            "/api/tracks/batch/plan",
+            json={"queries": queries},
+            headers=headers,
+        )
+        assert plan_res.status_code == 200
+        plan_body = plan_res.json()
+        assert plan_body["kind"] == "track_batch"
+        assert len(plan_body["items"]) == 2
+        assert plan_body["items"][0]["position"] == 1
+        assert plan_body["items"][0]["selected"] is True
+        assert plan_body["items"][0]["already_in_library"] is True
+        assert plan_body["items"][1]["position"] == 2
+        assert plan_body["items"][1]["selected"] is True
+        assert plan_body["items"][1]["already_in_library"] is False
+        # Still nothing downloaded before confirm
+        assert client.get("/api/downloads", headers=headers).json() == []
+
+        confirm_res = client.post(
+            "/api/tracks/batch/confirm",
+            json={"plan_id": plan_body["plan_id"], "selected_positions": [2], "format": "m4a"},
+            headers=headers,
+        )
+        assert confirm_res.status_code == 200
+        confirm_body = confirm_res.json()
+        assert confirm_body["batch_id"]
+        assert len(confirm_body["jobs"]) == 1
+        assert confirm_body["jobs"][0]["query"] == "Legião Urbana - Pais e Filhos"
+
+        # Single-use plan cannot be confirmed twice
+        replay_res = client.post(
+            "/api/tracks/batch/confirm",
+            json={"plan_id": plan_body["plan_id"], "selected_positions": [2]},
+            headers=headers,
+        )
+        assert replay_res.status_code == 403
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            batch_jobs = app.state.db.list_batch_jobs(confirm_body["batch_id"])
+            if batch_jobs and all(j["status"] in ("done", "error", "needs_review", "canceled") for j in batch_jobs):
+                break
+            time.sleep(0.02)
+
+        final_jobs = app.state.db.list_batch_jobs(confirm_body["batch_id"])
+        assert len(final_jobs) == 1
+        assert final_jobs[0]["status"] == "done"

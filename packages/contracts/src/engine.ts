@@ -13,6 +13,8 @@ import type {
   ModelStatus,
   AskRouteResult,
   ReviewAction,
+  TrackBatchPlanResponse,
+  TrackBatchConfirmResponse,
 } from "./schemas.js";
 import type { LibraryFilters, LibraryQueryResult } from "./libraryFilter.js";
 import type { ChatContext, ChatEventsResponse } from "./chatEvents.js";
@@ -91,4 +93,15 @@ export interface UdeckEngine {
   bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }>;
   listLabels(): Promise<string[]>;
   suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]>;
+  planTrackBatch(input: {
+    queries: string[];
+    title?: string;
+    audio_format?: DownloadFormat;
+  }): Promise<TrackBatchPlanResponse>;
+  confirmTrackBatch(input: {
+    plan_id: string;
+    selected_positions: number[];
+    format?: DownloadFormat;
+    chat_id?: string | null;
+  }): Promise<TrackBatchConfirmResponse>;
 }

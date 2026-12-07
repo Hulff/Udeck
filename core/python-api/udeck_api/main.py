@@ -33,7 +33,12 @@ from rapidfuzz import fuzz
 from sse_starlette.sse import EventSourceResponse
 
 from . import covers
-from .albums import AlbumResolverError, MusicBrainzClient, apply_track_selection
+from .albums import (
+    AlbumResolverError,
+    MusicBrainzClient,
+    apply_track_selection,
+    find_existing_library_track,
+)
 from .config import AppConfig
 from .db import Database
 from .intent import is_plausible_plain_track_search, parse_intent
@@ -169,6 +174,20 @@ class AlbumPlanRequest(BaseModel):
 class AlbumConfirmRequest(BaseModel):
     plan_id: str
     selected_positions: list[int] | None = None
+    audio_format: str | None = None
+    chat_id: str | None = None
+
+
+class TrackBatchPlanRequest(BaseModel):
+    queries: list[str] = Field(min_length=1)
+    title: str | None = None
+    audio_format: str = "m4a"
+
+
+class TrackBatchConfirmRequest(BaseModel):
+    plan_id: str
+    selected_positions: list[int] = Field(default_factory=list)
+    format: str | None = None
     audio_format: str | None = None
     chat_id: str | None = None
 
@@ -906,6 +925,105 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             audio_format=audio_format,
             chat_id=body.chat_id,
         )
+
+    @app.post("/api/tracks/batch/plan")
+    def api_plan_track_batch(body: TrackBatchPlanRequest) -> dict[str, Any]:
+        if body.audio_format not in ("m4a", "opus", "mp3"):
+            raise HTTPException(status_code=400, detail="Formato de áudio inválido.")
+
+        cleaned_queries = [q.strip() for q in body.queries if isinstance(q, str) and q.strip()]
+        if not cleaned_queries:
+            raise HTTPException(
+                status_code=400, detail="Informe pelo menos uma faixa para planejar."
+            )
+
+        reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+        library_tracks = db.list_tracks(include_missing=False)
+
+        items: list[dict[str, Any]] = []
+        for idx, raw_q in enumerate(cleaned_queries, start=1):
+            dash_parts = re.split(r"\s+[-–—]\s+", raw_q, maxsplit=1)
+            if len(dash_parts) == 2 and dash_parts[0].strip() and dash_parts[1].strip():
+                artist_part = dash_parts[0].strip()
+                title_part = dash_parts[1].strip()
+            else:
+                artist_part = ""
+                title_part = raw_q
+
+            existing = find_existing_library_track(library_tracks, artist_part, title_part)
+            items.append(
+                {
+                    "position": idx,
+                    "title": title_part,
+                    "artist": artist_part,
+                    "query": raw_q,
+                    "selected": True,
+                    "already_in_library": existing is not None,
+                }
+            )
+
+        plan_title = (body.title or "").strip() or f"{len(items)} faixas selecionadas"
+        plan = create_plan(
+            db,
+            "track_batch",
+            plan_title,
+            [it["query"] for it in items],
+            {
+                "title": plan_title,
+                "audio_format": body.audio_format,
+                "items": items,
+            },
+        )
+        return {
+            "plan_id": plan["plan_id"],
+            "kind": "track_batch",
+            "title": plan_title,
+            "expires_at": plan["expires_at"],
+            "items": items,
+        }
+
+    @app.post("/api/tracks/batch/confirm")
+    async def api_confirm_track_batch(body: TrackBatchConfirmRequest) -> dict[str, Any]:
+        payload = consume_confirmed_plan(db, body.plan_id, "track_batch")
+        audio_format = body.format or body.audio_format or payload.get("audio_format") or "m4a"
+        if audio_format not in ("m4a", "opus", "mp3"):
+            raise HTTPException(status_code=400, detail="Formato de áudio inválido.")
+
+        all_items = payload.get("items") or []
+        pos_set = set(body.selected_positions)
+        chosen = [it for it in all_items if int(it.get("position") or 0) in pos_set]
+        if not chosen:
+            raise HTTPException(
+                status_code=400, detail="Selecione pelo menos uma faixa para baixar."
+            )
+
+        batch_title = str(payload.get("title") or f"{len(chosen)} faixas selecionadas")
+        res = await jobs.start_album_batch(
+            batch_title=batch_title,
+            album_artist="",
+            year=None,
+            allow_live=False,
+            tracks=[
+                {
+                    "position": int(it.get("position") or idx),
+                    "track_number": int(it.get("position") or idx),
+                    "disc": 1,
+                    "artist": str(it.get("artist") or ""),
+                    "title": str(it.get("title") or it.get("query") or ""),
+                    "album_title": batch_title,
+                }
+                for idx, it in enumerate(chosen, start=1)
+            ],
+            audio_format=audio_format,
+            chat_id=body.chat_id,
+        )
+        return {
+            "batch_id": res["album_batch_id"],
+            "album_batch_id": res["album_batch_id"],
+            "title": res["album_title"],
+            "total_tracks": res["total_tracks"],
+            "jobs": res["jobs"],
+        }
 
     @app.get("/api/batches/{batch_id}")
     def api_get_batch(batch_id: str) -> dict[str, Any]:
