@@ -1,6 +1,7 @@
 """Deterministic mode + rule-based intent interpreter for tracks, albums, latest releases, and selection edits."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 import re
 from typing import Literal
 
@@ -344,26 +345,170 @@ def _split_conjunctions(segment: str, placeholders: dict[str, str]) -> list[str]
     return out
 
 
-def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
-    """Deterministically parse multi-track queries with shared-artist and false-split protection."""
+def _is_invalid_inferred_artist(candidate: str) -> bool:
+    norm = normalize_text(candidate)
+    if not norm:
+        return True
+    if _NUMERIC_ITEM_RE.match(candidate.strip()):
+        return True
+    words = norm.split()
+    if not words:
+        return True
+    return all(w in _SINGLE_SIDE_STOPWORDS or w.isdigit() for w in words)
+
+
+def _match_known_artist_prefix_or_suffix(
+    restored_segments: list[str], known_artists: Sequence[str]
+) -> tuple[list[str], str] | None:
+    if len(restored_segments) < 2:
+        return None
+    norm_known: list[str] = []
+    seen_known: set[str] = set()
+    for artist in known_artists:
+        if not isinstance(artist, str):
+            continue
+        na = normalize_text(artist)
+        if len(na) >= 2 and na not in seen_known:
+            seen_known.add(na)
+            norm_known.append(na)
+    if not norm_known:
+        return None
+    norm_known.sort(key=len, reverse=True)
+
+    prefix_match: tuple[int, str, str] | None = None
+    first = restored_segments[0]
+    if not _HAS_DASH_RE.search(first):
+        first_words = first.split()
+        norm_first = normalize_text(first)
+        for na in norm_known:
+            if not norm_first.startswith(na + " "):
+                continue
+            for idx in range(1, len(first_words)):
+                if normalize_text(" ".join(first_words[:idx])) == na:
+                    cand_artist = " ".join(first_words[:idx]).strip(" \"'")
+                    first_title = " ".join(first_words[idx:]).strip(" \"'")
+                    if cand_artist and first_title:
+                        prefix_match = (len(na), cand_artist, first_title)
+                    break
+            if prefix_match is not None:
+                break
+
+    suffix_match: tuple[int, str, str] | None = None
+    last = restored_segments[-1]
+    if not _HAS_DASH_RE.search(last):
+        last_words = last.split()
+        norm_last = normalize_text(last)
+        for na in norm_known:
+            if not norm_last.endswith(" " + na):
+                continue
+            for idx in range(1, len(last_words)):
+                if normalize_text(" ".join(last_words[idx:])) == na:
+                    cand_artist = " ".join(last_words[idx:]).strip(" \"'")
+                    last_title = " ".join(last_words[:idx]).strip(" \"'")
+                    if cand_artist and last_title:
+                        suffix_match = (len(na), cand_artist, last_title)
+                    break
+            if suffix_match is not None:
+                break
+
+    if prefix_match is None and suffix_match is None:
+        return None
+
+    if prefix_match is not None and (
+        suffix_match is None or prefix_match[0] >= suffix_match[0]
+    ):
+        _, shared_artist, first_title = prefix_match
+        resolved = [f"{shared_artist} - {first_title}"]
+        for seg in restored_segments[1:]:
+            resolved.append(seg if _HAS_DASH_RE.search(seg) else f"{shared_artist} - {seg}")
+        return resolved, shared_artist
+
+    assert suffix_match is not None
+    _, shared_artist, last_title = suffix_match
+    resolved = [
+        seg if _HAS_DASH_RE.search(seg) else f"{shared_artist} - {seg}"
+        for seg in restored_segments[:-1]
+    ]
+    resolved.append(f"{shared_artist} - {last_title}")
+    return resolved, shared_artist
+
+
+def _infer_asymmetric_shared_artist(
+    restored_segments: list[str],
+) -> tuple[list[str], str] | None:
+    if len(restored_segments) < 2:
+        return None
+    if any(_HAS_DASH_RE.search(seg) for seg in restored_segments):
+        return None
+
+    first_words = restored_segments[0].split()
+    rest_lens = [len(seg.split()) for seg in restored_segments[1:]]
+    if (
+        rest_lens
+        and all(1 <= ln <= 2 for ln in rest_lens)
+        and (len(first_words) >= 3 or len(restored_segments) >= 3)
+    ):
+        k = max(rest_lens)
+        prefix_len = len(first_words) - k
+        if 1 <= prefix_len <= 4:
+            shared_artist = " ".join(first_words[:prefix_len]).strip(" \"'")
+            first_title = " ".join(first_words[prefix_len:]).strip(" \"'")
+            if (
+                shared_artist
+                and first_title
+                and not _is_invalid_inferred_artist(shared_artist)
+            ):
+                resolved = [f"{shared_artist} - {first_title}"]
+                for seg in restored_segments[1:]:
+                    resolved.append(f"{shared_artist} - {seg}")
+                return resolved, shared_artist
+
+    last_words = restored_segments[-1].split()
+    earlier_lens = [len(seg.split()) for seg in restored_segments[:-1]]
+    if (
+        earlier_lens
+        and all(1 <= ln <= 2 for ln in earlier_lens)
+        and (len(last_words) >= 3 or len(restored_segments) >= 3)
+    ):
+        k = max(earlier_lens)
+        suffix_len = len(last_words) - k
+        if 1 <= suffix_len <= 4:
+            shared_artist = " ".join(last_words[k:]).strip(" \"'")
+            last_title = " ".join(last_words[:k]).strip(" \"'")
+            if (
+                shared_artist
+                and last_title
+                and not _is_invalid_inferred_artist(shared_artist)
+            ):
+                resolved = [f"{shared_artist} - {seg}" for seg in restored_segments[:-1]]
+                resolved.append(f"{shared_artist} - {last_title}")
+                return resolved, shared_artist
+
+    return None
+
+
+def _extract_multi_track_queries_with_meta(
+    raw_text: str, known_artists: Sequence[str] | None = None
+) -> tuple[list[str] | None, str | None, bool]:
+    """Deterministically parse multi-track queries with shared-artist inference and false-split protection."""
     cleaned = _strip_fillers(raw_text)
     if not cleaned:
-        return None
+        return None, None, False
     while True:
         updated = _LIST_FILLER_PREFIX_RE.sub("", cleaned).strip()
         if updated == cleaned:
             break
         cleaned = updated
     if not cleaned:
-        return None
+        return None, None, False
 
     # Do not split URLs
     if _URL_RE.search(cleaned) and not re.search(r"[;\n,]", cleaned):
-        return None
+        return None, None, False
 
     # Do not hijack album / latest / selection-edit requests into multi-track
     if set(normalize_text(cleaned).split()) & _NON_MULTI_TRACK_TOKENS:
-        return None
+        return None, None, False
 
     # Pattern B1: leading shared artist via colon ("jbomb: near death and mark of the beast")
     leading_artist: str | None = None
@@ -409,11 +554,15 @@ def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
                 segments.append(sub_clean)
 
     if len(segments) < 2:
-        return None
+        return None, None, False
 
     # Propagate shared artist
     resolved: list[str] = []
+    shared_artist_out: str | None = None
+    artist_inferred = False
+
     if leading_artist:
+        shared_artist_out = leading_artist
         for seg in segments:
             item = _restore_placeholders(seg, placeholders).strip(" \"'")
             if not item:
@@ -423,6 +572,22 @@ def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
             else:
                 resolved.append(f"{leading_artist} - {item}")
     else:
+        restored_segments = [
+            _restore_placeholders(seg, placeholders).strip(" \"'")
+            for seg in segments
+        ]
+        restored_segments = [seg for seg in restored_segments if seg]
+        norm_known_set = (
+            {normalize_text(a) for a in known_artists if isinstance(a, str) and len(normalize_text(a)) >= 2}
+            if known_artists
+            else set()
+        )
+        d1_candidate = (
+            _match_known_artist_prefix_or_suffix(restored_segments, known_artists)
+            if known_artists
+            else None
+        )
+
         # Pattern A: trailing shared artist ("X e Y do artista Z" / "X and Y by Z" / "Tempo Perdido e Pais e Filhos da Legião Urbana")
         trailing_match = _TRAILING_SHARED_ARTIST_RE.match(segments[-1])
         has_dash_earlier = any(
@@ -433,11 +598,16 @@ def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
             last_song = _restore_placeholders(trailing_match.group(1), placeholders).strip(" \"'")
             shared_artist = _restore_placeholders(trailing_match.group(2), placeholders).strip(" \"'")
             if last_song and shared_artist:
-                for seg in segments[:-1]:
-                    song = _restore_placeholders(seg, placeholders).strip(" \"'")
-                    if song:
-                        resolved.append(f"{shared_artist} - {song}")
-                resolved.append(f"{shared_artist} - {last_song}")
+                if d1_candidate is not None and normalize_text(shared_artist) not in norm_known_set:
+                    resolved, shared_artist_out = d1_candidate
+                    artist_inferred = False
+                else:
+                    shared_artist_out = shared_artist
+                    for seg in segments[:-1]:
+                        song = _restore_placeholders(seg, placeholders).strip(" \"'")
+                        if song:
+                            resolved.append(f"{shared_artist} - {song}")
+                    resolved.append(f"{shared_artist} - {last_song}")
 
         # Pattern B2: leading shared artist with dash ("jbomb - near death, mark of the beast")
         if not resolved:
@@ -451,11 +621,24 @@ def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
                 shared_artist = lead_dash.group(1).strip(" \"'")
                 first_song = lead_dash.group(2).strip(" \"'")
                 if shared_artist and first_song:
+                    shared_artist_out = shared_artist
                     resolved.append(f"{shared_artist} - {first_song}")
                     for seg in segments[1:]:
                         song = _restore_placeholders(seg, placeholders).strip(" \"'")
                         if song:
                             resolved.append(f"{shared_artist} - {song}")
+
+        # Pattern D1 & D2: shared-artist inference before independent track fallback
+        if not resolved:
+            if d1_candidate is not None:
+                resolved, shared_artist_out = d1_candidate
+                artist_inferred = False
+
+            if not resolved:
+                d2_match = _infer_asymmetric_shared_artist(restored_segments)
+                if d2_match is not None:
+                    resolved, shared_artist_out = d2_match
+                    artist_inferred = True
 
         # Pattern C / independent track segments
         if not resolved:
@@ -473,7 +656,19 @@ def _extract_multi_track_queries(raw_text: str) -> list[str] | None:
             seen.add(key)
             deduped.append(item)
 
-    return deduped if len(deduped) >= 2 else None
+    if len(deduped) < 2:
+        return None, None, False
+    return deduped, shared_artist_out, artist_inferred
+
+
+def _extract_multi_track_queries(
+    raw_text: str, known_artists: Sequence[str] | None = None
+) -> list[str] | None:
+    """Deterministically parse multi-track queries with shared-artist and false-split protection."""
+    queries, _, _ = _extract_multi_track_queries_with_meta(
+        raw_text, known_artists=known_artists
+    )
+    return queries
 
 
 def parse_album_and_artist(raw: str) -> tuple[str, str | None]:
@@ -643,6 +838,7 @@ def parse_intent(
     text: str,
     mode: Literal["track", "album", "latest"] | None = None,
     has_active_plan: bool = False,
+    known_artists: Sequence[str] | None = None,
 ) -> IntentProposal:
     """Classify user text via explicit mode -> deterministic rules -> default track search."""
     raw = text.strip()
@@ -682,13 +878,16 @@ def parse_intent(
         )
 
     if mode == "track":
-        multi_tracks = _extract_multi_track_queries(raw)
+        multi_tracks, shared_artist, artist_inferred = _extract_multi_track_queries_with_meta(
+            raw, known_artists=known_artists
+        )
         if multi_tracks:
             return IntentProposal(
                 intent="download_tracks",
-                slots=IntentSlots(tracks=multi_tracks),
+                slots=IntentSlots(tracks=multi_tracks, artist=shared_artist),
                 source="mode",
                 mode=mode,
+                inferred_slots=["artist"] if artist_inferred else [],
             )
         cleaned = _strip_fillers(raw)
         if not cleaned:
@@ -761,13 +960,16 @@ def parse_intent(
         )
 
     # (b.5) Deterministic multi-track list parsing (only after album/latest/edit rules fail to match)
-    multi_tracks = _extract_multi_track_queries(raw)
+    multi_tracks, shared_artist, artist_inferred = _extract_multi_track_queries_with_meta(
+        raw, known_artists=known_artists
+    )
     if multi_tracks:
         return IntentProposal(
             intent="download_tracks",
-            slots=IntentSlots(tracks=multi_tracks),
+            slots=IntentSlots(tracks=multi_tracks, artist=shared_artist),
             source="rules",
             mode=mode,
+            inferred_slots=["artist"] if artist_inferred else [],
         )
 
     # (c) Default: plain track search with filler stripping

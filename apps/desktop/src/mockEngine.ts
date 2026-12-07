@@ -1136,7 +1136,10 @@ export function setMockMpdOffline(offline: boolean): void {
   emitPlayerState();
 }
 
-function extractMockMultiTrackQueries(rawText: string): string[] | null {
+function extractMockMultiTrackQueriesWithMeta(
+  rawText: string,
+  knownArtists: string[] = [],
+): { queries: string[]; sharedArtist: string | null; artistInferred: boolean } | null {
   let cleaned = stripCommandWords(rawText).trim();
   const listPrefixRe = /^(?:(?:todas?\s+)?(?:as\s+)?(?:m[uú]sicas|faixas)|essas\s+(?:m[uú]sicas|faixas)|(?:the\s+|these\s+)?(?:songs|tracks))(?:\s*:\s*|\s+)/i;
   while (listPrefixRe.test(cleaned)) {
@@ -1144,6 +1147,15 @@ function extractMockMultiTrackQueries(rawText: string): string[] | null {
   }
   if (!cleaned) return null;
   if (/https?:\/\//i.test(cleaned) && !/[;\n,]/.test(cleaned)) return null;
+
+  const nonMultiTrackTokens = new Set([
+    "disco", "cd", "ep", "album", "inteiro", "completo", "discografia",
+    "lancou", "lancamento", "lancamentos", "ultimo", "ultima", "ultimos", "ultimas",
+    "latest", "newest", "whole", "entire", "exceto", "except", "menos",
+    "tirando", "pulando", "pula", "skip", "metade",
+  ]);
+  const cleanedWords = normalizeText(cleaned).split(/\s+/).filter(Boolean);
+  if (cleanedWords.some((w) => nonMultiTrackTokens.has(w))) return null;
 
   const genericLabels = new Set(["musicas", "faixas", "tracks", "songs", "lista", "list"]);
   let leadingArtist: string | null = null;
@@ -1274,13 +1286,23 @@ function extractMockMultiTrackQueries(rawText: string): string[] | null {
     "the", "an", "and", "or", "of", "in", "on", "at", "to", "for", "by", "with", "from",
     "me", "my", "i", "you", "eu", "tu", "vc", "ele", "ela", "se", "te", "it", "is", "be", "am", "are",
   ]);
+  const numericItemRe = /^(?:(?:a|o|as|os|the|faixa|track)\s+)?\d{1,2}$/i;
   const isShortStop = (side: string) => {
     const r = restore(side).replace(/^["'\s.,]+|["'\s.,]+$/g, "");
     if (!r) return true;
+    if (numericItemRe.test(r)) return true;
     const words = r.split(/\s+/);
     if (words.length !== 1) return false;
     const norm = normalizeText(words[0]);
     return !norm || stopwords.has(norm);
+  };
+  const isInvalidInferredArtist = (candidate: string) => {
+    const norm = normalizeText(candidate);
+    if (!norm) return true;
+    if (numericItemRe.test(candidate.trim())) return true;
+    const words = norm.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return true;
+    return words.every((w) => stopwords.has(w) || /^\d+$/.test(w));
   };
 
   let coarse = masked.split(/[;\n,]+/).map((p) => p.trim()).filter(Boolean);
@@ -1317,13 +1339,80 @@ function extractMockMultiTrackQueries(rawText: string): string[] | null {
   if (segments.length < 2) return null;
 
   const resolved: string[] = [];
+  let sharedArtistOut: string | null = null;
+  let artistInferred = false;
   if (leadingArtist) {
+    sharedArtistOut = leadingArtist;
     for (const seg of segments) {
       const item = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
       if (!item) continue;
       resolved.push(/\s[-–—]\s/.test(item) ? item : `${leadingArtist} - ${item}`);
     }
   } else {
+    const restoredSegments = segments
+      .map((s) => restore(s).replace(/^["'\s]+|["'\s]+$/g, ""))
+      .filter(Boolean);
+    const normKnown = [...new Set(knownArtists.map((a) => normalizeText(a)).filter((a) => a.length >= 2))]
+      .sort((a, b) => b.length - a.length);
+    const normKnownSet = new Set(normKnown);
+    let d1Candidate: { resolved: string[]; artist: string } | null = null;
+    if (normKnown.length > 0 && restoredSegments.length >= 2) {
+      let prefixMatch: { len: number; artist: string; firstTitle: string } | null = null;
+      const first = restoredSegments[0];
+      if (!/\s[-–—]\s/.test(first)) {
+        const firstWords = first.split(/\s+/);
+        const normFirst = normalizeText(first);
+        for (const na of normKnown) {
+          if (!normFirst.startsWith(`${na} `)) continue;
+          for (let idx = 1; idx < firstWords.length; idx++) {
+            if (normalizeText(firstWords.slice(0, idx).join(" ")) === na) {
+              const candArtist = firstWords.slice(0, idx).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+              const firstTitle = firstWords.slice(idx).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+              if (candArtist && firstTitle) {
+                prefixMatch = { len: na.length, artist: candArtist, firstTitle };
+              }
+              break;
+            }
+          }
+          if (prefixMatch) break;
+        }
+      }
+      let suffixMatch: { len: number; artist: string; lastTitle: string } | null = null;
+      const last = restoredSegments[restoredSegments.length - 1];
+      if (!/\s[-–—]\s/.test(last)) {
+        const lastWords = last.split(/\s+/);
+        const normLast = normalizeText(last);
+        for (const na of normKnown) {
+          if (!normLast.endsWith(` ${na}`)) continue;
+          for (let idx = 1; idx < lastWords.length; idx++) {
+            if (normalizeText(lastWords.slice(idx).join(" ")) === na) {
+              const candArtist = lastWords.slice(idx).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+              const lastTitle = lastWords.slice(0, idx).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+              if (candArtist && lastTitle) {
+                suffixMatch = { len: na.length, artist: candArtist, lastTitle };
+              }
+              break;
+            }
+          }
+          if (suffixMatch) break;
+        }
+      }
+      if (prefixMatch && (!suffixMatch || prefixMatch.len >= suffixMatch.len)) {
+        const list = [`${prefixMatch.artist} - ${prefixMatch.firstTitle}`];
+        for (const seg of restoredSegments.slice(1)) {
+          list.push(/\s[-–—]\s/.test(seg) ? seg : `${prefixMatch.artist} - ${seg}`);
+        }
+        d1Candidate = { resolved: list, artist: prefixMatch.artist };
+      } else if (suffixMatch) {
+        const list: string[] = [];
+        for (const seg of restoredSegments.slice(0, -1)) {
+          list.push(/\s[-–—]\s/.test(seg) ? seg : `${suffixMatch.artist} - ${seg}`);
+        }
+        list.push(`${suffixMatch.artist} - ${suffixMatch.lastTitle}`);
+        d1Candidate = { resolved: list, artist: suffixMatch.artist };
+      }
+    }
+
     const trailingMatch = segments[segments.length - 1].match(
       /^(.+?)\s+(?:do\s+artista|da\s+banda|dos|das|do|da|de|by)\s+(.+)$/i,
     );
@@ -1332,11 +1421,17 @@ function extractMockMultiTrackQueries(rawText: string): string[] | null {
       const lastSong = restore(trailingMatch[1]).replace(/^["'\s]+|["'\s]+$/g, "");
       const sharedArtist = restore(trailingMatch[2]).replace(/^["'\s]+|["'\s]+$/g, "");
       if (lastSong && sharedArtist) {
-        for (const seg of segments.slice(0, -1)) {
-          const song = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
-          if (song) resolved.push(`${sharedArtist} - ${song}`);
+        if (d1Candidate && !normKnownSet.has(normalizeText(sharedArtist))) {
+          sharedArtistOut = d1Candidate.artist;
+          resolved.push(...d1Candidate.resolved);
+        } else {
+          sharedArtistOut = sharedArtist;
+          for (const seg of segments.slice(0, -1)) {
+            const song = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
+            if (song) resolved.push(`${sharedArtist} - ${song}`);
+          }
+          resolved.push(`${sharedArtist} - ${lastSong}`);
         }
-        resolved.push(`${sharedArtist} - ${lastSong}`);
       }
     }
     if (resolved.length === 0) {
@@ -1347,10 +1442,67 @@ function extractMockMultiTrackQueries(rawText: string): string[] | null {
         const sharedArtist = leadDash[1].replace(/^["'\s]+|["'\s]+$/g, "");
         const firstSong = leadDash[2].replace(/^["'\s]+|["'\s]+$/g, "");
         if (sharedArtist && firstSong) {
+          sharedArtistOut = sharedArtist;
           resolved.push(`${sharedArtist} - ${firstSong}`);
           for (const seg of segments.slice(1)) {
             const song = restore(seg).replace(/^["'\s]+|["'\s]+$/g, "");
             if (song) resolved.push(`${sharedArtist} - ${song}`);
+          }
+        }
+      }
+    }
+    if (resolved.length === 0) {
+      if (d1Candidate) {
+        sharedArtistOut = d1Candidate.artist;
+        resolved.push(...d1Candidate.resolved);
+      }
+
+      // Pattern D2: asymmetry heuristic without library
+      if (resolved.length === 0 && restoredSegments.length >= 2 && !restoredSegments.some((s) => /\s[-–—]\s/.test(s))) {
+        const firstWords = restoredSegments[0].split(/\s+/);
+        const restLens = restoredSegments.slice(1).map((s) => s.split(/\s+/).length);
+        if (
+          restLens.length > 0 &&
+          restLens.every((ln) => ln >= 1 && ln <= 2) &&
+          (firstWords.length >= 3 || restoredSegments.length >= 3)
+        ) {
+          const k = Math.max(...restLens);
+          const prefixLen = firstWords.length - k;
+          if (prefixLen >= 1 && prefixLen <= 4) {
+            const sharedArtist = firstWords.slice(0, prefixLen).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+            const firstTitle = firstWords.slice(prefixLen).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+            if (sharedArtist && firstTitle && !isInvalidInferredArtist(sharedArtist)) {
+              sharedArtistOut = sharedArtist;
+              artistInferred = true;
+              resolved.push(`${sharedArtist} - ${firstTitle}`);
+              for (const seg of restoredSegments.slice(1)) {
+                resolved.push(`${sharedArtist} - ${seg}`);
+              }
+            }
+          }
+        }
+        if (resolved.length === 0) {
+          const lastWords = restoredSegments[restoredSegments.length - 1].split(/\s+/);
+          const earlierLens = restoredSegments.slice(0, -1).map((s) => s.split(/\s+/).length);
+          if (
+            earlierLens.length > 0 &&
+            earlierLens.every((ln) => ln >= 1 && ln <= 2) &&
+            (lastWords.length >= 3 || restoredSegments.length >= 3)
+          ) {
+            const k = Math.max(...earlierLens);
+            const suffixLen = lastWords.length - k;
+            if (suffixLen >= 1 && suffixLen <= 4) {
+              const sharedArtist = lastWords.slice(k).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+              const lastTitle = lastWords.slice(0, k).join(" ").replace(/^["'\s]+|["'\s]+$/g, "");
+              if (sharedArtist && lastTitle && !isInvalidInferredArtist(sharedArtist)) {
+                sharedArtistOut = sharedArtist;
+                artistInferred = true;
+                for (const seg of restoredSegments.slice(0, -1)) {
+                  resolved.push(`${sharedArtist} - ${seg}`);
+                }
+                resolved.push(`${sharedArtist} - ${lastTitle}`);
+              }
+            }
           }
         }
       }
@@ -1372,7 +1524,9 @@ function extractMockMultiTrackQueries(rawText: string): string[] | null {
       deduped.push(item);
     }
   }
-  return deduped.length >= 2 ? deduped : null;
+  return deduped.length >= 2
+    ? { queries: deduped, sharedArtist: sharedArtistOut, artistInferred }
+    : null;
 }
 
 export const mockEngine: PrototypePlaybackEngine = {
@@ -2244,10 +2398,18 @@ export const mockEngine: PrototypePlaybackEngine = {
     if (rangeMatch) {
       return { intent: "edit_selection", slots: { range: [1, Number(rangeMatch[1])] }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
     }
+    const knownArtists = library.map((t) => t.artist).filter(Boolean);
     if (mode === "track") {
-      const multiTracks = extractMockMultiTrackQueries(raw);
-      if (multiTracks) {
-        return { intent: "download_tracks", slots: { tracks: multiTracks }, source: "mode", mode, inferred_slots: [], needs_choice: [] };
+      const multi = extractMockMultiTrackQueriesWithMeta(raw, knownArtists);
+      if (multi) {
+        return {
+          intent: "download_tracks",
+          slots: { tracks: multi.queries, artist: multi.sharedArtist ?? null },
+          source: "mode",
+          mode,
+          inferred_slots: multi.artistInferred ? ["artist"] : [],
+          needs_choice: [],
+        };
       }
       const cleaned = stripCommandWords(raw);
       if (!cleaned) {
@@ -2285,9 +2447,16 @@ export const mockEngine: PrototypePlaybackEngine = {
         needs_choice: count === 1 ? ["kind"] : [],
       };
     }
-    const multiTracks = extractMockMultiTrackQueries(raw);
-    if (multiTracks) {
-      return { intent: "download_tracks", slots: { tracks: multiTracks }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
+    const multi = extractMockMultiTrackQueriesWithMeta(raw, knownArtists);
+    if (multi) {
+      return {
+        intent: "download_tracks",
+        slots: { tracks: multi.queries, artist: multi.sharedArtist ?? null },
+        source: "rules",
+        mode,
+        inferred_slots: multi.artistInferred ? ["artist"] : [],
+        needs_choice: [],
+      };
     }
     const cleanedDefault = stripCommandWords(raw);
     if (!cleanedDefault) {

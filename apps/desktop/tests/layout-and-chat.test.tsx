@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AlbumTrackItem, DownloadJob } from "@udeck/contracts";
+import type { AlbumTrackItem, DownloadJob, ModelStatus } from "@udeck/contracts";
 import { App } from "../src/App";
 import { mockEngine, type PrototypeEngine } from "../src/mockEngine";
 
@@ -48,16 +48,38 @@ function makeTwelveTrackAlbumJobs(batchId = "batch-12", overrides: Partial<Downl
   });
 }
 
-function makeTestEngine(initialJobs: DownloadJob[] = []): {
+function makeTestEngine(
+  initialJobs: DownloadJob[] = [],
+  modelStatusOverrides: Partial<ModelStatus> = {},
+): {
   engine: PrototypeEngine;
   emitJob: (job: DownloadJob) => void;
   cancelBatchSpy: ReturnType<typeof vi.fn>;
   retryBatchSpy: ReturnType<typeof vi.fn>;
   searchSpy: ReturnType<typeof vi.fn>;
   confirmAlbumSpy: ReturnType<typeof vi.fn>;
+  setLlmIntentEnabledSpy: ReturnType<typeof vi.fn>;
 } {
   let listener: ((job: DownloadJob) => void) | null = null;
   let currentJobs = [...initialJobs];
+  let currentModelStatus: ModelStatus = {
+    installed: false,
+    loaded: false,
+    model_name: "Qwen3 0.6B",
+    gguf_size_mb: 378.3,
+    ram_guard_multiplier: 2,
+    required_free_ram_mb: 757,
+    free_ram_mb: 4096,
+    can_load: true,
+    target_ctx: 768,
+    download_progress_pct: null,
+    intent_llm_enabled: false,
+    llama_server_available: true,
+    server_running: false,
+    download_state: "idle",
+    download_error: null,
+    ...modelStatusOverrides,
+  };
 
   const twelveTracks: AlbumTrackItem[] = Array.from({ length: 12 }, (_, i) => ({
     position: i + 1,
@@ -90,6 +112,10 @@ function makeTestEngine(initialJobs: DownloadJob[] = []): {
       similar_track_title: null,
     },
   ]);
+  const setLlmIntentEnabledSpy = vi.fn(async (enabled: boolean) => {
+    currentModelStatus = { ...currentModelStatus, intent_llm_enabled: enabled };
+    return { ...currentModelStatus };
+  });
   const confirmAlbumSpy = vi.fn(async () => {
     const jobs = makeTwelveTrackAlbumJobs("batch-be-not-afraid");
     currentJobs = jobs;
@@ -115,6 +141,10 @@ function makeTestEngine(initialJobs: DownloadJob[] = []): {
     cancelBatch: cancelBatchSpy,
     retryBatch: retryBatchSpy,
     confirmAlbum: confirmAlbumSpy,
+    async getModelStatus() {
+      return { ...currentModelStatus };
+    },
+    setLlmIntentEnabled: setLlmIntentEnabledSpy,
     async searchAlbums(album, artist) {
       return {
         query: { album, artist: artist ?? null },
@@ -190,6 +220,7 @@ function makeTestEngine(initialJobs: DownloadJob[] = []): {
     retryBatchSpy,
     searchSpy,
     confirmAlbumSpy,
+    setLlmIntentEnabledSpy,
   };
 }
 
@@ -397,5 +428,72 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.queryByText("Baixando BE NOT AFRAID · 12 faixas")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Música" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
+  });
+
+  it("toggles Quick Mode in composer footer in demo mode with 44px hit target and aria-pressed", async () => {
+    const { engine, setLlmIntentEnabledSpy } = makeTestEngine([]);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const toggle = await screen.findByTestId("quick-mode-toggle");
+    expect(toggle.className).toContain("min-h-[44px]");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveTextContent("Quick Mode");
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+    expect(toggle).toHaveTextContent("Quick Mode + Modelo local");
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+    expect(toggle).toHaveTextContent("Quick Mode");
+  });
+
+  it("toggles Quick Mode in Settings 'Modo de conversa' card and updates subtitle dynamically", async () => {
+    const { engine, setLlmIntentEnabledSpy } = makeTestEngine([], {
+      installed: true,
+      llama_server_available: true,
+      can_load: true,
+      intent_llm_enabled: false,
+    });
+    render(<App initialEngineMode="api" engineOverride={engine} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+
+    const toggle = await screen.findByTestId("settings-quick-mode-toggle");
+    expect(toggle.className).toContain("min-h-[44px]");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("Quick Mode ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByText("Quick Mode + modelo local ativo.")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setLlmIntentEnabledSpy).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+    expect(screen.getByText("Quick Mode ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+  });
+
+  it("keeps aria-pressed='false' and shows a friendly notice when clicking quick-mode-toggle in API mode with model uninstalled", async () => {
+    const { engine, setLlmIntentEnabledSpy } = makeTestEngine([], {
+      installed: false,
+      intent_llm_enabled: false,
+    });
+    render(<App initialEngineMode="api" engineOverride={engine} />);
+
+    const toggle = await screen.findByTestId("quick-mode-toggle");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+
+    fireEvent.click(toggle);
+
+    expect(setLlmIntentEnabledSpy).not.toHaveBeenCalled();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByText("Quick Mode ativo (modelo local indisponível)")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Abra Configurações e clique em "Baixar modelo"/),
+    ).toBeInTheDocument();
   });
 });

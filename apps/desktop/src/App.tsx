@@ -59,6 +59,7 @@ import {
   type ReviewAction,
   type SearchResult,
   type Track,
+  type TrackBatchPlanItem,
   type TrackBatchPlanResponse,
   type TrackTagsPatch,
   type UserChatMessage,
@@ -74,6 +75,7 @@ import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
+import { TagSuggestionInput } from "./components/TagSuggestionInput";
 import { Toaster } from "./components/Toaster";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
@@ -112,6 +114,27 @@ interface BoundTrackBatchPlanState {
   requestId?: string;
   plan: TrackBatchPlanResponse;
   selectedPositions: number[];
+  sharedArtist?: string;
+  artistInferred?: boolean;
+}
+
+function rewriteTrackBatchQueryWithArtist(
+  item: TrackBatchPlanItem,
+  nextArtist: string,
+  priorArtist?: string,
+): string {
+  const rawQuery = item.query.trim();
+  const cleanPrior = (priorArtist ?? "").trim();
+  let titlePart = rawQuery;
+  const dashMatch = rawQuery.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (dashMatch) {
+    const queryArtist = dashMatch[1].trim();
+    const queryTitle = dashMatch[2].trim();
+    if (cleanPrior && normalizeText(queryArtist) === normalizeText(cleanPrior) && queryTitle) {
+      titlePart = queryTitle;
+    }
+  }
+  return `${nextArtist} - ${titlePart}`;
 }
 
 export interface AppProps {
@@ -314,6 +337,8 @@ export function App({
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
   const [albumPlan, setAlbumPlan] = useState<BoundAlbumPlanState | null>(null);
   const [trackBatchPlan, setTrackBatchPlan] = useState<BoundTrackBatchPlanState | null>(null);
+  const [trackBatchArtistDraft, setTrackBatchArtistDraft] = useState("");
+  const [trackBatchArtistSuggestions, setTrackBatchArtistSuggestions] = useState<string[]>([]);
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
   const [library, setLibrary] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
@@ -508,6 +533,37 @@ export function App({
       unsubscribe?.();
     };
   }, [playbackEngine, engineMode, connection]);
+
+  const isTrackBatchPlanOpen = trackBatchPlan !== null;
+  useEffect(() => {
+    if (!isTrackBatchPlanOpen) {
+      setTrackBatchArtistSuggestions([]);
+      return;
+    }
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    const query = trackBatchArtistDraft.trim();
+    Promise.all([
+      engine.suggestMetadata("artist", ""),
+      query ? engine.suggestMetadata("artist", query) : Promise.resolve<string[]>([]),
+    ])
+      .then(([base, matched]) => {
+        if (cancelled) return;
+        const seen = new Set<string>();
+        const merged: string[] = [];
+        for (const item of [...matched, ...base]) {
+          const trimmed = item.trim();
+          if (!trimmed || seen.has(trimmed)) continue;
+          seen.add(trimmed);
+          merged.push(trimmed);
+        }
+        setTrackBatchArtistSuggestions(merged);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, engineMode, connection, isTrackBatchPlanOpen, trackBatchArtistDraft]);
 
   useEffect(() => {
     if (!playbackEngine || (engineMode === "api" && connection !== "connected")) return;
@@ -1457,6 +1513,7 @@ export function App({
     setPlan(null);
     setAlbumPlan(null);
     setTrackBatchPlan(null);
+    setTrackBatchArtistDraft("");
   }
 
   async function cancelDownloadJob(job: DownloadJob) {
@@ -1860,6 +1917,7 @@ export function App({
     requestId: string,
     tracks: string[],
     signal?: AbortSignal,
+    meta?: { sharedArtist?: string | null; artistInferred?: boolean },
   ) {
     if (engineMode === "api" && connection !== "connected") {
       updateAppMessage(appMsgId, requestId, (msg) => ({
@@ -1900,11 +1958,16 @@ export function App({
         return;
       }
 
+      const sharedArtist = meta?.sharedArtist?.trim() || undefined;
+      const artistInferred = Boolean(meta?.artistInferred);
+      setTrackBatchArtistDraft(sharedArtist ?? "");
       setTrackBatchPlan({
         messageId: appMsgId,
         requestId,
         plan: planRes,
         selectedPositions: planRes.items.filter((it) => it.selected !== false).map((it) => it.position),
+        sharedArtist,
+        artistInferred,
       });
     } catch (error) {
       if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
@@ -1916,8 +1979,57 @@ export function App({
         errorMessage: msgText,
       }));
       reportFailure("Não foi possível planejar as faixas", error, () =>
-        void runTrackBatchFlowForMessage(appMsgId, requestId, tracks, signal),
+        void runTrackBatchFlowForMessage(appMsgId, requestId, tracks, signal, meta),
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applySharedArtistToTrackBatch() {
+    if (!trackBatchPlan || !engine.planTrackBatch) return;
+    const nextArtist = trackBatchArtistDraft.trim();
+    if (!nextArtist) return;
+
+    const priorArtist = trackBatchPlan.sharedArtist;
+    const unselected = new Set(
+      trackBatchPlan.plan.items
+        .filter((it) => !trackBatchPlan.selectedPositions.includes(it.position))
+        .map((it) => it.position),
+    );
+    const nextQueries = trackBatchPlan.plan.items.map((item) =>
+      rewriteTrackBatchQueryWithArtist(item, nextArtist, priorArtist),
+    );
+
+    setBusy(true);
+    try {
+      const planRes = await engine.planTrackBatch({
+        queries: nextQueries,
+        audio_format: preferredFormat,
+      });
+      const nextSelected = planRes.items
+        .filter((it) => !unselected.has(it.position) && it.selected !== false)
+        .map((it) => it.position);
+      setTrackBatchPlan((current) =>
+        current
+          ? {
+              ...current,
+              plan: planRes,
+              selectedPositions: nextSelected,
+              sharedArtist: nextArtist,
+              artistInferred: false,
+            }
+          : null,
+      );
+      setTrackBatchArtistDraft(nextArtist);
+      if (trackBatchPlan.messageId && trackBatchPlan.requestId) {
+        updateAppMessage(trackBatchPlan.messageId, trackBatchPlan.requestId, (msg) => ({
+          ...msg,
+          normalizedQuery: nextQueries.join(", "),
+        }));
+      }
+    } catch (error) {
+      reportFailure("Não foi possível atualizar o artista das faixas", error);
     } finally {
       setBusy(false);
     }
@@ -2267,7 +2379,10 @@ export function App({
       }
 
       if (proposal.intent === "download_tracks" && (proposal.slots.tracks?.length ?? 0) >= 2) {
-        await runTrackBatchFlowForMessage(appMsgId, requestId, proposal.slots.tracks!, opts?.signal);
+        await runTrackBatchFlowForMessage(appMsgId, requestId, proposal.slots.tracks!, opts?.signal, {
+          sharedArtist: proposal.slots.artist,
+          artistInferred: proposal.inferred_slots.includes("artist"),
+        });
         return;
       }
 
@@ -2469,6 +2584,7 @@ export function App({
       );
       if (!targetMsg || targetMsg.requestId !== trackBatchPlan.requestId || targetMsg.status !== "pending") {
         setTrackBatchPlan(null);
+        setTrackBatchArtistDraft("");
         notify.info({
           id: "plan:stale-track-batch",
           title: "Plano expirado",
@@ -2506,6 +2622,7 @@ export function App({
       }
       const planTitle = trackBatchPlan.plan.title;
       setTrackBatchPlan(null);
+      setTrackBatchArtistDraft("");
       notify.success({
         title: "Lote na fila",
         description: `${count} ${count === 1 ? "faixa" : "faixas"} · ${planTitle}`,
@@ -3180,6 +3297,53 @@ export function App({
     }
   }
 
+  async function updateIntentLlmEnabled(next: boolean) {
+    setLlmBusy(true);
+    try {
+      const updated = await engine.setLlmIntentEnabled(next);
+      setModelStatus(updated);
+      notify.success({
+        title: next ? "Modelo local ativado" : "Modelo local desligado",
+        description: next
+          ? "Usado apenas em pedidos fora das regras."
+          : "Somente regras determinísticas e chips de modo.",
+      });
+    } catch (error: unknown) {
+      reportFailure("Não foi possível salvar a preferência", error);
+    } finally {
+      setLlmBusy(false);
+    }
+  }
+
+  async function handleQuickModeToggle() {
+    if (llmBusy) return;
+    if (modelStatus?.intent_llm_enabled) {
+      await updateIntentLlmEnabled(false);
+      return;
+    }
+    const isModelReady = Boolean(
+      modelStatus?.installed &&
+      modelStatus?.llama_server_available !== false &&
+      modelStatus?.can_load !== false,
+    );
+    if (isModelReady || engineMode === "demo") {
+      await updateIntentLlmEnabled(true);
+      return;
+    }
+    const description = !modelStatus
+      ? 'Status do modelo local indisponível. Verifique Configurações na seção "Modelo local (opcional)".'
+      : modelStatus.installed && modelStatus.llama_server_available === false
+        ? 'O binário llama-server não foi encontrado. Instale-o em Configurações na seção "Modelo local (opcional)".'
+        : modelStatus.installed && modelStatus.can_load === false
+          ? "RAM livre insuficiente para carregar o modelo local. O Quick Mode continua ativo normalmente."
+          : 'O modelo local não está instalado. Abra Configurações e clique em "Baixar modelo" para ativar o modo combinado.';
+    notify.info({
+      id: "quick-mode:model-unavailable",
+      title: "Quick Mode ativo (modelo local indisponível)",
+      description,
+    });
+  }
+
   function resolveBatchTrackIds(batchId: string): string[] {
     const doneJobs = downloadJobs
       .filter((j) => (j.batchId ?? j.album_batch_id) === batchId && j.status === "done")
@@ -3754,9 +3918,26 @@ export function App({
                       )}
                     </div>
                     <div className="composer-footer">
-                      <span className="mode-indicator">
-                        <Zap size={14} /> {modelStatus?.intent_llm_enabled ? "Quick Mode + Modelo local" : "Quick Mode"}
-                      </span>
+                      <button
+                        type="button"
+                        data-testid="quick-mode-toggle"
+                        aria-pressed={Boolean(modelStatus?.intent_llm_enabled)}
+                        disabled={llmBusy}
+                        onClick={() => void handleQuickModeToggle()}
+                        title={
+                          modelStatus?.intent_llm_enabled
+                            ? "Clique para voltar ao Quick Mode (somente regras e MusicBrainz)"
+                            : "Clique para ativar Quick Mode + Modelo local"
+                        }
+                        className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-full border px-3 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                          modelStatus?.intent_llm_enabled
+                            ? "border-accent bg-surface-raised text-accent"
+                            : "border-border-strong bg-bg text-accent hover:border-accent"
+                        }`}
+                      >
+                        <Zap size={14} aria-hidden="true" />
+                        <span>{modelStatus?.intent_llm_enabled ? "Quick Mode + Modelo local" : "Quick Mode"}</span>
+                      </button>
                       <span className="mock-hint">
                         {engineMode === "demo"
                           ? "modo demonstração"
@@ -4104,11 +4285,27 @@ export function App({
                     <div className="settings-card">
                       <div>
                         <strong>Modo de conversa</strong>
-                        <span>Quick Mode está ativo. O modelo local é opcional.</span>
+                        <span>
+                          {modelStatus?.intent_llm_enabled
+                            ? "Quick Mode + modelo local ativo."
+                            : "Quick Mode ativo (somente regras e MusicBrainz)."}
+                        </span>
                       </div>
-                      <span className="setting-pill">
-                        <Zap size={14} /> Quick Mode
-                      </span>
+                      <button
+                        type="button"
+                        data-testid="settings-quick-mode-toggle"
+                        aria-pressed={Boolean(modelStatus?.intent_llm_enabled)}
+                        disabled={llmBusy}
+                        onClick={() => void handleQuickModeToggle()}
+                        className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-full border px-3.5 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                          modelStatus?.intent_llm_enabled
+                            ? "border-accent bg-surface-raised text-accent"
+                            : "border-border-strong bg-bg text-accent hover:border-accent"
+                        }`}
+                      >
+                        <Zap size={14} aria-hidden="true" />
+                        <span>{modelStatus?.intent_llm_enabled ? "Quick Mode + Modelo local" : "Quick Mode"}</span>
+                      </button>
                     </div>
                     <div className="settings-card">
                       <div>
@@ -4249,23 +4446,7 @@ export function App({
                           setLlmBusy(false);
                         }
                       }}
-                      onToggleEnabled={async (next) => {
-                        setLlmBusy(true);
-                        try {
-                          const updated = await engine.setLlmIntentEnabled(next);
-                          setModelStatus(updated);
-                          notify.success({
-                            title: next ? "Modelo local ativado" : "Modelo local desligado",
-                            description: next
-                              ? "Usado apenas em pedidos fora das regras."
-                              : "Somente regras determinísticas e chips de modo.",
-                          });
-                        } catch (error: unknown) {
-                          reportFailure("Não foi possível salvar a preferência", error);
-                        } finally {
-                          setLlmBusy(false);
-                        }
-                      }}
+                      onToggleEnabled={updateIntentLlmEnabled}
                     />
                     <div className="settings-card">
                       <div>
@@ -5045,6 +5226,39 @@ export function App({
                   {trackBatchPlan.plan.items.length === 1 ? "faixa selecionada" : "faixas selecionadas"}
                 </p>
               </div>
+            </div>
+
+            <div className="mb-3 rounded-[10px] border border-border bg-bg p-3">
+              <Label htmlFor="track-batch-shared-artist" className="text-[12px] text-text-muted mb-1.5 block">
+                Artista para todas
+              </Label>
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <TagSuggestionInput
+                    id="track-batch-shared-artist"
+                    aria-label="Artista para todas"
+                    value={trackBatchArtistDraft}
+                    onChange={setTrackBatchArtistDraft}
+                    suggestions={trackBatchArtistSuggestions}
+                    placeholder="Opcional · aplicar artista a todas as faixas"
+                    className="h-11 min-h-[44px]"
+                    disabled={busy}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] shrink-0"
+                  onClick={() => void applySharedArtistToTrackBatch()}
+                  disabled={busy || !trackBatchArtistDraft.trim()}
+                >
+                  Aplicar
+                </button>
+              </div>
+              {trackBatchPlan.artistInferred && (
+                <p className="text-[12px] text-text-muted mt-1.5">
+                  Artista inferido · confira antes de confirmar
+                </p>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-2 flex-wrap mb-2">

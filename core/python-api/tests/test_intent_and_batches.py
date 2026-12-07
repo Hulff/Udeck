@@ -565,3 +565,98 @@ def test_track_batch_plan_and_confirm_flow(tmp_path: Path, monkeypatch) -> None:
         final_jobs = app.state.db.list_batch_jobs(confirm_body["batch_id"])
         assert len(final_jobs) == 1
         assert final_jobs[0]["status"] == "done"
+
+
+def test_shared_artist_inference_and_known_library_artists(tmp_path: Path) -> None:
+    # Pattern D2 (asymmetry heuristic without library): prefix
+    p_d2_prefix = parse_intent("7 minutoz luffy e zoro e sanji")
+    assert p_d2_prefix.intent == "download_tracks"
+    assert p_d2_prefix.source == "rules"
+    assert p_d2_prefix.slots.tracks == [
+        "7 minutoz - luffy",
+        "7 minutoz - zoro",
+        "7 minutoz - sanji",
+    ]
+    assert p_d2_prefix.slots.artist == "7 minutoz"
+    assert "artist" in p_d2_prefix.inferred_slots
+
+    # Pattern D2 (asymmetry heuristic without library): suffix
+    p_d2_suffix = parse_intent("luffy, zoro e sanji 7 minutoz")
+    assert p_d2_suffix.intent == "download_tracks"
+    assert p_d2_suffix.source == "rules"
+    assert p_d2_suffix.slots.tracks == [
+        "7 minutoz - luffy",
+        "7 minutoz - zoro",
+        "7 minutoz - sanji",
+    ]
+    assert p_d2_suffix.slots.artist == "7 minutoz"
+    assert "artist" in p_d2_suffix.inferred_slots
+
+    # Pattern D1 (known library artists)
+    p_d1 = parse_intent(
+        "7 minutoz rap do luffy e rap do zoro",
+        known_artists=["7 Minutoz"],
+    )
+    assert p_d1.intent == "download_tracks"
+    assert p_d1.slots.tracks == [
+        "7 minutoz - rap do luffy",
+        "7 minutoz - rap do zoro",
+    ]
+    assert p_d1.slots.artist == "7 minutoz"
+    assert "artist" not in p_d1.inferred_slots
+
+    # Regressions unchanged
+    p_near = parse_intent("near death jbomb and mark of the beast")
+    assert p_near.intent == "download_tracks"
+    assert p_near.slots.tracks == ["near death jbomb", "mark of the beast"]
+    assert p_near.slots.artist is None
+    assert "artist" not in p_near.inferred_slots
+
+    p_trailing = parse_intent("baixa Tempo Perdido e Pais e Filhos da Legião Urbana")
+    assert p_trailing.intent == "download_tracks"
+    assert p_trailing.slots.tracks == [
+        "Legião Urbana - Tempo Perdido",
+        "Legião Urbana - Pais e Filhos",
+    ]
+    assert p_trailing.slots.artist == "Legião Urbana"
+    assert "artist" not in p_trailing.inferred_slots
+
+    p_guns = parse_intent("guns and roses sweet child o mine")
+    assert p_guns.intent == "search_track"
+    assert p_guns.slots.tracks is None
+
+    p_colon = parse_intent("jbomb: near death and mark of the beast")
+    assert p_colon.intent == "download_tracks"
+    assert p_colon.slots.tracks == ["jbomb - near death", "jbomb - mark of the beast"]
+    assert p_colon.slots.artist == "jbomb"
+    assert "artist" not in p_colon.inferred_slots
+
+    # End-to-end /api/intent/parse forwards library artists from DB
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.music_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(cfg)
+    existing = cfg.music_dir / "Rap do Ace.m4a"
+    existing.write_bytes(b"existing")
+    app.state.db.upsert_track(
+        {
+            "id": "existing-7mz",
+            "path": str(existing),
+            "title": "Rap do Ace",
+            "artist": "7 Minutoz",
+        }
+    )
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/intent/parse",
+            json={"text": "7 minutoz rap do luffy e rap do zoro"},
+            headers={"Authorization": "Bearer tok"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["intent"] == "download_tracks"
+        assert body["slots"]["tracks"] == [
+            "7 minutoz - rap do luffy",
+            "7 minutoz - rap do zoro",
+        ]
+        assert body["slots"]["artist"] == "7 minutoz"
+        assert "artist" not in body["inferred_slots"]

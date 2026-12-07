@@ -683,8 +683,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.post("/api/intent/parse")
     def api_parse_intent(body: IntentParseRequest) -> dict[str, Any]:
+        known_artists: list[str] = []
+        try:
+            known_artists = db.suggest_metadata("artist", "", limit=500)
+        except Exception:
+            known_artists = []
         proposal = parse_intent(
-            body.text, mode=body.mode, has_active_plan=body.has_active_plan
+            body.text,
+            mode=body.mode,
+            has_active_plan=body.has_active_plan,
+            known_artists=known_artists,
         )
         if (
             body.mode is None
