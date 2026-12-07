@@ -89,15 +89,15 @@ class AppConfig:
     llm_port: int = field(default_factory=lambda: _env_int("UDECK_LLM_PORT", 8080))
     llm_assets_dir: Path = field(default_factory=lambda: REPO_ROOT / "packages" / "llm-assets")
     model_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MODEL_DIR", "~/.cache/udeck/models")).expanduser())
-    model_name: str = os.environ.get("UDECK_MODEL_NAME", "qwen3-1.7b-q4_k_m")
-    model_filename: str = os.environ.get("UDECK_MODEL_FILE", "Qwen3-1.7B-Q4_K_M.gguf")
+    model_name: str = os.environ.get("UDECK_MODEL_NAME", "qwen3-0.6b-q4_k_m")
+    model_filename: str = os.environ.get("UDECK_MODEL_FILE", "Qwen3-0.6B-Q4_K_M.gguf")
     model_url: str = field(
         default_factory=lambda: os.environ.get(
             "UDECK_MODEL_URL",
-            "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+            "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
         ).strip()
     )
-    model_sha256: str = field(default_factory=lambda: os.environ.get("UDECK_MODEL_SHA256", "").strip())
+    model_sha256: str = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
     llm_idle_unload_sec: int = field(default_factory=lambda: _env_int("UDECK_LLM_IDLE_UNLOAD_SEC", 300))
     ram_guard_multiplier: float = 2.0
     target_ctx: int = 768
