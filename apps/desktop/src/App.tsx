@@ -5396,7 +5396,7 @@ function IntentModeSegmentedControl({
       role="group"
       aria-label="Modo de interpretação"
       data-testid={groupTestId}
-      className="inline-flex items-center rounded-full border border-border-strong bg-bg p-0.5 gap-0.5"
+      className="inline-flex items-center rounded-full border border-border-strong mt-2 bg-bg p-0.5 gap-0.5"
     >
       {INTENT_MODE_LIST.map((mode) => {
         const option = INTENT_MODE_OPTIONS[mode];
