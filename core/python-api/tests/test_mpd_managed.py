@@ -23,12 +23,15 @@ from test_mpd_client_and_playback import MockMpdServer, MockMpdState  # noqa: E4
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
 from udeck_api.mpd_client import MpdEndpoint  # noqa: E402
-from udeck_api.mpd_managed import ManagedMpdProcess, render_mpd_conf  # noqa: E402
+from udeck_api.mpd_managed import ManagedMpdProcess, _escape_conf_value, render_mpd_conf  # noqa: E402
 
 
 def _make_fake_binary(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    if sys.platform == "win32":
+        path.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+    else:
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -40,13 +43,13 @@ def test_render_mpd_conf_linux_socket_and_pipewire(tmp_path: Path) -> None:
 
     conf = render_mpd_conf(music_dir, state_dir, socket_path=sock, platform="linux")
 
-    assert f'music_directory "{str(music_dir).replace(chr(34), chr(92) + chr(34))}"' in conf
-    assert f'playlist_directory "{state_dir / "playlists"}"' in conf
-    assert f'db_file "{state_dir / "tag_cache"}"' in conf
-    assert f'state_file "{state_dir / "state"}"' in conf
-    assert f'sticker_file "{state_dir / "sticker.sql"}"' in conf
+    assert f'music_directory "{_escape_conf_value(music_dir)}"' in conf
+    assert f'playlist_directory "{_escape_conf_value(state_dir / "playlists")}"' in conf
+    assert f'db_file "{_escape_conf_value(state_dir / "tag_cache")}"' in conf
+    assert f'state_file "{_escape_conf_value(state_dir / "state")}"' in conf
+    assert f'sticker_file "{_escape_conf_value(state_dir / "sticker.sql")}"' in conf
     assert 'auto_update "yes"' in conf
-    assert f'bind_to_address "{sock}"' in conf
+    assert f'bind_to_address "{_escape_conf_value(sock)}"' in conf
     assert 'type "pipewire"' in conf
     assert 'name "Udeck Audio"' in conf
 
@@ -76,10 +79,11 @@ def test_managed_mpd_process_lifecycle_start_stop_restart_and_failure(
     missing_proc = ManagedMpdProcess(tmp_path / "bin" / "missing", state_dir)
     assert missing_proc.is_binary_available() is False
 
-    non_exec = tmp_path / "bin" / "non_exec"
-    non_exec.write_text("noop", encoding="utf-8")
-    os.chmod(non_exec, 0o644)
-    assert ManagedMpdProcess(non_exec, state_dir).is_binary_available() is False
+    if sys.platform != "win32":
+        non_exec = tmp_path / "bin" / "non_exec"
+        non_exec.write_text("noop", encoding="utf-8")
+        os.chmod(non_exec, 0o644)
+        assert ManagedMpdProcess(non_exec, state_dir).is_binary_available() is False
 
     class FakePopen:
         def __init__(self, args: list[str], **kwargs: object) -> None:
@@ -208,30 +212,7 @@ def test_player_settings_mode_switch_persistence_unavailable_and_lifespan_shutdo
         res_after = client.get("/player/settings", headers=headers_no_bin)
         assert res_after.json()["mode"] == "external"
 
-    # Case 2: binary available -> mock Popen launching a real MockMpdServer on managed_sock
-    proc_holder: list[object] = []
-
-    def fake_managed_start(self: ManagedMpdProcess, target_music: Path, timeout: float = 5.0) -> MpdEndpoint:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        (self.state_dir / "playlists").mkdir(parents=True, exist_ok=True)
-        ep = MpdEndpoint(socket_path=managed_sock, music_directory=target_music)
-        self._proc = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout=None: 0, kill=lambda: None)  # type: ignore[assignment]
-        self._endpoint = ep
-        self._socket_path = managed_sock
-        self._music_dir = target_music
-        proc_holder.append(self._proc)
-        return ep
-
-    def fake_managed_stop(self: ManagedMpdProcess) -> None:
-        self._proc = None
-        self._endpoint = None
-        self._socket_path = None
-        self._music_dir = None
-
-    monkeypatch.setattr(ManagedMpdProcess, "start", fake_managed_start)
-    monkeypatch.setattr(ManagedMpdProcess, "stop", fake_managed_stop)
-
-    # Start a MockMpdServer at managed_sock for real client connect + lifespan test
+    # Case 2: binary available -> start a real MockMpdServer and mock Popen to return its endpoint
     import threading
 
     mock_state = MockMpdState(music_directory=music_dir)
@@ -256,6 +237,28 @@ def test_player_settings_mode_switch_persistence_unavailable_and_lifespan_shutdo
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
     assert ready.wait(timeout=3.0)
+
+    proc_holder: list[object] = []
+
+    def fake_managed_start(self: ManagedMpdProcess, target_music: Path, timeout: float = 5.0) -> MpdEndpoint:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "playlists").mkdir(parents=True, exist_ok=True)
+        ep = server.make_endpoint(music_directory=target_music)
+        self._proc = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout=None: 0, kill=lambda: None)  # type: ignore[assignment]
+        self._endpoint = ep
+        self._socket_path = ep.socket_path
+        self._music_dir = target_music
+        proc_holder.append(self._proc)
+        return ep
+
+    def fake_managed_stop(self: ManagedMpdProcess) -> None:
+        self._proc = None
+        self._endpoint = None
+        self._socket_path = None
+        self._music_dir = None
+
+    monkeypatch.setattr(ManagedMpdProcess, "start", fake_managed_start)
+    monkeypatch.setattr(ManagedMpdProcess, "stop", fake_managed_stop)
 
     try:
         cfg_ok = AppConfig(

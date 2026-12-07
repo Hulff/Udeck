@@ -14,11 +14,15 @@ from typing import Any
 import pytest
 
 API_ROOT = Path(__file__).resolve().parents[1]
+TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = API_ROOT.parent.parent
 if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
-from udeck_api import llm_runtime, mpd_managed, platform_utils  # noqa: E402
+from test_mpd_client_and_playback import MockMpdServer, MockMpdState  # noqa: E402
+from udeck_api import llm_runtime, media, mpd_managed, platform_utils  # noqa: E402
 from udeck_api.main import _sanitize_player_message  # noqa: E402
 from udeck_api.mpd_client import AsyncMpdClient, MpdEndpoint, discover_endpoint  # noqa: E402
 from udeck_api.mpd_managed import ManagedMpdProcess  # noqa: E402
@@ -236,10 +240,10 @@ def test_build_sidecar_script_linux_and_windows_commands() -> None:
     )
     assert "--onefile" in linux_cmd
     assert linux_cmd[linux_cmd.index("--name") + 1] == "udeck-api-x86_64-unknown-linux-gnu"
-    assert linux_cmd[linux_cmd.index("--distpath") + 1].endswith("apps/desktop/src-tauri/binaries")
+    assert Path(linux_cmd[linux_cmd.index("--distpath") + 1]).as_posix().endswith("apps/desktop/src-tauri/binaries")
     linux_data = linux_cmd[linux_cmd.index("--add-data") + 1]
-    assert linux_data.endswith(":packages/llm-assets")
-    assert linux_cmd[-1].endswith("core/python-api/udeck_api/__main__.py")
+    assert linux_data.replace("\\", "/").endswith(":packages/llm-assets")
+    assert Path(linux_cmd[-1]).as_posix().endswith("core/python-api/udeck_api/__main__.py")
     assert mod.resolve_output_path("x86_64-unknown-linux-gnu", platform="linux").name == "udeck-api-x86_64-unknown-linux-gnu"
 
     win_cmd = mod.build_command(
@@ -257,9 +261,80 @@ def test_build_sidecar_script_linux_and_windows_commands() -> None:
         [sys.executable, str(REPO_ROOT / "scripts" / "build-sidecar.py"), "--dry-run"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert proc.returncode == 0
     assert "Target triple:" in proc.stdout
     assert "Output binary:" in proc.stdout
     assert "--onefile" in proc.stdout
+
+
+def test_mock_mpd_server_tcp_loopback_mode_on_win32(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    async def _run() -> None:
+        music_dir = tmp_path / "Music"
+        music_dir.mkdir(parents=True)
+        server = MockMpdServer(tmp_path / "ignored.sock", MockMpdState(music_directory=music_dir))
+        await server.start()
+        try:
+            assert server.socket_path is None
+            assert server.port > 0
+            ep = server.make_endpoint(music_directory=music_dir)
+            assert ep.socket_path is None
+            assert ep.host == "127.0.0.1"
+            assert ep.port == server.port
+            assert server.endpoint_label() == f"127.0.0.1:{server.port}"
+            payload = server.settings_payload(music_directory=music_dir)
+            assert payload["socketPath"] is None
+            assert payload["port"] == server.port
+
+            svc = PlaybackService(music_dir, endpoint=ep)
+            res = await svc.test_connection()
+            assert res["ok"] is True
+            assert res["libraryInsideMusicDir"] is True
+            assert res["endpointLabel"] == f"127.0.0.1:{server.port}"
+            await svc.stop()
+        finally:
+            await server.stop()
+
+    asyncio.run(_run())
+
+
+def test_probe_audio_uses_utf8_and_trigger_update_bounds_offline_tcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio_file = tmp_path / "track.m4a"
+    audio_file.write_bytes(b"stub")
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> Any:
+        seen_kwargs.append(kwargs)
+        return SimpleNamespace(
+            returncode=0,
+            stdout='{"format":{"duration":"12.0","bit_rate":"128000","tags":{"title":"Música","album":"Álbum X","artist":"Artista"}},"streams":[{"codec_type":"audio","codec_name":"aac"}]}',
+        )
+
+    monkeypatch.setattr(media.shutil, "which", lambda _name: "ffprobe")
+    monkeypatch.setattr(media.subprocess, "run", fake_run)
+    info = media.probe_audio(audio_file)
+    assert seen_kwargs[0].get("encoding") == "utf-8"
+    assert info["title"] == "Música"
+    assert info["album"] == "Álbum X"
+
+    connect_attempts = 0
+
+    async def slow_open_connection(_host: str, _port: int) -> Any:
+        nonlocal connect_attempts
+        connect_attempts += 1
+        await asyncio.sleep(2.0)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(asyncio, "open_connection", slow_open_connection)
+    svc = PlaybackService(tmp_path, endpoint=MpdEndpoint(host="127.0.0.1", port=6600), command_timeout=5.0)
+    asyncio.run(svc.trigger_update("track.m4a"))
+    assert connect_attempts == 1

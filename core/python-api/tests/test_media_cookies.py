@@ -162,7 +162,7 @@ def test_js_runtime_option_mapping(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert captured_opts[-1]["js_runtimes"] == {"deno": {"path": None}}
 
     media.download_audio("https://example.com/v1", tmp_path, js_runtime="deno:/usr/bin/deno")
-    assert captured_opts[-1]["js_runtimes"] == {"deno": {"path": "/usr/bin/deno"}}
+    assert captured_opts[-1]["js_runtimes"] == {"deno": {"path": str(Path("/usr/bin/deno"))}}
 
     media.download_audio("https://example.com/v1", tmp_path, js_runtime="node")
     assert captured_opts[-1]["js_runtimes"] == {"node": {"path": None}}

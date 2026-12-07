@@ -25,6 +25,7 @@ if str(TESTS_DIR) not in sys.path:
 from test_mpd_client_and_playback import MockMpdServer, MockMpdState, MockTrackMeta  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
+from udeck_api.mpd_managed import _find_free_loopback_port  # noqa: E402
 
 
 @contextmanager
@@ -118,7 +119,7 @@ def test_player_endpoints_controls_queue_covers_and_settings(tmp_path: Path, mon
     )
     headers = {"Authorization": f"Bearer {cfg.token}"}
 
-    with _run_mock_mpd(sock, mock_state):
+    with _run_mock_mpd(sock, mock_state) as server:
         app = create_app(cfg)
         _seed_library_tracks(app, lib_dir)
 
@@ -132,16 +133,10 @@ def test_player_endpoints_controls_queue_covers_and_settings(tmp_path: Path, mon
             assert bad_host.status_code in (400, 422)
             assert "loopback" in bad_host.json()["detail"].lower()
 
-            # Configure Unix socket + password + musicDirectory
+            # Configure Unix socket (POSIX) or loopback TCP (Windows) + password + musicDirectory
             saved = client.post(
                 "/player/settings",
-                json={
-                    "socketPath": str(sock),
-                    "host": "127.0.0.1",
-                    "port": 6600,
-                    "password": "secret",
-                    "musicDirectory": str(mpd_dir),
-                },
+                json=server.settings_payload(password="secret", music_directory=mpd_dir),
                 headers=headers,
             )
             assert saved.status_code == 200
@@ -162,7 +157,7 @@ def test_player_endpoints_controls_queue_covers_and_settings(tmp_path: Path, mon
             test_body = test_res.json()
             assert test_body["ok"] is True
             assert test_body["libraryInsideMusicDir"] is True
-            assert test_body["endpointLabel"] == "unix:mpd.socket"
+            assert test_body["endpointLabel"] == server.endpoint_label()
             assert str(tmp_path) not in json.dumps(test_body)
 
             # Play & initial state
@@ -237,7 +232,7 @@ def test_player_endpoints_controls_queue_covers_and_settings(tmp_path: Path, mon
             assert patch_host.status_code == 200
             assert patch_host.json()["host"] == "localhost"
             assert patch_host.json()["hasPassword"] is True
-            assert patch_host.json()["socketPath"] == str(sock)
+            assert patch_host.json()["socketPath"] == (str(sock) if server.socket_path is not None else None)
 
         # Persisted settings survive app restart against the same DB
         reloaded_app = create_app(cfg)
@@ -261,9 +256,10 @@ def test_player_offline_returns_clean_responses_without_path_leaks(tmp_path: Pat
 
     cfg = AppConfig(token="offline-tok", data_dir=tmp_path / "data", music_dir=lib_dir)
     app = create_app(cfg)
+    unused_port = _find_free_loopback_port()
     app.state.db.set_setting(
         "mpd_settings",
-        json.dumps({"socketPath": str(missing_sock), "host": "127.0.0.1", "port": 6600, "password": None, "musicDirectory": None}),
+        json.dumps({"socketPath": str(missing_sock), "host": "127.0.0.1", "port": unused_port, "password": None, "musicDirectory": None}),
     )
     # Re-create app so persisted offline endpoint is loaded
     app = create_app(cfg)
@@ -314,7 +310,7 @@ def test_player_events_sse_emits_initial_and_live_updates(tmp_path: Path, monkey
         await server.start()
         app = create_app(cfg)
         _seed_library_tracks(app, lib_dir)
-        await app.state.playback.update_settings({"socketPath": str(sock), "musicDirectory": str(mpd_dir)})
+        await app.state.playback.update_settings(server.settings_payload(music_directory=mpd_dir))
 
         send_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         recv_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -417,7 +413,7 @@ def test_library_mutation_hooks_trigger_mpd_update_and_bump_mtime(
     )
     monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
 
-    with _run_mock_mpd(sock, mock_state):
+    with _run_mock_mpd(sock, mock_state) as server:
         app = create_app(cfg)
         tracks = _seed_library_tracks(app, lib_dir)
         t3_path = Path(tracks[2]["path"])
@@ -448,7 +444,7 @@ def test_library_mutation_hooks_trigger_mpd_update_and_bump_mtime(
             # Configure MockMpdServer endpoint
             res_cfg = client.post(
                 "/player/settings",
-                json={"socketPath": str(sock), "musicDirectory": str(mpd_dir)},
+                json=server.settings_payload(music_directory=mpd_dir),
                 headers=headers,
             )
             assert res_cfg.status_code == 200
@@ -503,9 +499,11 @@ def test_library_mutation_hooks_trigger_mpd_update_and_bump_mtime(
                 headers=headers,
             )
             assert dl_res.status_code == 200
-            for _ in range(50):
+            deadline = time.monotonic() + 5.0
+            jobs: list[dict[str, Any]] = []
+            while time.monotonic() < deadline:
                 jobs = client.get("/api/downloads", headers=headers).json()
-                if jobs[0]["status"] in ("done", "error"):
+                if jobs and jobs[0]["status"] in ("done", "error"):
                     break
                 time.sleep(0.02)
             assert jobs[0]["status"] == "done"
@@ -515,7 +513,7 @@ def test_library_mutation_hooks_trigger_mpd_update_and_bump_mtime(
     app_offline = create_app(cfg)
     app_offline.state.db.set_setting(
         "mpd_settings",
-        json.dumps({"socketPath": str(tmp_path / "offline.socket"), "host": "127.0.0.1", "port": 6600, "password": None, "musicDirectory": None}),
+        json.dumps({"socketPath": str(tmp_path / "offline.socket"), "host": "127.0.0.1", "port": _find_free_loopback_port(), "password": None, "musicDirectory": None}),
     )
     app_offline = create_app(cfg)
     with TestClient(app_offline) as offline_client:

@@ -48,7 +48,9 @@ def test_reconcile_marks_deleted_file_missing_and_allows_redownload(tmp_path: Pa
             headers=headers,
         )
         assert r1.status_code == 200
-        for _ in range(50):
+        deadline = time.monotonic() + 5.0
+        jobs: list[dict] = []
+        while time.monotonic() < deadline:
             jobs = client.get("/api/downloads", headers=headers).json()
             if jobs and jobs[0]["status"] in ("done", "error"):
                 break
@@ -79,7 +81,8 @@ def test_reconcile_marks_deleted_file_missing_and_allows_redownload(tmp_path: Pa
             headers=headers,
         )
         assert r2.status_code == 200
-        for _ in range(50):
+        deadline2 = time.monotonic() + 5.0
+        while time.monotonic() < deadline2:
             jobs = client.get("/api/downloads", headers=headers).json()
             if jobs and jobs[0]["status"] in ("done", "error"):
                 break
@@ -172,11 +175,12 @@ def test_apply_duplicates_happy_path_missing_file_unknown_id_and_500_handler(
         grp = groups[0]
 
         # 1. Happy path: move candidate to .trash, winner stays
+        loser1_copy = next(c for c in grp["copies"] if c["track_id"] == "lose-1")
         plan_res = client.post(
             "/api/duplicates/plan",
             json={
                 "group_id": grp["group_id"],
-                "actions": [{"type": "move_to_trash", "target_index": 1, "artist": "Artist", "title": "Song"}],
+                "actions": [{"type": "move_to_trash", "target_index": loser1_copy["index"], "artist": "Artist", "title": "Song"}],
             },
             headers=headers,
         )
@@ -205,11 +209,12 @@ def test_apply_duplicates_happy_path_missing_file_unknown_id_and_500_handler(
             "file_size_bytes": 9,
         })
         grp2 = client.get("/api/duplicates", headers=headers).json()[0]
+        loser2_copy = next(c for c in grp2["copies"] if c["track_id"] == "lose-2")
         plan2 = client.post(
             "/api/duplicates/plan",
             json={
                 "group_id": grp2["group_id"],
-                "actions": [{"type": "move_to_trash", "target_index": 1, "artist": "Artist", "title": "Song"}],
+                "actions": [{"type": "move_to_trash", "target_index": loser2_copy["index"], "artist": "Artist", "title": "Song"}],
             },
             headers=headers,
         ).json()

@@ -315,7 +315,8 @@ def test_album_batch_matching_tags_partial_failure_needs_review_and_cancel(tmp_p
         batch_id = conf.json()["album_batch_id"]
         assert conf.json()["total_tracks"] == 3
 
-        for _ in range(80):
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
             batch_jobs = app.state.db.list_batch_jobs(batch_id)
             if all(j["status"] in ("done", "error", "needs_review", "canceled") for j in batch_jobs):
                 break
@@ -383,6 +384,8 @@ def test_intent_diagnostic_log_and_report_script(tmp_path: Path) -> None:
         [sys.executable, str(script), "--db", str(cfg.db_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     assert "Total logged inputs : 1" in proc.stdout

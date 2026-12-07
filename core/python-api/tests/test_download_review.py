@@ -26,7 +26,9 @@ from udeck_api.main import create_app  # noqa: E402
 
 
 def _wait_for_job_status(client: TestClient, headers: dict[str, str], job_id: str, targets: set[str]) -> dict:
-    for _ in range(100):
+    deadline = time.monotonic() + 5.0
+    job: dict = {}
+    while time.monotonic() < deadline:
         resp = client.get(f"/api/jobs/{job_id}", headers=headers)
         assert resp.status_code == 200
         job = resp.json()

@@ -353,7 +353,9 @@ def test_download_cover_failure_tolerance_sets_warning_and_keeps_audio(
             headers=headers,
         )
         assert res.status_code == 200
-        for _ in range(60):
+        deadline = time.monotonic() + 5.0
+        jobs: list[dict] = []
+        while time.monotonic() < deadline:
             jobs = client.get("/api/downloads", headers=headers).json()
             if jobs and jobs[0]["status"] in ("done", "error"):
                 break

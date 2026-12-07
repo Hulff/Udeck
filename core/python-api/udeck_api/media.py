@@ -257,7 +257,15 @@ def probe_audio(path: Path) -> dict[str, Any]:
         str(path),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, **subprocess_kwargs())
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            **subprocess_kwargs(),
+        )
         if proc.returncode != 0 or not proc.stdout:
             return info
         data = json.loads(proc.stdout)
@@ -298,7 +306,15 @@ def fingerprint_audio(path: Path) -> str | None:
     if not shutil.which("fpcalc") or not path.exists():
         return None
     try:
-        proc = subprocess.run(["fpcalc", "-json", str(path)], capture_output=True, text=True, timeout=20, **subprocess_kwargs())
+        proc = subprocess.run(
+            ["fpcalc", "-json", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            **subprocess_kwargs(),
+        )
         if proc.returncode != 0:
             return None
         data = json.loads(proc.stdout)
@@ -497,7 +513,15 @@ def update_ytdlp(ytdlp_dir: Path) -> dict[str, Any]:
         str(ytdlp_dir),
         "yt-dlp",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **subprocess_kwargs())
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+        **subprocess_kwargs(),
+    )
     lines = (proc.stdout + "\n" + proc.stderr).strip().splitlines()
     _ensure_ytdlp_on_path(ytdlp_dir)
     return {

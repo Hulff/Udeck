@@ -476,7 +476,7 @@ class PlaybackService:
         for sub in list(self._subscribers):
             sub.push(snapshot)
 
-    async def _ensure_cmd_client(self) -> AsyncMpdClient:
+    async def _ensure_cmd_client(self, timeout: float | None = None) -> AsyncMpdClient:
         await self._ensure_active_endpoint()
         loop = asyncio.get_running_loop()
         if self._cmd_client is not None and self._cmd_client_loop is not loop:
@@ -484,7 +484,7 @@ class PlaybackService:
             self._cmd_client_loop = None
         if self._cmd_client is not None and self._cmd_client.connected:
             return self._cmd_client
-        client = self._make_client()
+        client = self._make_client(timeout=timeout)
         await client.connect()
         self._cmd_client = client
         self._cmd_client_loop = loop
@@ -497,20 +497,27 @@ class PlaybackService:
         if client is not None:
             await client.close()
 
-    async def _run_with_cmd_client(self, action: Callable[[AsyncMpdClient], Any]) -> Any:
+    async def _run_with_cmd_client(
+        self,
+        action: Callable[[AsyncMpdClient], Any],
+        *,
+        timeout: float | None = None,
+        attempts: int = 2,
+    ) -> Any:
+        total_attempts = max(1, attempts)
         async with self._get_cmd_lock():
-            for attempt in range(2):
+            for attempt in range(total_attempts):
                 try:
-                    client = await self._ensure_cmd_client()
+                    client = await self._ensure_cmd_client(timeout=timeout)
                     return await action(client)
                 except MpdOfflineError:
                     await self._close_cmd_client()
-                    if attempt == 1:
+                    if attempt == total_attempts - 1:
                         self._set_offline_state()
                         raise
                 except (OSError, TimeoutError) as exc:
                     await self._close_cmd_client()
-                    if attempt == 1:
+                    if attempt == total_attempts - 1:
                         self._set_offline_state()
                         raise MpdOfflineError("MPD indisponível") from exc
 
@@ -1017,6 +1024,16 @@ class PlaybackService:
 
     async def trigger_update(self, rel_path: str | None = None, rescan: bool = False) -> None:
         """Notify MPD to update/rescan the library or a relative track path (safe no-op when offline)."""
+        if self._mode == "managed" and not self._managed.is_running():
+            return
+        if (
+            self._mode == "external"
+            and self._endpoint.socket_path is not None
+            and supports_unix_sockets()
+            and not self._endpoint.socket_path.exists()
+        ):
+            return
+
         async def _op(client: AsyncMpdClient) -> None:
             mpd_dir = await self._resolve_mpd_music_dir(client)
             target_uri: str | None = None
@@ -1033,7 +1050,12 @@ class PlaybackService:
                 await client.update(target_uri)
 
         try:
-            await self._run_with_cmd_client(_op)
+            # Bound connect/update timeout so offline Windows loopback TCP does not stall for ~2s.
+            await self._run_with_cmd_client(
+                _op,
+                timeout=min(self._command_timeout, 0.35),
+                attempts=1,
+            )
         except (MpdError, OSError, TimeoutError, ValueError) as exc:
             logger.debug("Ignorando falha ao solicitar update do MPD (%s)", type(exc).__name__)
 

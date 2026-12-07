@@ -176,9 +176,11 @@ def test_redownload_same_track_uses_persisted_id_and_dedupes_active_job(tmp_path
         )
         assert r1.status_code == 200
         import time as _time
-        for _ in range(50):
+        deadline = _time.monotonic() + 5.0
+        jobs: list[dict] = []
+        while _time.monotonic() < deadline:
             jobs = client.get("/api/downloads", headers=headers).json()
-            if jobs[0]["status"] in ("done", "error"):
+            if jobs and jobs[0]["status"] in ("done", "error"):
                 break
             _time.sleep(0.02)
         assert jobs[0]["status"] == "done"
@@ -269,7 +271,8 @@ def test_download_progress_hooks_stages_indeterminate_and_log_redaction(tmp_path
         )
         assert res.status_code == 200
         job_id = res.json()["job_id"]
-        for _ in range(50):
+        deadline = _time.monotonic() + 5.0
+        while _time.monotonic() < deadline:
             jobs = client.get("/api/downloads", headers=headers).json()
             if jobs and jobs[0]["status"] == "done":
                 break

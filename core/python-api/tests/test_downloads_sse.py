@@ -173,7 +173,7 @@ def test_downloads_events_sse_emits_job_frame_from_api_download(
 
             seen_statuses: list[str] = []
             while True:
-                event_name, payload = await _read_next_job_frame(send_queue, buf_state, timeout=2.0)
+                event_name, payload = await _read_next_job_frame(send_queue, buf_state, timeout=5.0)
                 assert event_name == "job"
                 assert isinstance(payload, dict)
                 assert payload["job_id"] == created_job_id

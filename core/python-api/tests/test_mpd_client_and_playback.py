@@ -29,7 +29,9 @@ from udeck_api.mpd_client import (  # noqa: E402
     map_library_rel_to_mpd_uri,
     parse_mpd_conf_music_dir,
 )
+from udeck_api.mpd_managed import _find_free_loopback_port  # noqa: E402
 from udeck_api.playback import PlaybackService  # noqa: E402
+from udeck_api.platform_utils import supports_unix_sockets  # noqa: E402
 
 
 def _tokenize_mpd_line(line: str) -> list[str]:
@@ -92,19 +94,35 @@ class MockMpdState:
 
 
 class MockMpdServer:
-    """In-process Unix-socket mock MPD server supporting idle, queue, and chunked readpicture."""
+    """In-process mock MPD server (Unix socket on POSIX, loopback TCP on Windows)."""
 
-    def __init__(self, socket_path: Path, state: MockMpdState) -> None:
-        self.socket_path = socket_path
+    def __init__(
+        self,
+        socket_path: Path | None,
+        state: MockMpdState,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+    ) -> None:
+        use_unix = socket_path is not None and supports_unix_sockets() and hasattr(asyncio, "start_unix_server")
+        self.socket_path: Path | None = socket_path if use_unix else None
+        self.host = host
+        self.port = port
         self.state = state
         self._server: asyncio.Server | None = None
         self._idle_waiters: list[tuple[set[str], asyncio.Queue[str | None]]] = []
         self._writers: set[asyncio.StreamWriter] = set()
 
     async def start(self) -> None:
-        if self.socket_path.exists():
-            self.socket_path.unlink()
-        self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path))
+        if self.socket_path is not None:
+            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.socket_path.exists():
+                self.socket_path.unlink()
+            self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path))
+        else:
+            self._server = await asyncio.start_server(self._handle_client, self.host, self.port)
+            sock = self._server.sockets[0]
+            self.port = int(sock.getsockname()[1])
 
     async def stop(self) -> None:
         for _, waiter in list(self._idle_waiters):
@@ -115,8 +133,40 @@ class MockMpdServer:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
-        if self.socket_path.exists():
+        if self.socket_path is not None and self.socket_path.exists():
             self.socket_path.unlink()
+
+    def make_endpoint(
+        self,
+        *,
+        password: str | None = None,
+        music_directory: Path | None = None,
+    ) -> MpdEndpoint:
+        if self.socket_path is not None:
+            return MpdEndpoint(socket_path=self.socket_path, password=password, music_directory=music_directory)
+        return MpdEndpoint(host=self.host, port=self.port, password=password, music_directory=music_directory)
+
+    def endpoint_label(self) -> str:
+        if self.socket_path is not None:
+            return f"unix:{self.socket_path.name}"
+        return f"{self.host}:{self.port}"
+
+    def settings_payload(
+        self,
+        *,
+        password: str | None = None,
+        music_directory: Path | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "socketPath": str(self.socket_path) if self.socket_path is not None else None,
+            "host": self.host if self.socket_path is None else "127.0.0.1",
+            "port": self.port if self.socket_path is None else 6600,
+        }
+        if password is not None:
+            payload["password"] = password
+        if music_directory is not None:
+            payload["musicDirectory"] = str(music_directory)
+        return payload
 
     def notify(self, subsystem: str) -> None:
         for subs, waiter in list(self._idle_waiters):
@@ -468,19 +518,32 @@ def test_escape_and_loopback_and_endpoint_discovery(tmp_path: Path, monkeypatch:
     monkeypatch.delenv("UDECK_MPD_PASSWORD", raising=False)
 
     ep_explicit = discover_endpoint(socket_path=sock, password="secret")
-    assert ep_explicit.socket_path == sock
-    assert ep_explicit.password == "secret"
-    assert ep_explicit.label() == "unix:mpd.socket"
+    if supports_unix_sockets():
+        assert ep_explicit.socket_path == sock
+        assert ep_explicit.password == "secret"
+        assert ep_explicit.label() == "unix:mpd.socket"
 
-    runtime_dir = tmp_path / "runtime"
-    (runtime_dir / "mpd").mkdir(parents=True)
-    runtime_sock = runtime_dir / "mpd" / "socket"
-    runtime_sock.write_text("", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
-    ep_xdg = discover_endpoint()
-    assert ep_xdg.socket_path == runtime_sock
-    assert ep_xdg.label() == "unix:socket"
+        runtime_dir = tmp_path / "runtime"
+        (runtime_dir / "mpd").mkdir(parents=True)
+        runtime_sock = runtime_dir / "mpd" / "socket"
+        runtime_sock.write_text("", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+        ep_xdg = discover_endpoint()
+        assert ep_xdg.socket_path == runtime_sock
+        assert ep_xdg.label() == "unix:socket"
+    else:
+        assert ep_explicit.socket_path is None
+        assert ep_explicit.host == "127.0.0.1"
+        assert ep_explicit.port == 6600
+        assert ep_explicit.password == "secret"
+        assert ep_explicit.label() == "127.0.0.1:6600"
+
+        ep_fallback = discover_endpoint()
+        assert ep_fallback.socket_path is None
+        assert ep_fallback.host == "127.0.0.1"
+        assert ep_fallback.port == 6600
+        assert ep_fallback.label() == "127.0.0.1:6600"
 
     ep_tcp = discover_endpoint(host="localhost", port=6601)
     assert ep_tcp.socket_path is None
@@ -522,12 +585,12 @@ def test_async_mpd_client_commands_and_chunked_readpicture(tmp_path: Path) -> No
         server = MockMpdServer(sock, state)
         await server.start()
         try:
-            bad_ep = MpdEndpoint(socket_path=sock, password="wrong")
+            bad_ep = server.make_endpoint(password="wrong")
             with pytest.raises(MpdProtocolError):
                 async with AsyncMpdClient(bad_ep):
                     pass
 
-            ep = MpdEndpoint(socket_path=sock, password="pass")
+            ep = server.make_endpoint(password="pass")
             async with AsyncMpdClient(ep) as client:
                 assert client.banner == "OK MPD 0.23.15"
                 cfg = await client.config()
@@ -645,7 +708,7 @@ def test_playback_service_controls_queue_covers_and_idle_notifications(tmp_path:
 
         service = PlaybackService(
             lib_dir,
-            endpoint=MpdEndpoint(socket_path=sock, password="secret"),
+            endpoint=server.make_endpoint(password="secret"),
             resolve_track_by_id=lambda tid: tracks.get(tid),
             resolve_track_by_rel_path=lambda rel: by_rel.get(rel),
             save_settings=lambda payload: saved_settings.append(payload),
@@ -661,7 +724,7 @@ def test_playback_service_controls_queue_covers_and_idle_notifications(tmp_path:
             test_res = await service.test_connection()
             assert test_res["ok"] is True
             assert test_res["libraryInsideMusicDir"] is True
-            assert test_res["endpointLabel"] == "unix:mpd.socket"
+            assert test_res["endpointLabel"] == server.endpoint_label()
 
             # Play & controls
             st = await service.play(["t1", "t2"], start_index=0)
@@ -737,9 +800,14 @@ def test_playback_service_offline_and_library_outside_mpd(tmp_path: Path) -> Non
         lib_dir = tmp_path / "outside_lib"
         lib_dir.mkdir()
 
+        offline_endpoint = (
+            MpdEndpoint(socket_path=missing_sock)
+            if supports_unix_sockets()
+            else MpdEndpoint(host="127.0.0.1", port=_find_free_loopback_port())
+        )
         offline_service = PlaybackService(
             lib_dir,
-            endpoint=MpdEndpoint(socket_path=missing_sock),
+            endpoint=offline_endpoint,
             mpd_conf_paths=(),
         )
 
@@ -766,7 +834,7 @@ def test_playback_service_offline_and_library_outside_mpd(tmp_path: Path) -> Non
         await server.start()
         outside_service = PlaybackService(
             lib_dir,
-            endpoint=MpdEndpoint(socket_path=sock),
+            endpoint=server.make_endpoint(),
             resolve_track_by_id=lambda tid: {"id": tid, "path": str(lib_dir / "Track.mp3")},
         )
         try:
