@@ -144,7 +144,8 @@ class MockMpdServer:
     ) -> MpdEndpoint:
         if self.socket_path is not None:
             return MpdEndpoint(socket_path=self.socket_path, password=password, music_directory=music_directory)
-        return MpdEndpoint(host=self.host, port=self.port, password=password, music_directory=music_directory)
+        resolved_music_dir = music_directory if music_directory is not None else self.state.music_directory
+        return MpdEndpoint(host=self.host, port=self.port, password=password, music_directory=resolved_music_dir)
 
     def endpoint_label(self) -> str:
         if self.socket_path is not None:
