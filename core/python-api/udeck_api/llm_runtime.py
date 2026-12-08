@@ -971,14 +971,15 @@ class LlmRuntime:
         eff_temp = defaults.get("temperature", 0.1) if temperature is None else temperature
         eff_max_tokens = default_max_tokens if max_tokens is None else max_tokens
 
-        payload = {
+        payload: dict[str, Any] = {
             "messages": messages,
             "temperature": eff_temp,
             "max_tokens": eff_max_tokens,
-            "grammar": grammar_text,
-            "response_format": {"type": "json_object"},
-            "chat_template_kwargs": {"enable_thinking": False},
         }
+        if grammar_text:
+            payload["grammar"] = grammar_text
+        else:
+            payload["response_format"] = {"type": "json_object"}
         req = urllib.request.Request(
             self.config.llm_url,
             data=json.dumps(payload).encode("utf-8"),

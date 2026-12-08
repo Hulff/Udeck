@@ -204,7 +204,9 @@ def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path:
     assert sent_timeout == 8.0
     assert sent_payload["temperature"] == 0.0
     assert sent_payload["max_tokens"] == 180
-    assert sent_payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "grammar" in sent_payload
+    assert "response_format" not in sent_payload
+    assert "chat_template_kwargs" not in sent_payload
     assert sent_payload["messages"][-1]["content"].endswith("/no_think")
 
 
@@ -335,6 +337,9 @@ def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, m
 
     sent = captured_payloads[-1]
     assert sent["max_tokens"] == 220
+    assert "grammar" in sent
+    assert "response_format" not in sent
+    assert "chat_template_kwargs" not in sent
     assert len(sent["messages"]) == 2
     assert sent["messages"][0]["role"] == "system"
     assert sent["messages"][1]["role"] == "user"
