@@ -39,6 +39,8 @@ spikes/*/node_modules/
 
 # Local models, media, runtime data
 *.gguf
+packages/llm-assets/model/
+packages/llm-assets/dataset/
 .trash/
 *.db
 *.db-shm
