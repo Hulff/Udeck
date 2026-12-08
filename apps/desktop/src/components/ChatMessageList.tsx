@@ -23,6 +23,7 @@ import {
   type ChatCandidateSnapshot,
   type ChatEvent,
   type ChatMessage,
+  type ClarificationOption,
   type DownloadJob,
   type IntentMode,
   type ReviewAction,
@@ -47,6 +48,7 @@ interface ChatMessageListProps {
   onRetryEmptyAlbumSearch: (message: AppChatMessage, artist: string) => void;
   onSelectArtistCandidate: (message: AppChatMessage, artist: ArtistCandidate) => void;
   onSelectLatestChoice: (message: AppChatMessage, kind: "release" | "tracks") => void;
+  onSelectClarificationOption?: (message: AppChatMessage, option: ClarificationOption) => void;
   onRetryBatchFailed?: (batchId: string, messageId: string) => void;
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
   onSearchAnotherVersion?: (query: string) => void;
@@ -104,6 +106,7 @@ export function ChatMessageList({
   onRetryEmptyAlbumSearch,
   onSelectArtistCandidate,
   onSelectLatestChoice,
+  onSelectClarificationOption,
   onRetryBatchFailed,
   onSkipBatchFailed,
   onSearchAnotherVersion,
@@ -158,7 +161,7 @@ export function ChatMessageList({
       .map((m) =>
         m.role === "user"
           ? m.id
-          : `${m.id}:${m.status}:${m.collapsed}:${m.loading}:${m.results?.length ?? 0}:${m.albumCandidates?.length ?? 0}:${m.text}`,
+          : `${m.id}:${m.status}:${m.collapsed}:${m.loading}:${m.results?.length ?? 0}:${m.albumCandidates?.length ?? 0}:${m.pendingClarification?.options.length ?? 0}:${m.text}`,
       )
       .join("|");
     if (versionKey === lastRenderedVersionRef.current) return;
@@ -748,6 +751,35 @@ export function ChatMessageList({
                     >
                       Últimas {choice.count ?? 5} faixas
                     </button>
+                  </div>
+                </div>
+              );
+            }
+
+            if (msg.pendingClarification) {
+              const clarification = msg.pendingClarification;
+              return (
+                <div
+                  key={msg.id}
+                  data-testid={`clarification-card-${msg.id}`}
+                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                >
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-text">Qual opção você quis dizer?</h2>
+                    <p className="text-[13px] text-text-muted mt-0.5">{clarification.question}</p>
+                  </div>
+                  <div className="grid gap-2">
+                    {clarification.options.map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        disabled={!isLatestInteractive || busy}
+                        className="min-h-[44px] rounded-[10px] border border-border-strong bg-bg px-3.5 py-2.5 text-left text-[13px] text-text hover:border-accent"
+                        onClick={() => onSelectClarificationOption?.(msg, option)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               );

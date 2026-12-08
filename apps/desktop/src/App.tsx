@@ -44,6 +44,7 @@ import {
   type ChatMessage,
   type ChatSession,
   type ChatThread,
+  type ClarificationOption,
   type DownloadFormat,
   type DownloadJob,
   type DuplicateGroup,
@@ -2364,6 +2365,20 @@ export function App({
         return;
       }
 
+      if (proposal.clarification && (proposal.clarification_options?.length ?? 0) > 0) {
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "pending",
+          pendingClarification: {
+            question: proposal.clarification!,
+            options: proposal.clarification_options,
+            originalText: raw,
+          },
+        }));
+        return;
+      }
+
       const effectiveMode: IntentMode =
         activeMode ??
         (proposal.intent === "download_album"
@@ -2383,7 +2398,7 @@ export function App({
       }
 
       if (effectiveMode === "album") {
-        const albumName = proposal.slots.album || stripped;
+        const albumName = proposal.slots.album || proposal.slots.track || stripped;
         const rangeSlot =
           proposal.slots.range ??
           (proposal.slots.count ? ([1, proposal.slots.count] as [number, number]) : undefined);
@@ -2441,6 +2456,49 @@ export function App({
     } finally {
       inFlightControllersRef.current.delete(requestId);
     }
+  }
+
+  async function handleSelectClarificationOption(msg: AppChatMessage, option: ClarificationOption) {
+    if (!msg.pendingClarification || msg.status !== "pending" || msg.collapsed) return;
+    updateAppMessage(msg.id, msg.requestId, (current) => ({
+      ...current,
+      pendingClarification: null,
+      loading: true,
+    }));
+
+    if (option.intent === "download_tracks" && (option.tracks?.length ?? 0) >= 2) {
+      await runTrackBatchFlowForMessage(msg.id, msg.requestId, option.tracks!, undefined, {
+        sharedArtist: option.artist,
+      });
+      return;
+    }
+
+    if (option.intent === "download_album") {
+      await runAlbumFlowForMessage(
+        msg.id,
+        msg.requestId,
+        option.album || option.query || msg.normalizedQuery,
+        option.artist ?? undefined,
+        {},
+      );
+      return;
+    }
+
+    if (option.intent === "download_latest") {
+      await runLatestFlowForMessage(
+        msg.id,
+        msg.requestId,
+        option.artist || option.query || msg.normalizedQuery,
+        null,
+        null,
+        [],
+        [],
+        "llm",
+      );
+      return;
+    }
+
+    await runTrackSearchForMessage(msg.id, msg.requestId, option.query || msg.normalizedQuery);
   }
 
   async function handleComposerSubmit(overrideText?: string, overrideMode?: IntentMode | null) {
@@ -3821,6 +3879,7 @@ export function App({
                         requestId: msg.requestId,
                       });
                     }}
+                    onSelectClarificationOption={(msg, option) => void handleSelectClarificationOption(msg, option)}
                     onRetryBatchFailed={(batchId, msgId) => void retryBatchJobs(batchId, msgId)}
                     onSkipBatchFailed={(batchId, jobIds, msgId) => void skipBatchJobs(batchId, jobIds, msgId)}
                     onSearchAnotherVersion={(q) => void handleComposerSubmit(q, "track")}

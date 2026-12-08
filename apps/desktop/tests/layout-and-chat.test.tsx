@@ -570,4 +570,101 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       await screen.findByText(/Abra Configurações e clique em "Baixar modelo" para ativar o modo LLM/),
     ).toBeInTheDocument();
   });
+
+  it("renders interactive clarification choice card with 44px option buttons without searching until an option is clicked", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    const planTrackBatchSpy = vi.fn(async ({ queries }: { queries: string[] }) => ({
+      plan_id: "batch-clarify-1",
+      title: `${queries.length} músicas`,
+      audio_format: "m4a" as const,
+      items: queries.map((q, idx) => ({
+        position: idx + 1,
+        query: q,
+        title: q,
+        artist: "Linkin Park",
+        duration_sec: 200,
+        source_url: `https://yt/clarify-${idx + 1}`,
+        in_library: false,
+        selected: true,
+      })),
+    }));
+    const parseIntentSpy = vi.fn(async () => ({
+      intent: "other" as const,
+      slots: {
+        track: null,
+        tracks: null,
+        artist: "Linkin Park",
+        album: null,
+        kind: null,
+        count: null,
+        include: null,
+        exclude: null,
+        range: null,
+      },
+      source: "llm" as const,
+      mode: null,
+      inferred_slots: [],
+      needs_choice: [],
+      clarification: "Você quer baixar uma música específica ou duas faixas separadas?",
+      clarification_options: [
+        {
+          id: "single_track",
+          label: "Uma música: Numb / Encore",
+          intent: "search_track" as const,
+          query: "Linkin Park Numb Encore",
+          tracks: null,
+          artist: "Linkin Park",
+          album: null,
+        },
+        {
+          id: "multiple_tracks",
+          label: "Duas faixas: Numb e Encore",
+          intent: "download_tracks" as const,
+          query: null,
+          tracks: ["Linkin Park - Numb", "Linkin Park - Encore"],
+          artist: "Linkin Park",
+          album: null,
+        },
+      ],
+      fallback_notice: null,
+    }));
+
+    engine.parseIntent = parseIntentSpy;
+    engine.planTrackBatch = planTrackBatchSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Linkin Park Numb e Encore" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(parseIntentSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Qual opção você quis dizer?")).toBeInTheDocument();
+    expect(screen.getByText("Você quer baixar uma música específica ou duas faixas separadas?")).toBeInTheDocument();
+
+    const card = document.querySelector('[data-testid^="clarification-card-"]') as HTMLElement | null;
+    expect(card).not.toBeNull();
+
+    const singleBtn = within(card!).getByRole("button", { name: "Uma música: Numb / Encore" });
+    const multiBtn = within(card!).getByRole("button", { name: "Duas faixas: Numb e Encore" });
+    expect(singleBtn.className).toContain("min-h-[44px]");
+    expect(multiBtn.className).toContain("min-h-[44px]");
+
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(planTrackBatchSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(multiBtn);
+
+    await waitFor(() =>
+      expect(planTrackBatchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queries: ["Linkin Park - Numb", "Linkin Park - Encore"],
+        }),
+      ),
+    );
+    const batchDialog = await screen.findByTestId("track-batch-plan-card");
+    expect(batchDialog).toBeInTheDocument();
+    expect(within(batchDialog).getByText("Linkin Park - Numb")).toBeInTheDocument();
+    expect(within(batchDialog).getByText("Linkin Park - Encore")).toBeInTheDocument();
+  });
 });

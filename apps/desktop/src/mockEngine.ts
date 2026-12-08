@@ -543,7 +543,7 @@ let mockIntentMode: IntentEngineMode = "quick";
 let mockModelStatus: ModelStatus = {
   installed: false,
   loaded: false,
-  model_name: "Qwen3 0.6B",
+  model_name: "udeck-intent-0.6b-q4_k_m",
   gguf_size_mb: 378.3,
   ram_guard_multiplier: 2,
   required_free_ram_mb: 757,
@@ -2407,11 +2407,11 @@ export const mockEngine: PrototypePlaybackEngine = {
     const mode = input.mode ?? null;
     if (excludeMatch) {
       const nums = (excludeMatch[1].match(/\d+/g) ?? []).map(Number).filter((n) => n > 0);
-      if (nums.length) return { intent: "edit_selection", slots: { exclude: nums }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
+      if (nums.length) return { intent: "edit_selection", slots: { exclude: nums }, source: "rules", mode, inferred_slots: [], needs_choice: [], clarification_options: [] };
     }
     const rangeMatch = raw.match(/(\d+)\s+primeiras?/i);
     if (rangeMatch) {
-      return { intent: "edit_selection", slots: { range: [1, Number(rangeMatch[1])] }, source: "rules", mode, inferred_slots: [], needs_choice: [] };
+      return { intent: "edit_selection", slots: { range: [1, Number(rangeMatch[1])] }, source: "rules", mode, inferred_slots: [], needs_choice: [], clarification_options: [] };
     }
     const knownArtists = library.map((t) => t.artist).filter(Boolean);
     if (mode === "track") {
@@ -2424,13 +2424,14 @@ export const mockEngine: PrototypePlaybackEngine = {
           mode,
           inferred_slots: multi.artistInferred ? ["artist"] : [],
           needs_choice: [],
+          clarification_options: [],
         };
       }
       const cleaned = stripCommandWords(raw);
       if (!cleaned) {
-        return { intent: "other", slots: { track: null }, source: "mode", mode, inferred_slots: [], needs_choice: ["query"] };
+        return { intent: "other", slots: { track: null }, source: "mode", mode, inferred_slots: [], needs_choice: ["query"], clarification_options: [] };
       }
-      return { intent: "search_track", slots: { track: cleaned }, source: "mode", mode, inferred_slots: [], needs_choice: [] };
+      return { intent: "search_track", slots: { track: cleaned }, source: "mode", mode, inferred_slots: [], needs_choice: [], clarification_options: [] };
     }
     if (mode === "album" || /[aá]lbum/i.test(raw)) {
       const cleaned = raw
@@ -2447,6 +2448,7 @@ export const mockEngine: PrototypePlaybackEngine = {
         mode,
         inferred_slots: [],
         needs_choice: artistPart ? [] : ["artist"],
+        clarification_options: [],
       };
     }
     if (mode === "latest" || /[uú]ltimas?|novas?/i.test(raw)) {
@@ -2460,6 +2462,7 @@ export const mockEngine: PrototypePlaybackEngine = {
         mode,
         inferred_slots: count === 1 ? ["kind"] : [],
         needs_choice: count === 1 ? ["kind"] : [],
+        clarification_options: [],
       };
     }
     const multi = extractMockMultiTrackQueriesWithMeta(raw, knownArtists);
@@ -2471,13 +2474,14 @@ export const mockEngine: PrototypePlaybackEngine = {
         mode,
         inferred_slots: multi.artistInferred ? ["artist"] : [],
         needs_choice: [],
+        clarification_options: [],
       };
     }
     const cleanedDefault = stripCommandWords(raw);
     if (!cleanedDefault) {
-      return { intent: "other", slots: { track: null }, source: "default", mode, inferred_slots: [], needs_choice: ["query"] };
+      return { intent: "other", slots: { track: null }, source: "default", mode, inferred_slots: [], needs_choice: ["query"], clarification_options: [] };
     }
-    return { intent: "search_track", slots: { track: cleanedDefault }, source: "default", mode, inferred_slots: [], needs_choice: [] };
+    return { intent: "search_track", slots: { track: cleanedDefault }, source: "default", mode, inferred_slots: [], needs_choice: [], clarification_options: [] };
   },
   async recordIntentDiagnostic() { return undefined; },
   async searchAlbums(album, artist, _refresh = false, includeOtherTypes = false, limit = 5) {
