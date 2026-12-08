@@ -7,6 +7,7 @@ import {
   SearchResultSchema,
   type AlbumCandidate,
   type ArtistCandidate,
+  type ClarificationOption,
   type IntentMode,
   type SearchResult,
 } from "./schemas.js";
@@ -57,6 +58,12 @@ export interface AppLatestChoice {
   proposalSource?: "mode" | "rules" | "llm" | "default";
 }
 
+export interface AppClarificationChoice {
+  question: string;
+  options: ClarificationOption[];
+  originalText: string;
+}
+
 export interface AppBatchOutcome {
   batchId: string;
   title: string;
@@ -95,6 +102,7 @@ export interface AppChatMessage {
   showOtherTypes?: boolean;
   artistCandidates?: ArtistCandidate[];
   pendingLatestChoice?: AppLatestChoice | null;
+  pendingClarification?: AppClarificationChoice | null;
   planKind?: ChatPlanKind;
   planTitle?: string;
   planMeta?: Record<string, string | number | boolean | null>;

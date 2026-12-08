@@ -65,6 +65,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _default_model_dir() -> Path:
+    env_dir = os.environ.get("UDECK_MODEL_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    bundled_dir = REPO_ROOT / "packages" / "llm-assets" / "model"
+    if (bundled_dir / "udeck-intent-0.6b-Q4_K_M.gguf").is_file():
+        return bundled_dir
+    return Path("~/.cache/udeck/models").expanduser()
+
+
 @dataclass
 class AppConfig:
     """Runtime settings injected by Tauri host or CLI flags."""
@@ -88,16 +98,21 @@ class AppConfig:
     )
     llm_port: int = field(default_factory=lambda: _env_int("UDECK_LLM_PORT", 8080))
     llm_assets_dir: Path = field(default_factory=lambda: REPO_ROOT / "packages" / "llm-assets")
-    model_dir: Path = field(default_factory=lambda: Path(os.environ.get("UDECK_MODEL_DIR", "~/.cache/udeck/models")).expanduser())
-    model_name: str = os.environ.get("UDECK_MODEL_NAME", "qwen3-0.6b-q4_k_m")
-    model_filename: str = os.environ.get("UDECK_MODEL_FILE", "Qwen3-0.6B-Q4_K_M.gguf")
+    model_dir: Path = field(default_factory=_default_model_dir)
+    model_name: str = field(default_factory=lambda: os.environ.get("UDECK_MODEL_NAME", "udeck-intent-0.6b-q4_k_m"))
+    model_filename: str = field(default_factory=lambda: os.environ.get("UDECK_MODEL_FILE", "udeck-intent-0.6b-Q4_K_M.gguf"))
     model_url: str = field(
         default_factory=lambda: os.environ.get(
             "UDECK_MODEL_URL",
             "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
         ).strip()
     )
-    model_sha256: str = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+    model_sha256: str = field(
+        default_factory=lambda: os.environ.get(
+            "UDECK_MODEL_SHA256",
+            "da7f52a863a6a835e06ab580b286fdeae915965229aac12f2056b58660ed0cc0",
+        )
+    )
     llm_idle_unload_sec: int = field(default_factory=lambda: _env_int("UDECK_LLM_IDLE_UNLOAD_SEC", 300))
     ram_guard_multiplier: float = 2.0
     target_ctx: int = 768

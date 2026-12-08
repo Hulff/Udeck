@@ -1,8 +1,8 @@
-root ::= "{" ws "\"intent\"" ws ":" ws intent ws "," ws "\"slots\"" ws ":" ws slots-obj ws "}"
+root ::= "{" ws "\"intent\"" ws ":" ws intent ws "," ws "\"slots\"" ws ":" ws slots-obj ws "," ws "\"clarification\"" ws ":" ws string ws "}"
 
-intent ::= "\"search_track\"" | "\"download_album\"" | "\"download_latest\"" | "\"edit_selection\"" | "\"other\""
+intent ::= "\"search_track\"" | "\"search_tracks\"" | "\"download_album\"" | "\"download_latest\"" | "\"edit_selection\"" | "\"other\""
 
-slots-obj ::= "{" ws "\"track\"" ws ":" ws str-or-null ws "," ws "\"album\"" ws ":" ws str-or-null ws "," ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"count\"" ws ":" ws pos-int-or-null ws "," ws "\"kind\"" ws ":" ws kind-or-null ws "," ws "\"include\"" ws ":" ws int-array-or-null ws "," ws "\"exclude\"" ws ":" ws int-array-or-null ws "," ws "\"range\"" ws ":" ws int-pair-or-null ws "}"
+slots-obj ::= "{" ws "\"track\"" ws ":" ws str-or-null ws "," ws "\"album\"" ws ":" ws str-or-null ws "," ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"count\"" ws ":" ws pos-int-or-null ws "," ws "\"kind\"" ws ":" ws kind-or-null ws "," ws "\"include\"" ws ":" ws int-array-or-null ws "," ws "\"exclude\"" ws ":" ws int-array-or-null ws "," ws "\"range\"" ws ":" ws int-pair-or-null ws "," ws "\"tracks\"" ws ":" ws track-list-or-null ws "}"
 
 kind-or-null ::= "\"tracks\"" | "\"release\"" | "null"
 
@@ -19,6 +19,12 @@ int-array-or-null ::= int-array | "null"
 int-pair ::= "[" ws pos-int ws "," ws pos-int ws "]"
 
 int-pair-or-null ::= int-pair | "null"
+
+track-item ::= "{" ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"title\"" ws ":" ws string ws "}"
+
+track-list ::= "[" ws track-item ws "," ws track-item (ws "," ws track-item)* ws "]"
+
+track-list-or-null ::= track-list | "null"
 
 ws ::= ""
 

@@ -24,6 +24,18 @@ class IntentSlots(BaseModel):
     range: tuple[int, int] | None = None
 
 
+class ClarificationOption(BaseModel):
+    """Disambiguation option proposed when a user query may mean one song or multiple."""
+
+    id: str
+    label: str
+    intent: Literal["search_track", "download_tracks", "download_album", "download_latest"]
+    query: str | None = None
+    tracks: list[str] | None = None
+    artist: str | None = None
+    album: str | None = None
+
+
 class IntentProposal(BaseModel):
     """Structured interpretation returned by the classifier (user validates before any download)."""
 
@@ -40,6 +52,8 @@ class IntentProposal(BaseModel):
     mode: Literal["track", "album", "latest"] | None = None
     inferred_slots: list[str] = Field(default_factory=list)
     needs_choice: list[str] = Field(default_factory=list)
+    clarification: str | None = None
+    clarification_options: list[ClarificationOption] = Field(default_factory=list)
     fallback_notice: str | None = None
 
 

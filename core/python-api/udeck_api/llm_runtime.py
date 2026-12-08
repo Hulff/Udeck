@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import AppConfig
-from .intent import IntentProposal, IntentSlots
+from .intent import ClarificationOption, IntentProposal, IntentSlots, _extract_multi_track_queries
 from .platform_utils import get_free_ram_mb as _platform_get_free_ram_mb
 from .platform_utils import subprocess_kwargs
 from .rules import clean_title_noise, normalize_text
@@ -399,6 +399,106 @@ def sanitize_untrusted_text(value: str) -> str:
         return ""
     cleaned = PATH_LEAK_RE.sub("", value)
     return " ".join(cleaned.split())
+
+
+def _extract_clarification_tracks(
+    clarification: str,
+    single_base: str,
+    parsed_tracks: list[str],
+    artist: str | None,
+) -> list[str]:
+    candidates: list[str] = []
+    if len(parsed_tracks) >= 2:
+        candidates = list(parsed_tracks)
+    else:
+        paren_match = re.search(r"\(([^()]{3,140})\)", clarification)
+        if paren_match:
+            parts = [
+                sanitize_untrusted_text(part).strip(" \"'")
+                for part in re.split(r"[;\n,+]+", paren_match.group(1))
+            ]
+            candidates = [part for part in parts if part]
+
+        if len(candidates) < 2 and single_base:
+            extracted = _extract_multi_track_queries(single_base)
+            if extracted and len(extracted) >= 2:
+                candidates = [
+                    cleaned
+                    for item in extracted
+                    if (cleaned := sanitize_untrusted_text(item))
+                ]
+
+        if len(candidates) < 2 and single_base:
+            raw_parts = re.split(r"\s+(?:e|and|&)\s+|[;\n,+]+", single_base, flags=re.IGNORECASE)
+            parts = [sanitize_untrusted_text(part).strip(" \"'") for part in raw_parts]
+            candidates = [part for part in parts if part]
+
+    formatted: list[str] = []
+    seen: set[str] = set()
+    for item in candidates[:9]:
+        entry = (
+            f"{artist} - {item}"
+            if artist and " - " not in item and artist.casefold() not in item.casefold()
+            else item
+        )
+        key = normalize_text(entry)
+        if key and key not in seen:
+            seen.add(key)
+            formatted.append(entry)
+    return formatted
+
+
+def _build_clarification_options(
+    clarification: str,
+    *,
+    raw_text: str,
+    track: str | None,
+    parsed_tracks: list[str],
+    artist: str | None,
+) -> list[ClarificationOption]:
+    single_base = track or ""
+    if not single_base and parsed_tracks:
+        stripped_items: list[str] = []
+        for entry in parsed_tracks:
+            if artist and entry.casefold().startswith(f"{artist.casefold()} - "):
+                stripped_items.append(entry[len(artist) + 3 :].strip())
+            else:
+                stripped_items.append(entry)
+        single_base = " e ".join(stripped_items)
+    if not single_base:
+        single_base = sanitize_untrusted_text(raw_text)
+    if not single_base:
+        return []
+
+    single_query = (
+        f"{artist} - {single_base}"
+        if artist and artist.casefold() not in single_base.casefold()
+        else single_base
+    )
+    options: list[ClarificationOption] = [
+        ClarificationOption(
+            id="single_track",
+            label=f"Uma música só: {single_query}",
+            intent="search_track",
+            query=single_query,
+            artist=artist,
+        )
+    ]
+
+    multi_tracks = _extract_clarification_tracks(
+        clarification, single_base, parsed_tracks, artist
+    )
+    if len(multi_tracks) >= 2:
+        options.append(
+            ClarificationOption(
+                id="multiple_tracks",
+                label=f"{len(multi_tracks)} músicas: {'; '.join(multi_tracks)}",
+                intent="download_tracks",
+                tracks=multi_tracks,
+                artist=artist,
+            )
+        )
+    return options
 
 
 def parse_query_fallback(text: str) -> dict[str, Any]:
@@ -799,13 +899,23 @@ class LlmRuntime:
             self.download_error = None
             return self._status_locked()
 
+    def _is_finetuned_intent_model(self) -> bool:
+        return (
+            "udeck-intent" in self.config.model_name.lower()
+            or "udeck-intent" in self.config.model_filename.lower()
+        )
+
     def delete_model(self) -> dict[str, Any]:
         self.cancel_download()
         self.unload()
         model_path = self.config.model_path
         part_path = model_path.with_suffix(model_path.suffix + ".part")
-        model_path.unlink(missing_ok=True)
-        part_path.unlink(missing_ok=True)
+        is_bundled_model = (
+            model_path.resolve().parent == (self.config.llm_assets_dir / "model").resolve()
+        )
+        if not is_bundled_model:
+            model_path.unlink(missing_ok=True)
+            part_path.unlink(missing_ok=True)
         with self._lock:
             self.download_state = "idle"
             self.download_progress_pct = None
@@ -842,15 +952,24 @@ class LlmRuntime:
 
         prompt_cfg = json.loads(prompt_path.read_text(encoding="utf-8"))
         grammar_text = grammar_path.read_text(encoding="utf-8")
-        messages = [{"role": "system", "content": prompt_cfg["system"]}]
-        for ex in prompt_cfg["few_shot"]:
-            messages.append({"role": "user", "content": ex["user"]})
-            messages.append({"role": "assistant", "content": ex["assistant"]})
-        messages.append({"role": "user", "content": f"{user_text} /no_think"})
-
         defaults = prompt_cfg.get("defaults") or {}
+        if self._is_finetuned_intent_model():
+            prefix = "/no_think " if defaults.get("no_think") else ""
+            messages = [
+                {"role": "system", "content": prompt_cfg["system"]},
+                {"role": "user", "content": f"{prefix}{user_text}"},
+            ]
+            default_max_tokens = defaults.get("max_tokens", 220)
+        else:
+            messages = [{"role": "system", "content": prompt_cfg["system"]}]
+            for ex in prompt_cfg["few_shot"]:
+                messages.append({"role": "user", "content": ex["user"]})
+                messages.append({"role": "assistant", "content": ex["assistant"]})
+            messages.append({"role": "user", "content": f"{user_text} /no_think"})
+            default_max_tokens = defaults.get("max_tokens", 200)
+
         eff_temp = defaults.get("temperature", 0.1) if temperature is None else temperature
-        eff_max_tokens = defaults.get("max_tokens", 200) if max_tokens is None else max_tokens
+        eff_max_tokens = default_max_tokens if max_tokens is None else max_tokens
 
         payload = {
             "messages": messages,
@@ -904,13 +1023,20 @@ class LlmRuntime:
             f"{text} (has_active_plan={str(has_active_plan).lower()})",
             timeout=self.config.llm_intent_timeout_sec,
             temperature=0.0,
-            max_tokens=self.config.llm_intent_max_tokens,
+            max_tokens=None if self._is_finetuned_intent_model() else self.config.llm_intent_max_tokens,
         )
         if raw is None:
             return None, err
 
         intent = raw.get("intent")
-        if intent not in ("search_track", "download_album", "download_latest", "edit_selection", "other"):
+        if intent not in (
+            "search_track",
+            "search_tracks",
+            "download_album",
+            "download_latest",
+            "edit_selection",
+            "other",
+        ):
             return None, "invalid"
         slots_raw = raw.get("slots")
         if not isinstance(slots_raw, dict):
@@ -937,6 +1063,29 @@ class LlmRuntime:
         album = _clean_str(slots_raw.get("album"))
         artist = _clean_str(slots_raw.get("artist"))
 
+        parsed_tracks: list[str] = []
+        track_artists: list[str | None] = []
+        raw_tracks = slots_raw.get("tracks")
+        if isinstance(raw_tracks, list):
+            for item in raw_tracks[:9]:
+                if not isinstance(item, dict):
+                    continue
+                item_title = _clean_str(item.get("title"))
+                if not item_title:
+                    continue
+                item_artist = _clean_str(item.get("artist"))
+                track_artists.append(item_artist)
+                parsed_tracks.append(
+                    f"{item_artist} - {item_title}" if item_artist else item_title
+                )
+        if (
+            artist is None
+            and len(track_artists) >= 2
+            and all(track_artists)
+            and len({a.casefold() for a in track_artists if a}) == 1
+        ):
+            artist = track_artists[0]
+
         raw_count = slots_raw.get("count")
         count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) and 1 <= raw_count <= 25 else None
 
@@ -962,25 +1111,37 @@ class LlmRuntime:
 
         if intent == "edit_selection" and not has_active_plan:
             return None, "invalid"
-        if intent == "download_album" and not album:
+        if intent == "search_tracks":
+            if len(parsed_tracks) < 2:
+                return None, "invalid"
+            proposal_intent = "download_tracks"
+        else:
+            if len(parsed_tracks) < 2:
+                parsed_tracks = []
+            proposal_intent = intent
+
+        if proposal_intent == "download_album":
+            if not album and track:
+                album = track
+            if not album:
+                return None, "invalid"
+        if proposal_intent == "download_latest" and not artist:
             return None, "invalid"
-        if intent == "download_latest" and not artist:
+        if proposal_intent == "other":
             return None, "invalid"
-        if intent == "other":
-            return None, "invalid"
-        if intent == "search_track" and not track:
+        if proposal_intent == "search_track" and not track:
             track = sanitize_untrusted_text(text) or None
             if not track:
                 return None, "invalid"
 
         inferred_slots: list[str] = []
         needs_choice: list[str] = []
-        if intent == "download_album":
+        if proposal_intent == "download_album":
             if artist:
                 inferred_slots.append("artist")
             else:
                 needs_choice.append("artist")
-        elif intent == "download_latest":
+        elif proposal_intent == "download_latest":
             if kind:
                 inferred_slots.append("kind")
             else:
@@ -995,11 +1156,28 @@ class LlmRuntime:
                 count = 5
                 inferred_slots.append("count")
 
+        raw_clarification = raw.get("clarification")
+        clarification_clean: str | None = None
+        clarification_options: list[ClarificationOption] = []
+        if isinstance(raw_clarification, str):
+            sanitized_clarification = sanitize_untrusted_text(raw_clarification)[:160].strip()
+            if sanitized_clarification:
+                clarification_clean = sanitized_clarification
+                clarification_options = _build_clarification_options(
+                    clarification_clean,
+                    raw_text=text,
+                    track=track,
+                    parsed_tracks=parsed_tracks,
+                    artist=artist,
+                )
+                needs_choice.append("clarification")
+
         return (
             IntentProposal(
-                intent=intent,
+                intent=proposal_intent,
                 slots=IntentSlots(
                     track=track,
+                    tracks=parsed_tracks or None,
                     album=album,
                     artist=artist,
                     count=count,
@@ -1012,6 +1190,8 @@ class LlmRuntime:
                 mode=None,
                 inferred_slots=inferred_slots,
                 needs_choice=needs_choice,
+                clarification=clarification_clean,
+                clarification_options=clarification_options,
             ),
             None,
         )

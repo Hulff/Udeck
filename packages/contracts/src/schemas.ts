@@ -313,6 +313,17 @@ export const IntentSlotsSchema = z.object({
 });
 export type IntentSlots = z.infer<typeof IntentSlotsSchema>;
 
+export const ClarificationOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  intent: z.enum(["search_track", "download_tracks", "download_album", "download_latest"]),
+  query: z.string().nullable().optional(),
+  tracks: z.array(z.string()).nullable().optional(),
+  artist: z.string().nullable().optional(),
+  album: z.string().nullable().optional(),
+});
+export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
+
 export const IntentProposalSchema = z.object({
   intent: z.enum(["search_track", "download_tracks", "download_album", "download_latest", "edit_selection", "other"]),
   slots: IntentSlotsSchema,
@@ -320,6 +331,8 @@ export const IntentProposalSchema = z.object({
   mode: IntentModeSchema.nullable().optional(),
   inferred_slots: z.array(z.string()).default([]),
   needs_choice: z.array(z.string()).default([]),
+  clarification: z.string().nullable().optional(),
+  clarification_options: z.array(ClarificationOptionSchema).default([]),
   fallback_notice: z.string().nullable().optional(),
   diagnostic_id: z.string().optional(),
 });

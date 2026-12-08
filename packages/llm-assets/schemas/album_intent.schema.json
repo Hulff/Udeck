@@ -6,6 +6,7 @@
       "type": "string",
       "enum": [
         "search_track",
+        "search_tracks",
         "download_album",
         "download_latest",
         "edit_selection",
@@ -15,32 +16,129 @@
     "slots": {
       "type": "object",
       "properties": {
-        "track": { "type": ["string", "null"] },
-        "album": { "type": ["string", "null"] },
-        "artist": { "type": ["string", "null"] },
-        "count": { "type": ["integer", "null"], "minimum": 1, "maximum": 25 },
-        "kind": { "type": ["string", "null"], "enum": ["tracks", "release", null] },
+        "track": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "album": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artist": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 25
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "tracks",
+            "release",
+            null
+          ]
+        },
         "include": {
-          "type": ["array", "null"],
-          "items": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          },
           "maxItems": 20
         },
         "exclude": {
-          "type": ["array", "null"],
-          "items": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          },
           "maxItems": 20
         },
         "range": {
-          "type": ["array", "null"],
-          "items": { "type": "integer", "minimum": 1, "maximum": 99 },
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          },
           "minItems": 2,
           "maxItems": 2
+        },
+        "tracks": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 2,
+          "maxItems": 9,
+          "items": {
+            "type": "object",
+            "properties": {
+              "artist": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "artist",
+              "title"
+            ],
+            "additionalProperties": false
+          }
         }
       },
-      "required": ["track", "album", "artist", "count", "kind", "include", "exclude", "range"],
+      "required": [
+        "track",
+        "album",
+        "artist",
+        "count",
+        "kind",
+        "include",
+        "exclude",
+        "range",
+        "tracks"
+      ],
       "additionalProperties": false
+    },
+    "clarification": {
+      "type": "string"
     }
   },
-  "required": ["intent", "slots"],
+  "required": [
+    "intent",
+    "slots",
+    "clarification"
+  ],
   "additionalProperties": false
 }

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import {
   TrackSchema,
   IntentEngineModeSchema,
+  IntentProposalSchema,
   ModelStatusSchema,
   MpdSettingsSchema,
   MpdSettingsPatchSchema,
@@ -854,5 +855,34 @@ describe("Contracts & Rules Parity Tests", () => {
       hasPassword: false,
       mode: "invalid",
     })).toThrow();
+  });
+
+  it("validates IntentProposalSchema clarification and clarification_options", () => {
+    const parsed = IntentProposalSchema.parse({
+      intent: "search_track",
+      slots: { track: "Amor e Fé e Sol e Chuva" },
+      source: "llm",
+      needs_choice: ["clarification"],
+      clarification: "Isso é uma música só ou duas (Amor e Fé; Sol e Chuva)?",
+      clarification_options: [
+        {
+          id: "single_track",
+          label: "Uma música só: Amor e Fé e Sol e Chuva",
+          intent: "search_track",
+          query: "Amor e Fé e Sol e Chuva",
+          artist: null,
+        },
+        {
+          id: "multiple_tracks",
+          label: "2 músicas: Amor e Fé · Sol e Chuva",
+          intent: "download_tracks",
+          tracks: ["Amor e Fé", "Sol e Chuva"],
+          artist: null,
+        },
+      ],
+    });
+    expect(parsed.clarification).toContain("uma música só ou duas");
+    expect(parsed.clarification_options).toHaveLength(2);
+    expect(parsed.clarification_options[1]?.intent).toBe("download_tracks");
   });
 });

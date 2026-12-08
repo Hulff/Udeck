@@ -43,6 +43,7 @@ def _make_llm_app(tmp_path: Path, *, enabled_env: bool = False, with_model: bool
         data_dir=tmp_path / "data",
         music_dir=tmp_path / "music",
         model_dir=model_dir,
+        model_name="qwen3-1.7b-q4_k_m",
         model_filename="Qwen3-1.7B-Q4_K_M.gguf",
         llm_intent_enabled=enabled_env,
         diagnostic_intent_log=True,
@@ -54,27 +55,42 @@ def test_album_intent_assets_contract() -> None:
     assets_dir = REPO_ROOT / "packages" / "llm-assets"
     gbnf = (assets_dir / "grammars" / "album_intent.gbnf").read_text(encoding="utf-8").strip()
     assert gbnf.startswith('root ::= "{"')
-    for forbidden in ('"path"', '"filepath"', '"output_path"', '"tracks"'):
-        assert forbidden not in gbnf.lower()
+    for forbidden in ("path", "filepath", "output_path"):
+        assert f'"{forbidden}"' not in gbnf.lower()
+        assert f'\\"{forbidden}\\"' not in gbnf.lower()
+    assert '\\"search_tracks\\"' in gbnf
+    assert '\\"tracks\\"' in gbnf
+    assert '\\"clarification\\"' in gbnf
 
     prompt = json.loads((assets_dir / "prompts" / "album_intent.json").read_text(encoding="utf-8"))
+    assert prompt["version"] == "1.3.0"
     defaults = prompt["defaults"]
     assert defaults["temperature"] == 0.0
     assert defaults["no_think"] is True
-    assert defaults["max_tokens"] <= 200
+    assert defaults["max_tokens"] <= 256
     assert defaults["timeout_sec"] == 8
     assert "untrusted" in prompt["system"].lower()
     assert len(prompt["few_shot"]) >= 2
     for ex in prompt["few_shot"]:
         parsed = json.loads(ex["assistant"])
-        assert parsed["intent"] in ("search_track", "download_album", "download_latest", "edit_selection", "other")
+        assert parsed["intent"] in (
+            "search_track",
+            "search_tracks",
+            "download_album",
+            "download_latest",
+            "edit_selection",
+            "other",
+        )
         assert isinstance(parsed["slots"], dict)
+        assert "clarification" in parsed
 
     schema = json.loads((assets_dir / "schemas" / "album_intent.schema.json").read_text(encoding="utf-8"))
     assert schema["additionalProperties"] is False
     assert schema["properties"]["slots"]["additionalProperties"] is False
-    assert "tracks" not in schema["properties"]
-    assert "tracks" not in schema["properties"]["slots"]["properties"]
+    assert "search_tracks" in schema["properties"]["intent"]["enum"]
+    assert "clarification" in schema["properties"]
+    assert "tracks" in schema["properties"]["slots"]["properties"]
+    assert schema["properties"]["slots"]["properties"]["tracks"]["maxItems"] <= 9
 
 
 def test_llm_gate_skips_when_off_mode_rule_or_plain_track(tmp_path: Path, monkeypatch) -> None:
@@ -233,3 +249,145 @@ def test_llm_fallbacks_on_timeout_invalid_json_ram_guard_and_settings_persistenc
     with TestClient(reloaded) as client2:
         assert client2.get("/api/llm/status", headers=headers).json()["intent_llm_enabled"] is True
         assert client2.post("/api/llm/settings", json={"intent_llm_enabled": False}, headers=headers).json()["intent_llm_enabled"] is False
+
+
+def test_default_config_autodiscovers_bundled_model_and_protects_delete(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("UDECK_MODEL_DIR", raising=False)
+    monkeypatch.delenv("UDECK_MODEL_NAME", raising=False)
+    monkeypatch.delenv("UDECK_MODEL_FILE", raising=False)
+
+    bundled_model = REPO_ROOT / "packages" / "llm-assets" / "model" / "udeck-intent-0.6b-Q4_K_M.gguf"
+    assert bundled_model.is_file()
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+    )
+    assert cfg.model_path == bundled_model
+    assert cfg.model_name == "udeck-intent-0.6b-q4_k_m"
+
+    rt = llm_runtime.LlmRuntime(cfg)
+    st = rt.status()
+    assert st["installed"] is True
+    assert st["model_name"] == "udeck-intent-0.6b-q4_k_m"
+
+    after_del = rt.delete_model()
+    assert bundled_model.is_file()
+    assert after_del["installed"] is True
+
+
+def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, monkeypatch) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "udeck-intent-0.6b-Q4_K_M.gguf").write_bytes(b"0" * (1024 * 1024))
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        model_dir=model_dir,
+        model_name="udeck-intent-0.6b-q4_k_m",
+        model_filename="udeck-intent-0.6b-Q4_K_M.gguf",
+        llm_intent_enabled=True,
+    )
+    rt = llm_runtime.LlmRuntime(cfg)
+
+    captured_payloads: list[dict] = []
+    next_response: dict[str, dict] = {}
+
+    def fake_urlopen(req, timeout=15):
+        captured_payloads.append(json.loads(req.data.decode("utf-8")))
+        return _FakeHttpResponse(
+            {"choices": [{"message": {"content": json.dumps(next_response["body"])}}]}
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+
+    # 1. search_tracks -> download_tracks with shared artist & fewshot=False + /no_think prefix + max_tokens=220
+    next_response["body"] = {
+        "intent": "search_tracks",
+        "slots": {
+            "track": None,
+            "album": None,
+            "artist": None,
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": [
+                {"artist": "Radiohead", "title": "Creep ~/secret/leak"},
+                {"artist": "Radiohead", "title": "Karma Police"},
+            ],
+        },
+        "clarification": "",
+    }
+    p_tracks, err = rt.parse_album_intent("coloca Creep e Karma Police do Radiohead")
+    assert err is None
+    assert p_tracks is not None
+    assert p_tracks.intent == "download_tracks"
+    assert p_tracks.slots.tracks == ["Radiohead - Creep", "Radiohead - Karma Police"]
+    assert p_tracks.slots.artist == "Radiohead"
+    assert p_tracks.clarification is None
+    assert p_tracks.clarification_options == []
+
+    sent = captured_payloads[-1]
+    assert sent["max_tokens"] == 220
+    assert len(sent["messages"]) == 2
+    assert sent["messages"][0]["role"] == "system"
+    assert sent["messages"][1]["role"] == "user"
+    assert sent["messages"][1]["content"].startswith("/no_think ")
+    assert not sent["messages"][1]["content"].endswith("/no_think")
+
+    # 2. download_album using slots.track reference when slots.album is None
+    next_response["body"] = {
+        "intent": "download_album",
+        "slots": {
+            "track": "Sampa",
+            "album": None,
+            "artist": "Caetano Veloso",
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": None,
+        },
+        "clarification": "",
+    }
+    p_album_ref, err = rt.parse_album_intent("quero o album da musica Sampa do Caetano")
+    assert err is None
+    assert p_album_ref is not None
+    assert p_album_ref.intent == "download_album"
+    assert p_album_ref.slots.album == "Sampa"
+    assert p_album_ref.slots.artist == "Caetano Veloso"
+
+    # 3. Non-empty clarification produces single_track & multiple_tracks options
+    next_response["body"] = {
+        "intent": "search_track",
+        "slots": {
+            "track": "Amor e Fe e Sol e Chuva",
+            "album": None,
+            "artist": None,
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": None,
+        },
+        "clarification": "Isso é uma música só ou duas (Amor e Fe; Sol e Chuva)?",
+    }
+    p_clar, err = rt.parse_album_intent("baixa Amor e Fe e Sol e Chuva")
+    assert err is None
+    assert p_clar is not None
+    assert p_clar.clarification == "Isso é uma música só ou duas (Amor e Fe; Sol e Chuva)?"
+    assert "clarification" in p_clar.needs_choice
+    opts_by_id = {opt.id: opt for opt in p_clar.clarification_options}
+    assert set(opts_by_id.keys()) == {"single_track", "multiple_tracks"}
+    assert opts_by_id["single_track"].intent == "search_track"
+    assert opts_by_id["single_track"].query == "Amor e Fe e Sol e Chuva"
+    assert opts_by_id["multiple_tracks"].intent == "download_tracks"
+    assert opts_by_id["multiple_tracks"].tracks == ["Amor e Fe", "Sol e Chuva"]
