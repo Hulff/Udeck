@@ -1672,4 +1672,79 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(sourcesContent.textContent).not.toContain("dQw4w9WgXcQ");
     expect(sourcesContent.textContent).not.toContain("youtube.com");
   });
+
+  it("SUB-02: exposes Substituir only on completed DownloadQueuePanel items with trackId and runs substitution flow", async () => {
+    setViewportWidth(1280);
+    const { engine, searchSpy } = makeTestEngine([
+      {
+        job_id: "job-done-with-track",
+        query: "Queen - Under Pressure",
+        source_url: "https://yt/1",
+        format: "m4a",
+        status: "done",
+        progress_pct: 100,
+        progress: 100,
+        trackId: "track-pressure",
+        output_path: "Music/Queen/Under Pressure.m4a",
+        error_message: null,
+        created_at: 1_700_000_010,
+      },
+      {
+        job_id: "job-done-no-track",
+        query: "Artist - No Track Id",
+        source_url: "https://yt/2",
+        format: "m4a",
+        status: "done",
+        progress_pct: 100,
+        progress: 100,
+        trackId: null,
+        output_path: "Music/Artist/No Track.m4a",
+        error_message: null,
+        created_at: 1_700_000_009,
+      },
+    ]);
+    const startDownloadSpy = vi.fn(mockEngine.startDownload.bind(mockEngine));
+    engine.startDownload = startDownloadSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const rail = await screen.findByTestId("downloads-rail");
+    const doneWithTrackCard = within(rail).getByTestId("download-job-job-done-with-track");
+    const doneNoTrackCard = within(rail).getByTestId("download-job-job-done-no-track");
+
+    const replaceBtn = within(doneWithTrackCard).getByRole("button", { name: "Substituir" });
+    expect(replaceBtn.className).toContain("min-h-[44px]");
+    expect(within(doneNoTrackCard).queryByRole("button", { name: "Substituir" })).not.toBeInTheDocument();
+
+    fireEvent.click(replaceBtn);
+
+    const banner = await screen.findByTestId("replace-target-banner");
+    expect(banner).toHaveTextContent("Substituindo:");
+    expect(banner).toHaveTextContent("Under Pressure");
+
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Under Pressure"),
+        3,
+        expect.anything(),
+        true,
+        expect.anything(),
+      ),
+    );
+
+    const pickBtn = await screen.findByRole("button", { name: "Substituir" });
+    fireEvent.click(pickBtn);
+
+    const planDialog = await screen.findByRole("dialog", { name: "Confirmar substituição" });
+    expect(planDialog).toHaveTextContent(".trash");
+    fireEvent.click(within(planDialog).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() =>
+      expect(startDownloadSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          replaceTrackId: "track-pressure",
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByTestId("replace-target-banner")).not.toBeInTheDocument());
+  });
 });

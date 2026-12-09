@@ -513,6 +513,302 @@ def test_resolve_review_actions_and_ttl_expiry_and_security(tmp_path: Path, monk
             for tok in forbidden_tokens:
                 assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
 
+
+def test_substitution_success_moves_original_to_trash_and_undo_restores(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: replace_track_id skips already_in_library, trashes old track only after success, rescans MPD, and supports Undo."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Fleetwood Mac" / "Dreams (Old).m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"old-audio-bytes")
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": "newVidSub01",
+                "title": "Fleetwood Mac - Dreams (Remaster)",
+                "channel": "Fleetwood Mac - Topic",
+                "duration_sec": 257,
+                "url": "https://www.youtube.com/watch?v=newVidSub01",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / "Fleetwood Mac" / f"Dreams (Remaster).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-audio-bytes")
+        return {"id": "newVidSub01", "title": "Dreams (Remaster)", "artist": "Fleetwood Mac"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 257,
+            "bitrate_kbps": 256,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Dreams (Remaster)",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: "fp-new-dreams")
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "old-dreams-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Dreams",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "duration_sec": 257,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": "fp-old-dreams",
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_000,
+        }
+    )
+
+    trigger_calls: list[tuple[str | None, bool]] = []
+
+    async def fake_trigger_update(rel_path: str | None = None, rescan: bool = False) -> None:
+        trigger_calls.append((rel_path, rescan))
+
+    monkeypatch.setattr(app.state.playback, "trigger_update", fake_trigger_update)
+
+    with TestClient(app) as client:
+        missing_resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "replace_track_id": "non-existent-track",
+            },
+            headers=headers,
+        )
+        assert missing_resp.status_code == 404
+
+        resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Fleetwood Mac",
+                "title": "Dreams",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        started = resp.json()
+        assert started["replaceTrackId"] == old_track_id
+
+        done_job = _wait_for_job_status(client, headers, started["job_id"], {"done"})
+        new_track_id = done_job["trackId"]
+        assert new_track_id
+        assert new_track_id != old_track_id
+
+        # Original track moved to .trash and removed from tracks table; new track indexed
+        assert not old_file.exists()
+        assert app.state.db.get_track(old_track_id) is None
+        new_track = app.state.db.get_track(new_track_id)
+        assert new_track is not None
+        assert Path(new_track["path"]).is_file()
+        assert any(rescan is True for _, rescan in trigger_calls)
+
+        trashed_files = list(cfg.trash_dir.glob("Dreams*"))
+        assert len(trashed_files) == 1
+
+        activities = client.get("/api/activity", headers=headers).json()
+        assert activities[0]["action"] == "move_to_trash"
+        assert str(old_file) in activities[0]["targets"]
+
+        # Undo restores original file and DB track entry
+        undo_resp = client.post("/api/activity/undo", json={}, headers=headers)
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert app.state.db.get_track(new_track_id) is not None
+
+
+def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: When substitution fails, enters unresolved needs_review, or is canceled, original track stays intact."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Polyphia" / "Playing God.m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"original-bytes")
+
+    mode = {"behavior": "fail"}
+    download_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        if mode["behavior"] == "ambiguous":
+            return [
+                {
+                    "id": "amb1",
+                    "title": "Polyphia - Playing God",
+                    "channel": "Polyphia",
+                    "duration_sec": 205,
+                    "url": "https://www.youtube.com/watch?v=amb1",
+                },
+                {
+                    "id": "amb2",
+                    "title": "Polyphia - Playing God Live",
+                    "channel": "Polyphia",
+                    "duration_sec": 206,
+                    "url": "https://www.youtube.com/watch?v=amb2",
+                },
+            ]
+        return [
+            {
+                "id": "ok1",
+                "title": "Polyphia - Playing God",
+                "channel": "Polyphia - Topic",
+                "duration_sec": 205,
+                "url": "https://www.youtube.com/watch?v=ok1",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if mode["behavior"] == "fail":
+            raise RuntimeError("Simulated download failure")
+        if mode["behavior"] == "cancel":
+            download_started.set()
+            allow_finish.wait(timeout=2.0)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Canceled")
+        out = music_dir / "Polyphia" / f"Playing God (New).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-bytes")
+        return {"id": "ok1", "title": "Playing God", "artist": "Polyphia"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 205,
+            "bitrate_kbps": 192,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "orig-poly-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "duration_sec": 205,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_001,
+        }
+    )
+
+    with TestClient(app) as client:
+        # 1. Failure keeps original intact
+        mode["behavior"] = "fail"
+        fail_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, fail_job["job_id"], {"error", "failed"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 2. Unresolved needs_review (skipped) keeps original intact
+        mode["behavior"] = "ambiguous"
+        review_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Polyphia",
+                "title": "Playing God",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, review_job["job_id"], {"needs_review"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+
+        skip_resp = client.post(
+            f"/api/jobs/{review_job['job_id']}/resolve",
+            json={"type": "skip"},
+            headers=headers,
+        )
+        assert skip_resp.status_code == 200
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 3. Cancel during download keeps original intact
+        mode["behavior"] = "cancel"
+        cancel_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        assert download_started.wait(timeout=2.0)
+        cancel_resp = client.post(
+            f"/api/downloads/{cancel_job['job_id']}/cancel",
+            headers=headers,
+        )
+        assert cancel_resp.status_code == 200
+        allow_finish.set()
+        _wait_for_job_status(client, headers, cancel_job["job_id"], {"canceled"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
         api_dump = json.dumps(captured_api_payloads)
         for tok in forbidden_tokens:
             assert tok not in api_dump, f"Forbidden token {tok!r} found in API/log payloads"
@@ -807,6 +1103,302 @@ def test_candidate_embed_endpoint_and_search_registration(tmp_path: Path, monkey
                 assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
 
 
+def test_substitution_success_moves_original_to_trash_and_undo_restores(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: replace_track_id skips already_in_library, trashes old track only after success, rescans MPD, and supports Undo."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Fleetwood Mac" / "Dreams (Old).m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"old-audio-bytes")
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": "newVidSub01",
+                "title": "Fleetwood Mac - Dreams (Remaster)",
+                "channel": "Fleetwood Mac - Topic",
+                "duration_sec": 257,
+                "url": "https://www.youtube.com/watch?v=newVidSub01",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / "Fleetwood Mac" / f"Dreams (Remaster).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-audio-bytes")
+        return {"id": "newVidSub01", "title": "Dreams (Remaster)", "artist": "Fleetwood Mac"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 257,
+            "bitrate_kbps": 256,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Dreams (Remaster)",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: "fp-new-dreams")
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "old-dreams-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Dreams",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "duration_sec": 257,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": "fp-old-dreams",
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_000,
+        }
+    )
+
+    trigger_calls: list[tuple[str | None, bool]] = []
+
+    async def fake_trigger_update(rel_path: str | None = None, rescan: bool = False) -> None:
+        trigger_calls.append((rel_path, rescan))
+
+    monkeypatch.setattr(app.state.playback, "trigger_update", fake_trigger_update)
+
+    with TestClient(app) as client:
+        missing_resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "replace_track_id": "non-existent-track",
+            },
+            headers=headers,
+        )
+        assert missing_resp.status_code == 404
+
+        resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Fleetwood Mac",
+                "title": "Dreams",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        started = resp.json()
+        assert started["replaceTrackId"] == old_track_id
+
+        done_job = _wait_for_job_status(client, headers, started["job_id"], {"done"})
+        new_track_id = done_job["trackId"]
+        assert new_track_id
+        assert new_track_id != old_track_id
+
+        # Original track moved to .trash and removed from tracks table; new track indexed
+        assert not old_file.exists()
+        assert app.state.db.get_track(old_track_id) is None
+        new_track = app.state.db.get_track(new_track_id)
+        assert new_track is not None
+        assert Path(new_track["path"]).is_file()
+        assert any(rescan is True for _, rescan in trigger_calls)
+
+        trashed_files = list(cfg.trash_dir.glob("Dreams*"))
+        assert len(trashed_files) == 1
+
+        activities = client.get("/api/activity", headers=headers).json()
+        assert activities[0]["action"] == "move_to_trash"
+        assert str(old_file) in activities[0]["targets"]
+
+        # Undo restores original file and DB track entry
+        undo_resp = client.post("/api/activity/undo", json={}, headers=headers)
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert app.state.db.get_track(new_track_id) is not None
+
+
+def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: When substitution fails, enters unresolved needs_review, or is canceled, original track stays intact."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Polyphia" / "Playing God.m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"original-bytes")
+
+    mode = {"behavior": "fail"}
+    download_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        if mode["behavior"] == "ambiguous":
+            return [
+                {
+                    "id": "amb1",
+                    "title": "Polyphia - Playing God",
+                    "channel": "Polyphia",
+                    "duration_sec": 205,
+                    "url": "https://www.youtube.com/watch?v=amb1",
+                },
+                {
+                    "id": "amb2",
+                    "title": "Polyphia - Playing God Live",
+                    "channel": "Polyphia",
+                    "duration_sec": 206,
+                    "url": "https://www.youtube.com/watch?v=amb2",
+                },
+            ]
+        return [
+            {
+                "id": "ok1",
+                "title": "Polyphia - Playing God",
+                "channel": "Polyphia - Topic",
+                "duration_sec": 205,
+                "url": "https://www.youtube.com/watch?v=ok1",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if mode["behavior"] == "fail":
+            raise RuntimeError("Simulated download failure")
+        if mode["behavior"] == "cancel":
+            download_started.set()
+            allow_finish.wait(timeout=2.0)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Canceled")
+        out = music_dir / "Polyphia" / f"Playing God (New).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-bytes")
+        return {"id": "ok1", "title": "Playing God", "artist": "Polyphia"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 205,
+            "bitrate_kbps": 192,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "orig-poly-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "duration_sec": 205,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_001,
+        }
+    )
+
+    with TestClient(app) as client:
+        # 1. Failure keeps original intact
+        mode["behavior"] = "fail"
+        fail_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, fail_job["job_id"], {"error", "failed"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 2. Unresolved needs_review (skipped) keeps original intact
+        mode["behavior"] = "ambiguous"
+        review_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Polyphia",
+                "title": "Playing God",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, review_job["job_id"], {"needs_review"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+
+        skip_resp = client.post(
+            f"/api/jobs/{review_job['job_id']}/resolve",
+            json={"type": "skip"},
+            headers=headers,
+        )
+        assert skip_resp.status_code == 200
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 3. Cancel during download keeps original intact
+        mode["behavior"] = "cancel"
+        cancel_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        assert download_started.wait(timeout=2.0)
+        cancel_resp = client.post(
+            f"/api/downloads/{cancel_job['job_id']}/cancel",
+            headers=headers,
+        )
+        assert cancel_resp.status_code == 200
+        allow_finish.set()
+        _wait_for_job_status(client, headers, cancel_job["job_id"], {"canceled"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+
 def test_candidate_audio_preview_endpoint_and_cache(tmp_path: Path, monkeypatch) -> None:
     """GET /api/candidates/{id}/audio streams extracted bytes with in-memory TTL cache and no disk/DB persistence."""
     vid_1 = "dQw4w9WgXcQ"
@@ -903,6 +1495,302 @@ def test_candidate_audio_preview_endpoint_and_cache(tmp_path: Path, monkeypatch)
             rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
             for tok in forbidden_tokens:
                 assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+
+def test_substitution_success_moves_original_to_trash_and_undo_restores(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: replace_track_id skips already_in_library, trashes old track only after success, rescans MPD, and supports Undo."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Fleetwood Mac" / "Dreams (Old).m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"old-audio-bytes")
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": "newVidSub01",
+                "title": "Fleetwood Mac - Dreams (Remaster)",
+                "channel": "Fleetwood Mac - Topic",
+                "duration_sec": 257,
+                "url": "https://www.youtube.com/watch?v=newVidSub01",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / "Fleetwood Mac" / f"Dreams (Remaster).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-audio-bytes")
+        return {"id": "newVidSub01", "title": "Dreams (Remaster)", "artist": "Fleetwood Mac"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 257,
+            "bitrate_kbps": 256,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Dreams (Remaster)",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: "fp-new-dreams")
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "old-dreams-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Dreams",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "duration_sec": 257,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": "fp-old-dreams",
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_000,
+        }
+    )
+
+    trigger_calls: list[tuple[str | None, bool]] = []
+
+    async def fake_trigger_update(rel_path: str | None = None, rescan: bool = False) -> None:
+        trigger_calls.append((rel_path, rescan))
+
+    monkeypatch.setattr(app.state.playback, "trigger_update", fake_trigger_update)
+
+    with TestClient(app) as client:
+        missing_resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "replace_track_id": "non-existent-track",
+            },
+            headers=headers,
+        )
+        assert missing_resp.status_code == 404
+
+        resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Fleetwood Mac",
+                "title": "Dreams",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        started = resp.json()
+        assert started["replaceTrackId"] == old_track_id
+
+        done_job = _wait_for_job_status(client, headers, started["job_id"], {"done"})
+        new_track_id = done_job["trackId"]
+        assert new_track_id
+        assert new_track_id != old_track_id
+
+        # Original track moved to .trash and removed from tracks table; new track indexed
+        assert not old_file.exists()
+        assert app.state.db.get_track(old_track_id) is None
+        new_track = app.state.db.get_track(new_track_id)
+        assert new_track is not None
+        assert Path(new_track["path"]).is_file()
+        assert any(rescan is True for _, rescan in trigger_calls)
+
+        trashed_files = list(cfg.trash_dir.glob("Dreams*"))
+        assert len(trashed_files) == 1
+
+        activities = client.get("/api/activity", headers=headers).json()
+        assert activities[0]["action"] == "move_to_trash"
+        assert str(old_file) in activities[0]["targets"]
+
+        # Undo restores original file and DB track entry
+        undo_resp = client.post("/api/activity/undo", json={}, headers=headers)
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert app.state.db.get_track(new_track_id) is not None
+
+
+def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: When substitution fails, enters unresolved needs_review, or is canceled, original track stays intact."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Polyphia" / "Playing God.m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"original-bytes")
+
+    mode = {"behavior": "fail"}
+    download_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        if mode["behavior"] == "ambiguous":
+            return [
+                {
+                    "id": "amb1",
+                    "title": "Polyphia - Playing God",
+                    "channel": "Polyphia",
+                    "duration_sec": 205,
+                    "url": "https://www.youtube.com/watch?v=amb1",
+                },
+                {
+                    "id": "amb2",
+                    "title": "Polyphia - Playing God Live",
+                    "channel": "Polyphia",
+                    "duration_sec": 206,
+                    "url": "https://www.youtube.com/watch?v=amb2",
+                },
+            ]
+        return [
+            {
+                "id": "ok1",
+                "title": "Polyphia - Playing God",
+                "channel": "Polyphia - Topic",
+                "duration_sec": 205,
+                "url": "https://www.youtube.com/watch?v=ok1",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if mode["behavior"] == "fail":
+            raise RuntimeError("Simulated download failure")
+        if mode["behavior"] == "cancel":
+            download_started.set()
+            allow_finish.wait(timeout=2.0)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Canceled")
+        out = music_dir / "Polyphia" / f"Playing God (New).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-bytes")
+        return {"id": "ok1", "title": "Playing God", "artist": "Polyphia"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 205,
+            "bitrate_kbps": 192,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "orig-poly-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "duration_sec": 205,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_001,
+        }
+    )
+
+    with TestClient(app) as client:
+        # 1. Failure keeps original intact
+        mode["behavior"] = "fail"
+        fail_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, fail_job["job_id"], {"error", "failed"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 2. Unresolved needs_review (skipped) keeps original intact
+        mode["behavior"] = "ambiguous"
+        review_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Polyphia",
+                "title": "Playing God",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, review_job["job_id"], {"needs_review"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+
+        skip_resp = client.post(
+            f"/api/jobs/{review_job['job_id']}/resolve",
+            json={"type": "skip"},
+            headers=headers,
+        )
+        assert skip_resp.status_code == 200
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 3. Cancel during download keeps original intact
+        mode["behavior"] = "cancel"
+        cancel_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        assert download_started.wait(timeout=2.0)
+        cancel_resp = client.post(
+            f"/api/downloads/{cancel_job['job_id']}/cancel",
+            headers=headers,
+        )
+        assert cancel_resp.status_code == 200
+        allow_finish.set()
+        _wait_for_job_status(client, headers, cancel_job["job_id"], {"canceled"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
 
 
 def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> None:
@@ -1245,6 +2133,302 @@ def test_album_confirm_direct_playlist_match_and_fallback_no_youtube_persistence
             rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
             for tok in forbidden_tokens:
                 assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+
+def test_substitution_success_moves_original_to_trash_and_undo_restores(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: replace_track_id skips already_in_library, trashes old track only after success, rescans MPD, and supports Undo."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Fleetwood Mac" / "Dreams (Old).m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"old-audio-bytes")
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": "newVidSub01",
+                "title": "Fleetwood Mac - Dreams (Remaster)",
+                "channel": "Fleetwood Mac - Topic",
+                "duration_sec": 257,
+                "url": "https://www.youtube.com/watch?v=newVidSub01",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / "Fleetwood Mac" / f"Dreams (Remaster).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-audio-bytes")
+        return {"id": "newVidSub01", "title": "Dreams (Remaster)", "artist": "Fleetwood Mac"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 257,
+            "bitrate_kbps": 256,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Dreams (Remaster)",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: "fp-new-dreams")
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "old-dreams-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Dreams",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "duration_sec": 257,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": "fp-old-dreams",
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_000,
+        }
+    )
+
+    trigger_calls: list[tuple[str | None, bool]] = []
+
+    async def fake_trigger_update(rel_path: str | None = None, rescan: bool = False) -> None:
+        trigger_calls.append((rel_path, rescan))
+
+    monkeypatch.setattr(app.state.playback, "trigger_update", fake_trigger_update)
+
+    with TestClient(app) as client:
+        missing_resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "replace_track_id": "non-existent-track",
+            },
+            headers=headers,
+        )
+        assert missing_resp.status_code == 404
+
+        resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Fleetwood Mac",
+                "title": "Dreams",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        started = resp.json()
+        assert started["replaceTrackId"] == old_track_id
+
+        done_job = _wait_for_job_status(client, headers, started["job_id"], {"done"})
+        new_track_id = done_job["trackId"]
+        assert new_track_id
+        assert new_track_id != old_track_id
+
+        # Original track moved to .trash and removed from tracks table; new track indexed
+        assert not old_file.exists()
+        assert app.state.db.get_track(old_track_id) is None
+        new_track = app.state.db.get_track(new_track_id)
+        assert new_track is not None
+        assert Path(new_track["path"]).is_file()
+        assert any(rescan is True for _, rescan in trigger_calls)
+
+        trashed_files = list(cfg.trash_dir.glob("Dreams*"))
+        assert len(trashed_files) == 1
+
+        activities = client.get("/api/activity", headers=headers).json()
+        assert activities[0]["action"] == "move_to_trash"
+        assert str(old_file) in activities[0]["targets"]
+
+        # Undo restores original file and DB track entry
+        undo_resp = client.post("/api/activity/undo", json={}, headers=headers)
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert app.state.db.get_track(new_track_id) is not None
+
+
+def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: When substitution fails, enters unresolved needs_review, or is canceled, original track stays intact."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Polyphia" / "Playing God.m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"original-bytes")
+
+    mode = {"behavior": "fail"}
+    download_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        if mode["behavior"] == "ambiguous":
+            return [
+                {
+                    "id": "amb1",
+                    "title": "Polyphia - Playing God",
+                    "channel": "Polyphia",
+                    "duration_sec": 205,
+                    "url": "https://www.youtube.com/watch?v=amb1",
+                },
+                {
+                    "id": "amb2",
+                    "title": "Polyphia - Playing God Live",
+                    "channel": "Polyphia",
+                    "duration_sec": 206,
+                    "url": "https://www.youtube.com/watch?v=amb2",
+                },
+            ]
+        return [
+            {
+                "id": "ok1",
+                "title": "Polyphia - Playing God",
+                "channel": "Polyphia - Topic",
+                "duration_sec": 205,
+                "url": "https://www.youtube.com/watch?v=ok1",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if mode["behavior"] == "fail":
+            raise RuntimeError("Simulated download failure")
+        if mode["behavior"] == "cancel":
+            download_started.set()
+            allow_finish.wait(timeout=2.0)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Canceled")
+        out = music_dir / "Polyphia" / f"Playing God (New).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-bytes")
+        return {"id": "ok1", "title": "Playing God", "artist": "Polyphia"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 205,
+            "bitrate_kbps": 192,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "orig-poly-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "duration_sec": 205,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_001,
+        }
+    )
+
+    with TestClient(app) as client:
+        # 1. Failure keeps original intact
+        mode["behavior"] = "fail"
+        fail_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, fail_job["job_id"], {"error", "failed"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 2. Unresolved needs_review (skipped) keeps original intact
+        mode["behavior"] = "ambiguous"
+        review_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Polyphia",
+                "title": "Playing God",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, review_job["job_id"], {"needs_review"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+
+        skip_resp = client.post(
+            f"/api/jobs/{review_job['job_id']}/resolve",
+            json={"type": "skip"},
+            headers=headers,
+        )
+        assert skip_resp.status_code == 200
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 3. Cancel during download keeps original intact
+        mode["behavior"] = "cancel"
+        cancel_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        assert download_started.wait(timeout=2.0)
+        cancel_resp = client.post(
+            f"/api/downloads/{cancel_job['job_id']}/cancel",
+            headers=headers,
+        )
+        assert cancel_resp.status_code == 200
+        allow_finish.set()
+        _wait_for_job_status(client, headers, cancel_job["job_id"], {"canceled"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
 
 
 def test_album_confirm_playlist_error_falls_back_gracefully(tmp_path: Path, monkeypatch) -> None:
@@ -1599,3 +2783,299 @@ def test_candidate_and_job_cover_endpoints_cache_and_zero_forbidden_tokens(
             rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
             for tok in forbidden_tokens:
                 assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+
+def test_substitution_success_moves_original_to_trash_and_undo_restores(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: replace_track_id skips already_in_library, trashes old track only after success, rescans MPD, and supports Undo."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Fleetwood Mac" / "Dreams (Old).m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"old-audio-bytes")
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": "newVidSub01",
+                "title": "Fleetwood Mac - Dreams (Remaster)",
+                "channel": "Fleetwood Mac - Topic",
+                "duration_sec": 257,
+                "url": "https://www.youtube.com/watch?v=newVidSub01",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / "Fleetwood Mac" / f"Dreams (Remaster).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-audio-bytes")
+        return {"id": "newVidSub01", "title": "Dreams (Remaster)", "artist": "Fleetwood Mac"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 257,
+            "bitrate_kbps": 256,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Dreams (Remaster)",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: "fp-new-dreams")
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "old-dreams-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Dreams",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours",
+            "duration_sec": 257,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": "fp-old-dreams",
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_000,
+        }
+    )
+
+    trigger_calls: list[tuple[str | None, bool]] = []
+
+    async def fake_trigger_update(rel_path: str | None = None, rescan: bool = False) -> None:
+        trigger_calls.append((rel_path, rescan))
+
+    monkeypatch.setattr(app.state.playback, "trigger_update", fake_trigger_update)
+
+    with TestClient(app) as client:
+        missing_resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "replace_track_id": "non-existent-track",
+            },
+            headers=headers,
+        )
+        assert missing_resp.status_code == 404
+
+        resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Fleetwood Mac",
+                "title": "Dreams",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        started = resp.json()
+        assert started["replaceTrackId"] == old_track_id
+
+        done_job = _wait_for_job_status(client, headers, started["job_id"], {"done"})
+        new_track_id = done_job["trackId"]
+        assert new_track_id
+        assert new_track_id != old_track_id
+
+        # Original track moved to .trash and removed from tracks table; new track indexed
+        assert not old_file.exists()
+        assert app.state.db.get_track(old_track_id) is None
+        new_track = app.state.db.get_track(new_track_id)
+        assert new_track is not None
+        assert Path(new_track["path"]).is_file()
+        assert any(rescan is True for _, rescan in trigger_calls)
+
+        trashed_files = list(cfg.trash_dir.glob("Dreams*"))
+        assert len(trashed_files) == 1
+
+        activities = client.get("/api/activity", headers=headers).json()
+        assert activities[0]["action"] == "move_to_trash"
+        assert str(old_file) in activities[0]["targets"]
+
+        # Undo restores original file and DB track entry
+        undo_resp = client.post("/api/activity/undo", json={}, headers=headers)
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert app.state.db.get_track(new_track_id) is not None
+
+
+def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-01: When substitution fails, enters unresolved needs_review, or is canceled, original track stays intact."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Polyphia" / "Playing God.m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_bytes(b"original-bytes")
+
+    mode = {"behavior": "fail"}
+    download_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        if mode["behavior"] == "ambiguous":
+            return [
+                {
+                    "id": "amb1",
+                    "title": "Polyphia - Playing God",
+                    "channel": "Polyphia",
+                    "duration_sec": 205,
+                    "url": "https://www.youtube.com/watch?v=amb1",
+                },
+                {
+                    "id": "amb2",
+                    "title": "Polyphia - Playing God Live",
+                    "channel": "Polyphia",
+                    "duration_sec": 206,
+                    "url": "https://www.youtube.com/watch?v=amb2",
+                },
+            ]
+        return [
+            {
+                "id": "ok1",
+                "title": "Polyphia - Playing God",
+                "channel": "Polyphia - Topic",
+                "duration_sec": 205,
+                "url": "https://www.youtube.com/watch?v=ok1",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        if mode["behavior"] == "fail":
+            raise RuntimeError("Simulated download failure")
+        if mode["behavior"] == "cancel":
+            download_started.set()
+            allow_finish.wait(timeout=2.0)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Canceled")
+        out = music_dir / "Polyphia" / f"Playing God (New).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"new-bytes")
+        return {"id": "ok1", "title": "Playing God", "artist": "Polyphia"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 205,
+            "bitrate_kbps": 192,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "orig-poly-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Playing God",
+            "artist": "Polyphia",
+            "album": "",
+            "duration_sec": 205,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": False,
+            "fingerprint": None,
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_001,
+        }
+    )
+
+    with TestClient(app) as client:
+        # 1. Failure keeps original intact
+        mode["behavior"] = "fail"
+        fail_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, fail_job["job_id"], {"error", "failed"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 2. Unresolved needs_review (skipped) keeps original intact
+        mode["behavior"] = "ambiguous"
+        review_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "",
+                "format": "m4a",
+                "artist": "Polyphia",
+                "title": "Playing God",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        _wait_for_job_status(client, headers, review_job["job_id"], {"needs_review"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+
+        skip_resp = client.post(
+            f"/api/jobs/{review_job['job_id']}/resolve",
+            json={"type": "skip"},
+            headers=headers,
+        )
+        assert skip_resp.status_code == 200
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []
+
+        # 3. Cancel during download keeps original intact
+        mode["behavior"] = "cancel"
+        cancel_job = client.post(
+            "/api/downloads",
+            json={
+                "query": "Polyphia - Playing God",
+                "source_url": "https://www.youtube.com/watch?v=ok1",
+                "format": "m4a",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        ).json()
+        assert download_started.wait(timeout=2.0)
+        cancel_resp = client.post(
+            f"/api/downloads/{cancel_job['job_id']}/cancel",
+            headers=headers,
+        )
+        assert cancel_resp.status_code == 200
+        allow_finish.set()
+        _wait_for_job_status(client, headers, cancel_job["job_id"], {"canceled"})
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None
+        assert list(cfg.trash_dir.iterdir()) == []

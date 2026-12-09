@@ -600,4 +600,83 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     expect(within(drawer).getByRole("button", { name: "Remover etiqueta Ao vivo" })).toBeInTheDocument();
     expect(labelInput).toHaveValue("");
   });
+
+  it("SUB-02: starts track substitution from Library row, shows Chat banner, opens Plan Card, and calls startDownload with replaceTrackId", async () => {
+    const { engine } = makeMetadataTestEngine([
+      {
+        id: "k1",
+        path: "Music/K1.m4a",
+        title: "Faixa Um",
+        artist: "Polyphia",
+        album: "NLND",
+        year: 2018,
+        genre: "Rock",
+        labels: [],
+        duration_sec: 180,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 4_000_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000002,
+      },
+    ]);
+
+    const searchSpy = vi.fn(async (query: string) => [
+      {
+        id: "cand-sub-1",
+        title: `${query} (Studio Master)`,
+        channel: "Polyphia - Topic",
+        duration_sec: 181,
+        url: "https://www.youtube.com/watch?v=candSub1",
+        thumbnail_url: null,
+        similar_in_library: true,
+        similar_track_title: "Faixa Um — Polyphia",
+      },
+    ]);
+    const startDownloadSpy = vi.fn(mockEngine.startDownload.bind(mockEngine));
+    engine.search = searchSpy;
+    engine.startDownload = startDownloadSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Faixa Um");
+
+    const replaceBtn = screen.getByRole("button", { name: "Substituir" });
+    expect(replaceBtn.className).toContain("min-h-[44px]");
+    fireEvent.click(replaceBtn);
+
+    const banner = await screen.findByTestId("replace-target-banner");
+    expect(banner).toHaveTextContent("Substituindo: Polyphia — Faixa Um");
+    const cancelBannerBtn = within(banner).getByRole("button", { name: "Cancelar" });
+    expect(cancelBannerBtn.className).toContain("min-h-[44px]");
+
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenCalledWith("Polyphia - Faixa Um", 3, expect.anything(), true, expect.anything()),
+    );
+
+    const candidateReplaceBtn = await screen.findByRole("button", { name: "Substituir" });
+    fireEvent.click(candidateReplaceBtn);
+
+    const planDialog = await screen.findByRole("dialog", { name: "Confirmar substituição" });
+    expect(planDialog).toHaveTextContent(".trash");
+    expect(planDialog).toHaveTextContent("30 dias");
+    expect(planDialog).toHaveTextContent("Desfazer");
+    expect(within(planDialog).getByTestId("replace-plan-diff")).toHaveTextContent("Polyphia — Faixa Um");
+    expect(within(planDialog).getByTestId("replace-plan-diff")).toHaveTextContent("Polyphia - Faixa Um (Studio Master)");
+
+    fireEvent.click(within(planDialog).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() =>
+      expect(startDownloadSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source_url: "https://www.youtube.com/watch?v=candSub1",
+          replaceTrackId: "k1",
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByTestId("replace-target-banner")).not.toBeInTheDocument());
+  });
 });

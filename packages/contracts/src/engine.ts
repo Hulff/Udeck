@@ -40,6 +40,8 @@ export interface UdeckEngine {
     format?: DownloadFormat;
     chatId?: string | null;
     batchId?: string | null;
+    replaceTrackId?: string | null;
+    replace_track_id?: string | null;
   }): Promise<DownloadJob>;
   cancelDownload(jobId: string): Promise<DownloadJob>;
   retryDownload(jobId: string): Promise<DownloadJob>;

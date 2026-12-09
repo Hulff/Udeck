@@ -95,8 +95,14 @@ import {
 type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings";
 type EngineMode = "demo" | "api";
 type ConnectionState = "connecting" | "connected" | "disconnected";
+type ReplaceTarget = {
+  trackId: string;
+  title: string;
+  artist: string;
+  album?: string;
+};
 type ReviewPlan =
-  | { type: "download"; result: SearchResult; messageId?: string; requestId?: string }
+  | { type: "download"; result: SearchResult; messageId?: string; requestId?: string; replaceTarget?: ReplaceTarget }
   | { type: "retry"; job: DownloadJob; messageId?: string; requestId?: string }
   | { type: "duplicates"; details: PlanCard }
   | { type: "trash_tracks"; details: PlanCard; tracks: Track[] }
@@ -392,6 +398,7 @@ export function App({
   }
   const [refreshing, setRefreshing] = useState(false);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<ReplaceTarget | null>(null);
   const [downloadPlanPreviewVisible, setDownloadPlanPreviewVisible] = useState(true);
   const [albumPlan, setAlbumPlan] = useState<BoundAlbumPlanState | null>(null);
   const [trackBatchPlan, setTrackBatchPlan] = useState<BoundTrackBatchPlanState | null>(null);
@@ -1124,6 +1131,9 @@ export function App({
       });
       if (job.status === "done") {
         setLibraryRefreshSignal((n) => n + 1);
+        if (job.replaceTrackId || job.replace_track_id) {
+          void engine.listActivity().then(setActivity).catch(() => undefined);
+        }
         if (pageRef.current !== "chat") {
           void refreshActivePage(pageRef.current, true);
         }
@@ -1374,6 +1384,7 @@ export function App({
         setMessages([]);
         setActiveThreadId(makeId("thread"));
         setPlan(null);
+        setReplaceTarget(null);
         setAlbumPlan(null);
         setTrackBatchPlan(null);
         setPage("chat");
@@ -1529,17 +1540,24 @@ export function App({
           description: `${job.query} · ${job.format.toUpperCase()}`,
         });
       } else {
+        const targetReplace = plan.replaceTarget ?? replaceTarget ?? null;
         const job = await engine.startDownload({
           query: plan.result.title,
           source_url: plan.result.url,
           title: plan.result.title,
           format: preferredFormat,
           chatId: activeChatIdRef.current,
+          ...(targetReplace ? { replaceTrackId: targetReplace.trackId } : {}),
         });
         setDownloadJobs((current) =>
           [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
         );
-        summary = `Baixando ${plan.result.title}`;
+        if (targetReplace) {
+          setReplaceTarget(null);
+        }
+        summary = targetReplace
+          ? `Substituindo ${targetReplace.title} por ${plan.result.title}`
+          : `Baixando ${plan.result.title}`;
         notify.success({
           title: "Na fila",
           description: `${job.query} · ${job.format.toUpperCase()}`,
@@ -2502,7 +2520,7 @@ export function App({
     raw: string,
     activeMode: IntentMode | null,
     typedArtist: string,
-    opts?: { refresh?: boolean; signal?: AbortSignal },
+    opts?: { refresh?: boolean; signal?: AbortSignal; directTrackSearch?: boolean },
   ) {
     // 1. Check implemented mode before sending any search request
     if (activeMode && !implementedModeSet.has(activeMode)) {
@@ -2525,6 +2543,15 @@ export function App({
         emptyQueryPrompt: true,
         text: "O que você quer buscar? Digite o nome da música, álbum ou artista.",
       }));
+      return;
+    }
+
+    if (opts?.directTrackSearch) {
+      await runTrackSearchForMessage(appMsgId, requestId, stripped, {
+        refresh: opts.refresh,
+        signal: opts.signal,
+      });
+      inFlightControllersRef.current.delete(requestId);
       return;
     }
 
@@ -2766,7 +2793,11 @@ export function App({
     }
   }
 
-  async function handleComposerSubmit(overrideText?: string, overrideMode?: IntentMode | null) {
+  async function handleComposerSubmit(
+    overrideText?: string,
+    overrideMode?: IntentMode | null,
+    opts?: { refresh?: boolean; directTrackSearch?: boolean },
+  ) {
     if (isComposingRef.current) return;
     const raw = (overrideText ?? draft).trim();
     if (!raw) return;
@@ -2884,7 +2915,22 @@ export function App({
     }
 
     await executeTurnForMessage(appMsgId, requestId, raw, activeMode, typedArtist, {
+      refresh: opts?.refresh,
+      directTrackSearch: opts?.directTrackSearch,
       signal: controller.signal,
+    });
+  }
+
+  function startTrackSubstitution(target: ReplaceTarget) {
+    setDownloadsDrawerOpen(false);
+    setReplaceTarget(target);
+    void navigate("chat");
+    const searchQuery =
+      [target.artist.trim(), target.title.trim()].filter(Boolean).join(" - ") ||
+      target.title.trim();
+    void handleComposerSubmit(searchQuery, "track", {
+      refresh: true,
+      directTrackSearch: true,
     });
   }
 
@@ -3233,6 +3279,7 @@ export function App({
         setActiveChatId(null);
         setMessages([]);
         setPlan(null);
+        setReplaceTarget(null);
         setAlbumPlan(null);
         setTrackBatchPlan(null);
         setPage("chat");
@@ -3375,6 +3422,28 @@ export function App({
       void copyText(label, text, id, setter),
     onGoToChatMessage: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) =>
       void handleGoToChatMessage(chatId, batchId, jobId),
+    onReplaceJob: (job: DownloadJob) => {
+      if (!job.trackId) return;
+      const libTrack = library.find((t) => t.id === job.trackId);
+      if (libTrack) {
+        startTrackSubstitution({
+          trackId: libTrack.id,
+          title: libTrack.title,
+          artist: libTrack.artist,
+          album: libTrack.album || undefined,
+        });
+        return;
+      }
+      const parts = job.query.split(/\s+[-–—]\s+/, 2);
+      const artist = parts.length === 2 ? parts[0].trim() : (job.album_artist?.trim() ?? "");
+      const title = parts.length === 2 ? parts[1].trim() : job.query.trim();
+      startTrackSubstitution({
+        trackId: job.trackId,
+        title,
+        artist,
+        album: job.album_title?.trim() || undefined,
+      });
+    },
   };
 
   async function handlePlayTracks(trackIds: string[], startIndex = 0, chatId: string | null = null) {
@@ -4009,6 +4078,29 @@ export function App({
           <div className="workspace-main">
             {page === "chat" && (
               <section className="chat-page" aria-label="Conversa">
+                {replaceTarget && (
+                  <div
+                    className="w-[min(720px,calc(100%-48px))] mx-auto mt-3 mb-1 px-3.5 py-2 rounded-[10px] border border-accent bg-surface flex items-center justify-between gap-3 shrink-0"
+                    role="status"
+                    data-testid="replace-target-banner"
+                  >
+                    <span className="text-[13px] text-text truncate">
+                      Substituindo:{" "}
+                      <strong>
+                        {replaceTarget.artist
+                          ? `${replaceTarget.artist} — ${replaceTarget.title}`
+                          : replaceTarget.title}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0"
+                      onClick={() => setReplaceTarget(null)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
                 {messages.length === 0 ? (
                   <div className="conversation">
                     <div className="welcome">
@@ -4080,7 +4172,13 @@ export function App({
                     }}
                     onDownloadResult={(msg, result) => {
                       if (msg.status !== "pending" || msg.collapsed) return;
-                      setPlan({ type: "download", result, messageId: msg.id, requestId: msg.requestId });
+                      setPlan({
+                        type: "download",
+                        result,
+                        messageId: msg.id,
+                        requestId: msg.requestId,
+                        ...(replaceTarget ? { replaceTarget } : {}),
+                      });
                     }}
                     onReopenMessage={handleReopenMessage}
                     onRetryLive={(msg) => {
@@ -4204,6 +4302,7 @@ export function App({
                     resolveMessageTrackIds={resolveMessageTrackIds}
                     getCandidateAudioPreview={getCandidateAudioPreview}
                     getCandidateEmbed={getCandidateEmbed}
+                    replaceTarget={replaceTarget}
                   />
                 )}
 
@@ -4440,6 +4539,14 @@ export function App({
                       onSaveTrackTags={handleSaveTrackTags}
                       onRequestBulkEditPlan={(bulkPlan, tracks) => setPlan({ type: "bulk_edit", bulkPlan, tracks })}
                       onRequestTrashTracks={(tracks) => void prepareTrashTracksPlan(tracks)}
+                      onReplaceTrack={(track) =>
+                        startTrackSubstitution({
+                          trackId: track.id,
+                          title: track.title,
+                          artist: track.artist,
+                          album: track.album || undefined,
+                        })
+                      }
                       onRedownloadMissing={(track) =>
                         void handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track")
                       }
@@ -5253,7 +5360,9 @@ export function App({
                           ? "Editar tags em lote"
                           : plan.type === "retry"
                             ? "Nova tentativa"
-                            : "Download"}
+                            : plan.type === "download" && plan.replaceTarget
+                              ? "Substituir faixa"
+                              : "Download"}
               </span>
               <button type="button" className="icon-button" aria-label="Cancelar" onClick={cancelActivePlan} disabled={busy}>
                 <X />
@@ -5276,7 +5385,9 @@ export function App({
                         ? `Editar ${plan.tracks.length} faixas`
                         : plan.type === "retry"
                           ? "Confirmar nova tentativa"
-                          : "Confirmar download"}
+                          : plan.type === "download" && plan.replaceTarget
+                            ? "Confirmar substituição"
+                            : "Confirmar download"}
             </h2>
             <p>
               {plan.type === "duplicates"
@@ -5303,9 +5414,11 @@ export function App({
                           ? engineMode === "demo"
                             ? "Uma nova tarefa simulada será criada para este item."
                             : "Uma nova tarefa será criada para repetir este download após sua confirmação."
-                          : engineMode === "demo"
-                            ? "Este item será adicionado a uma fila de download simulada."
-                            : "Este item será solicitado para download e adicionado à fila local."}
+                          : plan.type === "download" && plan.replaceTarget
+                            ? "A versão anterior será movida para .trash (30 dias, com Desfazer) somente após o novo download concluir."
+                            : engineMode === "demo"
+                              ? "Este item será adicionado a uma fila de download simulada."
+                              : "Este item será solicitado para download e adicionado à fila local."}
             </p>
             {plan.type === "bulk_edit" ? (
               <div className="grid gap-1.5 my-3 max-h-[220px] overflow-y-auto" data-testid="bulk-edit-diff">
@@ -5346,6 +5459,30 @@ export function App({
                   </div>
                 ))}
               </div>
+            ) : plan.type === "download" && plan.replaceTarget ? (
+              <div className="grid gap-2 my-4" data-testid="replace-plan-diff">
+                <div className="plan-item my-0">
+                  <Music2 size={18} aria-hidden="true" />
+                  <div className="min-w-0 grid gap-0.5">
+                    <span className="text-[11px] text-text-muted">Faixa atual (vai para .trash após concluir)</span>
+                    <strong className="truncate text-text">
+                      {plan.replaceTarget.artist
+                        ? `${plan.replaceTarget.artist} — ${plan.replaceTarget.title}`
+                        : plan.replaceTarget.title}
+                    </strong>
+                  </div>
+                </div>
+                <div className="plan-item my-0 border border-accent">
+                  <Download size={18} aria-hidden="true" />
+                  <div className="min-w-0 grid gap-0.5">
+                    <span className="text-[11px] text-accent">Nova versão ({preferredFormat.toUpperCase()})</span>
+                    <strong className="truncate text-text">
+                      {plan.result.title}
+                      {plan.result.channel ? ` · ${plan.result.channel}` : ""}
+                    </strong>
+                  </div>
+                </div>
+              </div>
             ) : (
               <div className="plan-item">
                 <Music2 size={19} />
@@ -5385,6 +5522,7 @@ export function App({
                     videoId={plan.result.id}
                     getCandidateAudioPreview={getCandidateAudioPreview}
                     getCandidateEmbed={getCandidateEmbed}
+                    replaceTarget={replaceTarget}
                   />
                 )}
               </div>
@@ -5410,7 +5548,9 @@ export function App({
                             ? "Aplicar alterações"
                             : plan.type === "retry"
                               ? "Confirmar nova tentativa"
-                              : "Confirmar download"}
+                              : plan.type === "download" && plan.replaceTarget
+                                ? "Confirmar"
+                                : "Confirmar download"}
               </button>
             </div>
             <small className="simulated-note">

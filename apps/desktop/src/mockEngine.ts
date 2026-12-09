@@ -1630,6 +1630,7 @@ export const mockEngine: PrototypePlaybackEngine = {
     await Promise.resolve();
     const createdAt = new Date().toISOString();
     activity.unshift({ id: `mock-download-${activity.length}`, action: "download", targets: [input.title ?? input.query], before_state: {}, created_at: createdAt, expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(), undone: false });
+    const replaceTrackId = input.replaceTrackId ?? input.replace_track_id ?? null;
     const shouldDemonstrateFailure = input.query.toLocaleLowerCase("pt-BR").includes("falha simulada");
     const normQuery = normalizeText(input.query);
     const hasReviewTrigger =
@@ -1645,7 +1646,11 @@ export const mockEngine: PrototypePlaybackEngine = {
       normQuery.includes("sem correspondencia");
 
     if (!shouldDemonstrateFailure && hasReviewTrigger) {
-      const match = autoResolveMockTrack(input.query, { checkLibrary: !input.source_url || normQuery.includes("already in library") || normQuery.includes("ja na biblioteca") });
+      const match = autoResolveMockTrack(input.query, {
+        checkLibrary:
+          !replaceTrackId &&
+          (!input.source_url || normQuery.includes("already in library") || normQuery.includes("ja na biblioteca")),
+      });
       if (!match.matched && match.reviewReason) {
         const reviewJob: DownloadJob = {
           job_id: `mock-job-${nextMockJobId++}`,
@@ -1659,6 +1664,8 @@ export const mockEngine: PrototypePlaybackEngine = {
           album_batch_id: input.batchId ?? null,
           batchId: input.batchId ?? null,
           chatId: input.chatId ?? null,
+          replace_track_id: replaceTrackId,
+          replaceTrackId,
           attempt: 1,
           needs_review_candidates: match.candidates,
           reviewReason: match.reviewReason,
@@ -1690,6 +1697,8 @@ export const mockEngine: PrototypePlaybackEngine = {
       album_batch_id: input.batchId ?? null,
       batchId: input.batchId ?? null,
       chatId: input.chatId ?? null,
+      replace_track_id: replaceTrackId,
+      replaceTrackId,
       attempt: 1,
       output_path: `Music/${input.title ?? input.query}`,
       error_message: errMsg,
@@ -1780,6 +1789,22 @@ export const mockEngine: PrototypePlaybackEngine = {
         output_path: `Music/${mockJobs[latestIdx].query}.${mockJobs[latestIdx].format}`,
       };
       mockJobs[latestIdx] = doneJob;
+      const doneReplaceId = doneJob.replaceTrackId ?? doneJob.replace_track_id ?? null;
+      if (doneReplaceId) {
+        const oldIdx = library.findIndex((t) => t.id === doneReplaceId);
+        if (oldIdx >= 0) {
+          const [removed] = library.splice(oldIdx, 1);
+          activity.unshift({
+            id: `mock-trash-${Date.now()}-${nextMockEventId++}`,
+            action: "move_to_trash",
+            targets: [removed.artist ? `${removed.artist} - ${removed.title}` : removed.title],
+            before_state: { tracks: [structuredClone(removed)] },
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(),
+            undone: false,
+          });
+        }
+      }
       emitMockJob(doneJob);
       if (doneJob.chatId) {
         appendDemoChatEvent({

@@ -69,6 +69,7 @@ interface ChatMessageListProps {
   resolveMessageTrackIds?: (message: AppChatMessage) => string[];
   getCandidateAudioPreview?: (candidateId: string, signal?: AbortSignal) => Promise<Blob>;
   getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
+  replaceTarget?: { trackId: string; title: string; artist: string; album?: string } | null;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -165,6 +166,7 @@ export function ChatMessageList({
   resolveMessageTrackIds,
   getCandidateAudioPreview,
   getCandidateEmbed,
+  replaceTarget = null,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
@@ -981,14 +983,15 @@ export function ChatMessageList({
                                 </button>
                                 <button
                                   type="button"
-                                  className="download-button"
+                                  className="download-button min-h-[44px]"
                                   disabled={!isLatestInteractive || busy}
                                   onClick={() => {
                                     setActivePreviewKey(null);
                                     onDownloadResult(msg, result);
                                   }}
                                 >
-                                  <Download size={16} /> Baixar
+                                  {replaceTarget ? <RefreshCw size={16} /> : <Download size={16} />}
+                                  {replaceTarget ? "Substituir" : "Baixar"}
                                 </button>
                               </div>
                             </article>

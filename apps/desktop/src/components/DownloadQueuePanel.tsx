@@ -70,6 +70,7 @@ interface DownloadQueuePanelProps {
   onRequestCancelBatch: (batchId: string, title: string, activeCount: number) => void;
   onCopyText: (label: string, text: string, id: string, setter: (v: string | null) => void) => void;
   onGoToChatMessage?: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) => void;
+  onReplaceJob?: (job: DownloadJob) => void;
 }
 
 const REVIEW_REASON_FRIENDLY_PT_BR: Record<ReviewReason, string> = {
@@ -147,6 +148,7 @@ export function DownloadQueuePanel({
   onRequestCancelBatch,
   onCopyText,
   onGoToChatMessage,
+  onReplaceJob,
 }: DownloadQueuePanelProps) {
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedBatches, setExpandedBatches] = useState<Record<string, boolean>>({});
@@ -276,6 +278,19 @@ export function DownloadQueuePanel({
               aria-label={`Cancelar download de ${job.query}`}
             >
               {jobActionId === job.job_id ? "Aguarde…" : "Cancelar"}
+            </button>
+          </div>
+        )}
+        {job.status === "done" && job.trackId && onReplaceJob && (
+          <div className="download-job-actions">
+            <button
+              type="button"
+              className="secondary-button min-h-[44px] px-3 text-[12px]"
+              onClick={() => onReplaceJob(job)}
+              disabled={hasOpenPlan}
+              title={`Substituir ${job.query}`}
+            >
+              Substituir
             </button>
           </div>
         )}

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
-import { ListPlus, Music2, Pencil, Play, Trash2 } from "lucide-react";
+import { ListPlus, Music2, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { CoverImage } from "./CoverImage";
 import {
   formatMissingTagsTooltip,
@@ -31,6 +31,7 @@ export interface LibraryAlbumsViewProps {
   onToggleSelectTrack: (trackId: string) => void;
   onEditTracks: (tracks: Track[]) => void;
   onRequestTrashTracks?: (tracks: Track[]) => void;
+  onReplaceTrack?: (track: Track) => void;
   onPlayTracks?: (trackIds: string[], startIndex?: number) => void;
   onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
 }
@@ -42,6 +43,7 @@ export function LibraryAlbumsView({
   onToggleSelectTrack,
   onEditTracks,
   onRequestTrashTracks,
+  onReplaceTrack,
   onPlayTracks,
   onEnqueueTracks,
 }: LibraryAlbumsViewProps) {
@@ -235,6 +237,17 @@ export function LibraryAlbumsView({
                           onClick={() => onEditTracks([track])}
                         >
                           <Pencil size={14} />
+                        </button>
+                      )}
+                      {!isMissing && onReplaceTrack && (
+                        <button
+                          type="button"
+                          className="library-edit-icon-btn min-h-[44px] min-w-[44px]"
+                          aria-label="Substituir"
+                          title={`Substituir ${track.title}`}
+                          onClick={() => onReplaceTrack(track)}
+                        >
+                          <RefreshCw size={14} />
                         </button>
                       )}
                       {!isMissing && onRequestTrashTracks && (

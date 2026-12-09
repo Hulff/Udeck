@@ -24,7 +24,7 @@ from .media import (
     search_youtube,
 )
 from .rules import detect_is_live
-from .trash import write_track_tags
+from .trash import move_tracks_to_trash, write_track_tags
 
 DEFAULT_CANDIDATE_TTL_SEC = 30.0 * 60.0
 
@@ -208,9 +208,13 @@ class JobManager:
         candidate_ttl_sec: float = DEFAULT_CANDIDATE_TTL_SEC,
         clock: Callable[[], float] = time.monotonic,
         album_client: Any | None = None,
+        trash_dir: Path | None = None,
+        retention_days: int = 30,
     ) -> None:
         self.db = db
         self.music_dir = music_dir
+        self.trash_dir = trash_dir or (music_dir / ".trash")
+        self.retention_days = max(1, int(retention_days))
         self.ytdlp_dir = ytdlp_dir
         self.cookies_from_browser = cookies_from_browser
         self.cookies_file = cookies_file
@@ -301,6 +305,7 @@ class JobManager:
         review_message = job.get("review_message") if "review_message" in job else job.get("reviewMessage")
         existing_track_id = job.get("existing_track_id") if "existing_track_id" in job else job.get("existingTrackId")
         track_id = job.get("track_id") if "track_id" in job else job.get("trackId")
+        replace_track_id = job.get("replace_track_id") if "replace_track_id" in job else job.get("replaceTrackId")
         job_id = str(job.get("job_id") or "")
         cover_ref: str | None = None
         if track_id:
@@ -318,6 +323,8 @@ class JobManager:
             "reviewMessage": review_message,
             "existingTrackId": existing_track_id,
             "trackId": track_id,
+            "replaceTrackId": replace_track_id,
+            "replace_track_id": replace_track_id,
             "coverRef": cover_ref,
             "staleCandidates": stale_candidates,
         }
@@ -367,6 +374,7 @@ class JobManager:
         disc_number: int | None = None,
         year: int | None = None,
         chat_id: str | None = None,
+        replace_track_id: str | None = None,
     ) -> dict[str, Any]:
         self._loop = asyncio.get_running_loop()
         if source_url:
@@ -374,6 +382,7 @@ class JobManager:
                 if (
                     existing.get("source_url") == source_url
                     and existing.get("format") == audio_format
+                    and existing.get("replace_track_id") == replace_track_id
                     and existing.get("status") in ("queued", "resolving", "downloading", "converting", "tagging", "indexing")
                 ):
                     return self.serialize_job(existing)
@@ -404,6 +413,7 @@ class JobManager:
             "review_message": None,
             "existing_track_id": None,
             "track_id": None,
+            "replace_track_id": replace_track_id,
             "output_path": "",
             "error_message": None,
             "cover_warning": None,
@@ -419,6 +429,7 @@ class JobManager:
             "excluded_ids": set(),
             "custom_query": None,
             "skip_library_check": False,
+            "replace_track_id": replace_track_id,
         }
         cancel_ev = threading.Event()
         self._cancel_flags[job_id] = cancel_ev
@@ -760,6 +771,10 @@ class JobManager:
                     return
 
                 meta = self._job_meta.get(job_id, {})
+                replace_track_id = (
+                    str(job.get("replace_track_id") or meta.get("replace_track_id") or "").strip()
+                    or None
+                )
                 playlist_cand_id = meta.pop("playlist_candidate_id", None)
                 playlist_url = self._candidate_store.get(playlist_cand_id) if playlist_cand_id else None
                 download_url = (
@@ -774,6 +789,10 @@ class JobManager:
                     skip_library_check = bool(meta.get("skip_library_check"))
                     custom_query = meta.get("custom_query")
                     library_tracks = await asyncio.to_thread(self.db.list_tracks, "", False)
+                    if replace_track_id:
+                        library_tracks = [
+                            t for t in library_tracks if t.get("id") != replace_track_id
+                        ]
                     match_res = await asyncio.to_thread(
                         match_youtube_track,
                         resolver,
@@ -868,6 +887,8 @@ class JobManager:
                 vid = str(info.get("id") or "").strip()
                 id_seed = f"{vid}:{job['format']}" if vid else str(out_path)
                 track_id = hashlib.sha256(id_seed.encode("utf-8")).hexdigest()[:12]
+                if replace_track_id and track_id == replace_track_id:
+                    track_id = hashlib.sha256(f"{id_seed}:{job_id}".encode("utf-8")).hexdigest()[:12]
                 track = {
                     "id": track_id,
                     "path": str(out_path),
@@ -887,6 +908,10 @@ class JobManager:
                     "is_live": detect_is_live(resolved_title),
                     "created_at": int(time.time()),
                 }
+                if cancel_ev.is_set():
+                    job["error_message"] = "Canceled by user"
+                    emit_stage("canceled", job.get("progress"), speed=None, eta=None)
+                    return
                 persisted_id = self.db.upsert_track(track)
                 if (
                     artist
@@ -911,7 +936,18 @@ class JobManager:
 
                 job["track_id"] = persisted_id
                 job["output_path"] = str(out_path)
-                await self._notify_library_file_changed(out_path, rescan=False)
+                if replace_track_id and persisted_id != replace_track_id:
+                    await asyncio.to_thread(
+                        move_tracks_to_trash,
+                        self.db,
+                        self.trash_dir,
+                        [replace_track_id],
+                        action_name="move_to_trash",
+                        retention_days=self.retention_days,
+                    )
+                    await self._notify_library_file_changed(None, rescan=True)
+                else:
+                    await self._notify_library_file_changed(out_path, rescan=False)
                 emit_stage("done", 100.0, speed=None, eta=0, cover_warning=cover_warning)
         except Exception as exc:
             if cancel_ev.is_set():
@@ -1123,10 +1159,15 @@ class JobManager:
 
         raise ValueError("Ação de revisão inválida.")
 
-    async def _notify_library_file_changed(self, file_path: Path, *, rescan: bool = False) -> None:
+    async def _notify_library_file_changed(self, file_path: Path | None, *, rescan: bool = False) -> None:
         if self.on_library_file_changed is None:
             return
         try:
+            if file_path is None:
+                result = self.on_library_file_changed(None, rescan=rescan)
+                if inspect.isawaitable(result):
+                    await result
+                return
             lib_resolved = self.music_dir.expanduser().resolve()
             target_resolved = file_path.expanduser().resolve()
             if not target_resolved.is_relative_to(lib_resolved):
@@ -1205,6 +1246,7 @@ class JobManager:
             disc_number=old.get("disc_number"),
             year=old.get("year"),
             chat_id=old.get("chat_id"),
+            replace_track_id=old.get("replace_track_id"),
         )
 
     async def retry_batch_failed(

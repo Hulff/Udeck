@@ -65,6 +65,8 @@ export const DownloadJobJsonSchema = {
     reviewMessage: { type: ["string", "null"] },
     existingTrackId: { type: ["string", "null"] },
     trackId: { type: ["string", "null"] },
+    replace_track_id: { type: ["string", "null"] },
+    replaceTrackId: { type: ["string", "null"] },
     coverRef: { type: ["string", "null"] },
     staleCandidates: { type: "boolean" },
     output_path: { type: "string" },

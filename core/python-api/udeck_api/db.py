@@ -158,6 +158,7 @@ class Database:
             ("review_message", "TEXT"),
             ("existing_track_id", "TEXT"),
             ("track_id", "TEXT"),
+            ("replace_track_id", "TEXT"),
             ("chat_id", "TEXT"),
             ("attempt", "INTEGER NOT NULL DEFAULT 1"),
         ):
@@ -473,6 +474,7 @@ class Database:
         review_message = job.get("review_message") if "review_message" in job else job.get("reviewMessage")
         existing_track_id = job.get("existing_track_id") if "existing_track_id" in job else job.get("existingTrackId")
         track_id = job.get("track_id") if "track_id" in job else job.get("trackId")
+        replace_track_id = job.get("replace_track_id") if "replace_track_id" in job else job.get("replaceTrackId")
         chat_id = job.get("chat_id") if "chat_id" in job else job.get("chatId")
         attempt = int(job.get("attempt") or 1)
         with self._lock:
@@ -482,8 +484,8 @@ class Database:
                     job_id, query, source_url, format, status, progress_pct, output_path, error_message,
                     album_batch_id, album_title, album_artist, track_number, disc_number, year,
                     needs_review_candidates_json, review_reason, review_message, existing_track_id,
-                    track_id, chat_id, attempt, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    track_id, replace_track_id, chat_id, attempt, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     query=excluded.query,
                     source_url=excluded.source_url,
@@ -496,6 +498,7 @@ class Database:
                     review_message=excluded.review_message,
                     existing_track_id=excluded.existing_track_id,
                     track_id=excluded.track_id,
+                    replace_track_id=COALESCE(excluded.replace_track_id, download_jobs.replace_track_id),
                     chat_id=COALESCE(excluded.chat_id, download_jobs.chat_id),
                     attempt=excluded.attempt
                 """,
@@ -519,6 +522,7 @@ class Database:
                     review_message,
                     existing_track_id,
                     track_id,
+                    replace_track_id,
                     chat_id,
                     attempt,
                     int(job.get("created_at") or time.time()),
@@ -603,7 +607,7 @@ class Database:
     def list_activity(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM activity_log ORDER BY created_at DESC LIMIT ?", (limit,)
+                "SELECT * FROM activity_log ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
             ).fetchall()
         return [self._row_to_activity(r) for r in rows]
 
@@ -613,7 +617,7 @@ class Database:
                 row = self._conn.execute("SELECT * FROM activity_log WHERE id = ?", (activity_id,)).fetchone()
             else:
                 row = self._conn.execute(
-                    "SELECT * FROM activity_log WHERE undone = 0 ORDER BY created_at DESC LIMIT 1"
+                    "SELECT * FROM activity_log WHERE undone = 0 ORDER BY created_at DESC, rowid DESC LIMIT 1"
                 ).fetchone()
         return self._row_to_activity(row) if row else None
 

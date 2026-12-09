@@ -27,6 +27,7 @@ import {
   Music2,
   Pencil,
   Play,
+  RefreshCw,
   Shuffle,
   SlidersHorizontal,
   Trash2,
@@ -161,6 +162,7 @@ export interface LibraryViewProps {
   onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
   onRequestBulkEditPlan: (plan: BulkEditPlan, tracks: Track[]) => void;
   onRequestTrashTracks?: (tracks: Track[]) => void;
+  onReplaceTrack?: (track: Track) => void;
   onRedownloadMissing: (track: Track) => void;
   onRequestRemoveMissing: (track: Track) => void;
   onRequestCoverBackfill?: () => void;
@@ -195,6 +197,7 @@ export function LibraryView({
   onSaveTrackTags,
   onRequestBulkEditPlan,
   onRequestTrashTracks,
+  onReplaceTrack,
   onRedownloadMissing,
   onRequestRemoveMissing,
   onRequestCoverBackfill,
@@ -1389,6 +1392,17 @@ export function LibraryView({
                           >
                             <Pencil size={15} />
                           </button>
+                          {onReplaceTrack && (
+                            <button
+                              type="button"
+                              className="library-edit-icon-btn min-h-[44px] min-w-[44px]"
+                              aria-label="Substituir"
+                              title="Substituir faixa"
+                              onClick={() => onReplaceTrack(track)}
+                            >
+                              <RefreshCw size={15} />
+                            </button>
+                          )}
                           {onRequestTrashTracks && (
                             <button
                               type="button"
@@ -1418,6 +1432,7 @@ export function LibraryView({
             onToggleSelectTrack={toggleSelectTrack}
             onEditTracks={setEditingTracks}
             onRequestTrashTracks={onRequestTrashTracks}
+            onReplaceTrack={onReplaceTrack}
             onPlayTracks={onPlayTracks}
             onEnqueueTracks={onEnqueueTracks}
           />

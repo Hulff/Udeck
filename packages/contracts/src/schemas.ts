@@ -102,6 +102,18 @@ export const ReviewCandidateSchema = z.object({
 });
 export type ReviewCandidate = z.infer<typeof ReviewCandidateSchema>;
 
+export const DownloadRequestSchema = z.object({
+  query: z.string(),
+  source_url: z.string(),
+  format: DownloadFormatSchema.default("m4a"),
+  artist: z.string().optional(),
+  title: z.string().optional(),
+  chat_id: z.string().nullable().optional(),
+  replace_track_id: z.string().nullable().optional(),
+  replaceTrackId: z.string().nullable().optional(),
+});
+export type DownloadRequest = z.infer<typeof DownloadRequestSchema>;
+
 export const DownloadJobSchema = z.object({
   job_id: z.string(),
   query: z.string(),
@@ -133,6 +145,8 @@ export const DownloadJobSchema = z.object({
   reviewMessage: z.string().nullable().optional(),
   existingTrackId: z.string().nullable().optional(),
   trackId: z.string().nullable().optional(),
+  replace_track_id: z.string().nullable().optional(),
+  replaceTrackId: z.string().nullable().optional(),
   coverRef: z.string().nullable().optional(),
   staleCandidates: z.boolean().optional(),
   output_path: z.string(),

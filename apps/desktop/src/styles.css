@@ -2485,7 +2485,7 @@ html {
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: 32px 40px minmax(180px, 2fr) minmax(110px, 1fr) 52px 60px 88px 180px;
+  grid-template-columns: 32px 40px minmax(180px, 2fr) minmax(110px, 1fr) 52px 60px 88px 228px;
   align-items: center;
   gap: 10px;
   padding: 6px 12px;
@@ -2506,7 +2506,7 @@ html {
 
 .library-dense-row {
   display: grid;
-  grid-template-columns: 32px 40px minmax(180px, 2fr) minmax(110px, 1fr) 52px 60px 88px 180px;
+  grid-template-columns: 32px 40px minmax(180px, 2fr) minmax(110px, 1fr) 52px 60px 88px 228px;
   align-items: center;
   gap: 10px;
   min-height: 56px;
@@ -2746,7 +2746,7 @@ html {
 
   .library-col-header,
   .library-dense-row {
-    grid-template-columns: 32px 40px minmax(140px, 1fr) 52px 56px 180px;
+    grid-template-columns: 32px 40px minmax(140px, 1fr) 52px 56px 228px;
     gap: 8px;
   }
 }
@@ -2759,7 +2759,7 @@ html {
 
   .library-col-header,
   .library-dense-row {
-    grid-template-columns: 32px 40px minmax(120px, 1fr) 56px 180px;
+    grid-template-columns: 32px 40px minmax(120px, 1fr) 56px 228px;
     gap: 8px;
   }
 }

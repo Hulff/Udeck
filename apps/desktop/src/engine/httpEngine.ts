@@ -302,8 +302,28 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     return await response.blob();
   }
 
-  async startDownload(input: { query: string; source_url: string; title?: string; artist?: string; format?: DownloadFormat }): Promise<DownloadJob> {
-    const row = await this.call<unknown>("/api/downloads", { method: "POST", body: JSON.stringify(input) });
+  async startDownload(input: {
+    query: string;
+    source_url: string;
+    title?: string;
+    artist?: string;
+    format?: DownloadFormat;
+    chatId?: string | null;
+    batchId?: string | null;
+    replaceTrackId?: string | null;
+    replace_track_id?: string | null;
+  }): Promise<DownloadJob> {
+    const replaceTrackId = input.replaceTrackId ?? input.replace_track_id ?? null;
+    const payload = {
+      query: input.query,
+      source_url: input.source_url,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.artist !== undefined ? { artist: input.artist } : {}),
+      ...(input.format !== undefined ? { format: input.format } : {}),
+      ...(input.chatId !== undefined ? { chat_id: input.chatId } : {}),
+      ...(replaceTrackId !== null ? { replace_track_id: replaceTrackId } : {}),
+    };
+    const row = await this.call<unknown>("/api/downloads", { method: "POST", body: JSON.stringify(payload) });
     return normalizeDownloadJobCover(DownloadJobSchema.parse(row), this.baseUrl);
   }
 

@@ -101,6 +101,8 @@ class DownloadRequest(BaseModel):
     artist: str = ""
     title: str = ""
     chat_id: str | None = None
+    replace_track_id: str | None = None
+    replaceTrackId: str | None = None
 
 
 _YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -492,7 +494,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         except Exception:
             pass
 
-    async def _on_library_file_changed(rel_path: str, rescan: bool = False) -> None:
+    async def _on_library_file_changed(
+        rel_path: str | None, rescan: bool = False
+    ) -> None:
         await _safe_trigger_update(rel_path, rescan=rescan)
 
     def _schedule_library_updates(
@@ -526,6 +530,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         max_concurrency=cfg.batch_concurrency,
         on_library_file_changed=_on_library_file_changed,
         album_client=albums,
+        trash_dir=cfg.trash_dir,
+        retention_days=cfg.retention_days,
     )
 
     @asynccontextmanager
@@ -788,6 +794,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if body.format not in ("m4a", "opus", "mp3"):
             raise HTTPException(status_code=400, detail="Unsupported audio format")
         reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+        replace_id = (body.replace_track_id or body.replaceTrackId or "").strip() or None
+        if replace_id is not None and db.get_track(replace_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Faixa para substituir não encontrada na biblioteca.",
+            )
         return await jobs.start_job(
             body.query,
             body.source_url,
@@ -795,6 +807,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             body.artist,
             body.title,
             chat_id=body.chat_id,
+            replace_track_id=replace_id,
         )
 
     @app.get("/api/downloads")
