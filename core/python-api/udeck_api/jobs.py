@@ -15,7 +15,14 @@ from typing import Any, AsyncIterator, Callable, Iterable
 from . import covers
 from .albums import match_youtube_track
 from .db import Database
-from .media import download_audio, fingerprint_audio, probe_audio, search_youtube
+from .media import (
+    download_audio,
+    fetch_youtube_playlist_entries,
+    fingerprint_audio,
+    match_playlist_to_album_tracks,
+    probe_audio,
+    search_youtube,
+)
 from .rules import detect_is_live
 from .trash import write_track_tags
 
@@ -189,6 +196,7 @@ class JobManager:
         on_library_file_changed: Callable[..., Any] | None = None,
         candidate_ttl_sec: float = DEFAULT_CANDIDATE_TTL_SEC,
         clock: Callable[[], float] = time.monotonic,
+        album_client: Any | None = None,
     ) -> None:
         self.db = db
         self.music_dir = music_dir
@@ -198,6 +206,7 @@ class JobManager:
         self.js_runtime = js_runtime
         self.max_concurrency = max(1, int(max_concurrency))
         self.on_library_file_changed = on_library_file_changed
+        self.album_client = album_client
         self._cancel_flags: dict[str, threading.Event] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -366,6 +375,59 @@ class JobManager:
             js_runtime=self.js_runtime,
         )
 
+    async def _resolve_album_playlist_matches(
+        self,
+        tracks: list[dict[str, Any]],
+        *,
+        release_id: str | None = None,
+        release_group_id: str | None = None,
+        playlist_resolver: Callable[..., str | None] | None = None,
+        playlist_fetcher: Callable[..., list[dict[str, Any]]] | None = None,
+    ) -> dict[int, dict[str, Any]]:
+        """Resolve an official release YouTube playlist in memory and match tracks; return {} on any error."""
+        rel_id = (release_id or "").strip()
+        if not rel_id:
+            return {}
+        if all(str(tr.get("source_url") or "").strip() for tr in tracks):
+            return {}
+
+        resolver = playlist_resolver
+        if resolver is None and self.album_client is not None:
+            resolver = getattr(self.album_client, "resolve_release_youtube_playlist", None)
+        if resolver is None:
+            return {}
+
+        rg_id = (release_group_id or "").strip() or None
+        try:
+            res_params = inspect.signature(resolver).parameters
+            if "release_group_id" in res_params:
+                playlist_url = await asyncio.to_thread(resolver, rel_id, release_group_id=rg_id)
+            elif len(res_params) >= 2:
+                playlist_url = await asyncio.to_thread(resolver, rel_id, rg_id)
+            else:
+                playlist_url = await asyncio.to_thread(resolver, rel_id)
+            if not playlist_url:
+                return {}
+
+            fetcher = playlist_fetcher or fetch_youtube_playlist_entries
+            fetch_params = inspect.signature(fetcher).parameters
+            fetch_kwargs: dict[str, Any] = {}
+            if "ytdlp_dir" in fetch_params:
+                fetch_kwargs["ytdlp_dir"] = self.ytdlp_dir
+            if "cookies_from_browser" in fetch_params:
+                fetch_kwargs["cookies_from_browser"] = self.cookies_from_browser
+            if "cookies_file" in fetch_params:
+                fetch_kwargs["cookies_file"] = self.cookies_file
+            if "js_runtime" in fetch_params:
+                fetch_kwargs["js_runtime"] = self.js_runtime
+
+            entries = await asyncio.to_thread(fetcher, playlist_url, **fetch_kwargs)
+            if not entries:
+                return {}
+            return match_playlist_to_album_tracks(entries, tracks)
+        except Exception:
+            return {}
+
     async def start_album_batch(
         self,
         batch_title: str,
@@ -376,12 +438,23 @@ class JobManager:
         audio_format: str = "m4a",
         search_fn: Callable[[str], list[dict[str, Any]]] | None = None,
         chat_id: str | None = None,
+        release_id: str | None = None,
+        release_group_id: str | None = None,
+        playlist_resolver: Callable[..., str | None] | None = None,
+        playlist_fetcher: Callable[..., list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Enqueue one download job per selected track under a shared album_batch_id."""
         self._loop = asyncio.get_running_loop()
         batch_id = uuid.uuid4().hex[:12]
         jobs_created: list[dict[str, Any]] = []
         base_ts = int(time.time())
+        playlist_matches = await self._resolve_album_playlist_matches(
+            tracks,
+            release_id=release_id,
+            release_group_id=release_group_id,
+            playlist_resolver=playlist_resolver,
+            playlist_fetcher=playlist_fetcher,
+        )
 
         for idx, tr in enumerate(tracks):
             job_id = uuid.uuid4().hex[:12]
@@ -395,8 +468,19 @@ class JobManager:
             query_label = f"{tr_artist} - {tr_title}".strip(" -")
 
             raw_source_url = str(tr.get("source_url") or "")
+            playlist_candidate_id: str | None = None
             if raw_source_url:
                 self._transient_urls[job_id] = raw_source_url
+            else:
+                matched_entry = playlist_matches.get(idx)
+                if matched_entry:
+                    matched_url = str(matched_entry.get("url") or "").strip()
+                    matched_raw_id = str(matched_entry.get("id") or "").strip() or None
+                    if matched_url:
+                        playlist_candidate_id = self._candidate_store.register(
+                            matched_url,
+                            raw_id=matched_raw_id,
+                        )
 
             job = {
                 "job_id": job_id,
@@ -438,6 +522,7 @@ class JobManager:
                 "excluded_ids": set(),
                 "custom_query": None,
                 "skip_library_check": False,
+                "playlist_candidate_id": playlist_candidate_id,
             }
             cancel_ev = threading.Event()
             self._cancel_flags[job_id] = cancel_ev
@@ -597,10 +682,16 @@ class JobManager:
                     emit_stage("canceled", job.get("progress"), speed=None, eta=None)
                     return
 
-                download_url = self._transient_urls.pop(job_id, None) or str(job.get("source_url") or "")
+                meta = self._job_meta.get(job_id, {})
+                playlist_cand_id = meta.pop("playlist_candidate_id", None)
+                playlist_url = self._candidate_store.get(playlist_cand_id) if playlist_cand_id else None
+                download_url = (
+                    self._transient_urls.pop(job_id, None)
+                    or playlist_url
+                    or str(job.get("source_url") or "")
+                )
                 if not download_url:
                     emit_stage("resolving", None, speed=None, eta=None)
-                    meta = self._job_meta.get(job_id, {})
                     resolver = search_fn or meta.get("search_fn") or self._default_search
                     excluded_ids = set(meta.get("excluded_ids") or ())
                     skip_library_check = bool(meta.get("skip_library_check"))

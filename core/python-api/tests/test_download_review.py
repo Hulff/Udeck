@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import httpx
 
 API_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = API_ROOT.parent.parent
@@ -16,6 +17,7 @@ if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
 from udeck_api.albums import (  # noqa: E402
+    RateLimiter,
     build_search_query_variants,
     find_existing_library_track,
     match_youtube_track,
@@ -956,3 +958,370 @@ def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> Non
     assert captured_ydl_opts[0]["quiet"] is True
     assert captured_ydl_opts[0]["no_warnings"] is True
     assert captured_requests[0].get_header("User-agent") == "TestUA/1.0"
+
+
+def test_fetch_youtube_playlist_entries_and_matching(tmp_path: Path, monkeypatch) -> None:
+    """fetch_youtube_playlist_entries uses flat yt-dlp extraction and matches album tracks cleanly."""
+    import types
+    from udeck_api.media import fetch_youtube_playlist_entries, match_playlist_to_album_tracks
+
+    cookies_txt = tmp_path / "cookies.txt"
+    cookies_txt.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    captured_opts: list[dict] = []
+
+    class FakePlaylistYdl:
+        def __init__(self, opts: dict) -> None:
+            captured_opts.append(opts)
+
+        def __enter__(self) -> "FakePlaylistYdl":
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            assert download is False
+            assert url == "https://music.youtube.com/playlist?list=OLAK5uy_testpl1"
+            return {
+                "entries": [
+                    {
+                        "id": "vidPlA001",
+                        "title": "Artist - Opening Track (Official Audio)",
+                        "channel": "Artist - Topic",
+                        "duration": 210,
+                        "url": "vidPlA001",
+                        "playlist_index": 1,
+                    },
+                    {
+                        "id": "vidDeleted",
+                        "title": "[Deleted video]",
+                        "url": "vidDeleted",
+                    },
+                    {
+                        "id": "vidPlB002",
+                        "title": "Second Song",
+                        "uploader": "Artist",
+                        "duration": 185,
+                        "url": "https://www.youtube.com/watch?v=vidPlB002",
+                        "playlist_index": 2,
+                    },
+                    {
+                        "id": "vidPlC003",
+                        "title": "Completely Unrelated Podcast Episode",
+                        "channel": "Other Channel",
+                        "duration": 1800,
+                        "url": "https://www.youtube.com/watch?v=vidPlC003",
+                        "playlist_index": 3,
+                    },
+                ]
+            }
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakePlaylistYdl))
+
+    entries = fetch_youtube_playlist_entries(
+        "https://music.youtube.com/playlist?list=OLAK5uy_testpl1",
+        cookies_file=cookies_txt,
+        js_runtime="deno",
+    )
+    assert len(entries) == 3
+    assert captured_opts[0]["extract_flat"] is True
+    assert captured_opts[0]["quiet"] is True
+    assert captured_opts[0]["no_warnings"] is True
+    assert captured_opts[0]["skip_download"] is True
+    assert captured_opts[0]["cookiefile"] == str(cookies_txt)
+    assert captured_opts[0]["js_runtimes"] == {"deno": {"path": None}}
+    assert entries[0]["url"] == "https://www.youtube.com/watch?v=vidPlA001"
+    assert entries[1]["url"] == "https://www.youtube.com/watch?v=vidPlB002"
+
+    album_tracks = [
+        {"title": "Opening Track", "artist": "Artist"},
+        {"title": "Second Song", "artist": "Artist"},
+        {"title": "Third Missing Track", "artist": "Artist"},
+    ]
+    matched = match_playlist_to_album_tracks(entries, album_tracks)
+    assert set(matched.keys()) == {0, 1}
+    assert matched[0]["id"] == "vidPlA001"
+    assert matched[1]["id"] == "vidPlB002"
+    assert 2 not in matched
+
+
+def test_album_confirm_direct_playlist_match_and_fallback_no_youtube_persistence(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Confirmed album batch resolves official YT playlist in memory, skips ytsearch for matches, and falls back safely."""
+    pl_vid_1 = "vidPlTrack01"
+    pl_vid_2 = "vidPlTrack02"
+    pl_vid_wrong = "vidPlWrong03"
+    fb_vid_3 = "vidFallback03"
+    pl_list_id = "OLAK5uy_albumpl1"
+
+    def mb_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ws/2/release-group/rg-pl-1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rg-pl-1",
+                    "title": "Direct Album",
+                    "first-release-date": "2025-02-01",
+                    "primary-type": "Album",
+                    "secondary-types": [],
+                    "artist-credit": [{"name": "Artist", "joinphrase": ""}],
+                    "releases": [
+                        {
+                            "id": "rel-pl-1",
+                            "title": "Direct Album",
+                            "status": "Official",
+                            "date": "2025-02-01",
+                            "media": [{"track-count": 3}],
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/ws/2/release/rel-pl-1":
+            if request.url.params.get("inc") == "url-rels":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "rel-pl-1",
+                        "relations": [
+                            {
+                                "type": "free streaming",
+                                "url": {"resource": f"https://music.youtube.com/playlist?list={pl_list_id}"},
+                            }
+                        ],
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rel-pl-1",
+                    "title": "Direct Album",
+                    "date": "2025-02-01",
+                    "media": [
+                        {
+                            "position": 1,
+                            "tracks": [
+                                {"position": 1, "title": "First Track", "length": 180000, "recording": {"id": "rec-1", "title": "First Track"}},
+                                {"position": 2, "title": "Second Track", "length": 195000, "recording": {"id": "rec-2", "title": "Second Track"}},
+                                {"position": 3, "title": "Divergent Track", "length": 210000, "recording": {"id": "rec-3", "title": "Divergent Track"}},
+                            ],
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404, json={"error": "Not Found"})
+
+    playlist_fetch_calls: list[str] = []
+    search_queries: list[str] = []
+    downloaded_urls: list[str] = []
+
+    def fake_fetch_playlist(playlist_url: str, **_kwargs) -> list[dict]:
+        playlist_fetch_calls.append(playlist_url)
+        return [
+            {
+                "id": pl_vid_1,
+                "title": "First Track",
+                "channel": "Artist - Topic",
+                "duration_sec": 180,
+                "url": f"https://www.youtube.com/watch?v={pl_vid_1}",
+            },
+            {
+                "id": pl_vid_2,
+                "title": "Artist - Second Track (Official Audio)",
+                "channel": "Artist",
+                "duration_sec": 195,
+                "url": f"https://www.youtube.com/watch?v={pl_vid_2}",
+            },
+            {
+                "id": pl_vid_wrong,
+                "title": "Unrelated Bonus Jam",
+                "channel": "Someone Else",
+                "duration_sec": 240,
+                "url": f"https://www.youtube.com/watch?v={pl_vid_wrong}",
+            },
+        ]
+
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        search_queries.append(query)
+        return [
+            {
+                "id": fb_vid_3,
+                "title": "Artist - Divergent Track",
+                "channel": "Artist - Topic",
+                "duration_sec": 210,
+                "url": f"https://www.youtube.com/watch?v={fb_vid_3}",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        downloaded_urls.append(url)
+        idx = len(downloaded_urls)
+        out = music_dir / f"pl-track-{idx}.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"audio-bytes")
+        return {"id": f"ignored-pl-{idx}", "title": f"Track {idx}", "artist": "Artist"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.fetch_youtube_playlist_entries", fake_fetch_playlist)
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 190,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Track",
+            "artist": "Artist",
+            "album": "Direct Album",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=2)
+    app = create_app(cfg)
+    app.state.albums._http_client = httpx.Client(transport=httpx.MockTransport(mb_handler))
+    app.state.albums.rate_limiter = RateLimiter(min_interval=0.0, sleeper=lambda _: None)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        plan = client.post(
+            "/api/albums/plan",
+            json={"release_group_id": "rg-pl-1", "release_id": "rel-pl-1"},
+            headers=headers,
+        )
+        assert plan.status_code == 200
+        plan_body = plan.json()
+
+        conf = client.post(
+            "/api/albums/confirm",
+            json={"plan_id": plan_body["plan_id"], "selected_positions": [1, 2, 3]},
+            headers=headers,
+        )
+        assert conf.status_code == 200
+        conf_body = conf.json()
+        assert len(conf_body["jobs"]) == 3
+
+        for j in conf_body["jobs"]:
+            done = _wait_for_job_status(client, headers, j["job_id"], {"done"})
+            assert done["status"] == "done"
+
+        assert playlist_fetch_calls == [f"https://music.youtube.com/playlist?list={pl_list_id}"]
+        # Direct playlist matches skipped ytsearch; only Divergent Track fell back to search_youtube
+        assert all("First Track" not in q and "Second Track" not in q for q in search_queries)
+        assert any("Divergent Track" in q for q in search_queries)
+
+        assert set(downloaded_urls) == {
+            f"https://www.youtube.com/watch?v={pl_vid_1}",
+            f"https://www.youtube.com/watch?v={pl_vid_2}",
+            f"https://www.youtube.com/watch?v={fb_vid_3}",
+        }
+
+        # Verify CandidateSourceStore holds the matched playlist entries in memory
+        assert app.state.jobs.candidate_store._entries
+
+        # Security invariant: zero YouTube URLs or IDs in /api/jobs, confirm payload, or SQLite tables
+        jobs_list_resp = client.get("/api/jobs", headers=headers)
+        assert jobs_list_resp.status_code == 200
+        payload_dump = json.dumps([conf_body, jobs_list_resp.json()])
+        forbidden_tokens = (
+            pl_vid_1,
+            pl_vid_2,
+            pl_vid_wrong,
+            fb_vid_3,
+            pl_list_id,
+            "http://",
+            "https://",
+            "youtube.com",
+            "youtu.be",
+        )
+        for tok in forbidden_tokens:
+            assert tok not in payload_dump, f"Forbidden token {tok!r} found in /api/jobs payload"
+
+        for table in ("download_jobs", "chat_events", "album_cache", "tracks"):
+            rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
+            for tok in forbidden_tokens:
+                assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+
+def test_album_confirm_playlist_error_falls_back_gracefully(tmp_path: Path, monkeypatch) -> None:
+    """Playlist resolution/fetch failures never break confirm_album_plan and fall back cleanly to ytsearch."""
+    fb_vid = "vidSafeFallback1"
+    search_queries: list[str] = []
+    downloaded_urls: list[str] = []
+
+    def failing_resolver(_release_id: str, _release_group_id: str | None = None) -> str | None:
+        raise RuntimeError("https://music.youtube.com/playlist?list=OLAK5uy_boom failed")
+
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        search_queries.append(query)
+        return [
+            {
+                "id": fb_vid,
+                "title": "Artist - Fallback Song",
+                "channel": "Artist - Topic",
+                "duration_sec": 200,
+                "url": f"https://www.youtube.com/watch?v={fb_vid}",
+            }
+        ]
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        downloaded_urls.append(url)
+        out = music_dir / f"fb-track.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"audio-bytes")
+        return {"id": "ignored-fb-1", "title": "Fallback Song", "artist": "Artist"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 200,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Fallback Song",
+            "artist": "Artist",
+            "album": "Fallback Album",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=1)
+    app = create_app(cfg)
+    monkeypatch.setattr(app.state.albums, "resolve_release_youtube_playlist", failing_resolver)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        plan = client.post(
+            "/api/albums/plan",
+            json={
+                "release_group_id": "rg-err-1",
+                "release_id": "rel-err-1",
+                "title": "Fallback Album",
+                "artist": "Artist",
+                "tracks": [{"position": 1, "track_number": 1, "disc": 1, "title": "Fallback Song", "artist": "Artist", "duration_ms": 200000}],
+            },
+            headers=headers,
+        ).json()
+
+        conf = client.post(
+            "/api/albums/confirm",
+            json={"plan_id": plan["plan_id"], "selected_positions": [1]},
+            headers=headers,
+        )
+        assert conf.status_code == 200
+        job_id = conf.json()["jobs"][0]["job_id"]
+        done = _wait_for_job_status(client, headers, job_id, {"done"})
+        assert done["status"] == "done"
+        assert any("Fallback Song" in q for q in search_queries)
+        assert downloaded_urls == [f"https://www.youtube.com/watch?v={fb_vid}"]
+
+        for table in ("download_jobs", "chat_events", "album_cache", "tracks"):
+            rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
+            for tok in (fb_vid, "OLAK5uy_boom", "http://", "https://", "youtube.com"):
+                assert tok not in rows_dump

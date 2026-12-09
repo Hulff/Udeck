@@ -1,6 +1,7 @@
 """Tests for MusicBrainz album search, edition selection, rate limiting, offline handling, and SQLite caching."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -806,3 +807,130 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
             ('artist:"Artista Totalmente Inexistente"', "8"),
             ("artist:(Artista~ Totalmente~ Inexistente~)", "3"),
         ]
+
+
+def test_resolve_release_youtube_playlist_extracts_free_streaming_and_never_persists_to_sqlite(
+    tmp_path: Path,
+) -> None:
+    seen_paths: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append((request.url.path, request.url.params.get("inc", "")))
+        if request.url.path == "/ws/2/release/rel-yt-1":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rel-yt-1",
+                    "relations": [
+                        {
+                            "type": "streaming",
+                            "url": {"resource": "https://open.spotify.com/album/12345"},
+                        },
+                        {
+                            "type": "free streaming",
+                            "url": {"resource": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+                        },
+                        {
+                            "type": "free streaming",
+                            "url": {"resource": "https://www.youtube.com/playlist?list=PLregular123"},
+                        },
+                        {
+                            "type": "free streaming",
+                            "url": {"resource": "https://music.youtube.com/playlist?list=OLAK5uy_official123"},
+                        },
+                    ],
+                },
+            )
+        if request.url.path == "/ws/2/release/rel-no-pl":
+            return httpx.Response(200, json={"id": "rel-no-pl", "relations": []})
+        if request.url.path == "/ws/2/release-group/rg-fallback-pl":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "rg-fallback-pl",
+                    "relations": [
+                        {
+                            "type": "free streaming",
+                            "url": {"resource": "https://www.youtube.com/playlist?list=PLrgFallback456"},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404, json={"error": "Not Found"})
+
+    app = _make_client_with_transport(tmp_path, handler)
+    mb = app.state.albums
+
+    # Prioritizes OLAK5uy_ over generic PL* and ignores non-playlist / non-free-streaming links
+    pl_url = mb.resolve_release_youtube_playlist("rel-yt-1", "rg-yt-1")
+    assert pl_url == "https://music.youtube.com/playlist?list=OLAK5uy_official123"
+    assert seen_paths == [("/ws/2/release/rel-yt-1", "url-rels")]
+
+    # Second call uses strictly in-memory TTL cache without hitting HTTP again
+    pl_url_cached = mb.resolve_release_youtube_playlist("rel-yt-1", "rg-yt-1")
+    assert pl_url_cached == "https://music.youtube.com/playlist?list=OLAK5uy_official123"
+    assert len(seen_paths) == 1
+
+    # Falls back to /release-group/{id}?inc=url-rels when release has no playlist link
+    seen_paths.clear()
+    rg_pl_url = mb.resolve_release_youtube_playlist("rel-no-pl", "rg-fallback-pl")
+    assert rg_pl_url == "https://www.youtube.com/playlist?list=PLrgFallback456"
+    assert seen_paths == [
+        ("/ws/2/release/rel-no-pl", "url-rels"),
+        ("/ws/2/release-group/rg-fallback-pl", "url-rels"),
+    ]
+
+    # Critical invariant: ZERO YouTube URLs or IDs persisted in SQLite album_cache
+    cache_rows = app.state.db._conn.execute("SELECT * FROM album_cache").fetchall()
+    assert cache_rows == []
+    db_dump = json.dumps([dict(r) for r in cache_rows])
+    for forbidden in ("youtube.com", "music.youtube.com", "OLAK5uy_official123", "PLregular123", "PLrgFallback456", "dQw4w9WgXcQ", "http"):
+        assert forbidden not in db_dump
+
+
+def test_resolve_release_youtube_playlist_ttl_and_transient_errors(tmp_path: Path) -> None:
+    now = [1000.0]
+    calls = [0]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls[0] += 1
+        if calls[0] == 1:
+            return httpx.Response(503, json={"error": "Busy"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "rel-ttl-1",
+                "relations": [
+                    {
+                        "type": "free streaming",
+                        "url": {"resource": "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"},
+                    }
+                ],
+            },
+        )
+
+    app = _make_client_with_transport(tmp_path, handler, sleeper=lambda _: None)
+    mb = MusicBrainzClient(
+        app.state.db,
+        user_agent="UdeckTest/1.1 (test@example.com)",
+        cache_ttl_sec=60,
+        rate_limiter=RateLimiter(min_interval=0.0, sleeper=lambda _: None),
+        http_client=app.state.albums._http_client,
+        sleeper=lambda _: None,
+        clock=lambda: now[0],
+    )
+
+    # 503 after retries returns None without caching the failure
+    assert mb.resolve_release_youtube_playlist("rel-ttl-1") is None
+    assert calls[0] == 3
+
+    # Subsequent call succeeds and caches for 60s in memory
+    assert mb.resolve_release_youtube_playlist("rel-ttl-1") == "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"
+    assert calls[0] == 4
+    assert mb.resolve_release_youtube_playlist("rel-ttl-1") == "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"
+    assert calls[0] == 4
+
+    # Advancing past TTL invalidates in-memory cache
+    now[0] += 61.0
+    assert mb.resolve_release_youtube_playlist("rel-ttl-1") == "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"
+    assert calls[0] == 5

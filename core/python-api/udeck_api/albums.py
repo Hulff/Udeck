@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from typing import Any, Callable, Literal
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from rapidfuzz import fuzz
@@ -309,6 +310,44 @@ def _track_flags(title: str, disc_title: str) -> tuple[bool, bool]:
     return is_bonus, is_extra
 
 
+def _extract_youtube_playlist_url(relations: list[dict[str, Any]] | None) -> str | None:
+    """Extract a YouTube/YouTube Music playlist URL from MusicBrainz 'free streaming' url-rels."""
+    if not relations:
+        return None
+
+    candidates: list[tuple[int, int, str]] = []
+    for idx, rel in enumerate(relations):
+        if not isinstance(rel, dict):
+            continue
+        rel_type = str(rel.get("type") or "").strip().lower()
+        if rel_type not in ("free streaming", "stream for free", "stream for free:"):
+            continue
+        url_obj = rel.get("url")
+        resource = str(url_obj.get("resource") or "").strip() if isinstance(url_obj, dict) else ""
+        if not resource:
+            continue
+        parsed = urlparse(resource)
+        if parsed.scheme.lower() not in ("https", "http"):
+            continue
+        host = (parsed.hostname or "").lower()
+        if host not in ("www.youtube.com", "music.youtube.com", "youtube.com"):
+            continue
+        if parsed.path.rstrip("/") != "/playlist":
+            continue
+        list_ids = parse_qs(parsed.query).get("list") or []
+        list_id = str(list_ids[0]).strip() if list_ids and str(list_ids[0]).strip() else ""
+        if not list_id:
+            continue
+        canonical_url = f"https://{host}/playlist?list={list_id}"
+        priority = 0 if list_id.startswith("OLAK5uy_") else 1
+        candidates.append((priority, idx, canonical_url))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[0][2]
+
+
 class MusicBrainzClient:
     """Client for MusicBrainz WS v2 album search and tracklist resolution."""
 
@@ -322,6 +361,7 @@ class MusicBrainzClient:
         sleeper: Callable[[float], None] = time.sleep,
         diagnostic_enabled: bool = False,
         album_fuzzy_threshold: float = 70.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.db = db
         self.user_agent = user_agent
@@ -331,6 +371,9 @@ class MusicBrainzClient:
         self._sleeper = sleeper
         self.diagnostic_enabled = diagnostic_enabled
         self.album_fuzzy_threshold = album_fuzzy_threshold
+        self._clock = clock
+        self._yt_playlist_cache: dict[tuple[str, str | None], tuple[float, str | None]] = {}
+        self._yt_playlist_lock = threading.Lock()
 
     def _get_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         url = f"{MUSICBRAINZ_BASE_URL}{path}"
@@ -917,6 +960,53 @@ class MusicBrainzClient:
         }
         self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
         return result
+
+    def resolve_release_youtube_playlist(
+        self,
+        release_id: str,
+        release_group_id: str | None = None,
+    ) -> str | None:
+        """Resolve an official YouTube/YouTube Music playlist URL from MusicBrainz url-rels strictly in memory."""
+        rel_id = (release_id or "").strip()
+        rg_id = (release_group_id or "").strip() or None
+        if not rel_id and not rg_id:
+            return None
+
+        cache_key = (rel_id, rg_id)
+        now = self._clock()
+        with self._yt_playlist_lock:
+            cached = self._yt_playlist_cache.get(cache_key)
+            if cached is not None:
+                expires_at, cached_url = cached
+                if expires_at > now:
+                    return cached_url
+                self._yt_playlist_cache.pop(cache_key, None)
+
+        playlist_url: str | None = None
+        lookup_completed = True
+
+        if rel_id:
+            try:
+                rel_data = self._get_json(f"/release/{rel_id}", {"inc": "url-rels"})
+                playlist_url = _extract_youtube_playlist_url(rel_data.get("relations"))
+            except AlbumResolverError as exc:
+                if exc.status_code != 404:
+                    return None
+
+        if playlist_url is None and rg_id:
+            try:
+                rg_data = self._get_json(f"/release-group/{rg_id}", {"inc": "url-rels"})
+                playlist_url = _extract_youtube_playlist_url(rg_data.get("relations"))
+            except AlbumResolverError as exc:
+                if exc.status_code != 404:
+                    lookup_completed = False
+
+        if lookup_completed and self.cache_ttl_sec > 0:
+            ttl = max(0.0, float(self.cache_ttl_sec))
+            with self._yt_playlist_lock:
+                self._yt_playlist_cache[cache_key] = (self._clock() + ttl, playlist_url)
+
+        return playlist_url
 
 
 _VIDEO_BRACKET_RE = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")

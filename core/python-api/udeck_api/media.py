@@ -16,6 +16,7 @@ from typing import Any, Callable
 from rapidfuzz import fuzz
 
 from . import covers
+from .albums import strip_video_suffixes
 from .platform_utils import subprocess_kwargs
 from .rules import normalize_text
 
@@ -230,6 +231,141 @@ def search_youtube(
             }
         )
     return results
+
+
+def fetch_youtube_playlist_entries(
+    playlist_url: str,
+    *,
+    ytdlp_dir: Path | None = None,
+    cookies_from_browser: str | tuple[str, ...] | None = None,
+    cookies_file: Path | str | None = None,
+    js_runtime: str | None = None,
+) -> list[dict[str, Any]]:
+    """Extract flat metadata entries for a YouTube/YouTube Music playlist without downloading."""
+    target_url = (playlist_url or "").strip()
+    if not target_url:
+        return []
+    if ytdlp_dir:
+        _ensure_ytdlp_on_path(ytdlp_dir)
+    from yt_dlp import YoutubeDL
+
+    collector = _YdlMessageCollector()
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "logger": collector,
+    }
+    _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
+    _apply_js_runtime_opts(opts, js_runtime=js_runtime)
+
+    with YoutubeDL(opts) as ydl:
+        info = _run_ydl_extract(ydl, target_url, download=False, collector=collector)
+
+    results: list[dict[str, Any]] = []
+    for entry in (info or {}).get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        vid = str(entry.get("id") or "").strip()
+        raw_url = str(entry.get("url") or entry.get("webpage_url") or "").strip()
+        if raw_url.startswith(("http://", "https://")):
+            resolved_url = raw_url
+        elif vid:
+            resolved_url = f"https://www.youtube.com/watch?v={vid}"
+        elif raw_url:
+            resolved_url = f"https://www.youtube.com/watch?v={raw_url}"
+        else:
+            continue
+
+        title = str(entry.get("title") or "").strip()
+        if title in ("[Deleted video]", "[Private video]"):
+            continue
+        channel = str(entry.get("channel") or entry.get("uploader") or entry.get("artist") or "").strip()
+        duration_sec = entry.get("duration") if entry.get("duration") is not None else entry.get("duration_sec")
+        results.append(
+            {
+                "id": vid,
+                "title": title,
+                "channel": channel,
+                "duration_sec": duration_sec,
+                "url": resolved_url,
+                "playlist_index": entry.get("playlist_index"),
+            }
+        )
+    return results
+
+
+def _normalize_playlist_entry_title(entry_title: str, track_artist_norm: str) -> str:
+    """Normalize a playlist entry title, stripping video markers and matching artist prefix."""
+    cleaned = strip_video_suffixes(entry_title).strip() or entry_title.strip()
+    split_match = re.split(r"\s+[-–—]\s+", cleaned, maxsplit=1)
+    if len(split_match) == 2 and track_artist_norm:
+        prefix_norm = normalize_text(split_match[0])
+        rest = split_match[1].strip()
+        if rest and prefix_norm and (
+            prefix_norm == track_artist_norm
+            or fuzz.ratio(prefix_norm, track_artist_norm) >= 85.0
+        ):
+            cleaned = rest
+    return normalize_text(cleaned)
+
+
+def match_playlist_to_album_tracks(
+    playlist_entries: list[dict[str, Any]],
+    album_tracks: list[dict[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    """Pair each album track to a playlist entry by title similarity (token_sort_ratio >= 72) with positional bonus."""
+    if not playlist_entries or not album_tracks:
+        return {}
+
+    same_count = len(playlist_entries) == len(album_tracks)
+    candidate_pairs: list[tuple[float, float, int, int]] = []
+
+    for track_idx, track in enumerate(album_tracks):
+        raw_title = str(track.get("title") or "").strip()
+        if not raw_title:
+            continue
+        clean_title = strip_video_suffixes(raw_title).strip() or raw_title
+        track_title_norm = normalize_text(clean_title)
+        if not track_title_norm:
+            continue
+        track_artist_norm = normalize_text(str(track.get("artist") or ""))
+
+        for entry_idx, entry in enumerate(playlist_entries):
+            if not isinstance(entry, dict):
+                continue
+            entry_url = str(entry.get("url") or "").strip()
+            entry_title = str(entry.get("title") or "").strip()
+            if not entry_url or not entry_title or entry_title in ("[Deleted video]", "[Private video]"):
+                continue
+
+            entry_title_norm = _normalize_playlist_entry_title(entry_title, track_artist_norm)
+            raw_entry_norm = normalize_text(strip_video_suffixes(entry_title).strip() or entry_title)
+            sim = float(fuzz.token_sort_ratio(track_title_norm, entry_title_norm)) if entry_title_norm else 0.0
+            if raw_entry_norm and raw_entry_norm != entry_title_norm:
+                sim = max(sim, float(fuzz.token_sort_ratio(track_title_norm, raw_entry_norm)))
+
+            if sim < 72.0:
+                continue
+
+            pos_bonus = 10.0 if (same_count and track_idx == entry_idx) else 0.0
+            candidate_pairs.append((sim + pos_bonus, sim, track_idx, entry_idx))
+
+    candidate_pairs.sort(key=lambda row: (row[0], row[1], -row[2], -row[3]), reverse=True)
+
+    matched: dict[int, dict[str, Any]] = {}
+    used_entries: set[int] = set()
+    for _eff_score, base_sim, track_idx, entry_idx in candidate_pairs:
+        if track_idx in matched or entry_idx in used_entries:
+            continue
+        used_entries.add(entry_idx)
+        matched[track_idx] = {
+            **playlist_entries[entry_idx],
+            "match_score": round(base_sim, 1),
+        }
+
+    return matched
 
 
 _FALLBACK_PENALTY_MARKERS = (

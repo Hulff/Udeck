@@ -507,6 +507,14 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 seen.add(rel_path)
                 background_tasks.add_task(_safe_trigger_update, rel_path, rescan=rescan)
 
+    llm = LlmRuntime(cfg)
+    albums = MusicBrainzClient(
+        db,
+        user_agent=cfg.musicbrainz_user_agent,
+        cache_ttl_sec=cfg.musicbrainz_cache_ttl_sec,
+        diagnostic_enabled=cfg.diagnostic_intent_log,
+        album_fuzzy_threshold=cfg.album_fuzzy_threshold,
+    )
     jobs = JobManager(
         db,
         cfg.music_dir,
@@ -516,14 +524,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         js_runtime=cfg.js_runtime,
         max_concurrency=cfg.batch_concurrency,
         on_library_file_changed=_on_library_file_changed,
-    )
-    llm = LlmRuntime(cfg)
-    albums = MusicBrainzClient(
-        db,
-        user_agent=cfg.musicbrainz_user_agent,
-        cache_ttl_sec=cfg.musicbrainz_cache_ttl_sec,
-        diagnostic_enabled=cfg.diagnostic_intent_log,
-        album_fuzzy_threshold=cfg.album_fuzzy_threshold,
+        album_client=albums,
     )
 
     @asynccontextmanager
@@ -1238,6 +1239,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             tracks=chosen,
             audio_format=audio_format,
             chat_id=body.chat_id,
+            release_id=payload.get("release_id"),
+            release_group_id=payload.get("release_group_id"),
         )
 
     @app.post("/api/tracks/batch/plan")
