@@ -143,26 +143,15 @@ function mapTrackCover(track: Track, baseUrl: string): Track {
   return { ...track, coverRef: nextCoverRef };
 }
 
-function mapSearchResultCover(result: SearchResult, baseUrl: string): SearchResult {
-  const nextCoverRef = normalizeApiCoverRef(result.coverRef, baseUrl);
-  if (nextCoverRef === result.coverRef) {
-    return result;
+function mapCoverRefField<T extends { coverRef?: string | null }>(item: T, baseUrl: string): T {
+  const nextCoverRef = normalizeApiCoverRef(item.coverRef, baseUrl);
+  if (nextCoverRef === item.coverRef) {
+    return item;
   }
-  if (nextCoverRef === null && result.coverRef === undefined) {
-    return result;
+  if (nextCoverRef === null && item.coverRef === undefined) {
+    return item;
   }
-  return { ...result, coverRef: nextCoverRef };
-}
-
-function mapCandidateCover<T extends { coverRef?: string | null }>(candidate: T, baseUrl: string): T {
-  const nextCoverRef = normalizeApiCoverRef(candidate.coverRef, baseUrl);
-  if (nextCoverRef === candidate.coverRef) {
-    return candidate;
-  }
-  if (nextCoverRef === null && candidate.coverRef === undefined) {
-    return candidate;
-  }
-  return { ...candidate, coverRef: nextCoverRef };
+  return { ...item, coverRef: nextCoverRef };
 }
 
 /** Normalize coverRef on a DownloadJob and its review candidates against the active base URL. */
@@ -171,7 +160,7 @@ export function normalizeDownloadJobCover(job: DownloadJob, baseUrl = "/local-ap
     job.coverRef ?? (job.trackId ? `/api/tracks/${encodeURIComponent(job.trackId)}/cover` : null);
   const nextCoverRef = normalizeApiCoverRef(fallbackRawCover, baseUrl);
   const nextCandidates = job.needs_review_candidates
-    ? job.needs_review_candidates.map((cand) => mapCandidateCover(cand, baseUrl))
+    ? job.needs_review_candidates.map((cand) => mapCoverRefField(cand, baseUrl))
     : job.needs_review_candidates;
 
   const coverChanged =
@@ -284,7 +273,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     });
     const parsed = SearchResultSchema.array()
       .parse(rows)
-      .map((item) => mapSearchResultCover(item, this.baseUrl));
+      .map((item) => mapCoverRefField(item, this.baseUrl));
     this.searchCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: parsed });
     return parsed;
   }
@@ -629,7 +618,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     }
     return {
       ...parsed,
-      fallback_candidates: parsed.fallback_candidates.map((item) => mapSearchResultCover(item, this.baseUrl)),
+      fallback_candidates: parsed.fallback_candidates.map((item) => mapCoverRefField(item, this.baseUrl)),
     };
   }
 

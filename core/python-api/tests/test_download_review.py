@@ -375,7 +375,8 @@ def test_resolve_review_actions_and_ttl_expiry_and_security(tmp_path: Path, monk
         assert len(j1["needs_review_candidates"]) == 2
         cand1 = j1["needs_review_candidates"][0]
         assert cand1["id"].startswith("cand_")
-        assert set(cand1.keys()) == {"id", "title", "artist", "durationSec", "similarity"}
+        assert set(cand1.keys()) == {"id", "title", "artist", "durationSec", "similarity", "coverRef"}
+        assert cand1["coverRef"] == f"/api/candidates/{cand1['id']}/cover"
 
         # keep_existing / download_anyway rejected when reviewReason != already_in_library
         bad_keep = client.post(f"/api/jobs/{j1['job_id']}/resolve", json={"type": "keep_existing"}, headers=headers)

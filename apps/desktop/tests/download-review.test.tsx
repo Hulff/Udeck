@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DownloadJob, ReviewAction } from "@udeck/contracts";
+import type { ChatMessage, DownloadJob, ReviewAction } from "@udeck/contracts";
 import { App } from "../src/App";
+import { ChatMessageList } from "../src/components/ChatMessageList";
 import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
 import { ReviewJobCard } from "../src/components/ReviewJobCard";
 import { HttpEngine } from "../src/engine/httpEngine";
@@ -909,5 +910,84 @@ describe("Download review (needs_review) Stage 3", () => {
     const queueWithoutCover = screen.getByTestId("download-job-job-cov-queue-fallback");
     expect(queueWithoutCover.querySelector("img")).toBeNull();
     expect(queueWithoutCover.querySelector("svg")).not.toBeNull();
+  });
+
+  it("renders CoverImage in ChatMessageList search results with clean SVG fallback", () => {
+    const validCoverDataUri =
+      "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'/%3E";
+    const noop = () => undefined;
+
+    const messages: ChatMessage[] = [
+      {
+        id: "msg-search-cov",
+        role: "app",
+        requestId: "req-search-cov",
+        mode: "track",
+        query: "Queen Under Pressure",
+        normalizedQuery: "queen under pressure",
+        text: "Encontrei estas opções.",
+        timestamp: 1760000030000,
+        status: "pending",
+        results: [
+          {
+            id: "dQw4w9WgXcQ",
+            candidate_id: "cand_chat_1",
+            title: "Result With Cover",
+            channel: "Official",
+            duration_sec: 212,
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            thumbnail_url: null,
+            coverRef: validCoverDataUri,
+            similar_in_library: false,
+            similar_track_title: null,
+          },
+          {
+            id: "AbCdEfGhI_1",
+            candidate_id: "cand_chat_2",
+            title: "Result Without Cover",
+            channel: "Official",
+            duration_sec: 215,
+            url: "https://www.youtube.com/watch?v=AbCdEfGhI_1",
+            thumbnail_url: null,
+            coverRef: null,
+            similar_in_library: false,
+            similar_track_title: null,
+          },
+        ],
+      },
+    ];
+
+    render(
+      <ChatMessageList
+        messages={messages}
+        busy={false}
+        expandedCommands={{}}
+        onRetrySearch={noop}
+        onShowAnyway={noop}
+        onDownloadResult={noop}
+        onReopenMessage={noop}
+        onRetryLive={noop}
+        onSelectAlbumArtist={noop}
+        onToggleOtherAlbumTypes={noop}
+        onSelectAlbumCandidate={noop}
+        onUpdateEmptyAlbumArtist={noop}
+        onRetryEmptyAlbumSearch={noop}
+        onSelectArtistCandidate={noop}
+        onSelectLatestChoice={noop}
+      />,
+    );
+
+    const cards = document.querySelectorAll(".result-card");
+    expect(cards).toHaveLength(2);
+    const firstImg = cards[0].querySelector("img");
+    expect(firstImg).not.toBeNull();
+    expect(firstImg?.getAttribute("src")).toBe(validCoverDataUri);
+
+    expect(cards[1].querySelector("img")).toBeNull();
+    expect(cards[1].querySelector("svg")).not.toBeNull();
+
+    fireEvent.error(firstImg!);
+    expect(cards[0].querySelector("img")).toBeNull();
+    expect(cards[0].querySelector("svg")).not.toBeNull();
   });
 });
