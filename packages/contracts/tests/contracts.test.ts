@@ -885,4 +885,16 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(parsed.clarification_options).toHaveLength(2);
     expect(parsed.clarification_options[1]?.intent).toBe("download_tracks");
   });
+
+  it("accepts null fallback_source and fallback_candidates in IntentProposalSchema", () => {
+    const parsed = IntentProposalSchema.parse({
+      intent: "search_track",
+      slots: { track: "Samurai", artist: "Djavan" },
+      source: "llm",
+      fallback_source: null,
+      fallback_candidates: null,
+    });
+    expect(parsed.fallback_source).toBeNull();
+    expect(parsed.fallback_candidates).toBeNull();
+  });
 });

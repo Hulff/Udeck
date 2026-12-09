@@ -341,7 +341,7 @@ export const IntentProposalSchema = z.object({
   clarification_options: z.array(ClarificationOptionSchema).default([]),
   fallback_notice: z.string().nullable().optional(),
   fallback_source: z.enum(["youtube_top3"]).nullable().optional(),
-  fallback_candidates: z.array(SearchResultSchema).optional(),
+  fallback_candidates: z.array(SearchResultSchema).nullable().optional(),
   diagnostic_id: z.string().optional(),
 });
 export type IntentProposal = z.infer<typeof IntentProposalSchema>;
