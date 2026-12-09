@@ -9,7 +9,7 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import { Brain, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { cn } from "../../lib/cn";
 
 interface ReasoningContextValue {
@@ -141,12 +141,11 @@ export function ReasoningTrigger({
         }
       }}
       className={cn(
-        "inline-flex items-center gap-2 min-h-[44px] px-3 py-2 rounded-[10px] border border-border bg-surface text-text-muted hover:text-text hover:border-border-strong text-[12px] font-medium justify-self-start transition-colors",
+        "inline-flex items-center gap-1.5 min-h-[44px] px-1 py-2 bg-transparent border-0 text-text-muted hover:text-text text-[13px] font-normal justify-self-start transition-colors",
         className,
       )}
       {...props}
     >
-      <Brain size={14} className="shrink-0 text-accent" aria-hidden="true" />
       <span>{children ?? getThinkingMessage(isStreaming, durationSeconds)}</span>
       <ChevronDown
         size={14}
@@ -170,7 +169,7 @@ export function ReasoningContent({ className, children, ...props }: ReasoningCon
     <div
       data-testid="ai-reasoning-content"
       className={cn(
-        "rounded-[10px] border border-border bg-surface px-3.5 py-2.5 text-[12px] text-text-muted leading-relaxed whitespace-pre-wrap break-words",
+        "ml-1.5 pl-4 py-1 border-l border-border text-[13px] text-text-muted leading-relaxed whitespace-pre-wrap break-words",
         className,
       )}
       {...props}

@@ -8,7 +8,7 @@ import {
   type LiHTMLAttributes,
   type ReactNode,
 } from "react";
-import { AudioLines, BookOpen, ChevronDown, Disc3 } from "lucide-react";
+import { ChevronDown, Globe } from "lucide-react";
 import { cn } from "../../lib/cn";
 
 interface SourcesContextValue {
@@ -77,7 +77,7 @@ export interface SourcesTriggerProps extends ButtonHTMLAttributes<HTMLButtonElem
 /** Accessible >=44px trigger summarizing consulted source count in pt-BR. */
 export function SourcesTrigger({ count, className, children, onClick, ...props }: SourcesTriggerProps) {
   const { isOpen, setIsOpen } = useSourcesContext();
-  const label = `${count} ${count === 1 ? "fonte" : "fontes"}`;
+  const label = `Usou ${count} ${count === 1 ? "fonte" : "fontes"}`;
 
   return (
     <button
@@ -91,12 +91,12 @@ export function SourcesTrigger({ count, className, children, onClick, ...props }
         }
       }}
       className={cn(
-        "inline-flex items-center gap-2 min-h-[44px] px-3 py-2 rounded-[10px] border border-border bg-surface text-text-muted hover:text-text hover:border-border-strong text-[12px] font-medium justify-self-start transition-colors",
+        "inline-flex items-center gap-2 min-h-[44px] px-1 py-2 bg-transparent border-0 text-text-muted hover:text-text text-[13px] font-normal justify-self-start transition-colors",
         className,
       )}
       {...props}
     >
-      <BookOpen size={14} className="shrink-0 text-accent" aria-hidden="true" />
+      <Globe size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
       <span>{children ?? label}</span>
       <ChevronDown
         size={14}
@@ -120,7 +120,7 @@ export function SourcesContent({ className, children, ...props }: SourcesContent
     <ul
       data-testid="ai-sources-content"
       className={cn(
-        "rounded-[10px] border border-border bg-surface p-2.5 grid gap-1.5 list-none m-0",
+        "ml-2 pl-4 py-1 border-l border-border grid gap-2 list-none m-0",
         className,
       )}
       {...props}
@@ -157,30 +157,15 @@ export function Source({ provider, label, detail, className, ...props }: SourceP
     <li
       data-testid={`ai-source-${provider}`}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-bg px-3 py-2 text-[12px]",
+        "flex flex-wrap items-center gap-1.5 text-[13px] text-text-muted",
         className,
       )}
       {...props}
     >
-      <div className="flex items-center gap-2 min-w-0">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1 rounded-[6px] border px-2 py-0.5 text-[11px] font-medium shrink-0",
-            meta.badgeClass,
-          )}
-        >
-          {provider === "musicbrainz" ? (
-            <Disc3 size={12} aria-hidden="true" />
-          ) : (
-            <AudioLines size={12} aria-hidden="true" />
-          )}
-          <span>{meta.name}</span>
-        </span>
-        <span className="text-text font-medium truncate">{label}</span>
-      </div>
-      <span className="text-text-muted text-[11px]">
-        {detail ? `${meta.scope} · ${detail}` : meta.scope}
-      </span>
+      <span className="truncate">{label}</span>
+      <span aria-hidden="true">|</span>
+      <span>{meta.name}</span>
+      {detail ? <span className="text-text-muted">({detail})</span> : null}
     </li>
   );
 }
