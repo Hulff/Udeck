@@ -66,6 +66,7 @@ export interface UdeckEngine {
   planCleanup(filter: ChatFilter): Promise<PlanCard>;
   executeCleanup(planId: string): Promise<ActivityLogEntry>;
   listActivity(): Promise<ActivityLogEntry[]>;
+  clearActivity?(): Promise<{ cleared: number }>;
   undoActivity(activityId?: string): Promise<ActivityLogEntry>;
   purgeExpiredTrash(): Promise<{ purged: number }>;
   parseQuery(

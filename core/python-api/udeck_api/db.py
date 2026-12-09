@@ -639,6 +639,12 @@ class Database:
             self._conn.execute("DELETE FROM activity_log WHERE id = ?", (activity_id,))
             self._conn.commit()
 
+    def clear_activity(self) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM activity_log")
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     # --- Plans ---
     def insert_plan(self, plan_id: str, kind: str, payload_json: str, created_at: int, expires_at: int) -> None:
         with self._lock:

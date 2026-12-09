@@ -499,6 +499,43 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     ) -> None:
         await _safe_trigger_update(rel_path, rescan=rescan)
 
+    async def _safe_remove_from_player(
+        track_ids: list[str], file_paths: list[str]
+    ) -> None:
+        try:
+            result = playback.remove_tracks_from_queue(
+                track_ids=track_ids, file_paths=file_paths
+            )
+            if inspect.isawaitable(result):
+                await asyncio.wait_for(result, timeout=2.0)
+        except Exception:
+            pass
+
+    def _schedule_remove_from_player(
+        background_tasks: BackgroundTasks,
+        track_ids: list[str],
+        file_paths: list[str],
+    ) -> None:
+        clean_ids = [str(tid).strip() for tid in track_ids if tid and str(tid).strip()]
+        clean_paths = [str(p).strip() for p in file_paths if p and str(p).strip()]
+        if not clean_ids and not clean_paths:
+            return
+        background_tasks.add_task(_safe_remove_from_player, clean_ids, clean_paths)
+
+    def _trashed_ids_from_entry(
+        entry: dict[str, Any], fallback_ids: list[str]
+    ) -> list[str]:
+        moved_items = (entry.get("before_state") or {}).get("moved")
+        if isinstance(moved_items, list):
+            return [
+                str(m["track"]["id"])
+                for m in moved_items
+                if isinstance(m, dict)
+                and isinstance(m.get("track"), dict)
+                and m["track"].get("id")
+            ]
+        return [str(tid) for tid in fallback_ids]
+
     def _schedule_library_updates(
         background_tasks: BackgroundTasks,
         paths: list[str | Path],
@@ -532,6 +569,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         album_client=albums,
         trash_dir=cfg.trash_dir,
         retention_days=cfg.retention_days,
+        playback=playback,
     )
 
     @asynccontextmanager
@@ -1793,6 +1831,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         ]
         last_entry: dict[str, Any] | None = None
         affected_paths: list[str] = []
+        trashed_paths: list[str] = []
         rescan_paths: list[str] = []
         try:
             for act in payload["actions"]:
@@ -1893,11 +1932,14 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 last_entry = move_tracks_to_trash(
                     db, cfg.trash_dir, trash_ids, action_name="move_to_trash",retention_days=cfg.retention_days
                 )
-                affected_paths.extend(str(p) for p in last_entry.get("targets", []))
+                trashed_paths = [str(p) for p in last_entry.get("targets", [])]
+                affected_paths.extend(trashed_paths)
         except KeyError as exc:
             raise HTTPException(
                 status_code=404, detail="Faixa não encontrada. Atualize a biblioteca."
             ) from exc
+        if trash_ids:
+            _schedule_remove_from_player(background_tasks, trash_ids, trashed_paths)
         _schedule_library_updates(background_tasks, affected_paths)
         if rescan_paths:
             _schedule_library_updates(background_tasks, rescan_paths, rescan=True)
@@ -1930,9 +1972,13 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             action_name="cleanup",
             retention_days=cfg.retention_days,
         )
-        _schedule_library_updates(
-            background_tasks, [str(p) for p in entry.get("targets", [])]
+        trashed_paths = [str(p) for p in entry.get("targets", [])]
+        _schedule_remove_from_player(
+            background_tasks,
+            _trashed_ids_from_entry(entry, payload["track_ids"]),
+            trashed_paths,
         )
+        _schedule_library_updates(background_tasks, trashed_paths)
         return entry
 
     @app.post("/api/tracks/tags/bulk")
@@ -2126,14 +2172,22 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             action_name="move_to_trash",
             retention_days=cfg.retention_days,
         )
-        _schedule_library_updates(
-            background_tasks, [str(p) for p in entry.get("targets", [])]
+        trashed_paths = [str(p) for p in entry.get("targets", [])]
+        _schedule_remove_from_player(
+            background_tasks,
+            _trashed_ids_from_entry(entry, payload["track_ids"]),
+            trashed_paths,
         )
+        _schedule_library_updates(background_tasks, trashed_paths)
         return entry
 
     @app.get("/api/activity")
     def api_list_activity() -> list[dict[str, Any]]:
         return db.list_activity()
+
+    @app.delete("/api/activity")
+    def api_clear_activity() -> dict[str, int]:
+        return {"cleared": db.clear_activity()}
 
     @app.post("/api/activity/undo")
     def api_undo_activity(

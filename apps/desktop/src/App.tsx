@@ -110,6 +110,7 @@ type ReviewPlan =
   | { type: "remove_index"; track: Track }
   | { type: "cancel_batch"; batchId: string; title: string; activeCount: number }
   | { type: "clear_chat" }
+  | { type: "clear_history" }
   | { type: "bulk_edit"; bulkPlan: BulkEditPlan; tracks: Track[] };
 type DownloadStreamState = "inactive" | "connecting" | "connected" | "disconnected";
 
@@ -1374,6 +1375,25 @@ export function App({
 
   async function confirmPlan() {
     if (!plan) return;
+    if (plan.type === "clear_history") {
+      setBusy(true);
+      try {
+        await engine.clearActivity?.();
+        setActivity([]);
+        setArchivedThreads([]);
+        setExpandedArchivedId(null);
+        setPlan(null);
+        notify.info({
+          title: "Histórico limpo",
+          description: "Os registros do histórico local foram removidos.",
+        });
+      } catch (error) {
+        reportFailure("Não foi possível limpar o histórico", error);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (plan.type === "clear_chat") {
       setBusy(true);
       try {
@@ -1601,7 +1621,7 @@ export function App({
   }
 
   function cancelActivePlan() {
-    if (plan?.type === "clear_chat") {
+    if (plan?.type === "clear_chat" || plan?.type === "clear_history") {
       setPlan(null);
       return;
     }
@@ -4695,18 +4715,28 @@ export function App({
                       onRefresh={() => void refreshActivePage("history")}
                       refreshing={refreshing}
                     />
-                    <div className="filter-row" role="group" aria-label="Filtrar histórico">
-                      {["Tudo", "Downloads", "Limpeza", "Edições"].map((item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          className={filter === item ? "selected" : ""}
-                          aria-pressed={filter === item}
-                          onClick={() => setFilter(item)}
-                        >
-                          {item}
-                        </button>
-                      ))}
+                    <div className="filter-row flex flex-wrap items-center justify-between gap-2" role="group" aria-label="Filtrar histórico">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {["Tudo", "Downloads", "Limpeza", "Edições"].map((item) => (
+                          <button
+                            key={item}
+                            type="button"
+                            className={filter === item ? "selected" : ""}
+                            aria-pressed={filter === item}
+                            onClick={() => setFilter(item)}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px]"
+                        disabled={busy || (activity.length === 0 && archivedThreads.length === 0)}
+                        onClick={() => setPlan({ type: "clear_history" })}
+                      >
+                        Limpar histórico
+                      </button>
                     </div>
                     {archivedThreads.length > 0 && (
                       <div className="history-group mb-6" data-testid="archived-threads-history">
@@ -5374,6 +5404,8 @@ export function App({
                     ? "Remover do índice"
                     : plan.type === "cancel_batch"
                       ? "Cancelar lote"
+                      : plan.type === "clear_history"
+                        ? "Limpar histórico"
                       : plan.type === "clear_chat"
                         ? "Limpar conversa"
                         : plan.type === "bulk_edit"
@@ -5399,6 +5431,8 @@ export function App({
                   ? "Remover do índice"
                   : plan.type === "cancel_batch"
                     ? "Confirmar cancelamento do lote"
+                    : plan.type === "clear_history"
+                      ? "Limpar registros do histórico local"
                     : plan.type === "clear_chat"
                       ? "Confirmar limpeza da conversa"
                       : plan.type === "bulk_edit"
@@ -5426,6 +5460,8 @@ export function App({
                   ? "O registro será removido da biblioteca local. O histórico e os arquivos no disco não serão alterados."
                   : plan.type === "cancel_batch"
                     ? `Os ${plan.activeCount} downloads pendentes ou ativos deste lote serão cancelados. As faixas já concluídas permanecem na biblioteca.`
+                    : plan.type === "clear_history"
+                      ? "Os registros de atividade local e conversas arquivadas serão removidos. Suas músicas e arquivos na biblioteca ou na lixeira (.trash) não serão alterados."
                     : plan.type === "clear_chat"
                       ? "Todas as mensagens da conversa atual serão removidas deste dispositivo. Seus arquivos e downloads não serão afetados."
                       : plan.type === "bulk_edit"
@@ -5518,6 +5554,8 @@ export function App({
                       ? `${plan.track.title}${plan.track.artist ? ` — ${plan.track.artist}` : ""}`
                       : plan.type === "cancel_batch"
                         ? `${plan.title} · ${plan.activeCount} faixas em andamento`
+                        : plan.type === "clear_history"
+                          ? `${activity.length} registros e ${archivedThreads.length} conversas arquivadas`
                         : plan.type === "clear_chat"
                           ? `${messages.length} mensagens na conversa atual`
                           : plan.type === "retry"
@@ -5566,6 +5604,8 @@ export function App({
                       ? "Remover do índice"
                       : plan.type === "cancel_batch"
                         ? "Confirmar cancelamento"
+                        : plan.type === "clear_history"
+                          ? "Limpar histórico"
                         : plan.type === "clear_chat"
                           ? "Limpar conversa"
                           : plan.type === "bulk_edit"

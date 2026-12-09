@@ -210,6 +210,7 @@ class JobManager:
         album_client: Any | None = None,
         trash_dir: Path | None = None,
         retention_days: int = 30,
+        playback: Any | None = None,
     ) -> None:
         self.db = db
         self.music_dir = music_dir
@@ -222,6 +223,7 @@ class JobManager:
         self.max_concurrency = max(1, int(max_concurrency))
         self.on_library_file_changed = on_library_file_changed
         self.album_client = album_client
+        self._playback = playback
         self._cancel_flags: dict[str, threading.Event] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1009,6 +1011,11 @@ class JobManager:
                 job["track_id"] = persisted_id
                 job["output_path"] = str(out_path)
                 if replace_track_id and persisted_id != replace_track_id:
+                    prev_path_str = (
+                        str(prev_track.get("path") or "").strip()
+                        if prev_track and prev_track.get("path")
+                        else ""
+                    )
                     await asyncio.to_thread(
                         move_tracks_to_trash,
                         self.db,
@@ -1017,6 +1024,18 @@ class JobManager:
                         action_name="move_to_trash",
                         retention_days=self.retention_days,
                     )
+                    if self._playback is not None and hasattr(
+                        self._playback, "remove_tracks_from_queue"
+                    ):
+                        try:
+                            remove_res = self._playback.remove_tracks_from_queue(
+                                track_ids=[replace_track_id],
+                                file_paths=[prev_path_str] if prev_path_str else [],
+                            )
+                            if inspect.isawaitable(remove_res):
+                                await remove_res
+                        except Exception:
+                            pass
                     await self._notify_library_file_changed(None, rescan=True)
                 else:
                     await self._notify_library_file_changed(out_path, rescan=False)

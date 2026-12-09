@@ -823,6 +823,11 @@ def test_playback_service_offline_and_library_outside_mpd(tmp_path: Path) -> Non
 
         # Safe fire-and-forget when offline
         await offline_service.trigger_update("Artist/Track.mp3")
+        await offline_service.remove_tracks_from_queue(
+            track_ids=["t1"],
+            file_paths=[str(lib_dir / "Artist/Track.mp3")],
+        )
+        await offline_service.remove_tracks_from_queue()
 
         with pytest.raises(MpdOfflineError):
             await offline_service.pause()
@@ -853,6 +858,110 @@ def test_playback_service_offline_and_library_outside_mpd(tmp_path: Path) -> Non
                 await outside_service.play(["t1"])
         finally:
             await outside_service.stop()
+            await server.stop()
+
+    asyncio.run(_run())
+
+
+def test_remove_tracks_from_queue_deletes_descending_stops_when_empty_and_refreshes_state(
+    tmp_path: Path,
+) -> None:
+    async def _run() -> None:
+        mpd_dir = tmp_path / "mpd_root"
+        lib_dir = mpd_dir / "Udeck"
+        lib_dir.mkdir(parents=True)
+        sock = tmp_path / "mpd.socket"
+
+        tracks: dict[str, dict[str, Any]] = {
+            "t1": {
+                "id": "t1",
+                "path": str(lib_dir / "Artist 1" / "One.opus"),
+                "title": "One",
+                "artist": "Artist 1",
+                "duration_sec": 180,
+            },
+            "t2": {
+                "id": "t2",
+                "path": str(lib_dir / "Artist 2" / "Two.m4a"),
+                "title": "Two",
+                "artist": "Artist 2",
+                "duration_sec": 210,
+            },
+            "t3": {
+                "id": "t3",
+                "path": str(lib_dir / "Artist 3" / "Three.mp3"),
+                "title": "Three",
+                "artist": "Artist 3",
+                "duration_sec": 150,
+            },
+        }
+        by_rel = {
+            "Artist 1/One.opus": tracks["t1"],
+            "Artist 2/Two.m4a": tracks["t2"],
+            "Artist 3/Three.mp3": tracks["t3"],
+        }
+
+        mock_state = MockMpdState(
+            music_directory=mpd_dir,
+            library={
+                "Udeck/Artist 1/One.opus": MockTrackMeta("One", "Artist 1", 180.0),
+                "Udeck/Artist 2/Two.m4a": MockTrackMeta("Two", "Artist 2", 210.0),
+                "Udeck/Artist 3/Three.mp3": MockTrackMeta("Three", "Artist 3", 150.0),
+            },
+        )
+        server = MockMpdServer(sock, mock_state)
+        await server.start()
+
+        service = PlaybackService(
+            lib_dir,
+            endpoint=server.make_endpoint(),
+            resolve_track_by_id=lambda tid: tracks.get(tid),
+            resolve_track_by_rel_path=lambda rel: by_rel.get(rel),
+            idle_timeout=5.0,
+        )
+
+        try:
+            st = await service.play(["t1", "t2", "t3"], start_index=0)
+            assert st["status"] == "play"
+            assert st["trackId"] == "t1"
+            assert [item["trackId"] for item in await service.get_queue()] == ["t1", "t2", "t3"]
+
+            # Simulate t3 already removed from DB while t1 is matched by trackId
+            t3_path = tracks.pop("t3")["path"]
+            by_rel.pop("Artist 3/Three.mp3")
+
+            sub = service.subscribe()
+            mock_state.commands_seen.clear()
+
+            await service.remove_tracks_from_queue(
+                track_ids=["t1"],
+                file_paths=[t3_path],
+            )
+
+            delete_cmds = [cmd for cmd in mock_state.commands_seen if cmd and cmd[0] == "delete"]
+            assert delete_cmds == [["delete", "2"], ["delete", "0"]]
+            assert ["stop"] not in mock_state.commands_seen
+
+            remaining_queue = await service.get_queue()
+            assert [item["trackId"] for item in remaining_queue] == ["t2"]
+
+            pushed_mid = await asyncio.wait_for(sub.get(), timeout=2.0)
+            assert pushed_mid["status"] == "play"
+            assert pushed_mid["trackId"] == "t2"
+
+            # Removing the last remaining track must stop playback and broadcast stop state
+            mock_state.commands_seen.clear()
+            await service.remove_tracks_from_queue(track_ids=["t2"])
+            assert ["delete", "0"] in mock_state.commands_seen
+            assert ["stop"] in mock_state.commands_seen
+            assert await service.get_queue() == []
+
+            pushed_empty = await asyncio.wait_for(sub.get(), timeout=2.0)
+            assert pushed_empty["status"] == "stop"
+            assert pushed_empty["trackId"] is None
+            sub.close()
+        finally:
+            await service.stop()
             await server.stop()
 
     asyncio.run(_run())

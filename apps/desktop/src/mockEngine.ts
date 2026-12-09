@@ -159,6 +159,7 @@ const duplicatePaths: Record<string, Record<number, string>> = {
   },
 };
 const pendingDuplicatePlans = new Map<string, PlanCard>();
+const pendingDuplicateTrashIds = new Map<string, string[]>();
 const pendingMockTrashPlans = new Map<string, { plan: PlanCard; trackIds: string[] }>();
 const pendingMockCoverPlans = new Map<string, { plan: PlanCard; trackIds: string[] }>();
 const pendingMockAlbumPlans = new Map<string, AlbumPlanResponse>();
@@ -962,6 +963,82 @@ function emitPlayerState(): void {
   for (const listener of playerListeners) {
     listener({ ...snapshot });
   }
+}
+
+function stopMockQueueWhenEmptyOrOffline(): void {
+  if (mpdOffline) {
+    stopPlaybackTimer();
+    currentQueueIndex = -1;
+    playerState = {
+      ...playerState,
+      trackId: null,
+      songId: null,
+      elapsedSec: 0,
+      durationSec: 0,
+      queueVersion: playerState.queueVersion + 1,
+    };
+    emitPlayerState();
+    return;
+  }
+  stopAtQueueEnd(true);
+}
+
+function removeTracksFromMockQueue(trackIds: Iterable<string>): void {
+  const idSet = new Set(Array.from(trackIds, (id) => id.trim()).filter(Boolean));
+  if (idSet.size === 0 || playbackQueue.length === 0) return;
+
+  const hasMatch = playbackQueue.some((item) => item.trackId !== null && idSet.has(item.trackId));
+  if (!hasMatch) return;
+
+  const prevQueue = playbackQueue;
+  const currentItem =
+    currentQueueIndex >= 0 && currentQueueIndex < prevQueue.length ? prevQueue[currentQueueIndex] : null;
+  const currentWasDeleted = Boolean(
+    currentItem && currentItem.trackId !== null && idSet.has(currentItem.trackId),
+  );
+  const keptBeforeCurrent =
+    currentItem !== null
+      ? prevQueue.slice(0, currentQueueIndex).filter((item) => !item.trackId || !idSet.has(item.trackId)).length
+      : 0;
+
+  playbackQueue = prevQueue.filter((item) => !item.trackId || !idSet.has(item.trackId));
+  recalculateQueuePositions();
+
+  if (playbackQueue.length === 0) {
+    stopMockQueueWhenEmptyOrOffline();
+    return;
+  }
+
+  if (currentItem === null) {
+    currentQueueIndex = -1;
+    playerState = { ...playerState, queueVersion: playerState.queueVersion + 1 };
+    emitPlayerState();
+    return;
+  }
+
+  if (!currentWasDeleted) {
+    currentQueueIndex = keptBeforeCurrent;
+    playerState = { ...playerState, queueVersion: playerState.queueVersion + 1 };
+    emitPlayerState();
+    return;
+  }
+
+  if (keptBeforeCurrent >= playbackQueue.length) {
+    stopMockQueueWhenEmptyOrOffline();
+    return;
+  }
+
+  currentQueueIndex = keptBeforeCurrent;
+  const nextItem = playbackQueue[keptBeforeCurrent];
+  playerState = {
+    ...playerState,
+    trackId: nextItem.trackId,
+    songId: nextItem.songId ?? null,
+    elapsedSec: 0,
+    durationSec: nextItem.durationSec ?? 0,
+    queueVersion: playerState.queueVersion + 1,
+  };
+  emitPlayerState();
 }
 
 function stopPlaybackTimer(): void {
@@ -1804,6 +1881,7 @@ export const mockEngine: PrototypePlaybackEngine = {
             undone: false,
           });
         }
+        removeTracksFromMockQueue([doneReplaceId]);
       }
       emitMockJob(doneJob);
       if (doneJob.chatId) {
@@ -2270,6 +2348,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       undone: false,
     };
     activity.unshift(entry);
+    removeTracksFromMockQueue(removedTracks.map((t) => t.id));
     return entry;
   },
   async getCoverSettings(): Promise<{ square_crop: boolean }> {
@@ -2339,6 +2418,11 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
   async listDuplicates() { return duplicateGroups; },
   async listActivity() { return [...activity]; },
+  async clearActivity() {
+    const cleared = activity.length;
+    activity.splice(0, activity.length);
+    return { cleared };
+  },
   async undoActivity(activityId) {
     const index = activityId
       ? activity.findIndex((item) => item.id === activityId && !item.undone)
@@ -2385,11 +2469,30 @@ export const mockEngine: PrototypePlaybackEngine = {
     });
     const plan: PlanCard = { plan_id: `mock-plan-${groupId}-${nextMockPlanId++}`, kind: "duplicates_apply", title: "Mover para .trash", items, expires_at: "2026-12-04T15:00:00Z" };
     pendingDuplicatePlans.set(plan.plan_id, plan);
+    const grp = duplicateGroups.find((g) => g.group_id === groupId);
+    const trashTrackIds = actions
+      .filter((action) => action.type === "move_to_trash")
+      .map((action) => grp?.copies.find((c) => c.index === action.target_index)?.track_id ?? null)
+      .filter((tid): tid is string => Boolean(tid));
+    if (trashTrackIds.length > 0) {
+      pendingDuplicateTrashIds.set(plan.plan_id, trashTrackIds);
+    }
     return plan;
   },
   async applyDuplicatesPlan(planId): Promise<ActivityLogEntry> {
     const plan = pendingDuplicatePlans.get(planId);
     if (!plan || plan.kind !== "duplicates_apply") throw new Error("Unknown mock duplicate plan");
+    const trashTrackIds = pendingDuplicateTrashIds.get(planId) ?? [];
+    pendingDuplicateTrashIds.delete(planId);
+    if (trashTrackIds.length > 0) {
+      const idSet = new Set(trashTrackIds);
+      for (let i = library.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(library[i].id)) {
+          library.splice(i, 1);
+        }
+      }
+      removeTracksFromMockQueue(trashTrackIds);
+    }
     const createdAt = new Date().toISOString();
     const entry: ActivityLogEntry = { id: `mock-trash-${activity.length}`, action: "move_to_trash", targets: plan.items, before_state: { paths: plan.items }, created_at: createdAt, expires_at: new Date(Date.now() + 30 * 86400_000).toISOString(), undone: false };
     activity.unshift(entry);

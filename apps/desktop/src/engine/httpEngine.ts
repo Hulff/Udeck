@@ -568,6 +568,10 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     return ActivityLogEntrySchema.array().parse(await this.call("/api/activity"));
   }
 
+  async clearActivity(): Promise<{ cleared: number }> {
+    return this.call<{ cleared: number }>("/api/activity", { method: "DELETE" });
+  }
+
   async undoActivity(activityId?: string): Promise<ActivityLogEntry> {
     return ActivityLogEntrySchema.parse(await this.call("/api/activity/undo", { method: "POST", body: JSON.stringify({ activity_id: activityId ?? null }) }));
   }

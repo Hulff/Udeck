@@ -1022,16 +1022,140 @@ class PlaybackService:
         except (MpdError, OSError, TimeoutError, ValueError):
             return None
 
-    async def trigger_update(self, rel_path: str | None = None, rescan: bool = False) -> None:
-        """Notify MPD to update/rescan the library or a relative track path (safe no-op when offline)."""
+    def _is_endpoint_unavailable(self) -> bool:
         if self._mode == "managed" and not self._managed.is_running():
-            return
-        if (
+            return True
+        return (
             self._mode == "external"
             and self._endpoint.socket_path is not None
             and supports_unix_sockets()
             and not self._endpoint.socket_path.exists()
-        ):
+        )
+
+    def _normalize_removed_uris(
+        self,
+        file_paths: Sequence[str],
+        mpd_dir: Path | None,
+    ) -> set[str]:
+        """Build normalized relative and MPD URI candidates for removed file paths."""
+        targets: set[str] = set()
+        lib_resolved: Path | None = None
+        for raw in file_paths:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            norm = text.replace("\\", "/").lstrip("/")
+            if norm:
+                targets.add(norm)
+
+            rel: str | None = None
+            candidate = Path(text.replace("\\", "/")).expanduser()
+            try:
+                rel = candidate.relative_to(self.library_root).as_posix()
+            except ValueError:
+                if candidate.is_absolute() or _WINDOWS_DRIVE_RE.match(text):
+                    try:
+                        if lib_resolved is None:
+                            lib_resolved = self.library_root.resolve()
+                        rel = candidate.resolve().relative_to(lib_resolved).as_posix()
+                    except (OSError, ValueError):
+                        rel = None
+                else:
+                    rel = norm
+
+            if rel:
+                rel_clean = rel.replace("\\", "/").lstrip("/")
+                if rel_clean:
+                    targets.add(rel_clean)
+                    if mpd_dir is not None:
+                        try:
+                            mapped = map_library_rel_to_mpd_uri(
+                                self.library_root, mpd_dir, rel_clean
+                            )
+                            if mapped:
+                                targets.add(mapped.replace("\\", "/").lstrip("/"))
+                        except (LibraryOutsideMpdError, ValueError):
+                            pass
+        return targets
+
+    async def remove_tracks_from_queue(
+        self,
+        track_ids: list[str] | None = None,
+        file_paths: list[str] | None = None,
+    ) -> None:
+        """Remove deleted tracks from the MPD queue and stop playback if the queue empties."""
+        target_ids = {
+            str(tid).strip() for tid in (track_ids or []) if tid and str(tid).strip()
+        }
+        raw_paths = [str(p).strip() for p in (file_paths or []) if p and str(p).strip()]
+        if not target_ids and not raw_paths:
+            return
+        if self._is_endpoint_unavailable():
+            return
+
+        async def _op(client: AsyncMpdClient) -> None:
+            queue = await self._refresh_queue_with_client(client)
+            if not queue:
+                return
+            mpd_dir = await self._resolve_mpd_music_dir(client)
+            target_uris = (
+                self._normalize_removed_uris(raw_paths, mpd_dir) if raw_paths else set()
+            )
+
+            positions: set[int] = set()
+            for item in queue:
+                pos = item.get("position")
+                if not isinstance(pos, int):
+                    continue
+                item_tid = item.get("trackId")
+                if item_tid is not None and str(item_tid) in target_ids:
+                    positions.add(pos)
+                    continue
+                item_uri = item.get("uri") or item.get("file")
+                if item_uri and str(item_uri).replace("\\", "/").lstrip("/") in target_uris:
+                    positions.add(pos)
+
+            if target_uris:
+                raw_items = await client.playlistinfo()
+                for idx, raw in enumerate(raw_items):
+                    raw_uri = (
+                        str(raw.get("uri") or raw.get("file") or "")
+                        .replace("\\", "/")
+                        .lstrip("/")
+                    )
+                    if raw_uri and raw_uri in target_uris:
+                        try:
+                            pos = max(0, int(raw.get("Pos", idx)))
+                        except ValueError:
+                            pos = idx
+                        positions.add(pos)
+
+            if not positions:
+                return
+
+            for pos in sorted(positions, reverse=True):
+                await client.delete(pos)
+
+            remaining = await self._refresh_queue_with_client(client)
+            if not remaining:
+                await client.stop()
+            await self._refresh_state_with_client(client)
+
+        try:
+            await self._run_with_cmd_client(
+                _op,
+                timeout=min(self._command_timeout, 0.35),
+                attempts=1,
+            )
+        except (MpdError, OSError, TimeoutError, ValueError, LibraryOutsideMpdError) as exc:
+            logger.debug(
+                "Ignorando falha ao remover faixas da fila do MPD (%s)",
+                type(exc).__name__,
+            )
+
+    async def trigger_update(self, rel_path: str | None = None, rescan: bool = False) -> None:
+        """Notify MPD to update/rescan the library or a relative track path (safe no-op when offline)."""
+        if self._is_endpoint_unavailable():
             return
 
         async def _op(client: AsyncMpdClient) -> None:
