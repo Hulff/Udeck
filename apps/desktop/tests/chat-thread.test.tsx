@@ -165,12 +165,12 @@ describe("Scrollable multi-turn chat history, concurrency safety, persistence, a
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(screen.getByText("Fast Song Track")).toBeInTheDocument());
 
-    // Resolve Slow Song late -> it only updates its own collapsed turn, never attaches to Fast Song
+    // Resolve Slow Song late -> dropped because Slow Song was aborted/superseded by Fast Song
     await act(async () => {
       resolveSlow([makeSearchResult("slow", "Slow Song Studio", "Slow Band")]);
     });
     expect(screen.getByText("Fast Song Track")).toBeInTheDocument();
-    expect(screen.getByText("1 resultado para “Slow Song”")).toBeInTheDocument();
+    expect(screen.getByText("Busca anterior · “Slow Song”")).toBeInTheDocument();
     expect(screen.queryByText("Slow Song Studio")).not.toBeInTheDocument();
   });
 

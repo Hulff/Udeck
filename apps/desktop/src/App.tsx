@@ -369,7 +369,12 @@ export function App({
   const [activeThreadId, setActiveThreadId] = useState(() => makeId("thread"));
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({});
   const [expandedArchivedId, setExpandedArchivedId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusyState] = useState(false);
+  const busyCountRef = useRef(0);
+  function setBusy(next: boolean) {
+    busyCountRef.current = Math.max(0, busyCountRef.current + (next ? 1 : -1));
+    setBusyState(busyCountRef.current > 0);
+  }
   const [refreshing, setRefreshing] = useState(false);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
   const [downloadPlanPreviewVisible, setDownloadPlanPreviewVisible] = useState(true);
@@ -407,6 +412,10 @@ export function App({
   const [connection, setConnection] = useState<ConnectionState>(
     engineOverride || initialEngineMode === "demo" ? "connected" : "connecting",
   );
+  const connectionRef = useRef<ConnectionState>(connection);
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
   const [chatHydrationTick, setChatHydrationTick] = useState(0);
   const [playerState, setPlayerState] = useState<PlayerState>(createDefaultPlayerState);
   const [queue, setQueue] = useState<QueueItem[]>([]);
@@ -441,6 +450,7 @@ export function App({
   const isComposingRef = useRef(false);
   const doubleSubmitRef = useRef<{ stamp: number; text: string }>({ stamp: 0, text: "" });
   const inFlightControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const activeTurnRequestIdRef = useRef<string | null>(null);
   const chatHydratedRef = useRef(false);
   const shouldPersistChatRef = useRef(false);
   const initialRouteChatIdRef = useRef<string | null>(parseLocationState().chatId);
@@ -489,9 +499,11 @@ export function App({
   async function retryConnection(explicit = false) {
     if (explicit) demoChosenRef.current = false;
     if (engineOverride) {
+      connectionRef.current = "connected";
       setConnection("connected");
       return;
     }
+    connectionRef.current = "connecting";
     setConnection("connecting");
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 4000);
@@ -508,9 +520,11 @@ export function App({
       if (!response.ok) throw new Error(`API respondeu ${response.status}`);
       const body = (await response.json()) as { status?: string };
       if (body.status !== "ok") throw new Error("Resposta de saúde da API inválida");
+      connectionRef.current = "connected";
       setConnection("connected");
       if (!demoChosenRef.current) setEngineMode("api");
     } catch {
+      connectionRef.current = "disconnected";
       setConnection("disconnected");
     } finally {
       window.clearTimeout(timeout);
@@ -1163,16 +1177,27 @@ export function App({
     inFlightControllersRef.current.clear();
   }
 
+  function isAbortError(error: unknown): boolean {
+    return (error instanceof DOMException || error instanceof Error) && error.name === "AbortError";
+  }
+
+  function isStaleTurn(requestId: string, signal?: AbortSignal): boolean {
+    return (
+      Boolean(signal?.aborted) ||
+      (activeTurnRequestIdRef.current !== null && activeTurnRequestIdRef.current !== requestId)
+    );
+  }
+
   function chooseDemo() {
     demoChosenRef.current = true;
     setEngineMode("demo");
   }
 
   function reportFailure(action: string, error: unknown, onRetry?: () => void) {
-    if (error instanceof DOMException && error.name === "AbortError") return;
-    if (error instanceof Error && error.name === "AbortError") return;
+    if (isAbortError(error)) return;
     const detail = error instanceof Error ? error.message : "Tente de novo.";
     if (engineMode === "api" && !engineOverride && error instanceof TypeError) {
+      connectionRef.current = "disconnected";
       setConnection("disconnected");
     }
     if (/track not found|faixa não encontrada/i.test(detail)) {
@@ -1197,7 +1222,7 @@ export function App({
 
   async function refreshActivePage(targetPage: Page = pageRef.current, silent = false) {
     if (targetPage === "chat") return;
-    if (engineMode === "api" && connection !== "connected") return;
+    if (engineMode === "api" && connectionRef.current !== "connected") return;
     if (!silent) setRefreshing(true);
     try {
       if (targetPage === "library") {
@@ -1874,6 +1899,9 @@ export function App({
           audio_format: preferredFormat,
         }),
       ]);
+      if (opts?.requestId ? isStaleTurn(opts.requestId, opts.signal) : Boolean(opts?.signal?.aborted)) {
+        return;
+      }
       if (opts?.messageId && opts?.requestId) {
         updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
           ...msg,
@@ -1901,6 +1929,12 @@ export function App({
         manualPositions: {},
       });
     } catch (error) {
+      if (
+        isAbortError(error) ||
+        (opts?.requestId ? isStaleTurn(opts.requestId, opts.signal) : Boolean(opts?.signal?.aborted))
+      ) {
+        return;
+      }
       reportFailure("Não foi possível carregar o álbum", error, () => void openAlbumPlan(candidate, opts));
     } finally {
       setBusy(false);
@@ -1915,9 +1949,12 @@ export function App({
     proposalSource?: "mode" | "rules" | "llm" | "default",
     turnBinding?: { messageId: string; requestId: string; signal?: AbortSignal },
   ) {
+    const isStale = () =>
+      turnBinding ? isStaleTurn(turnBinding.requestId, turnBinding.signal) : false;
     setBusy(true);
     try {
       const latest = await engine.getArtistLatest(artist.id, count, kind, false, false, turnBinding?.signal);
+      if (isStale()) return;
       if (kind === "albums" || latest.kind === "albums") {
         if (turnBinding) {
           updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
@@ -1941,6 +1978,7 @@ export function App({
         tracks: latest.tracks,
         audio_format: preferredFormat,
       });
+      if (isStale()) return;
       if (turnBinding) {
         updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
           ...msg,
@@ -1972,6 +2010,7 @@ export function App({
         youtubeFallbackQuery: latest.youtube_fallback_query || undefined,
       });
     } catch (error) {
+      if (isAbortError(error) || isStale()) return;
       reportFailure(
         "Não foi possível buscar os últimos lançamentos",
         error,
@@ -1989,7 +2028,8 @@ export function App({
     signal?: AbortSignal,
     meta?: { sharedArtist?: string | null; artistInferred?: boolean },
   ) {
-    if (engineMode === "api" && connection !== "connected") {
+    if (engineMode === "api" && connectionRef.current !== "connected") {
+      if (isStaleTurn(requestId, signal)) return;
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -2010,7 +2050,7 @@ export function App({
         queries: tracks,
         audio_format: preferredFormat,
       });
-      if (signal?.aborted) return;
+      if (isStaleTurn(requestId, signal)) return;
 
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
@@ -2040,7 +2080,7 @@ export function App({
         artistInferred,
       });
     } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      if (isAbortError(error) || isStaleTurn(requestId, signal)) return;
       const msgText = error instanceof Error ? error.message : "Não foi possível montar o plano das faixas.";
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
@@ -2048,9 +2088,23 @@ export function App({
         status: "failed",
         errorMessage: msgText,
       }));
-      reportFailure("Não foi possível planejar as faixas", error, () =>
-        void runTrackBatchFlowForMessage(appMsgId, requestId, tracks, signal, meta),
-      );
+      reportFailure("Não foi possível planejar as faixas", error, () => {
+        abortAllInFlight();
+        const nextReqId = makeId("req");
+        const ctrl = new AbortController();
+        inFlightControllersRef.current.set(nextReqId, ctrl);
+        activeTurnRequestIdRef.current = nextReqId;
+        updateAppMessageById(appMsgId, (m) => ({
+          ...m,
+          requestId: nextReqId,
+          loading: true,
+          status: "pending",
+          errorMessage: undefined,
+        }));
+        void runTrackBatchFlowForMessage(appMsgId, nextReqId, tracks, ctrl.signal, meta).finally(() => {
+          inFlightControllersRef.current.delete(nextReqId);
+        });
+      });
     } finally {
       setBusy(false);
     }
@@ -2111,7 +2165,8 @@ export function App({
     normalizedQuery: string,
     opts?: { refresh?: boolean; signal?: AbortSignal },
   ) {
-    if (engineMode === "api" && connection !== "connected") {
+    if (engineMode === "api" && connectionRef.current !== "connected") {
+      if (isStaleTurn(requestId, opts?.signal)) return;
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -2124,6 +2179,7 @@ export function App({
     try {
       const effectiveQuery = applyChatContextToQuery(normalizedQuery, chatContextRef.current);
       const found = await engine.search(normalizedQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
+      if (isStaleTurn(requestId, opts?.signal)) return;
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
       const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
@@ -2144,7 +2200,7 @@ export function App({
           : msg.summary,
       }));
     } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      if (isAbortError(error) || isStaleTurn(requestId, opts?.signal)) return;
       const msgText = error instanceof Error ? error.message : "A busca falhou.";
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
@@ -2153,11 +2209,15 @@ export function App({
         errorMessage: msgText,
       }));
       reportFailure("A busca falhou", error, () => {
+        abortAllInFlight();
         const nextReqId = makeId("req");
         const ctrl = new AbortController();
         inFlightControllersRef.current.set(nextReqId, ctrl);
+        activeTurnRequestIdRef.current = nextReqId;
         updateAppMessageById(appMsgId, (m) => ({ ...m, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined }));
-        void runTrackSearchForMessage(appMsgId, nextReqId, normalizedQuery, { refresh: true, signal: ctrl.signal });
+        void runTrackSearchForMessage(appMsgId, nextReqId, normalizedQuery, { refresh: true, signal: ctrl.signal }).finally(() => {
+          inFlightControllersRef.current.delete(nextReqId);
+        });
       });
     }
   }
@@ -2188,6 +2248,7 @@ export function App({
         5,
         slotOverrides?.signal,
       );
+      if (isStaleTurn(requestId, slotOverrides?.signal)) return;
       const primary = res.candidates.slice(0, 5);
       const other = res.other_candidates ?? [];
       const cleanAlbum = res.query.album || albumText.trim();
@@ -2234,7 +2295,7 @@ export function App({
           : msg.summary,
       }));
     } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      if (isAbortError(error) || isStaleTurn(requestId, slotOverrides?.signal)) return;
       const rawDetail = error instanceof Error ? error.message : "Não foi possível consultar o MusicBrainz.";
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
@@ -2261,6 +2322,7 @@ export function App({
   ) {
     try {
       const res = await engine.searchArtists(artistText.trim(), false, signal);
+      if (isStaleTurn(requestId, signal)) return;
       if (res.artists.length === 0) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
@@ -2325,7 +2387,7 @@ export function App({
         canReopen: true,
       }));
     } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      if (isAbortError(error) || isStaleTurn(requestId, signal)) return;
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -2377,6 +2439,7 @@ export function App({
         },
         opts?.signal,
       );
+      if (isStaleTurn(requestId, opts?.signal)) return;
       if (proposal.fallback_notice) {
         notify.info({
           id: "intent:llm-fallback",
@@ -2508,7 +2571,7 @@ export function App({
         signal: opts?.signal,
       });
     } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") return;
+      if (isAbortError(error) || isStaleTurn(requestId, opts?.signal)) return;
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -2523,45 +2586,58 @@ export function App({
 
   async function handleSelectClarificationOption(msg: AppChatMessage, option: ClarificationOption) {
     if (!msg.pendingClarification || msg.status !== "pending" || msg.collapsed) return;
-    updateAppMessage(msg.id, msg.requestId, (current) => ({
+    abortAllInFlight();
+    const nextReqId = makeId("req");
+    const ctrl = new AbortController();
+    inFlightControllersRef.current.set(nextReqId, ctrl);
+    activeTurnRequestIdRef.current = nextReqId;
+    updateAppMessageById(msg.id, (current) => ({
       ...current,
+      requestId: nextReqId,
       pendingClarification: null,
       loading: true,
     }));
 
-    if (option.intent === "download_tracks" && (option.tracks?.length ?? 0) >= 2) {
-      await runTrackBatchFlowForMessage(msg.id, msg.requestId, option.tracks!, undefined, {
-        sharedArtist: option.artist,
+    try {
+      if (option.intent === "download_tracks" && (option.tracks?.length ?? 0) >= 2) {
+        await runTrackBatchFlowForMessage(msg.id, nextReqId, option.tracks!, ctrl.signal, {
+          sharedArtist: option.artist,
+        });
+        return;
+      }
+
+      if (option.intent === "download_album") {
+        await runAlbumFlowForMessage(
+          msg.id,
+          nextReqId,
+          option.album || option.query || msg.normalizedQuery,
+          option.artist ?? undefined,
+          { signal: ctrl.signal },
+        );
+        return;
+      }
+
+      if (option.intent === "download_latest") {
+        await runLatestFlowForMessage(
+          msg.id,
+          nextReqId,
+          option.artist || option.query || msg.normalizedQuery,
+          null,
+          null,
+          [],
+          [],
+          "llm",
+          ctrl.signal,
+        );
+        return;
+      }
+
+      await runTrackSearchForMessage(msg.id, nextReqId, option.query || msg.normalizedQuery, {
+        signal: ctrl.signal,
       });
-      return;
+    } finally {
+      inFlightControllersRef.current.delete(nextReqId);
     }
-
-    if (option.intent === "download_album") {
-      await runAlbumFlowForMessage(
-        msg.id,
-        msg.requestId,
-        option.album || option.query || msg.normalizedQuery,
-        option.artist ?? undefined,
-        {},
-      );
-      return;
-    }
-
-    if (option.intent === "download_latest") {
-      await runLatestFlowForMessage(
-        msg.id,
-        msg.requestId,
-        option.artist || option.query || msg.normalizedQuery,
-        null,
-        null,
-        [],
-        [],
-        "llm",
-      );
-      return;
-    }
-
-    await runTrackSearchForMessage(msg.id, msg.requestId, option.query || msg.normalizedQuery);
   }
 
   async function handleComposerSubmit(overrideText?: string, overrideMode?: IntentMode | null) {
@@ -2587,8 +2663,10 @@ export function App({
     const ts = new Date().toISOString();
     const initialNormalized = stripCommandWords(raw) || raw;
 
+    abortAllInFlight();
     const controller = new AbortController();
     inFlightControllersRef.current.set(requestId, controller);
+    activeTurnRequestIdRef.current = requestId;
 
     const userMsg: UserChatMessage = {
       id: userMsgId,
@@ -2661,6 +2739,7 @@ export function App({
             setActiveChatId(session.id);
             setActiveThreadId(session.id);
             pushChatUrl(session.id);
+            void refreshChatEvents(session.id);
             if (engine.saveChatMessages) {
               await engine.saveChatMessages(
                 session.id,
@@ -2684,9 +2763,11 @@ export function App({
   }
 
   function handleReopenMessage(msg: AppChatMessage) {
+    abortAllInFlight();
     const newReqId = makeId("req");
     const ctrl = new AbortController();
     inFlightControllersRef.current.set(newReqId, ctrl);
+    activeTurnRequestIdRef.current = newReqId;
 
     const userTurn = messagesRef.current.find(
       (m): m is UserChatMessage => m.id === msg.userMessageId && m.role === "user",
@@ -2851,6 +2932,7 @@ export function App({
 
   async function startNewConversation(opts?: { skipPushState?: boolean }) {
     abortAllInFlight();
+    activeTurnRequestIdRef.current = null;
     setPage("chat");
     setMenuOpen(false);
     setPlan(null);
@@ -2875,7 +2957,7 @@ export function App({
     }
     composerInputRef.current?.focus();
 
-    if (hadMessages && (engineMode === "demo" || connection === "connected")) {
+    if (hadMessages && (engineMode === "demo" || connectionRef.current === "connected")) {
       try {
         const archived = await engine.archiveActiveThread();
         if (archived) {
@@ -2930,9 +3012,11 @@ export function App({
       );
       void refreshChatEvents(chatId);
     }
+    abortAllInFlight();
     const nextReqId = makeId("req");
     const ctrl = new AbortController();
     inFlightControllersRef.current.set(nextReqId, ctrl);
+    activeTurnRequestIdRef.current = nextReqId;
     updateAppMessageById(msg.id, (m) => ({
       ...m,
       requestId: nextReqId,
@@ -2948,6 +3032,7 @@ export function App({
 
   async function openExistingChat(chatId: string, opts?: { skipPushState?: boolean }) {
     abortAllInFlight();
+    activeTurnRequestIdRef.current = null;
     setPage("chat");
     setMenuOpen(false);
     setPlan(null);
@@ -3008,6 +3093,7 @@ export function App({
       setTotalChats((count) => Math.max(0, count - 1));
       if (activeChatIdRef.current === chatId) {
         abortAllInFlight();
+        activeTurnRequestIdRef.current = null;
         shouldPersistChatRef.current = false;
         activeChatIdRef.current = null;
         setActiveChatId(null);
@@ -3047,12 +3133,12 @@ export function App({
         void playbackEngine.getPlayerState().then(receivePlayerState).catch(() => undefined);
         void playbackEngine.getQueue().then(setQueue).catch(() => undefined);
       }
-      if ((engineMode === "demo" || connection === "connected") && library.length === 0) {
+      if ((engineMode === "demo" || connectionRef.current === "connected") && library.length === 0) {
         void engine.listLibrary().then(setLibrary).catch(() => undefined);
       }
       return;
     }
-    if (engineMode === "api" && connection !== "connected") {
+    if (engineMode === "api" && connectionRef.current !== "connected") {
       notify.error({
         id: "err:nav-offline",
         title: "API local desconectada",
@@ -3832,9 +3918,11 @@ export function App({
                       setExpandedCommands((current) => ({ ...current, [id]: !current[id] }))
                     }
                     onRetrySearch={(msg) => {
+                      abortAllInFlight();
                       const nextReqId = makeId("req");
                       const ctrl = new AbortController();
                       inFlightControllersRef.current.set(nextReqId, ctrl);
+                      activeTurnRequestIdRef.current = nextReqId;
                       updateAppMessageById(msg.id, (m) => ({
                         ...m,
                         requestId: nextReqId,
@@ -3862,9 +3950,11 @@ export function App({
                       void handleComposerSubmit(`${msg.normalizedQuery} ao vivo`, "track");
                     }}
                     onSelectAlbumArtist={(msg, artistName) => {
+                      abortAllInFlight();
                       const nextReqId = makeId("req");
                       const ctrl = new AbortController();
                       inFlightControllersRef.current.set(nextReqId, ctrl);
+                      activeTurnRequestIdRef.current = nextReqId;
                       updateAppMessageById(msg.id, (m) => ({
                         ...m,
                         requestId: nextReqId,
@@ -3873,6 +3963,8 @@ export function App({
                       void runAlbumFlowForMessage(msg.id, nextReqId, msg.normalizedQuery, artistName, {
                         ...msg.intentSlotsHint,
                         signal: ctrl.signal,
+                      }).finally(() => {
+                        inFlightControllersRef.current.delete(nextReqId);
                       });
                     }}
                     onToggleOtherAlbumTypes={(msgId) => {
@@ -3892,9 +3984,11 @@ export function App({
                     }}
                     onUpdateEmptyAlbumArtist={() => undefined}
                     onRetryEmptyAlbumSearch={(msg, artist) => {
+                      abortAllInFlight();
                       const nextReqId = makeId("req");
                       const ctrl = new AbortController();
                       inFlightControllersRef.current.set(nextReqId, ctrl);
+                      activeTurnRequestIdRef.current = nextReqId;
                       updateAppMessageById(msg.id, (m) => ({
                         ...m,
                         requestId: nextReqId,
@@ -3904,6 +3998,8 @@ export function App({
                         ...msg.intentSlotsHint,
                         refresh: true,
                         signal: ctrl.signal,
+                      }).finally(() => {
+                        inFlightControllersRef.current.delete(nextReqId);
                       });
                     }}
                     onSelectArtistCandidate={(msg, artist) => {

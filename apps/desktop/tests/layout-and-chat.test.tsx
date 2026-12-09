@@ -1029,4 +1029,193 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0",
     );
   });
+
+  it("aborts pending 1st turn when a 2nd message is submitted, suppresses late rejection/toast, and lets 2nd response win", async () => {
+    const { engine } = makeTestEngine([]);
+    let rejectFirstSearch!: (err: Error) => void;
+    let firstSignal: AbortSignal | undefined;
+
+    const searchSpy = vi.fn((query: string, _limit?: number, signal?: AbortSignal) => {
+      if (query === "First Song") {
+        firstSignal = signal;
+        return new Promise<Awaited<ReturnType<PrototypeEngine["search"]>>>((_resolve, reject) => {
+          rejectFirstSearch = reject;
+        });
+      }
+      return Promise.resolve([
+        {
+          id: `res-${query}`,
+          title: `${query} Official Audio`,
+          channel: "Artist Official",
+          duration_sec: 210,
+          url: `https://yt/${encodeURIComponent(query)}`,
+          thumbnail_url: null,
+          similar_in_library: false,
+          similar_track_title: null,
+        },
+      ]);
+    });
+    engine.search = searchSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "First Song" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(1));
+    expect(firstSignal).toBeInstanceOf(AbortSignal);
+    expect(firstSignal?.aborted).toBe(false);
+
+    // Submit 2nd message while 1st search is still pending
+    fireEvent.change(input, { target: { value: "Second Song" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(firstSignal?.aborted).toBe(true));
+    expect(await screen.findByText("Second Song Official Audio")).toBeInTheDocument();
+
+    // Even if the superseded 1st search rejects later with a non-AbortError, no error toast or failed card appears
+    await act(async () => {
+      rejectFirstSearch(new Error("Late 1st search failure"));
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("A busca falhou")).not.toBeInTheDocument();
+    expect(screen.queryByText("Late 1st search failure")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tentar de novo" })).not.toBeInTheDocument();
+    expect(screen.getByText("Second Song Official Audio")).toBeInTheDocument();
+  });
+
+  it("aborts any prior in-flight request when selecting a clarification option and uses a fresh AbortController", async () => {
+    const { engine } = makeTestEngine([]);
+    let priorSignal: AbortSignal | undefined;
+    let rejectPriorRetry!: (err: Error) => void;
+    let resolveClarifySearch!: (results: Awaited<ReturnType<PrototypeEngine["search"]>>) => void;
+    let clarifySignal: AbortSignal | undefined;
+
+    let parseCall = 0;
+    const parseIntentSpy = vi.fn((_input: unknown, signal?: AbortSignal) => {
+      parseCall += 1;
+      if (parseCall === 1) {
+        return Promise.reject(new Error("Initial parse error"));
+      }
+      if (parseCall === 2) {
+        return Promise.resolve({
+          intent: "other" as const,
+          slots: {
+            track: null,
+            tracks: null,
+            artist: "Linkin Park",
+            album: null,
+            kind: null,
+            count: null,
+            include: null,
+            exclude: null,
+            range: null,
+          },
+          source: "llm" as const,
+          mode: null,
+          inferred_slots: [],
+          needs_choice: [],
+          clarification: "Você quer baixar uma música específica ou duas faixas separadas?",
+          clarification_options: [
+            {
+              id: "single_track",
+              label: "Uma música: Numb / Encore",
+              intent: "search_track" as const,
+              query: "Linkin Park Numb Encore",
+              tracks: null,
+              artist: "Linkin Park",
+              album: null,
+            },
+            {
+              id: "multiple_tracks",
+              label: "Duas faixas: Numb e Encore",
+              intent: "download_tracks" as const,
+              query: null,
+              tracks: ["Linkin Park - Numb", "Linkin Park - Encore"],
+              artist: "Linkin Park",
+              album: null,
+            },
+          ],
+          fallback_notice: null,
+        });
+      }
+      priorSignal = signal;
+      return new Promise<Awaited<ReturnType<PrototypeEngine["parseIntent"]>>>((_resolve, reject) => {
+        rejectPriorRetry = reject;
+      });
+    });
+
+    const searchSpy = vi.fn((_query: string, _limit?: number, signal?: AbortSignal) => {
+      clarifySignal = signal;
+      return new Promise<Awaited<ReturnType<PrototypeEngine["search"]>>>((resolve) => {
+        resolveClarifySearch = resolve;
+      });
+    });
+
+    engine.parseIntent = parseIntentSpy;
+    engine.search = searchSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // 1. Trigger an initial failed turn so "Tentar de novo" is available
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Failed First" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const retryBtn = await screen.findByRole("button", { name: "Tentar de novo" });
+    for (const btn of screen.queryAllByRole("button", { name: "Fechar notificação" })) {
+      fireEvent.click(btn);
+    }
+
+    // 2. Submit a second prompt that yields a clarification card
+    fireEvent.change(input, { target: { value: "Linkin Park Numb e Encore" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Qual opção você quis dizer?")).toBeInTheDocument();
+    const card = document.querySelector('[data-testid^="clarification-card-"]') as HTMLElement | null;
+    expect(card).not.toBeNull();
+
+    // 3. Start an in-flight request via the earlier turn's retry button
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(parseIntentSpy).toHaveBeenCalledTimes(3));
+    expect(priorSignal).toBeInstanceOf(AbortSignal);
+    expect(priorSignal?.aborted).toBe(false);
+
+    // 4. Selecting a clarification option aborts the prior in-flight request and passes a fresh AbortSignal
+    fireEvent.click(within(card!).getByRole("button", { name: "Uma música: Numb / Encore" }));
+
+    await waitFor(() => expect(priorSignal?.aborted).toBe(true));
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(1));
+    expect(clarifySignal).toBeInstanceOf(AbortSignal);
+    expect(clarifySignal).not.toBe(priorSignal);
+    expect(clarifySignal?.aborted).toBe(false);
+
+    // Late rejection from the aborted prior request does not trigger an error toast
+    await act(async () => {
+      rejectPriorRetry(new Error("Late retry error"));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Late retry error")).not.toBeInTheDocument();
+
+    // Resolve clarification search cleanly
+    await act(async () => {
+      resolveClarifySearch([
+        {
+          id: "res-clarify-1",
+          title: "Linkin Park Numb Encore Official Audio",
+          channel: "Linkin Park",
+          duration_sec: 205,
+          url: "https://yt/numb-encore",
+          thumbnail_url: null,
+          similar_in_library: false,
+          similar_track_title: null,
+        },
+      ]);
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText("Linkin Park Numb Encore Official Audio")).toBeInTheDocument();
+  });
 });
