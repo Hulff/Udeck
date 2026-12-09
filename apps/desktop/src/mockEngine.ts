@@ -17,6 +17,7 @@ import {
   stripCommandWords,
   validateTrackTagsPatch,
   type ActivityLogEntry,
+  type AlbumCandidate,
   type AlbumConfirmResponse,
   type AlbumPlanResponse,
   type AlbumSearchResponse,
@@ -88,6 +89,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "updateTrackTags" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
   resolveReview?: UdeckEngine["resolveReview"];
+  getCandidateEmbed?: UdeckEngine["getCandidateEmbed"];
   search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean, chatId?: string | null): Promise<SearchResult[]>;
   recordCandidateSelected?(chatId: string, candidate: SearchResult, position: number, refMessageId?: string): Promise<ChatEvent>;
   rejectCandidates?(chatId: string, rejectedIds: string[], refMessageId?: string, query?: string): Promise<ChatEvent>;
@@ -106,7 +108,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number, signal?: AbortSignal): Promise<AlbumSearchResponse>;
   getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean, signal?: AbortSignal): Promise<AlbumTracksResponse>;
   searchArtists(q: string, refresh?: boolean, signal?: AbortSignal): Promise<ArtistSearchResponse>;
-  getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
+  getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks" | "albums", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
   planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse>;
   confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat; chat_id?: string | null }): Promise<AlbumConfirmResponse>;
   planTrackBatch?: UdeckEngine["planTrackBatch"];
@@ -1581,7 +1583,12 @@ export const mockEngine: PrototypePlaybackEngine = {
       }));
     }
 
-    const filtered = filterRejectedCandidates(rawItems, rejectedIds).slice(0, limit);
+    const filtered = filterRejectedCandidates(rawItems, rejectedIds)
+      .slice(0, limit)
+      .map((item) => ({
+        ...item,
+        candidate_id: item.candidate_id ?? `mock-cand-${item.id}`,
+      }));
     if (chatId) {
       appendDemoChatEvent({
         chatId,
@@ -1605,6 +1612,12 @@ export const mockEngine: PrototypePlaybackEngine = {
       });
     }
     return filtered;
+  },
+  async getCandidateEmbed(_candidateId, signal) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    return { embed_url: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0" };
   },
   async startDownload(input) {
     await Promise.resolve();
@@ -2433,6 +2446,55 @@ export const mockEngine: PrototypePlaybackEngine = {
       }
       return { intent: "search_track", slots: { track: cleaned }, source: "mode", mode, inferred_slots: [], needs_choice: [], clarification_options: [] };
     }
+    const latestAlbumsMatch = raw.match(
+      /^(?:(?:quero\s+(?:baixar|ver|ouvir)|me\s+mostra|mostra(?:r)?|baixa|baixar|baixe|download|buscar|busca|procurar|procura)\s+)?(?:os?\s+)?(?:[uú]ltimos|latest|last)\s+(?:(\d+)\s+)?(?:[aá]lbuns|albums|discos?|eps?)\s+(?:de|da|do|dos|das|by)\s+(.+)$/i,
+    );
+    if (latestAlbumsMatch && mode !== "album") {
+      const count = latestAlbumsMatch[1] ? Math.max(1, Number(latestAlbumsMatch[1])) : 5;
+      const artist = latestAlbumsMatch[2].replace(/^["']|["']$/g, "").trim() || "Polyphia";
+      return {
+        intent: "download_latest",
+        slots: { artist, count, kind: "albums" },
+        source: mode === "latest" ? "mode" : "rules",
+        mode,
+        inferred_slots: [],
+        needs_choice: [],
+        clarification_options: [],
+      };
+    }
+    if (mode === "latest" || (mode !== "album" && /[uú]ltim[ao]s?|novas?/i.test(raw))) {
+      const numMatch = raw.match(/(\d+)/);
+      const isAlbums = /\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b/i.test(raw);
+      if (isAlbums) {
+        const count = numMatch ? Math.max(1, Number(numMatch[1])) : 5;
+        const artist =
+          raw
+            .replace(/^(?:os?\s+)?(?:[uú]ltimos?\s+)?(?:\d+\s+)?\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b\s*(?:(?:de|da|do|dos|das|by)\s+)?/i, "")
+            .replace(/\s+\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b$/i, "")
+            .replace(/\d+/g, "")
+            .trim() || "Polyphia";
+        return {
+          intent: "download_latest",
+          slots: { artist, count, kind: "albums" },
+          source: mode === "latest" ? "mode" : "rules",
+          mode,
+          inferred_slots: [],
+          needs_choice: [],
+          clarification_options: [],
+        };
+      }
+      const count = numMatch ? Number(numMatch[1]) : 1;
+      const artist = raw.replace(/^.*?(?:de|da|do)\s+/i, "").replace(/\d+/g, "").trim() || "Polyphia";
+      return {
+        intent: "download_latest",
+        slots: { artist, count, kind: count > 1 ? "tracks" : "release" },
+        source: mode === "latest" ? "mode" : "rules",
+        mode,
+        inferred_slots: count === 1 ? ["kind"] : [],
+        needs_choice: count === 1 ? ["kind"] : [],
+        clarification_options: [],
+      };
+    }
     if (mode === "album" || /[aá]lbum/i.test(raw)) {
       const cleaned = raw
         .replace(/^(?:baixe|baixar|quero baixar)\s+/i, "")
@@ -2448,20 +2510,6 @@ export const mockEngine: PrototypePlaybackEngine = {
         mode,
         inferred_slots: [],
         needs_choice: artistPart ? [] : ["artist"],
-        clarification_options: [],
-      };
-    }
-    if (mode === "latest" || /[uú]ltimas?|novas?/i.test(raw)) {
-      const numMatch = raw.match(/(\d+)/);
-      const count = numMatch ? Number(numMatch[1]) : 1;
-      const artist = raw.replace(/^.*?(?:de|da|do)\s+/i, "").replace(/\d+/g, "").trim() || "Polyphia";
-      return {
-        intent: "download_latest",
-        slots: { artist, count, kind: count > 1 ? "tracks" : "release" },
-        source: mode === "latest" ? "mode" : "rules",
-        mode,
-        inferred_slots: count === 1 ? ["kind"] : [],
-        needs_choice: count === 1 ? ["kind"] : [],
         clarification_options: [],
       };
     }
@@ -2543,6 +2591,33 @@ export const mockEngine: PrototypePlaybackEngine = {
     };
   },
   async getArtistLatest(artistId, count = 5, kind = "release") {
+    if (kind === "albums") {
+      const albums: AlbumCandidate[] = [
+        { id: "mock-rg-poly", title: "BE NOT AFRAID", artist: "Polyphia", year: 2026, first_release_date: "2026-10-23", primary_type: "Album", secondary_types: [], score: 100 },
+        { id: "mock-rg-ryd", title: "Remember That You Will Die", artist: "Polyphia", year: 2022, first_release_date: "2022-10-28", primary_type: "Album", secondary_types: [], score: 100 },
+        { id: "mock-rg-nlnd", title: "New Levels New Devils", artist: "Polyphia", year: 2018, first_release_date: "2018-10-12", primary_type: "Album", secondary_types: [], score: 100 },
+      ].slice(0, count);
+      return {
+        artist: { id: artistId, name: "Polyphia", country: "US", begin_year: 2010, disambiguation: "math rock" },
+        kind: "albums",
+        count: albums.length,
+        title: "Últimos álbuns de Polyphia",
+        releases_considered: albums.map((a) => ({
+          release_group_id: a.id,
+          release_id: `mock-rel-${a.id}`,
+          title: a.title,
+          release_date: a.first_release_date ?? null,
+          date_precision: a.first_release_date && a.first_release_date.length === 10 ? "day" : "year",
+          year_only: !(a.first_release_date && a.first_release_date.length === 10),
+        })),
+        tracks: [],
+        albums,
+        total_duration_ms: 0,
+        catalog_note: "Lançamentos muito recentes podem ainda não estar catalogados no MusicBrainz.",
+        youtube_fallback_query: "Polyphia official audio",
+        cached: false,
+      };
+    }
     const tracks: AlbumTrackItem[] = [
       { position: 1, track_number: 1, disc: 1, title: "Playing God", artist: "Polyphia", duration_ms: 205000, is_bonus: false, is_extra: false, album_title: "Remember That You Will Die", year: 2022, release_date: "2022", date_precision: "year" },
       { position: 2, track_number: 2, disc: 1, title: "Ego Death", artist: "Polyphia", duration_ms: 348000, is_bonus: false, is_extra: false, album_title: "Remember That You Will Die", year: 2022, release_date: "2022", date_precision: "year" },

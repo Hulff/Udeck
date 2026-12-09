@@ -1157,6 +1157,8 @@ html {
 
 .plan-card {
   width: min(480px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--color-surface);
   border: 1px solid var(--color-accent);
   border-radius: 14px;

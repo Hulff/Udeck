@@ -178,6 +178,7 @@ def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path:
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+    monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
 
     _cfg, app = _make_llm_app(tmp_path)
     headers = {"Authorization": "Bearer tok"}
@@ -211,6 +212,7 @@ def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path:
 
 
 def test_llm_fallbacks_on_timeout_invalid_json_ram_guard_and_settings_persistence(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
     cfg, app = _make_llm_app(tmp_path)
     headers = {"Authorization": "Bearer tok"}
 
@@ -306,6 +308,7 @@ def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, m
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+    monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
 
     # 1. search_tracks -> download_tracks with shared artist & fewshot=False + /no_think prefix + max_tokens=220
     next_response["body"] = {
@@ -396,3 +399,100 @@ def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, m
     assert opts_by_id["single_track"].query == "Amor e Fe e Sol e Chuva"
     assert opts_by_id["multiple_tracks"].intent == "download_tracks"
     assert opts_by_id["multiple_tracks"].tracks == ["Amor e Fe", "Sol e Chuva"]
+
+
+def test_clarification_guard_requires_two_distinct_concrete_options(tmp_path: Path, monkeypatch) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "udeck-intent-0.6b-Q4_K_M.gguf").write_bytes(b"0" * (1024 * 1024))
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        model_dir=model_dir,
+        model_name="udeck-intent-0.6b-q4_k_m",
+        model_filename="udeck-intent-0.6b-Q4_K_M.gguf",
+        llm_intent_enabled=True,
+    )
+    rt = llm_runtime.LlmRuntime(cfg)
+    next_response: dict[str, dict] = {}
+
+    def fake_urlopen(req, timeout=15):
+        return _FakeHttpResponse(
+            {"choices": [{"message": {"content": json.dumps(next_response["body"])}}]}
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+    monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
+    monkeypatch.setattr(rt, "is_binary_available", lambda: False)
+
+    # 1. Single-option clarification is discarded
+    next_response["body"] = {
+        "intent": "search_track",
+        "slots": {
+            "track": "xtrano",
+            "album": None,
+            "artist": None,
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": None,
+        },
+        "clarification": "Isso é uma música só ou duas (xtrano)?",
+    }
+    p_single, err = rt.parse_album_intent("xtrano")
+    assert err is None
+    assert p_single is not None
+    assert p_single.clarification is None
+    assert p_single.clarification_options == []
+    assert "clarification" not in p_single.needs_choice
+
+    # 2. Placeholder clarification ("outra música") is discarded
+    next_response["body"] = {
+        "intent": "search_track",
+        "slots": {
+            "track": "We Will Rock You",
+            "album": None,
+            "artist": "Queen",
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": None,
+        },
+        "clarification": "Isso é uma música só ou duas (We Will Rock You e outra música)?",
+    }
+    p_placeholder, err = rt.parse_album_intent("We Will Rock You Queen")
+    assert err is None
+    assert p_placeholder is not None
+    assert p_placeholder.clarification is None
+    assert p_placeholder.clarification_options == []
+    assert "clarification" not in p_placeholder.needs_choice
+
+    # 3. Two distinct concrete tracks still produce 2 clarification options
+    next_response["body"] = {
+        "intent": "search_track",
+        "slots": {
+            "track": "Amor e Fé e Sol e Chuva",
+            "album": None,
+            "artist": None,
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": None,
+        },
+        "clarification": "Isso é uma música só ou duas (Amor e Fé; Sol e Chuva)?",
+    }
+    p_valid, err = rt.parse_album_intent("Amor e Fé e Sol e Chuva")
+    assert err is None
+    assert p_valid is not None
+    assert p_valid.clarification == "Isso é uma música só ou duas (Amor e Fé; Sol e Chuva)?"
+    assert "clarification" in p_valid.needs_choice
+    assert len(p_valid.clarification_options) == 2

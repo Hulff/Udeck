@@ -732,3 +732,73 @@ def test_nonblocking_review_concurrency_releases_semaphore_and_resolves_independ
             assert derived["completed"] == 3
     finally:
         track2_release.set()
+
+
+def test_candidate_embed_endpoint_and_search_registration(tmp_path: Path, monkeypatch) -> None:
+    """YT-EMBED-01: /api/search registers transient candidate_id and /api/candidates/{id}/embed resolves nocookie URL without DB persistence."""
+    vid_1 = "dQw4w9WgXcQ"
+    vid_2 = "AbCdEfGhI_1"
+
+    def fake_search(query: str, limit: int = 3, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": vid_1,
+                "title": f"{query} Audio",
+                "channel": "Official Channel",
+                "duration_sec": 212,
+                "url": f"https://www.youtube.com/watch?v={vid_1}",
+                "thumbnail_url": f"https://i.ytimg.com/vi/{vid_1}/hqdefault.jpg",
+                "similar_in_library": False,
+                "similar_track_title": None,
+            }
+        ]
+
+    monkeypatch.setattr("udeck_api.main.search_youtube", fake_search)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        r1 = client.post("/api/search", json={"query": "Never Gonna", "limit": 3}, headers=headers)
+        assert r1.status_code == 200
+        items_1 = r1.json()
+        assert len(items_1) == 1
+        cand_id_1 = items_1[0]["candidate_id"]
+        assert cand_id_1.startswith("cand_")
+
+        # Cached search returns fresh candidate_id
+        r2 = client.post("/api/search", json={"query": "Never Gonna", "limit": 3}, headers=headers)
+        assert r2.status_code == 200
+        cand_id_2 = r2.json()[0]["candidate_id"]
+        assert cand_id_2.startswith("cand_")
+        assert cand_id_2 != cand_id_1
+
+        emb_1 = client.get(f"/api/candidates/{cand_id_1}/embed", headers=headers)
+        assert emb_1.status_code == 200
+        assert emb_1.json() == {"embed_url": f"https://www.youtube-nocookie.com/embed/{vid_1}?rel=0"}
+
+        # Fallback extraction from youtu.be URL when raw_id is non-11-char
+        cand_url_only = app.state.jobs.candidate_store.register(
+            f"https://youtu.be/{vid_2}",
+            raw_id="non-yt-id",
+        )
+        emb_2 = client.get(f"/api/candidates/{cand_url_only}/embed", headers=headers)
+        assert emb_2.status_code == 200
+        assert emb_2.json() == {"embed_url": f"https://www.youtube-nocookie.com/embed/{vid_2}?rel=0"}
+
+        # Non-YouTube / invalid URL returns 404
+        cand_invalid = app.state.jobs.candidate_store.register("mock://local-track", raw_id="r1")
+        assert client.get(f"/api/candidates/{cand_invalid}/embed", headers=headers).status_code == 404
+
+        # Unknown or expired candidate returns 404
+        assert client.get("/api/candidates/cand_missing_999/embed", headers=headers).status_code == 404
+        app.state.jobs.candidate_store.clear()
+        assert client.get(f"/api/candidates/{cand_id_1}/embed", headers=headers).status_code == 404
+
+        # Security check: zero URLs/video IDs persisted in SQLite
+        forbidden_tokens = (vid_1, vid_2, "http://", "https://", "youtube.com", "youtu.be", "videoId", "thumbnail")
+        for table in ("download_jobs", "chat_events", "album_cache", "tracks"):
+            rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
+            for tok in forbidden_tokens:
+                assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"

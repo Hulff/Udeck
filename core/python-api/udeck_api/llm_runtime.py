@@ -41,6 +41,18 @@ VALID_INTENTS = {
     "retry_job",
     "unknown",
 }
+_DEGENERATE_CLARIFICATION_TERMS: frozenset[str] = frozenset(
+    {
+        "outra musica",
+        "outra faixa",
+        "another song",
+        "another track",
+        "other song",
+        "other track",
+        "musica 2",
+        "song 2",
+    }
+)
 
 
 def get_free_ram_mb() -> float:
@@ -485,9 +497,44 @@ def _build_clarification_options(
         )
     ]
 
-    multi_tracks = _extract_clarification_tracks(
+    raw_multi_tracks = _extract_clarification_tracks(
         clarification, single_base, parsed_tracks, artist
     )
+    norm_single_query = normalize_text(single_query)
+    norm_single_base = normalize_text(single_base)
+    norm_artist = normalize_text(artist) if artist else ""
+
+    multi_tracks: list[str] = []
+    seen_multi: set[str] = set()
+    for item in raw_multi_tracks:
+        norm_item = normalize_text(item)
+        if not norm_item:
+            continue
+        item_without_artist = (
+            norm_item[len(norm_artist) :].strip()
+            if norm_artist and norm_item.startswith(f"{norm_artist} ")
+            else norm_item
+        )
+        if (
+            norm_item in _DEGENERATE_CLARIFICATION_TERMS
+            or item_without_artist in _DEGENERATE_CLARIFICATION_TERMS
+        ):
+            continue
+        if norm_item in (norm_single_query, norm_single_base):
+            continue
+        if norm_item in seen_multi:
+            continue
+        seen_multi.add(norm_item)
+        multi_tracks.append(item)
+
+    norm_clarification = normalize_text(clarification)
+    has_degenerate_term = any(
+        re.search(r"\b" + re.escape(term) + r"\b", norm_clarification)
+        for term in _DEGENERATE_CLARIFICATION_TERMS
+    )
+    if has_degenerate_term and len(multi_tracks) < 2:
+        return []
+
     if len(multi_tracks) >= 2:
         options.append(
             ClarificationOption(
@@ -498,6 +545,8 @@ def _build_clarification_options(
                 artist=artist,
             )
         )
+    if len(options) < 2:
+        return []
     return options
 
 
@@ -1163,15 +1212,20 @@ class LlmRuntime:
         if isinstance(raw_clarification, str):
             sanitized_clarification = sanitize_untrusted_text(raw_clarification)[:160].strip()
             if sanitized_clarification:
-                clarification_clean = sanitized_clarification
-                clarification_options = _build_clarification_options(
-                    clarification_clean,
+                built_options = _build_clarification_options(
+                    sanitized_clarification,
                     raw_text=text,
                     track=track,
                     parsed_tracks=parsed_tracks,
                     artist=artist,
                 )
-                needs_choice.append("clarification")
+                distinct_labels = {
+                    normalize_text(opt.label) for opt in built_options if opt.label
+                }
+                if len(built_options) >= 2 and len(distinct_labels) >= 2:
+                    clarification_clean = sanitized_clarification
+                    clarification_options = built_options
+                    needs_choice.append("clarification")
 
         return (
             IntentProposal(

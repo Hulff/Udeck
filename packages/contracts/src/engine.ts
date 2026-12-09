@@ -12,6 +12,7 @@ import type {
   CommandStepLog,
   ModelStatus,
   AskRouteResult,
+  ArtistLatestResponse,
   ReviewAction,
   TrackBatchPlanResponse,
   TrackBatchConfirmResponse,
@@ -29,6 +30,7 @@ export type { PlaybackEngine } from "./playback.js";
 
 export interface UdeckEngine {
   search(query: string, limit?: number): Promise<SearchResult[]>;
+  getCandidateEmbed?(candidateId: string, signal?: AbortSignal): Promise<{ embed_url: string }>;
   startDownload(input: {
     query: string;
     source_url: string;
@@ -104,4 +106,12 @@ export interface UdeckEngine {
     format?: DownloadFormat;
     chat_id?: string | null;
   }): Promise<TrackBatchConfirmResponse>;
+  getArtistLatest(
+    artistId: string,
+    count?: number,
+    kind?: "release" | "tracks" | "albums",
+    includeLive?: boolean,
+    refresh?: boolean,
+    signal?: AbortSignal
+  ): Promise<ArtistLatestResponse>;
 }

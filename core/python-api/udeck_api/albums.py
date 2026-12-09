@@ -616,7 +616,7 @@ class MusicBrainzClient:
         self,
         artist_id: str,
         count: int = 5,
-        kind: Literal["release", "tracks"] = "release",
+        kind: Literal["release", "tracks", "albums"] = "release",
         include_live: bool = False,
         refresh: bool = False,
         today: str | None = None,
@@ -666,8 +666,45 @@ class MusicBrainzClient:
 
         collected_tracks: list[dict[str, Any]] = []
         releases_considered: list[dict[str, Any]] = []
+        albums_list: list[dict[str, Any]] = []
 
-        if kind == "release":
+        if kind == "albums":
+            album_rgs = [
+                rg
+                for rg in filtered_rgs
+                if str(rg.get("primary-type") or "") in ("Album", "EP")
+            ]
+            selected_rgs = (album_rgs or filtered_rgs)[:count]
+            for rg in selected_rgs:
+                rel_date = str(rg.get("first-release-date") or "").strip()
+                prec = _date_precision(rel_date)
+                rg_id = str(rg.get("id") or "")
+                rg_title = str(rg.get("title") or "")
+                cand_artist = _format_artist_credit(rg.get("artist-credit")) or artist_info["name"]
+                first_rel_id = str(((rg.get("releases") or [{}])[0] or {}).get("id") or "")
+                albums_list.append(
+                    {
+                        "id": rg_id,
+                        "title": rg_title,
+                        "artist": cand_artist,
+                        "year": _extract_year(rel_date),
+                        "first_release_date": rel_date or None,
+                        "primary_type": str(rg.get("primary-type") or "Album"),
+                        "secondary_types": list(rg.get("secondary-types") or []),
+                        "score": 100,
+                    }
+                )
+                releases_considered.append(
+                    {
+                        "release_group_id": rg_id,
+                        "release_id": first_rel_id,
+                        "title": rg_title,
+                        "release_date": rel_date or None,
+                        "date_precision": prec,
+                        "year_only": prec == "year",
+                    }
+                )
+        elif kind == "release":
             top_rg = filtered_rgs[0]
             rel_date = str(top_rg.get("first-release-date") or "").strip()
             prec = _date_precision(rel_date)
@@ -735,11 +772,20 @@ class MusicBrainzClient:
 
         total_duration_ms = sum(t.get("duration_ms") or 0 for t in collected_tracks)
         top_title = releases_considered[0]["title"] if releases_considered else artist_info["name"]
-        result = {
+        if kind == "albums":
+            title_out = f"Últimos álbuns de {artist_info['name']}"
+            count_out = len(albums_list)
+        elif kind == "release":
+            title_out = top_title
+            count_out = len(collected_tracks)
+        else:
+            title_out = f"Últimas de {artist_info['name']}"
+            count_out = len(collected_tracks)
+        result: dict[str, Any] = {
             "artist": artist_info,
             "kind": kind,
-            "count": len(collected_tracks),
-            "title": top_title if kind == "release" else f"Últimas de {artist_info['name']}",
+            "count": count_out,
+            "title": title_out,
             "releases_considered": releases_considered,
             "tracks": collected_tracks,
             "total_duration_ms": total_duration_ms,
@@ -747,6 +793,8 @@ class MusicBrainzClient:
             "youtube_fallback_query": f"{artist_info['name']} official audio".strip(),
             "cached": False,
         }
+        if kind == "albums":
+            result["albums"] = albums_list
         self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
         return result
 

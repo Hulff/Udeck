@@ -16,6 +16,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import (
     APIRouter,
@@ -41,11 +42,11 @@ from .albums import (
 )
 from .config import AppConfig
 from .db import Database
-from .intent import is_plausible_plain_track_search, parse_intent
+from .intent import is_plausible_plain_track_search, parse_intent, strip_fillers
 from .jobs import JobManager, StaleCandidatesError, derive_download_batch
 from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
-from .media import search_youtube, update_ytdlp
+from .media import rank_youtube_candidates, search_youtube, update_ytdlp
 from .mpd_client import (
     LibraryOutsideMpdError,
     MpdOfflineError,
@@ -85,6 +86,46 @@ class DownloadRequest(BaseModel):
     artist: str = ""
     title: str = ""
     chat_id: str | None = None
+
+
+_YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _extract_youtube_video_id(raw_id: str | None, source_url: str | None) -> str | None:
+    """Return a validated 11-char YouTube video ID from a candidate raw ID or URL."""
+    if raw_id:
+        candidate = raw_id.strip()
+        if _YOUTUBE_VIDEO_ID_RE.fullmatch(candidate):
+            return candidate
+    if source_url:
+        raw_url = source_url.strip()
+        if _YOUTUBE_VIDEO_ID_RE.fullmatch(raw_url):
+            return raw_url
+        try:
+            parsed = urlparse(raw_url)
+        except ValueError:
+            return None
+        host = (parsed.hostname or "").lower()
+        if host == "youtu.be" or host.endswith(".youtu.be"):
+            seg = parsed.path.lstrip("/").split("/", 1)[0]
+            if _YOUTUBE_VIDEO_ID_RE.fullmatch(seg):
+                return seg
+        elif host in {
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtube-nocookie.com",
+            "www.youtube-nocookie.com",
+        }:
+            v_param = parse_qs(parsed.query).get("v", [None])[0]
+            if isinstance(v_param, str) and _YOUTUBE_VIDEO_ID_RE.fullmatch(v_param):
+                return v_param
+            parts = [p for p in parsed.path.split("/") if p]
+            if len(parts) >= 2 and parts[0] in {"embed", "shorts", "v", "live"}:
+                if _YOUTUBE_VIDEO_ID_RE.fullmatch(parts[1]):
+                    return parts[1]
+    return None
 
 
 class ReviewActionRequest(BaseModel):
@@ -530,27 +571,55 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         norm_q = normalize_text(body.query)
         cache_key = ("track", norm_q, "youtube", body.limit)
         now = time.monotonic()
+        items: list[dict[str, Any]] | None = None
         if not body.refresh and norm_q:
             cached_entry = search_cache.get(cache_key)
             if (
                 cached_entry is not None
                 and (now - cached_entry[0]) <= search_cache_ttl_sec
             ):
-                return [dict(item) for item in cached_entry[1]]
+                items = [dict(item) for item in cached_entry[1]]
 
-        reconcile_library(db, cfg.music_dir, cfg.trash_dir)
-        items = search_youtube(
-            body.query,
-            body.limit,
-            db.list_tracks(include_missing=False),
-            cfg.ytdlp_dir,
-            cookies_from_browser=cfg.cookies_from_browser,
-            cookies_file=cfg.cookies_file,
-            js_runtime=cfg.js_runtime,
-        )
-        if norm_q and items:
-            search_cache[cache_key] = (now, [dict(item) for item in items])
-        return items
+        if items is None:
+            reconcile_library(db, cfg.music_dir, cfg.trash_dir)
+            items = search_youtube(
+                body.query,
+                body.limit,
+                db.list_tracks(include_missing=False),
+                cfg.ytdlp_dir,
+                cookies_from_browser=cfg.cookies_from_browser,
+                cookies_file=cfg.cookies_file,
+                js_runtime=cfg.js_runtime,
+            )
+            if norm_q and items:
+                search_cache[cache_key] = (now, [dict(item) for item in items])
+
+        out: list[dict[str, Any]] = []
+        for item in items:
+            enriched = dict(item)
+            cand_url = str(enriched.get("url") or "")
+            cand_raw_id = enriched.get("id")
+            cand_id = jobs.candidate_store.register(
+                cand_url,
+                raw_id=str(cand_raw_id) if cand_raw_id is not None else None,
+            )
+            enriched["candidate_id"] = cand_id
+            out.append(enriched)
+        return out
+
+    @app.get("/api/candidates/{candidate_id}/embed")
+    def api_candidate_embed(candidate_id: str) -> dict[str, str]:
+        raw_id = jobs.candidate_store.get_raw_id(candidate_id)
+        source_url = jobs.candidate_store.get(candidate_id)
+        video_id = _extract_youtube_video_id(raw_id, source_url)
+        if not video_id:
+            raise HTTPException(
+                status_code=404,
+                detail="Prévia expirada ou indisponível.",
+            )
+        return {
+            "embed_url": f"https://www.youtube-nocookie.com/embed/{video_id}?rel=0"
+        }
 
     @app.post("/api/downloads")
     async def api_start_download(body: DownloadRequest) -> dict[str, Any]:
@@ -714,6 +783,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             known_artists = []
 
         intent_mode = _get_intent_mode()
+        llm_failed_complex = False
         if body.mode is not None or intent_mode != "llm":
             proposal = parse_intent(
                 body.text,
@@ -725,20 +795,68 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 body.mode is None
                 and intent_mode == "hybrid"
                 and proposal.source == "default"
-                and not is_plausible_plain_track_search(
-                    body.text, has_active_plan=body.has_active_plan
+                and body.text.strip()
+                and (
+                    not is_plausible_plain_track_search(
+                        body.text, has_active_plan=body.has_active_plan
+                    )
+                    or proposal.intent == "other"
                 )
             ):
-                llm_proposal, err_reason = llm.parse_album_intent(
-                    body.text,
-                    has_active_plan=body.has_active_plan,
-                )
+                try:
+                    llm_proposal, err_reason = llm.parse_album_intent(
+                        body.text,
+                        has_active_plan=body.has_active_plan,
+                    )
+                except Exception:
+                    llm_proposal, err_reason = None, "unavailable"
                 if llm_proposal is not None:
                     proposal = llm_proposal
                 else:
+                    llm_failed_complex = True
                     proposal.fallback_notice = _llm_fallback_notice(
                         err_reason, rules_fallback=False
                     )
+
+            stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
+            if (
+                body.mode is None
+                and intent_mode == "hybrid"
+                and stripped_query
+                and (proposal.intent == "other" or llm_failed_complex)
+            ):
+                try:
+                    items = search_youtube(
+                        stripped_query,
+                        limit=3,
+                        library_tracks=db.list_tracks(include_missing=False),
+                        ytdlp_dir=cfg.ytdlp_dir,
+                        cookies_from_browser=cfg.cookies_from_browser,
+                        cookies_file=cfg.cookies_file,
+                        js_runtime=cfg.js_runtime,
+                    )
+                except Exception:
+                    items = []
+                if items:
+                    ranked_top3 = rank_youtube_candidates(stripped_query, items)[:3]
+                    registered_top3: list[dict[str, Any]] = []
+                    for item in ranked_top3:
+                        cand_item = dict(item)
+                        cand_url = str(cand_item.get("url") or "")
+                        cand_raw_id = cand_item.get("id")
+                        cand_id = jobs.candidate_store.register(
+                            cand_url,
+                            raw_id=str(cand_raw_id) if cand_raw_id is not None else None,
+                        )
+                        cand_item["candidate_id"] = cand_id
+                        registered_top3.append(cand_item)
+                    proposal.intent = "search_track"
+                    proposal.slots.track = stripped_query
+                    proposal.needs_choice = [
+                        choice for choice in proposal.needs_choice if choice != "query"
+                    ]
+                    proposal.fallback_source = "youtube_top3"
+                    proposal.fallback_candidates = registered_top3
         else:
             llm_proposal, err_reason = llm.parse_album_intent(
                 body.text,
@@ -801,7 +919,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def api_artist_latest(
         artist_id: str,
         count: int = 5,
-        kind: Literal["release", "tracks"] = "release",
+        kind: Literal["release", "tracks", "albums"] = "release",
         include_live: bool = False,
         refresh: bool = False,
     ) -> dict[str, Any]:

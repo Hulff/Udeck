@@ -6,6 +6,7 @@ import type {
   ReviewAction,
   ReviewReason,
 } from "@udeck/contracts";
+import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 
 interface NormalizedCandidate {
   id: string;
@@ -20,6 +21,9 @@ interface ReviewJobCardProps {
   busy: boolean;
   fallbackCandidates?: ChatCandidateSnapshot[];
   onResolveReview: (jobId: string, action: ReviewAction) => void;
+  getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
+  activePreviewKey?: string | null;
+  onTogglePreview?: (key: string) => void;
 }
 
 const REVIEW_REASON_LABELS: Record<ReviewReason, string> = {
@@ -88,13 +92,27 @@ export function ReviewJobCard({
   busy,
   fallbackCandidates = [],
   onResolveReview,
+  getCandidateEmbed,
+  activePreviewKey,
+  onTogglePreview,
 }: ReviewJobCardProps) {
   const [refineOpen, setRefineOpen] = useState(false);
   const [refineQuery, setRefineQuery] = useState(job.query);
+  const [localPreviewKey, setLocalPreviewKey] = useState<string | null>(null);
 
   useEffect(() => {
     setRefineQuery(job.query);
+    setLocalPreviewKey(null);
   }, [job.job_id, job.query]);
+
+  const resolvedPreviewKey = activePreviewKey !== undefined ? activePreviewKey : localPreviewKey;
+  const togglePreview = (key: string) => {
+    if (onTogglePreview) {
+      onTogglePreview(key);
+    } else {
+      setLocalPreviewKey((cur) => (cur === key ? null : key));
+    }
+  };
 
   const reason: ReviewReason = job.reviewReason ?? "no_confident_match";
   const isAlreadyInLibrary = reason === "already_in_library";
@@ -220,41 +238,63 @@ export function ReviewJobCard({
         <div className="grid gap-2.5">
           {candidates.length > 0 && (
             <div className="result-list">
-              {candidates.map((cand, index) => (
-                <article
-                  className="result-card"
-                  key={cand.id}
-                  data-testid={`review-candidate-${cand.id}`}
-                  data-candidate-id={cand.id}
-                >
-                  <div className="cover">
-                    <Music2 size={19} aria-hidden="true" />
-                    <span>0{index + 1}</span>
+              {candidates.map((cand, index) => {
+                const previewKey = `review:${job.job_id}:${cand.id}`;
+                const isPreviewOpen = resolvedPreviewKey === previewKey;
+                return (
+                  <div key={cand.id} className="grid gap-2">
+                    <article
+                      className="result-card"
+                      data-testid={`review-candidate-${cand.id}`}
+                      data-candidate-id={cand.id}
+                    >
+                      <div className="cover">
+                        <Music2 size={19} aria-hidden="true" />
+                        <span>0{index + 1}</span>
+                      </div>
+                      <div className="result-info">
+                        <h3>{cand.title}</h3>
+                        <p>
+                          {cand.artist} <span>·</span> {formatDuration(cand.durationSec)}
+                          {cand.similarity !== null && (
+                            <>
+                              {" "}
+                              <span>·</span> {Math.round(cand.similarity * 100)}%
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px] px-3 text-[12px]"
+                          disabled={busy}
+                          aria-expanded={isPreviewOpen}
+                          onClick={() => togglePreview(previewKey)}
+                        >
+                          {isPreviewOpen ? "Ocultar prévia" : "Prévia"}
+                        </button>
+                        <button
+                          type="button"
+                          className="download-button min-h-[44px]"
+                          disabled={busy}
+                          aria-label={`Escolher ${cand.title}`}
+                          onClick={() => onResolveReview(job.job_id, { type: "pick", candidateId: cand.id })}
+                        >
+                          <Download size={16} aria-hidden="true" />
+                          <span>Escolher</span>
+                        </button>
+                      </div>
+                    </article>
+                    {isPreviewOpen && (
+                      <YouTubeEmbedPreview
+                        candidateId={cand.id}
+                        getCandidateEmbed={getCandidateEmbed}
+                      />
+                    )}
                   </div>
-                  <div className="result-info">
-                    <h3>{cand.title}</h3>
-                    <p>
-                      {cand.artist} <span>·</span> {formatDuration(cand.durationSec)}
-                      {cand.similarity !== null && (
-                        <>
-                          {" "}
-                          <span>·</span> {Math.round(cand.similarity * 100)}%
-                        </>
-                      )}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="download-button min-h-[44px]"
-                    disabled={busy}
-                    aria-label={`Escolher ${cand.title}`}
-                    onClick={() => onResolveReview(job.job_id, { type: "pick", candidateId: cand.id })}
-                  >
-                    <Download size={16} aria-hidden="true" />
-                    <span>Escolher</span>
-                  </button>
-                </article>
-              ))}
+                );
+              })}
             </div>
           )}
 

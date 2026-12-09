@@ -209,6 +209,11 @@ class JobManager:
         self._transient_urls: dict[str, str] = {}
         self._job_meta: dict[str, dict[str, Any]] = {}
 
+    @property
+    def candidate_store(self) -> CandidateSourceStore:
+        """Expose the in-memory candidate source URL store."""
+        return self._candidate_store
+
     def _get_semaphore(self) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
         if self._semaphore is None or self._semaphore_loop is not loop:

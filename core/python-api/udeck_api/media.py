@@ -231,6 +231,64 @@ def search_youtube(
     return results
 
 
+_FALLBACK_PENALTY_MARKERS = (
+    "karaoke",
+    "cover",
+    "reaction",
+    "1 hour",
+    "slowed",
+    "reverb",
+    "sped up",
+    "nightcore",
+)
+
+
+def rank_youtube_candidates(query: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deterministically rank YouTube candidates by query match, official cues, duration, and noise penalties."""
+    if not items:
+        return []
+
+    norm_query = normalize_text(query)
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+
+    for idx, item in enumerate(items):
+        title = str(item.get("title") or "")
+        channel = str(item.get("channel") or item.get("uploader") or "")
+        norm_title = normalize_text(title)
+        norm_channel = normalize_text(channel)
+        norm_haystack = f"{norm_title} {norm_channel}".strip()
+
+        score = (
+            float(fuzz.token_set_ratio(norm_query, norm_title))
+            if norm_query and norm_title
+            else 0.0
+        )
+
+        title_lower = title.lower()
+        channel_lower = channel.lower()
+        if (
+            "- topic" in channel_lower
+            or "- topic" in title_lower
+            or "official audio" in norm_haystack
+            or "vevo" in norm_haystack
+        ):
+            score += 15.0
+
+        dur = item.get("duration_sec")
+        if isinstance(dur, (int, float)) and not isinstance(dur, bool) and 60 <= float(dur) <= 600:
+            score += 10.0
+
+        for marker in _FALLBACK_PENALTY_MARKERS:
+            marker_re = rf"\b{re.escape(marker)}\b"
+            if re.search(marker_re, norm_haystack) and not re.search(marker_re, norm_query):
+                score -= 35.0
+
+        scored.append((score, -idx, item))
+
+    scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return [row[2] for row in scored]
+
+
 def probe_audio(path: Path) -> dict[str, Any]:
     """Read codec, bitrate, duration, tags, and cover presence via ffprobe."""
     info: dict[str, Any] = {

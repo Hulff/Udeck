@@ -68,6 +68,7 @@ export type ReviewAction = z.infer<typeof ReviewActionSchema>;
 
 export const SearchResultSchema = z.object({
   id: z.string(),
+  candidate_id: z.string().optional(),
   title: z.string(),
   channel: z.string(),
   duration_sec: z.number().nullable(),
@@ -77,6 +78,11 @@ export const SearchResultSchema = z.object({
   similar_track_title: z.string().nullable(),
 });
 export type SearchResult = z.infer<typeof SearchResultSchema>;
+
+export const CandidateEmbedResponseSchema = z.object({
+  embed_url: z.string().url(),
+});
+export type CandidateEmbedResponse = z.infer<typeof CandidateEmbedResponseSchema>;
 
 export const ReviewCandidateSchema = z.object({
   id: z.string(),
@@ -306,7 +312,7 @@ export const IntentSlotsSchema = z.object({
   album: z.string().nullable().optional(),
   artist: z.string().nullable().optional(),
   count: z.number().int().nullable().optional(),
-  kind: z.enum(["tracks", "release"]).nullable().optional(),
+  kind: z.enum(["tracks", "release", "albums"]).nullable().optional(),
   include: z.array(z.number().int()).nullable().optional(),
   exclude: z.array(z.number().int()).nullable().optional(),
   range: z.tuple([z.number().int(), z.number().int()]).nullable().optional(),
@@ -334,6 +340,8 @@ export const IntentProposalSchema = z.object({
   clarification: z.string().nullable().optional(),
   clarification_options: z.array(ClarificationOptionSchema).default([]),
   fallback_notice: z.string().nullable().optional(),
+  fallback_source: z.enum(["youtube_top3"]).nullable().optional(),
+  fallback_candidates: z.array(SearchResultSchema).optional(),
   diagnostic_id: z.string().optional(),
 });
 export type IntentProposal = z.infer<typeof IntentProposalSchema>;
@@ -427,7 +435,7 @@ export type ArtistSearchResponse = z.infer<typeof ArtistSearchResponseSchema>;
 
 export const ArtistLatestResponseSchema = z.object({
   artist: ArtistCandidateSchema,
-  kind: z.enum(["release", "tracks"]),
+  kind: z.enum(["release", "tracks", "albums"]),
   count: z.number().int(),
   title: z.string(),
   releases_considered: z.array(z.object({
@@ -439,6 +447,7 @@ export const ArtistLatestResponseSchema = z.object({
     year_only: z.boolean(),
   })),
   tracks: z.array(AlbumTrackItemSchema),
+  albums: z.array(AlbumCandidateSchema).optional(),
   total_duration_ms: z.number(),
   catalog_note: z.string(),
   youtube_fallback_query: z.string(),

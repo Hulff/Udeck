@@ -611,3 +611,110 @@ def test_album_search_empty_not_cached_and_errors_never_return_empty_list(tmp_pa
         assert pm.json()["mode"] == "album"
         assert pm.json()["intent"] == "download_album"
         assert "intent_parse mode=album" in caplog.text
+
+
+def test_artist_latest_albums_endpoint_prioritizes_albums_eps_and_caches(tmp_path: Path) -> None:
+    calls = {"rg": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ws/2/artist/art-matue":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "art-matue",
+                    "name": "Matuê",
+                    "country": "BR",
+                    "life-span": {"begin": "2016"},
+                },
+            )
+        if request.url.path == "/ws/2/release-group":
+            calls["rg"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "release-groups": [
+                        {
+                            "id": "rg-future",
+                            "title": "Futuro",
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "2099-01-01",
+                        },
+                        {
+                            "id": "rg-single",
+                            "title": "Single Avulso",
+                            "primary-type": "Single",
+                            "secondary-types": [],
+                            "first-release-date": "2026-10-01",
+                        },
+                        {
+                            "id": "rg-live",
+                            "title": "Ao Vivo em Fortaleza",
+                            "primary-type": "Album",
+                            "secondary-types": ["Live"],
+                            "first-release-date": "2026-09-01",
+                        },
+                        {
+                            "id": "rg-ep",
+                            "title": "Sabor Overdose no Yakisoba",
+                            "primary-type": "EP",
+                            "secondary-types": [],
+                            "first-release-date": "2024-08-05",
+                        },
+                        {
+                            "id": "rg-alb-1",
+                            "title": "333",
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "2024-09-09",
+                        },
+                        {
+                            "id": "rg-alb-2",
+                            "title": "Máquina do Tempo",
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "2020-09-10",
+                        },
+                        {
+                            "id": "rg-alb-old",
+                            "title": "Antigo",
+                            "primary-type": "Album",
+                            "secondary-types": [],
+                            "first-release-date": "2018-01-01",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404, json={"error": "Not Found"})
+
+    app = _make_client_with_transport(tmp_path, handler)
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        r1 = client.get(
+            "/api/artists/art-matue/latest",
+            params={"kind": "albums", "count": 3},
+            headers=headers,
+        )
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["kind"] == "albums"
+        assert body["title"] == "Últimos álbuns de Matuê"
+        assert body["count"] == 3
+        assert body["tracks"] == []
+        assert body["cached"] is False
+        assert [a["id"] for a in body["albums"]] == ["rg-alb-1", "rg-ep", "rg-alb-2"]
+        assert body["albums"][0]["primary_type"] == "Album"
+        assert body["albums"][1]["primary_type"] == "EP"
+        assert body["albums"][0]["year"] == 2024
+        assert body["albums"][0]["score"] == 100
+        assert [r["release_group_id"] for r in body["releases_considered"]] == ["rg-alb-1", "rg-ep", "rg-alb-2"]
+
+        # Cache hit on repeated call
+        r2 = client.get(
+            "/api/artists/art-matue/latest",
+            params={"kind": "albums", "count": 3},
+            headers=headers,
+        )
+        assert r2.status_code == 200
+        assert r2.json()["cached"] is True
+        assert calls["rg"] == 1

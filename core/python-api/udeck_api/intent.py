@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -18,7 +18,7 @@ class IntentSlots(BaseModel):
     album: str | None = None
     artist: str | None = None
     count: int | None = None
-    kind: Literal["tracks", "release"] | None = None
+    kind: Literal["tracks", "release", "albums"] | None = None
     include: list[int] | None = None
     exclude: list[int] | None = None
     range: tuple[int, int] | None = None
@@ -55,6 +55,8 @@ class IntentProposal(BaseModel):
     clarification: str | None = None
     clarification_options: list[ClarificationOption] = Field(default_factory=list)
     fallback_notice: str | None = None
+    fallback_source: Literal["youtube_top3"] | None = None
+    fallback_candidates: list[dict[str, Any]] | None = None
 
 
 _FILLER_PREFIX_RE = re.compile(
@@ -291,6 +293,14 @@ _ALBUM_RULE_RE = re.compile(
     r"^(?:(?:quero\s+baixar|baixa|baixar|baixe|download)\s+)?(?:todas?\s+(?:as\s+)?m[uú]sicas\s+do\s+|todas?\s+(?:as\s+)?faixas\s+do\s+)?(?:o\s+)?(?:[aá]lbum|disco|album)\s+(.+?)(?:\s+(?:da\s+banda|do\s+artista|dos|das|de|da|do|by|[-–—])\s+(.+))?$",
     re.IGNORECASE,
 )
+_LATEST_ALBUMS_RE = re.compile(
+    r"^(?:(?:quero\s+(?:baixar|ver|ouvir)|me\s+mostra|mostra(?:r)?|baixa|baixar|baixe|download|buscar|busca|procurar|procura)\s+)?(?:os?\s+)?(?:[uú]ltimos|latest|last)\s+(?:(\d+)\s+)?(?:[aá]lbuns|albums|discos?|eps?)\s+(?:de|da|do|dos|das|by)\s+(.+)$",
+    re.IGNORECASE,
+)
+_LATEST_MODE_ALBUMS_RE = re.compile(
+    r"\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b",
+    re.IGNORECASE,
+)
 _LATEST_N_RE = re.compile(
     r"^(?:(?:quero\s+baixar|baixa|baixar|baixe|download)\s+)?(?:as?\s+)?(?:[uú]ltimas?|latest|last)\s+(\d+)\s+(?:m[uú]sicas?|faixas?|tracks?|songs?)\s+(?:de|da|do|dos|das|by)\s+(.+)$",
     re.IGNORECASE,
@@ -303,6 +313,11 @@ _NEW_RELEASES_RE = re.compile(
     r"^(?:(?:quero\s+baixar|baixa|baixar|baixe|download)\s+)?(?:as?\s+|os?\s+)?(?:novas?|novidades|lan[cç]amentos?|new\s+(?:songs?|tracks?|releases?))\s+(?:de|da|do|dos|das|by)\s+(.+)$",
     re.IGNORECASE,
 )
+
+
+def strip_fillers(text: str, strip_album_prefix: bool = False) -> str:
+    """Strip common command/filler prefixes from user text."""
+    return _strip_fillers(text, strip_album_prefix=strip_album_prefix)
 
 
 def _strip_fillers(text: str, strip_album_prefix: bool = False) -> str:
@@ -872,8 +887,39 @@ def parse_intent(
         )
 
     if mode == "latest":
+        m_latest_albums = _LATEST_ALBUMS_RE.match(raw)
+        if m_latest_albums:
+            count = max(1, int(m_latest_albums.group(1))) if m_latest_albums.group(1) else 5
+            artist_part = m_latest_albums.group(2).strip("\"' ")
+            return IntentProposal(
+                intent="download_latest",
+                slots=IntentSlots(artist=artist_part, count=count, kind="albums"),
+                source="mode",
+                mode=mode,
+            )
         cleaned = _strip_fillers(raw)
         nums = _extract_ints(cleaned)
+        if _LATEST_MODE_ALBUMS_RE.search(cleaned):
+            count = max(1, nums[0]) if nums else 5
+            artist_clean = re.sub(
+                r"^(?:os?\s+)?(?:[uú]ltimos?\s+)?(?:\d+\s+)?\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b\s*(?:(?:de|da|do|dos|das|by)\s+)?",
+                "",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+            artist_clean = re.sub(
+                r"\s+\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b$",
+                "",
+                artist_clean,
+                flags=re.IGNORECASE,
+            )
+            artist_clean = re.sub(r"^\d+\s+", "", artist_clean).strip("\"' ")
+            return IntentProposal(
+                intent="download_latest",
+                slots=IntentSlots(artist=artist_clean or cleaned, count=count, kind="albums"),
+                source="mode",
+                mode=mode,
+            )
         artist = re.sub(r"^\d+\s+", "", cleaned).strip()
         if nums and nums[0] > 1:
             return IntentProposal(
@@ -937,6 +983,17 @@ def parse_intent(
             source="rules",
             mode=mode,
             needs_choice=needs,
+        )
+
+    m_latest_albums = _LATEST_ALBUMS_RE.match(raw)
+    if m_latest_albums:
+        count = max(1, int(m_latest_albums.group(1))) if m_latest_albums.group(1) else 5
+        artist_part = m_latest_albums.group(2).strip("\"' ")
+        return IntentProposal(
+            intent="download_latest",
+            slots=IntentSlots(artist=artist_part, count=count, kind="albums"),
+            source="rules",
+            mode=mode,
         )
 
     m_latest_n = _LATEST_N_RE.match(raw)

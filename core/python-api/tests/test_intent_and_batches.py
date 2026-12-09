@@ -13,10 +13,12 @@ API_ROOT = Path(__file__).resolve().parents[1]
 if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
+from udeck_api import main as udeck_main  # noqa: E402
 from udeck_api.albums import RateLimiter, match_youtube_track  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.intent import IntentProposal, IntentSlots, parse_intent  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
+from udeck_api.media import rank_youtube_candidates  # noqa: E402
 
 
 def test_intent_rules_positive_negative_and_mode_overrides() -> None:
@@ -88,6 +90,50 @@ def test_intent_rules_positive_negative_and_mode_overrides() -> None:
     assert pd.intent == "search_track"
     assert pd.source == "default"
     assert pd.slots.track == "Under Pressure Queen"
+
+    # Latest albums rules (evaluated before _LATEST_N_RE / _LATEST_SINGLE_RE / _NEW_RELEASES_RE)
+    pa1 = parse_intent("últimos álbuns do Matuê")
+    assert pa1.intent == "download_latest"
+    assert pa1.source == "rules"
+    assert pa1.slots.artist == "Matuê"
+    assert pa1.slots.count == 5
+    assert pa1.slots.kind == "albums"
+
+    pa2 = parse_intent("ultimos 3 discos do Radiohead")
+    assert pa2.intent == "download_latest"
+    assert pa2.source == "rules"
+    assert pa2.slots.artist == "Radiohead"
+    assert pa2.slots.count == 3
+    assert pa2.slots.kind == "albums"
+
+    pa3 = parse_intent("últimos eps de Tame Impala")
+    assert pa3.intent == "download_latest"
+    assert pa3.source == "rules"
+    assert pa3.slots.artist == "Tame Impala"
+    assert pa3.slots.count == 5
+    assert pa3.slots.kind == "albums"
+
+    pa4 = parse_intent("latest albums by Polyphia")
+    assert pa4.intent == "download_latest"
+    assert pa4.source == "rules"
+    assert pa4.slots.artist == "Polyphia"
+    assert pa4.slots.count == 5
+    assert pa4.slots.kind == "albums"
+
+    # Explicit mode="latest" with album/disco/ep keywords
+    pma1 = parse_intent("3 discos Radiohead", mode="latest")
+    assert pma1.intent == "download_latest"
+    assert pma1.source == "mode"
+    assert pma1.slots.artist == "Radiohead"
+    assert pma1.slots.count == 3
+    assert pma1.slots.kind == "albums"
+
+    pma2 = parse_intent("álbuns Polyphia", mode="latest")
+    assert pma2.intent == "download_latest"
+    assert pma2.source == "mode"
+    assert pma2.slots.artist == "Polyphia"
+    assert pma2.slots.count == 5
+    assert pma2.slots.kind == "albums"
 
 
 def test_artist_latest_skips_live_compilation_remix_and_future_dates(tmp_path: Path) -> None:
@@ -808,3 +854,167 @@ def test_intent_parse_three_way_modes_and_llm_safe_fallback(tmp_path: Path, monk
             assert body_fb["slots"]["album"] == "Master of Puppets"
             assert body_fb["slots"]["artist"] == "Metallica"
             assert body_fb["fallback_notice"] == expected_notice
+
+
+def test_rank_youtube_candidates_prefers_official_and_penalizes_noise() -> None:
+    items = [
+        {
+            "id": "vid-karaoke",
+            "title": "Iron Maiden - Fear of the Dark (Karaoke Version)",
+            "channel": "Karaoke Hits",
+            "duration_sec": 430,
+            "url": "https://www.youtube.com/watch?v=vid-karaoke",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        },
+        {
+            "id": "vid-cover",
+            "title": "Fear of the Dark (Acoustic Cover Slowed + Reverb)",
+            "channel": "Random Covers",
+            "duration_sec": 260,
+            "url": "https://www.youtube.com/watch?v=vid-cover",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        },
+        {
+            "id": "vid-official",
+            "title": "Fear of the Dark (Official Audio)",
+            "channel": "Iron Maiden - Topic",
+            "duration_sec": 438,
+            "url": "https://www.youtube.com/watch?v=vid-official",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        },
+    ]
+    ranked = rank_youtube_candidates("Fear of the Dark Iron Maiden", items)
+    assert [c["id"] for c in ranked] == ["vid-official", "vid-karaoke", "vid-cover"]
+
+    # Explicit request for karaoke should not penalize the karaoke token
+    ranked_karaoke = rank_youtube_candidates("Fear of the Dark karaoke", items)
+    assert ranked_karaoke[0]["id"] == "vid-karaoke"
+
+
+def test_intent_parse_hybrid_cascade_falls_back_to_youtube_top3(tmp_path: Path, monkeypatch) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    yt_calls: list[tuple[str, int]] = []
+
+    raw_candidates = [
+        {
+            "id": "yt-cover",
+            "title": "Aquele som do Iron Maiden (Cover)",
+            "channel": "Fan Channel",
+            "duration_sec": 240,
+            "url": "https://www.youtube.com/watch?v=yt-cover",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        },
+        {
+            "id": "yt-1h",
+            "title": "Iron Maiden Mix 1 Hour Reaction",
+            "channel": "Reactors",
+            "duration_sec": 3600,
+            "url": "https://www.youtube.com/watch?v=yt-1h",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        },
+        {
+            "id": "yt-topic",
+            "title": "The Trooper (Official Audio)",
+            "channel": "Iron Maiden - Topic",
+            "duration_sec": 252,
+            "url": "https://www.youtube.com/watch?v=yt-topic",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        },
+    ]
+
+    def fake_search_youtube(query: str, limit: int = 3, **_kwargs):
+        yt_calls.append((query, limit))
+        return list(raw_candidates)
+
+    monkeypatch.setattr(udeck_main, "search_youtube", fake_search_youtube)
+
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "hybrid"}, headers=headers)
+
+        # 1. LLM errors/unavailable on complex query -> YouTube Top 3 ranked fallback
+        monkeypatch.setattr(
+            app.state.llm,
+            "parse_album_intent",
+            lambda _text, *, has_active_plan=False: (None, "unavailable"),
+        )
+        res_err = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden que eu gosto"},
+            headers=headers,
+        )
+        assert res_err.status_code == 200
+        body_err = res_err.json()
+        assert body_err["intent"] == "search_track"
+        assert body_err["slots"]["track"] == "coloca aquele disco do Iron Maiden que eu gosto"
+        assert body_err["fallback_source"] == "youtube_top3"
+        assert len(body_err["fallback_candidates"]) == 3
+        assert body_err["fallback_candidates"][0]["id"] == "yt-topic"
+        for cand in body_err["fallback_candidates"]:
+            assert cand["candidate_id"].startswith("cand_")
+            assert app.state.jobs.candidate_store.get(cand["candidate_id"]) == cand["url"]
+        assert client.get("/api/downloads", headers=headers).json() == []
+
+        # 2. LLM returns intent="other" -> YouTube Top 3 fallback
+        yt_calls.clear()
+        monkeypatch.setattr(
+            app.state.llm,
+            "parse_album_intent",
+            lambda _text, *, has_active_plan=False: (
+                IntentProposal(intent="other", slots=IntentSlots(), source="llm"),
+                None,
+            ),
+        )
+        res_other = client.post(
+            "/api/intent/parse",
+            json={"text": "quero ouvir aquela música misteriosa do Iron Maiden"},
+            headers=headers,
+        )
+        assert res_other.status_code == 200
+        body_other = res_other.json()
+        assert body_other["intent"] == "search_track"
+        assert body_other["slots"]["track"] == "aquela música misteriosa do Iron Maiden"
+        assert body_other["fallback_source"] == "youtube_top3"
+        assert body_other["fallback_candidates"][0]["id"] == "yt-topic"
+        assert len(yt_calls) == 1
+
+        # 3. Filler-only query must not trigger YouTube search
+        yt_calls.clear()
+        res_empty = client.post("/api/intent/parse", json={"text": "baixar"}, headers=headers)
+        assert res_empty.status_code == 200
+        assert res_empty.json()["intent"] == "other"
+        assert res_empty.json()["fallback_source"] is None
+        assert yt_calls == []
+
+        # 4. Offline yt-dlp failure never crashes /api/intent/parse
+        monkeypatch.setattr(
+            udeck_main,
+            "search_youtube",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("offline")),
+        )
+        monkeypatch.setattr(
+            app.state.llm,
+            "parse_album_intent",
+            lambda _text, *, has_active_plan=False: (None, "unavailable"),
+        )
+        res_offline = client.post(
+            "/api/intent/parse",
+            json={"text": "coloca aquele disco do Iron Maiden que eu gosto"},
+            headers=headers,
+        )
+        assert res_offline.status_code == 200
+        assert res_offline.json()["intent"] == "search_track"
+        assert res_offline.json()["fallback_source"] is None

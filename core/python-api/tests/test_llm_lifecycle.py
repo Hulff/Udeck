@@ -91,7 +91,8 @@ def _wait_until(predicate: Any, timeout: float = 3.0) -> bool:
     return predicate()
 
 
-def test_config_llm_url_and_initial_status_absent(tmp_path: Path) -> None:
+def test_config_llm_url_and_initial_status_absent(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
     cfg_port = AppConfig(
         token="tok",
         data_dir=tmp_path / "data",

@@ -30,6 +30,7 @@ import {
   type SearchResult,
 } from "@udeck/contracts";
 import { ReviewJobCard } from "./ReviewJobCard";
+import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -47,7 +48,7 @@ interface ChatMessageListProps {
   onUpdateEmptyAlbumArtist: (messageId: string, artist: string) => void;
   onRetryEmptyAlbumSearch: (message: AppChatMessage, artist: string) => void;
   onSelectArtistCandidate: (message: AppChatMessage, artist: ArtistCandidate) => void;
-  onSelectLatestChoice: (message: AppChatMessage, kind: "release" | "tracks") => void;
+  onSelectLatestChoice: (message: AppChatMessage, kind: "release" | "tracks" | "albums") => void;
   onSelectClarificationOption?: (message: AppChatMessage, option: ClarificationOption) => void;
   onRetryBatchFailed?: (batchId: string, messageId: string) => void;
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
@@ -63,6 +64,7 @@ interface ChatMessageListProps {
   onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
   resolveBatchTrackIds?: (batchId: string) => string[];
   resolveMessageTrackIds?: (message: AppChatMessage) => string[];
+  getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -121,8 +123,13 @@ export function ChatMessageList({
   onEnqueueTracks,
   resolveBatchTrackIds,
   resolveMessageTrackIds,
+  getCandidateEmbed,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
+  const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
+  const togglePreviewKey = (key: string) => {
+    setActivePreviewKey((cur) => (cur === key ? null : key));
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
@@ -275,6 +282,9 @@ export function ChatMessageList({
                           busy={resolvingReviewJobIds ? resolvingReviewJobIds.has(reviewJob.job_id) : busy}
                           fallbackCandidates={findFallbackCandidatesForJob(reviewJob.job_id)}
                           onResolveReview={onResolveReview}
+                          getCandidateEmbed={getCandidateEmbed}
+                          activePreviewKey={activePreviewKey}
+                          onTogglePreview={togglePreviewKey}
                         />
                       ))}
                     </div>
@@ -365,6 +375,9 @@ export function ChatMessageList({
                       busy={resolvingReviewJobIds ? resolvingReviewJobIds.has(liveReviewJob.job_id) : busy}
                       fallbackCandidates={findFallbackCandidatesForJob(liveReviewJob.job_id)}
                       onResolveReview={onResolveReview}
+                      getCandidateEmbed={getCandidateEmbed}
+                      activePreviewKey={activePreviewKey}
+                      onTogglePreview={togglePreviewKey}
                     />
                   )}
                 </div>
@@ -724,6 +737,7 @@ export function ChatMessageList({
 
             if (msg.pendingLatestChoice) {
               const choice = msg.pendingLatestChoice;
+              const tracksCount = choice.count && choice.count > 1 ? choice.count : 5;
               return (
                 <div
                   key={msg.id}
@@ -732,12 +746,14 @@ export function ChatMessageList({
                 >
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">{choice.artist.name}</h2>
-                    <p className="text-[13px] text-text-muted mt-0.5">Você prefere o último lançamento ou as últimas faixas?</p>
+                    <p className="text-[13px] text-text-muted mt-0.5">
+                      Você prefere o último lançamento, os últimos álbuns ou as últimas faixas?
+                    </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      className="primary-button"
+                      className="primary-button min-h-[44px]"
                       disabled={!isLatestInteractive || busy}
                       onClick={() => onSelectLatestChoice(msg, "release")}
                     >
@@ -745,11 +761,19 @@ export function ChatMessageList({
                     </button>
                     <button
                       type="button"
-                      className="secondary-button"
+                      className="secondary-button min-h-[44px]"
+                      disabled={!isLatestInteractive || busy}
+                      onClick={() => onSelectLatestChoice(msg, "albums")}
+                    >
+                      Últimos álbuns
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px]"
                       disabled={!isLatestInteractive || busy}
                       onClick={() => onSelectLatestChoice(msg, "tracks")}
                     >
-                      Últimas {choice.count ?? 5} faixas
+                      Últimas {tracksCount} faixas
                     </button>
                   </div>
                 </div>
@@ -844,47 +868,76 @@ export function ChatMessageList({
                   </div>
                 ) : (
                   <>
-                    <p className="response-copy">Encontrei estas opções. Escolha uma para revisar o plano de download.</p>
+                    <p className="response-copy">
+                      {msg.text && !msg.text.startsWith("Buscando ") && !msg.text.startsWith("Buscando “")
+                        ? msg.text
+                        : "Encontrei estas opções. Escolha uma para revisar o plano de download."}
+                    </p>
                     <div className="result-list">
-                      {shownResults.map((result, index) => (
-                        <article className="result-card" key={result.id}>
-                          <div className="cover">
-                            <Music2 size={19} />
-                            <span>0{index + 1}</span>
-                          </div>
-                          <div className="result-info">
-                            <h3>{result.title}</h3>
-                            <p>
-                              {result.channel} <span>·</span> {formatDuration(result.duration_sec)}
-                            </p>
-                            {result.similar_in_library && (
-                              <div className="similar">
-                                <Search size={13} /> Parecido na biblioteca: {result.similar_track_title}
+                      {shownResults.map((result, index) => {
+                        const previewKey = `search:${msg.id}:${result.id}`;
+                        const isPreviewOpen = activePreviewKey === previewKey;
+                        return (
+                          <div key={result.id} className="grid gap-2">
+                            <article className="result-card">
+                              <div className="cover">
+                                <Music2 size={19} />
+                                <span>0{index + 1}</span>
                               </div>
+                              <div className="result-info">
+                                <h3>{result.title}</h3>
+                                <p>
+                                  {result.channel} <span>·</span> {formatDuration(result.duration_sec)}
+                                </p>
+                                {result.similar_in_library && (
+                                  <div className="similar">
+                                    <Search size={13} /> Parecido na biblioteca: {result.similar_track_title}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {result.channel && onPinArtist && (
+                                  <button
+                                    type="button"
+                                    className="secondary-button min-h-[44px] px-2.5 text-[12px]"
+                                    disabled={!isLatestInteractive || busy}
+                                    onClick={() => onPinArtist(result.channel)}
+                                  >
+                                    Fixar artista
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="secondary-button min-h-[44px] px-2.5 text-[12px]"
+                                  disabled={!isLatestInteractive || busy}
+                                  aria-expanded={isPreviewOpen}
+                                  onClick={() => togglePreviewKey(previewKey)}
+                                >
+                                  {isPreviewOpen ? "Ocultar prévia" : "Prévia"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="download-button"
+                                  disabled={!isLatestInteractive || busy}
+                                  onClick={() => {
+                                    setActivePreviewKey(null);
+                                    onDownloadResult(msg, result);
+                                  }}
+                                >
+                                  <Download size={16} /> Baixar
+                                </button>
+                              </div>
+                            </article>
+                            {isPreviewOpen && (
+                              <YouTubeEmbedPreview
+                                candidateId={result.candidate_id}
+                                videoId={result.id}
+                                getCandidateEmbed={getCandidateEmbed}
+                              />
                             )}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {result.channel && onPinArtist && (
-                              <button
-                                type="button"
-                                className="secondary-button min-h-[44px] px-2.5 text-[12px]"
-                                disabled={!isLatestInteractive || busy}
-                                onClick={() => onPinArtist(result.channel)}
-                              >
-                                Fixar artista
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="download-button"
-                              disabled={!isLatestInteractive || busy}
-                              onClick={() => onDownloadResult(msg, result)}
-                            >
-                              <Download size={16} /> Baixar
-                            </button>
-                          </div>
-                        </article>
-                      ))}
+                        );
+                      })}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button

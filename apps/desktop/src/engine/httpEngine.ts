@@ -7,6 +7,7 @@ import {
   ArtistLatestResponseSchema,
   ArtistSearchResponseSchema,
   AskRouteResultSchema,
+  CandidateEmbedResponseSchema,
   ChatStateResponseSchema,
   ChatThreadSchema,
   CommandStepLogSchema,
@@ -213,6 +214,13 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     const parsed = SearchResultSchema.array().parse(rows);
     this.searchCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: parsed });
     return parsed;
+  }
+
+  async getCandidateEmbed(candidateId: string, signal?: AbortSignal): Promise<{ embed_url: string }> {
+    const row = await this.call<unknown>(`/api/candidates/${encodeURIComponent(candidateId)}/embed`, {
+      signal,
+    });
+    return CandidateEmbedResponseSchema.parse(row);
   }
 
   async startDownload(input: { query: string; source_url: string; title?: string; artist?: string; format?: DownloadFormat }): Promise<DownloadJob> {
@@ -565,7 +573,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   async getArtistLatest(
     artistId: string,
     count = 5,
-    kind: "release" | "tracks" = "release",
+    kind: "release" | "tracks" | "albums" = "release",
     includeLive = false,
     refresh = false,
     signal?: AbortSignal,

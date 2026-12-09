@@ -667,4 +667,247 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(within(batchDialog).getByText("Linkin Park - Numb")).toBeInTheDocument();
     expect(within(batchDialog).getByText("Linkin Park - Encore")).toBeInTheDocument();
   });
+
+  it("ignores single-option clarification proposals and proceeds directly to search", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    engine.parseIntent = vi.fn(async () => ({
+      intent: "search_track" as const,
+      slots: {
+        track: "xtrano",
+        tracks: null,
+        artist: null,
+        album: null,
+        kind: null,
+        count: null,
+        include: null,
+        exclude: null,
+        range: null,
+      },
+      source: "llm" as const,
+      mode: null,
+      inferred_slots: [],
+      needs_choice: ["clarification"],
+      clarification: "Isso é uma música só ou duas (xtrano)?",
+      clarification_options: [
+        {
+          id: "single_track",
+          label: "Uma música só: xtrano",
+          intent: "search_track" as const,
+          query: "xtrano",
+          tracks: null,
+          artist: null,
+          album: null,
+        },
+      ],
+      fallback_notice: null,
+    }));
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "xtrano" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(1));
+    expect(searchSpy.mock.calls[0]?.[0]).toBe("xtrano");
+    expect(document.querySelector('[data-testid^="clarification-card-"]')).toBeNull();
+    expect(screen.queryByText("Qual opção você quis dizer?")).not.toBeInTheDocument();
+  });
+
+  it("renders 'Últimos álbuns' button in pendingLatestChoice and opens 'Revisar faixas' album cards", async () => {
+    const { engine } = makeTestEngine([]);
+    const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
+    engine.getArtistLatest = getArtistLatestSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.click(screen.getByRole("button", { name: "Últimas" }));
+    fireEvent.change(input, { target: { value: "Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const latestAlbumsBtn = await screen.findByRole("button", { name: "Últimos álbuns" });
+    expect(latestAlbumsBtn.className).toContain("min-h-[44px]");
+
+    fireEvent.click(latestAlbumsBtn);
+
+    await waitFor(() =>
+      expect(getArtistLatestSpy).toHaveBeenCalledWith(
+        "mock-art-1",
+        5,
+        "albums",
+        false,
+        false,
+        undefined,
+      ),
+    );
+
+    expect(await screen.findByText("Qual álbum você quer revisar?")).toBeInTheDocument();
+    expect(screen.getByText("BE NOT AFRAID")).toBeInTheDocument();
+    expect(screen.getByText("Remember That You Will Die")).toBeInTheDocument();
+    const reviewButtons = screen.getAllByRole("button", { name: "Revisar faixas" });
+    expect(reviewButtons.length).toBe(3);
+
+    fireEvent.click(reviewButtons[0]);
+    expect(await screen.findByRole("dialog", { name: "BE NOT AFRAID" })).toBeInTheDocument();
+  });
+
+  it("handles direct 'últimos álbuns do Polyphia' rule and renders 'Revisar faixas' cards without pendingLatestChoice", async () => {
+    const { engine } = makeTestEngine([]);
+    const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
+    engine.getArtistLatest = getArtistLatestSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "últimos 2 álbuns do Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() =>
+      expect(getArtistLatestSpy).toHaveBeenCalledWith(
+        "mock-art-1",
+        2,
+        "albums",
+        false,
+        false,
+        expect.anything(),
+      ),
+    );
+
+    expect(await screen.findByText("Qual álbum você quer revisar?")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Revisar faixas" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Últimos álbuns" })).not.toBeInTheDocument();
+  });
+
+  it("toggles YouTube nocookie preview in search results with only one active at a time", async () => {
+    const { engine } = makeTestEngine([]);
+    engine.search = vi.fn(async () => [
+      {
+        id: "dQw4w9WgXcQ",
+        candidate_id: "cand_yt_1",
+        title: "Preview Test — First Candidate",
+        channel: "Channel One",
+        duration_sec: 212,
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        thumbnail_url: null,
+        similar_in_library: false,
+        similar_track_title: null,
+      },
+      {
+        id: "9bZkp7q19f0",
+        candidate_id: "cand_yt_2",
+        title: "Preview Test — Second Candidate",
+        channel: "Channel Two",
+        duration_sec: 252,
+        url: "https://www.youtube.com/watch?v=9bZkp7q19f0",
+        thumbnail_url: null,
+        similar_in_library: false,
+        similar_track_title: null,
+      },
+    ]);
+    const getCandidateEmbedSpy = vi.fn(async (candidateId: string) => ({
+      embed_url:
+        candidateId === "cand_yt_1"
+          ? "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0"
+          : "https://www.youtube-nocookie.com/embed/9bZkp7q19f0?rel=0",
+    }));
+    engine.getCandidateEmbed = getCandidateEmbedSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Preview Test" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const previewButtons = await screen.findAllByRole("button", { name: "Prévia" });
+    expect(previewButtons).toHaveLength(2);
+    for (const btn of previewButtons) {
+      expect(btn.className).toContain("secondary-button");
+      expect(btn.className).toContain("min-h-[44px]");
+    }
+    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+
+    // Open first preview
+    fireEvent.click(previewButtons[0]);
+    await waitFor(() => expect(getCandidateEmbedSpy).toHaveBeenCalledWith("cand_yt_1", expect.any(AbortSignal)));
+    const firstIframe = await screen.findByTitle("Prévia no YouTube");
+    expect(firstIframe).toHaveAttribute("src", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0");
+    expect(screen.getAllByTitle("Prévia no YouTube")).toHaveLength(1);
+
+    // Opening second preview closes the first
+    fireEvent.click(screen.getByRole("button", { name: "Prévia" }));
+    await waitFor(() => expect(getCandidateEmbedSpy).toHaveBeenCalledWith("cand_yt_2", expect.any(AbortSignal)));
+    await waitFor(() =>
+      expect(screen.getByTitle("Prévia no YouTube")).toHaveAttribute(
+        "src",
+        "https://www.youtube-nocookie.com/embed/9bZkp7q19f0?rel=0",
+      ),
+    );
+    expect(screen.getAllByTitle("Prévia no YouTube")).toHaveLength(1);
+
+    // Clicking "Ocultar prévia" closes the active preview
+    fireEvent.click(screen.getByRole("button", { name: "Ocultar prévia" }));
+    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+  });
+
+  it("shows YouTube nocookie embed automatically in single-query Plan Card until confirmed or cancelled", async () => {
+    const { engine } = makeTestEngine([]);
+    engine.search = vi.fn(async () => [
+      {
+        id: "dQw4w9WgXcQ",
+        candidate_id: "cand_plan_1",
+        title: "Plan Track Audio",
+        channel: "Official",
+        duration_sec: 210,
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        thumbnail_url: null,
+        similar_in_library: false,
+        similar_track_title: null,
+      },
+    ]);
+    engine.getCandidateEmbed = vi.fn(async () => ({
+      embed_url: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0",
+    }));
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Plan Track" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const downloadBtn = await screen.findByRole("button", { name: "Baixar" });
+    fireEvent.click(downloadBtn);
+
+    const planDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
+    const iframe = await within(planDialog).findByTitle("Prévia no YouTube");
+    expect(iframe).toHaveAttribute("src", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0");
+
+    // Toggle hide/show works with 44px hit target
+    const hideBtn = within(planDialog).getByRole("button", { name: "Ocultar prévia" });
+    expect(hideBtn.className).toContain("min-h-[44px]");
+    fireEvent.click(hideBtn);
+    expect(within(planDialog).queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+
+    const showBtn = within(planDialog).getByRole("button", { name: "Mostrar prévia" });
+    fireEvent.click(showBtn);
+    expect(await within(planDialog).findByTitle("Prévia no YouTube")).toBeInTheDocument();
+
+    // Cancel unmounts Plan Card and embed
+    fireEvent.click(within(planDialog).getByText("Cancelar"));
+    expect(screen.queryByRole("dialog", { name: "Confirmar download" })).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+
+    // Re-open Plan Card -> preview is automatically visible again, then Confirmar unmounts it
+    fireEvent.change(input, { target: { value: "Plan Track Again" } });
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.click(await screen.findByRole("button", { name: "Baixar" }));
+    const secondDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
+    expect(await within(secondDialog).findByTitle("Prévia no YouTube")).toBeInTheDocument();
+
+    fireEvent.click(within(secondDialog).getByRole("button", { name: "Confirmar download" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Confirmar download" })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+  });
 });

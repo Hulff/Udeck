@@ -52,7 +52,7 @@ export interface AppIntentSlotsHint {
 
 export interface AppLatestChoice {
   artist: ArtistCandidate;
-  kind?: "release" | "tracks";
+  kind?: "release" | "tracks" | "albums";
   count?: number;
   inferredSlots: string[];
   proposalSource?: "mode" | "rules" | "llm" | "default";

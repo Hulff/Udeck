@@ -79,6 +79,7 @@ import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { TagSuggestionInput } from "./components/TagSuggestionInput";
 import { Toaster } from "./components/Toaster";
+import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
@@ -371,6 +372,7 @@ export function App({
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
+  const [downloadPlanPreviewVisible, setDownloadPlanPreviewVisible] = useState(true);
   const [albumPlan, setAlbumPlan] = useState<BoundAlbumPlanState | null>(null);
   const [trackBatchPlan, setTrackBatchPlan] = useState<BoundTrackBatchPlanState | null>(null);
   const [trackBatchArtistDraft, setTrackBatchArtistDraft] = useState("");
@@ -460,6 +462,15 @@ export function App({
     [apiConnection],
   );
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : activeHttpEngine);
+  const getCandidateEmbed = engine.getCandidateEmbed
+    ? engine.getCandidateEmbed.bind(engine)
+    : undefined;
+
+  useEffect(() => {
+    if (plan?.type === "download") {
+      setDownloadPlanPreviewVisible(true);
+    }
+  }, [plan]);
   const playbackEngine: PrototypePlaybackEngine | null = isPlaybackEngine(engine)
     ? engine
     : engineMode === "demo" && !engineOverride
@@ -1895,7 +1906,7 @@ export function App({
 
   async function openLatestPlan(
     artist: ArtistCandidate,
-    kind: "release" | "tracks",
+    kind: "release" | "tracks" | "albums",
     count: number,
     inferredSlots: string[] = [],
     proposalSource?: "mode" | "rules" | "llm" | "default",
@@ -1904,6 +1915,23 @@ export function App({
     setBusy(true);
     try {
       const latest = await engine.getArtistLatest(artist.id, count, kind, false, false, turnBinding?.signal);
+      if (kind === "albums" || latest.kind === "albums") {
+        if (turnBinding) {
+          updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
+            ...msg,
+            mode: "album",
+            albumCandidates: latest.albums ?? [],
+            albumOtherCandidates: [],
+            albumArtists: [],
+            normalizedQuery: latest.artist.name,
+            command: `Últimos álbuns de “${latest.artist.name}”`,
+            pendingLatestChoice: null,
+            loading: false,
+            canReopen: true,
+          }));
+        }
+        return;
+      }
       const planRes = await engine.planAlbum({
         artist: latest.artist.name,
         title: latest.title,
@@ -2221,7 +2249,7 @@ export function App({
     appMsgId: string,
     requestId: string,
     artistText: string,
-    kind: "release" | "tracks" | null | undefined,
+    kind: "release" | "tracks" | "albums" | null | undefined,
     count: number | null | undefined,
     inferredSlots: string[],
     needsChoice: string[],
@@ -2239,7 +2267,7 @@ export function App({
         }));
         return;
       }
-      const needsKindChoice = needsChoice.includes("kind") && !kind;
+      const needsKindChoice = needsChoice.includes("kind") && kind !== "albums";
       const resolvedKind = kind ?? "release";
       const resolvedCount = count ?? 5;
 
@@ -2354,6 +2382,28 @@ export function App({
         });
       }
 
+      if (proposal.fallback_source === "youtube_top3" && (proposal.fallback_candidates?.length ?? 0) > 0) {
+        const fallbackCandidates = proposal.fallback_candidates!.slice(0, 3);
+        const normalizedQuery = proposal.slots.track || stripped;
+        const cmd = `Buscar ${fallbackCandidates.length} ${fallbackCandidates.length === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`;
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "pending",
+          normalizedQuery,
+          command: cmd,
+          results: fallbackCandidates,
+          irrelevantResults: [],
+          showAnyway: false,
+          canReopen: true,
+          text: "Não ficou claro — aqui estão as 3 opções mais próximas no YouTube para você escolher:",
+          summary: msg.collapsed
+            ? `${fallbackCandidates.length} ${fallbackCandidates.length === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`
+            : msg.summary,
+        }));
+        return;
+      }
+
       if (proposal.intent === "other" && proposal.needs_choice.includes("query")) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
@@ -2365,14 +2415,24 @@ export function App({
         return;
       }
 
-      if (proposal.clarification && (proposal.clarification_options?.length ?? 0) > 0) {
+      const clarificationOptions = proposal.clarification_options ?? [];
+      const distinctClarificationLabels = new Set(
+        clarificationOptions
+          .map((opt) => opt.label?.trim().toLowerCase() ?? "")
+          .filter(Boolean),
+      );
+      if (
+        proposal.clarification &&
+        clarificationOptions.length >= 2 &&
+        distinctClarificationLabels.size >= 2
+      ) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
           loading: false,
           status: "pending",
           pendingClarification: {
             question: proposal.clarification!,
-            options: proposal.clarification_options,
+            options: clarificationOptions,
             originalText: raw,
           },
         }));
@@ -3846,7 +3906,7 @@ export function App({
                     onSelectArtistCandidate={(msg, artist) => {
                       if (msg.status !== "pending" || msg.collapsed) return;
                       const needsKindChoice = Boolean(msg.planMeta?.needsKindChoice);
-                      const resolvedKind = (msg.planMeta?.resolvedKind as "release" | "tracks" | undefined) ?? "release";
+                      const resolvedKind = (msg.planMeta?.resolvedKind as "release" | "tracks" | "albums" | undefined) ?? "release";
                       const resolvedCount = Number(msg.planMeta?.resolvedCount ?? 5);
                       if (needsKindChoice) {
                         updateAppMessage(msg.id, msg.requestId, (m) => ({
@@ -3874,7 +3934,11 @@ export function App({
                     onSelectLatestChoice={(msg, kind) => {
                       if (!msg.pendingLatestChoice || msg.status !== "pending" || msg.collapsed) return;
                       const c = msg.pendingLatestChoice;
-                      void openLatestPlan(c.artist, kind, c.count ?? 5, c.inferredSlots, c.proposalSource, {
+                      const targetCount =
+                        (kind === "albums" || kind === "tracks") && (!c.count || c.count <= 1)
+                          ? 5
+                          : (c.count ?? 5);
+                      void openLatestPlan(c.artist, kind, targetCount, c.inferredSlots, c.proposalSource, {
                         messageId: msg.id,
                         requestId: msg.requestId,
                       });
@@ -3901,6 +3965,7 @@ export function App({
                     }
                     resolveBatchTrackIds={resolveBatchTrackIds}
                     resolveMessageTrackIds={resolveMessageTrackIds}
+                    getCandidateEmbed={getCandidateEmbed}
                   />
                 )}
 
@@ -5059,6 +5124,30 @@ export function App({
                             ? `${plan.job.query} · ${plan.job.format.toUpperCase()}`
                             : plan.result.title}
                 </span>
+              </div>
+            )}
+            {plan.type === "download" && (
+              <div className="grid gap-2.5 my-3" data-testid="download-plan-preview">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] text-text-muted">
+                    Prévia opcional para confirmar a faixa
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-button min-h-[44px] px-3 text-[12px]"
+                    aria-expanded={downloadPlanPreviewVisible}
+                    onClick={() => setDownloadPlanPreviewVisible((prev) => !prev)}
+                  >
+                    {downloadPlanPreviewVisible ? "Ocultar prévia" : "Mostrar prévia"}
+                  </button>
+                </div>
+                {downloadPlanPreviewVisible && (
+                  <YouTubeEmbedPreview
+                    candidateId={plan.result.candidate_id}
+                    videoId={plan.result.id}
+                    getCandidateEmbed={getCandidateEmbed}
+                  />
+                )}
               </div>
             )}
             <div className="plan-footer">
