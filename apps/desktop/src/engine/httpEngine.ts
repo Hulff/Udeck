@@ -171,6 +171,20 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     return { baseUrl: this.baseUrl, token: this.token };
   }
 
+  private async extractError(response: Response): Promise<Error> {
+    const body = await response.text();
+    let detail = body || response.statusText;
+    if (response.status >= 500 && body.trimStart().startsWith("<")) {
+      detail = "Serviço local indisponível. Tente de novo.";
+    }
+    try {
+      const parsed = JSON.parse(body) as { detail?: unknown; message?: unknown };
+      if (typeof parsed.detail === "string") detail = parsed.detail;
+      else if (typeof parsed.message === "string") detail = parsed.message;
+    } catch { /* Keep the response body as the useful error. */ }
+    return new Error(detail);
+  }
+
   private async call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await this.request(`${this.baseUrl}${path}`, {
       ...init,
@@ -182,17 +196,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
       },
     });
     if (!response.ok) {
-      const body = await response.text();
-      let detail = body || response.statusText;
-      if (response.status >= 500 && body.trimStart().startsWith("<")) {
-        detail = "Serviço local indisponível. Tente de novo.";
-      }
-      try {
-        const parsed = JSON.parse(body) as { detail?: unknown; message?: unknown };
-        if (typeof parsed.detail === "string") detail = parsed.detail;
-        else if (typeof parsed.message === "string") detail = parsed.message;
-      } catch { /* Keep the response body as the useful error. */ }
-      throw new Error(detail);
+      throw await this.extractError(response);
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
@@ -221,6 +225,23 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
       signal,
     });
     return CandidateEmbedResponseSchema.parse(row);
+  }
+
+  async getCandidateAudioPreview(candidateId: string, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.request(
+      `${this.baseUrl}/api/candidates/${encodeURIComponent(candidateId)}/audio`,
+      {
+        signal,
+        headers: {
+          Accept: "audio/*",
+          ...(this.authorization ? { Authorization: this.authorization } : {}),
+        },
+      },
+    );
+    if (!response.ok) {
+      throw await this.extractError(response);
+    }
+    return await response.blob();
   }
 
   async startDownload(input: { query: string; source_url: string; title?: string; artist?: string; format?: DownloadFormat }): Promise<DownloadJob> {

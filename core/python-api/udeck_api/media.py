@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.request
 import warnings
 from pathlib import Path
 from typing import Any, Callable
@@ -556,6 +557,89 @@ def download_audio(
         info["_cover_warning"] = cover_warning
 
     return info, final_path
+
+
+def _audio_content_type(ext: str, mime_hint: str) -> str:
+    """Map yt-dlp audio ext/mime_type to an HTML5 <audio> content type."""
+    clean_ext = ext.strip().lower()
+    clean_mime = mime_hint.strip().lower()
+    if clean_ext in ("m4a", "mp4") or "audio/mp4" in clean_mime:
+        return "audio/mp4"
+    if clean_ext in ("webm", "opus") or "audio/webm" in clean_mime or "opus" in clean_mime:
+        return "audio/webm"
+    if clean_ext == "mp3" or "audio/mpeg" in clean_mime:
+        return "audio/mpeg"
+    if clean_mime.startswith("audio/"):
+        return clean_mime.split(";", 1)[0].strip()
+    return "audio/mp4"
+
+
+def fetch_audio_preview_bytes(
+    source_url: str,
+    *,
+    ytdlp_dir: Path | None = None,
+    cookies_from_browser: str | tuple[str, ...] | None = None,
+    cookies_file: Path | str | None = None,
+    js_runtime: str | None = None,
+    max_bytes: int = 8 * 1024 * 1024,
+) -> tuple[bytes, str]:
+    """Extract a direct audio stream via yt-dlp without disk writes and fetch up to max_bytes."""
+    if ytdlp_dir:
+        _ensure_ytdlp_on_path(ytdlp_dir)
+    from yt_dlp import YoutubeDL
+
+    collector = _YdlMessageCollector()
+    opts: dict[str, Any] = {
+        "skip_download": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "format": "worstaudio[ext=m4a]/worstaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+        "logger": collector,
+    }
+    _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
+    _apply_js_runtime_opts(opts, js_runtime=js_runtime)
+
+    with YoutubeDL(opts) as ydl:
+        info = _run_ydl_extract(ydl, source_url, download=False, collector=collector)
+
+    if not isinstance(info, dict):
+        raise RuntimeError("No audio metadata returned for preview")
+
+    selected: dict[str, Any] = info
+    stream_url = str(selected.get("url") or "").strip()
+    if not stream_url:
+        req_formats = selected.get("requested_formats")
+        if isinstance(req_formats, list):
+            for fmt in req_formats:
+                if isinstance(fmt, dict) and fmt.get("url"):
+                    selected = fmt
+                    stream_url = str(fmt["url"]).strip()
+                    break
+
+    if not stream_url or not stream_url.startswith(("http://", "https://")):
+        raise RuntimeError("No direct audio stream URL available for preview")
+
+    raw_headers = selected.get("http_headers") or info.get("http_headers") or {}
+    headers: dict[str, str] = {}
+    if isinstance(raw_headers, dict):
+        for key, value in raw_headers.items():
+            if key is not None and value is not None:
+                headers[str(key)] = str(value)
+
+    content_type = _audio_content_type(
+        str(selected.get("ext") or info.get("ext") or ""),
+        str(selected.get("mime_type") or info.get("mime_type") or ""),
+    )
+
+    req = urllib.request.Request(stream_url, headers=headers)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        audio_bytes = resp.read(max_bytes)
+
+    if not audio_bytes:
+        raise RuntimeError("Empty audio preview stream")
+
+    return audio_bytes, content_type
 
 
 def update_ytdlp(ytdlp_dir: Path) -> dict[str, Any]:

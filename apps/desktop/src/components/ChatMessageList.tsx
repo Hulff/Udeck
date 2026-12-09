@@ -64,6 +64,7 @@ interface ChatMessageListProps {
   onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
   resolveBatchTrackIds?: (batchId: string) => string[];
   resolveMessageTrackIds?: (message: AppChatMessage) => string[];
+  getCandidateAudioPreview?: (candidateId: string, signal?: AbortSignal) => Promise<Blob>;
   getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
 }
 
@@ -123,6 +124,7 @@ export function ChatMessageList({
   onEnqueueTracks,
   resolveBatchTrackIds,
   resolveMessageTrackIds,
+  getCandidateAudioPreview,
   getCandidateEmbed,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
@@ -282,6 +284,7 @@ export function ChatMessageList({
                           busy={resolvingReviewJobIds ? resolvingReviewJobIds.has(reviewJob.job_id) : busy}
                           fallbackCandidates={findFallbackCandidatesForJob(reviewJob.job_id)}
                           onResolveReview={onResolveReview}
+                          getCandidateAudioPreview={getCandidateAudioPreview}
                           getCandidateEmbed={getCandidateEmbed}
                           activePreviewKey={activePreviewKey}
                           onTogglePreview={togglePreviewKey}
@@ -375,6 +378,7 @@ export function ChatMessageList({
                       busy={resolvingReviewJobIds ? resolvingReviewJobIds.has(liveReviewJob.job_id) : busy}
                       fallbackCandidates={findFallbackCandidatesForJob(liveReviewJob.job_id)}
                       onResolveReview={onResolveReview}
+                      getCandidateAudioPreview={getCandidateAudioPreview}
                       getCandidateEmbed={getCandidateEmbed}
                       activePreviewKey={activePreviewKey}
                       onTogglePreview={togglePreviewKey}
@@ -932,6 +936,7 @@ export function ChatMessageList({
                               <YouTubeEmbedPreview
                                 candidateId={result.candidate_id}
                                 videoId={result.id}
+                                getCandidateAudioPreview={getCandidateAudioPreview}
                                 getCandidateEmbed={getCandidateEmbed}
                               />
                             )}

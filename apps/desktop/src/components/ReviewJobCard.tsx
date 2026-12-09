@@ -21,6 +21,7 @@ interface ReviewJobCardProps {
   busy: boolean;
   fallbackCandidates?: ChatCandidateSnapshot[];
   onResolveReview: (jobId: string, action: ReviewAction) => void;
+  getCandidateAudioPreview?: (candidateId: string, signal?: AbortSignal) => Promise<Blob>;
   getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
   activePreviewKey?: string | null;
   onTogglePreview?: (key: string) => void;
@@ -92,6 +93,7 @@ export function ReviewJobCard({
   busy,
   fallbackCandidates = [],
   onResolveReview,
+  getCandidateAudioPreview,
   getCandidateEmbed,
   activePreviewKey,
   onTogglePreview,
@@ -289,6 +291,7 @@ export function ReviewJobCard({
                     {isPreviewOpen && (
                       <YouTubeEmbedPreview
                         candidateId={cand.id}
+                        getCandidateAudioPreview={getCandidateAudioPreview}
                         getCandidateEmbed={getCandidateEmbed}
                       />
                     )}

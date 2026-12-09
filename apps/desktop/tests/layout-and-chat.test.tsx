@@ -779,84 +779,223 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.queryByRole("button", { name: "Últimos álbuns" })).not.toBeInTheDocument();
   });
 
-  it("toggles YouTube nocookie preview in search results with only one active at a time", async () => {
-    const { engine } = makeTestEngine([]);
-    engine.search = vi.fn(async () => [
-      {
-        id: "dQw4w9WgXcQ",
-        candidate_id: "cand_yt_1",
-        title: "Preview Test — First Candidate",
-        channel: "Channel One",
-        duration_sec: 212,
-        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        thumbnail_url: null,
-        similar_in_library: false,
-        similar_track_title: null,
-      },
-      {
-        id: "9bZkp7q19f0",
-        candidate_id: "cand_yt_2",
-        title: "Preview Test — Second Candidate",
-        channel: "Channel Two",
-        duration_sec: 252,
-        url: "https://www.youtube.com/watch?v=9bZkp7q19f0",
-        thumbnail_url: null,
-        similar_in_library: false,
-        similar_track_title: null,
-      },
-    ]);
-    const getCandidateEmbedSpy = vi.fn(async (candidateId: string) => ({
-      embed_url:
-        candidateId === "cand_yt_1"
-          ? "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0"
-          : "https://www.youtube-nocookie.com/embed/9bZkp7q19f0?rel=0",
-    }));
-    engine.getCandidateEmbed = getCandidateEmbedSpy;
+  it("defaults to audio preview in search results, toggles video/audio, and keeps only one active at a time", async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    let blobSeq = 0;
+    const createObjectUrlSpy = vi.fn(() => `blob:http://localhost/audio-${++blobSeq}`);
+    const revokeObjectUrlSpy = vi.fn();
+    URL.createObjectURL = createObjectUrlSpy;
+    URL.revokeObjectURL = revokeObjectUrlSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    try {
+      const { engine } = makeTestEngine([]);
+      engine.search = vi.fn(async () => [
+        {
+          id: "dQw4w9WgXcQ",
+          candidate_id: "cand_yt_1",
+          title: "Preview Test — First Candidate",
+          channel: "Channel One",
+          duration_sec: 212,
+          url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          thumbnail_url: null,
+          similar_in_library: false,
+          similar_track_title: null,
+        },
+        {
+          id: "9bZkp7q19f0",
+          candidate_id: "cand_yt_2",
+          title: "Preview Test — Second Candidate",
+          channel: "Channel Two",
+          duration_sec: 252,
+          url: "https://www.youtube.com/watch?v=9bZkp7q19f0",
+          thumbnail_url: null,
+          similar_in_library: false,
+          similar_track_title: null,
+        },
+      ]);
+      const getCandidateAudioSpy = vi.fn(
+        async () => new Blob([new Uint8Array(64)], { type: "audio/mp4" }),
+      );
+      const getCandidateEmbedSpy = vi.fn(async (candidateId: string) => ({
+        embed_url:
+          candidateId === "cand_yt_1"
+            ? "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0"
+            : "https://www.youtube.com/embed/9bZkp7q19f0?rel=0",
+      }));
+      engine.getCandidateAudioPreview = getCandidateAudioSpy;
+      engine.getCandidateEmbed = getCandidateEmbedSpy;
 
-    const input = screen.getByLabelText("Mensagem");
-    fireEvent.change(input, { target: { value: "Preview Test" } });
-    fireEvent.submit(input.closest("form")!);
+      render(<App initialEngineMode="demo" engineOverride={engine} />);
 
-    const previewButtons = await screen.findAllByRole("button", { name: "Prévia" });
-    expect(previewButtons).toHaveLength(2);
-    for (const btn of previewButtons) {
-      expect(btn.className).toContain("secondary-button");
-      expect(btn.className).toContain("min-h-[44px]");
-    }
-    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+      const input = screen.getByLabelText("Mensagem");
+      fireEvent.change(input, { target: { value: "Preview Test" } });
+      fireEvent.submit(input.closest("form")!);
 
-    // Open first preview
-    fireEvent.click(previewButtons[0]);
-    await waitFor(() => expect(getCandidateEmbedSpy).toHaveBeenCalledWith("cand_yt_1", expect.any(AbortSignal)));
-    const firstIframe = await screen.findByTitle("Prévia no YouTube");
-    expect(firstIframe).toHaveAttribute("src", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0");
-    expect(screen.getAllByTitle("Prévia no YouTube")).toHaveLength(1);
+      const previewButtons = await screen.findAllByRole("button", { name: "Prévia" });
+      expect(previewButtons).toHaveLength(2);
+      for (const btn of previewButtons) {
+        expect(btn.className).toContain("secondary-button");
+        expect(btn.className).toContain("min-h-[44px]");
+      }
+      expect(screen.queryByTestId("candidate-audio-preview")).not.toBeInTheDocument();
+      expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
 
-    // Opening second preview closes the first
-    fireEvent.click(screen.getByRole("button", { name: "Prévia" }));
-    await waitFor(() => expect(getCandidateEmbedSpy).toHaveBeenCalledWith("cand_yt_2", expect.any(AbortSignal)));
-    await waitFor(() =>
-      expect(screen.getByTitle("Prévia no YouTube")).toHaveAttribute(
+      // Open first preview -> defaults to audio mode without calling embed
+      fireEvent.click(previewButtons[0]);
+      await waitFor(() =>
+        expect(getCandidateAudioSpy).toHaveBeenCalledWith("cand_yt_1", expect.any(AbortSignal)),
+      );
+      expect(getCandidateEmbedSpy).not.toHaveBeenCalled();
+      const firstAudio = await screen.findByTestId("candidate-audio-preview");
+      expect(firstAudio).toHaveAttribute("controls");
+      expect(firstAudio).toHaveAttribute("preload", "metadata");
+      expect(firstAudio).toHaveAttribute("src", "blob:http://localhost/audio-1");
+
+      // Toggle to video mode -> shows iframe and revokes blob URL
+      const videoToggleBtn = screen.getByRole("button", { name: "Ver vídeo no YouTube" });
+      expect(videoToggleBtn.className).toContain("secondary-button");
+      expect(videoToggleBtn.className).toContain("min-h-[44px]");
+      fireEvent.click(videoToggleBtn);
+      await waitFor(() =>
+        expect(getCandidateEmbedSpy).toHaveBeenCalledWith("cand_yt_1", expect.any(AbortSignal)),
+      );
+      const firstIframe = await screen.findByTitle("Prévia no YouTube");
+      expect(firstIframe).toHaveAttribute(
         "src",
-        "https://www.youtube-nocookie.com/embed/9bZkp7q19f0?rel=0",
-      ),
-    );
-    expect(screen.getAllByTitle("Prévia no YouTube")).toHaveLength(1);
+        "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0",
+      );
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:http://localhost/audio-1");
 
-    // Clicking "Ocultar prévia" closes the active preview
-    fireEvent.click(screen.getByRole("button", { name: "Ocultar prévia" }));
-    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+      // Toggle back to audio mode
+      const audioToggleBtn = screen.getByRole("button", { name: "Voltar para áudio" });
+      expect(audioToggleBtn.className).toContain("secondary-button");
+      expect(audioToggleBtn.className).toContain("min-h-[44px]");
+      fireEvent.click(audioToggleBtn);
+      await waitFor(() =>
+        expect(screen.getByTestId("candidate-audio-preview")).toHaveAttribute(
+          "src",
+          "blob:http://localhost/audio-2",
+        ),
+      );
+      expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
+
+      // Opening second preview closes the first
+      fireEvent.click(screen.getByRole("button", { name: "Prévia" }));
+      await waitFor(() =>
+        expect(getCandidateAudioSpy).toHaveBeenCalledWith("cand_yt_2", expect.any(AbortSignal)),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("candidate-audio-preview")).toHaveAttribute(
+          "src",
+          "blob:http://localhost/audio-3",
+        ),
+      );
+      expect(screen.getAllByTestId("candidate-audio-preview")).toHaveLength(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:http://localhost/audio-2");
+
+      // Clicking "Ocultar prévia" closes the active preview and revokes its blob URL
+      fireEvent.click(screen.getByRole("button", { name: "Ocultar prévia" }));
+      expect(screen.queryByTestId("candidate-audio-preview")).not.toBeInTheDocument();
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:http://localhost/audio-3");
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 
-  it("shows YouTube nocookie embed automatically in single-query Plan Card until confirmed or cancelled", async () => {
+  it("shows audio preview automatically in single-query Plan Card until confirmed or cancelled", async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    let blobSeq = 0;
+    URL.createObjectURL = vi.fn(() => `blob:http://localhost/plan-audio-${++blobSeq}`);
+    const revokeObjectUrlSpy = vi.fn();
+    URL.revokeObjectURL = revokeObjectUrlSpy;
+
+    try {
+      const { engine } = makeTestEngine([]);
+      engine.search = vi.fn(async () => [
+        {
+          id: "dQw4w9WgXcQ",
+          candidate_id: "cand_plan_1",
+          title: "Plan Track Audio",
+          channel: "Official",
+          duration_sec: 210,
+          url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          thumbnail_url: null,
+          similar_in_library: false,
+          similar_track_title: null,
+        },
+      ]);
+      engine.getCandidateAudioPreview = vi.fn(
+        async () => new Blob([new Uint8Array(64)], { type: "audio/mp4" }),
+      );
+      engine.getCandidateEmbed = vi.fn(async () => ({
+        embed_url: "https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0",
+      }));
+
+      render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+      const input = screen.getByLabelText("Mensagem");
+      fireEvent.change(input, { target: { value: "Plan Track" } });
+      fireEvent.submit(input.closest("form")!);
+
+      const downloadBtn = await screen.findByRole("button", { name: "Baixar" });
+      fireEvent.click(downloadBtn);
+
+      const planDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
+      const audio = await within(planDialog).findByTestId("candidate-audio-preview");
+      expect(audio).toHaveAttribute("controls");
+      expect(audio).toHaveAttribute("src", "blob:http://localhost/plan-audio-1");
+
+      // Can switch to YouTube video and back
+      fireEvent.click(within(planDialog).getByRole("button", { name: "Ver vídeo no YouTube" }));
+      const iframe = await within(planDialog).findByTitle("Prévia no YouTube");
+      expect(iframe).toHaveAttribute("src", "https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0");
+      fireEvent.click(within(planDialog).getByRole("button", { name: "Voltar para áudio" }));
+      expect(await within(planDialog).findByTestId("candidate-audio-preview")).toBeInTheDocument();
+
+      // Toggle hide/show works with 44px hit target
+      const hideBtn = within(planDialog).getByRole("button", { name: "Ocultar prévia" });
+      expect(hideBtn.className).toContain("min-h-[44px]");
+      fireEvent.click(hideBtn);
+      expect(within(planDialog).queryByTestId("candidate-audio-preview")).not.toBeInTheDocument();
+
+      const showBtn = within(planDialog).getByRole("button", { name: "Mostrar prévia" });
+      fireEvent.click(showBtn);
+      expect(await within(planDialog).findByTestId("candidate-audio-preview")).toBeInTheDocument();
+
+      // Cancel unmounts Plan Card and audio preview
+      fireEvent.click(within(planDialog).getByText("Cancelar"));
+      expect(screen.queryByRole("dialog", { name: "Confirmar download" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("candidate-audio-preview")).not.toBeInTheDocument();
+      expect(revokeObjectUrlSpy).toHaveBeenCalled();
+
+      // Re-open Plan Card -> preview is automatically visible again, then Confirmar unmounts it
+      fireEvent.change(input, { target: { value: "Plan Track Again" } });
+      fireEvent.submit(input.closest("form")!);
+      fireEvent.click(await screen.findByRole("button", { name: "Baixar" }));
+      const secondDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
+      expect(await within(secondDialog).findByTestId("candidate-audio-preview")).toBeInTheDocument();
+
+      fireEvent.click(within(secondDialog).getByRole("button", { name: "Confirmar download" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Confirmar download" })).not.toBeInTheDocument(),
+      );
+      expect(screen.queryByTestId("candidate-audio-preview")).not.toBeInTheDocument();
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it("shows pt-BR error and YouTube video fallback when candidate audio preview fails", async () => {
     const { engine } = makeTestEngine([]);
     engine.search = vi.fn(async () => [
       {
         id: "dQw4w9WgXcQ",
-        candidate_id: "cand_plan_1",
-        title: "Plan Track Audio",
+        candidate_id: "cand_err_1",
+        title: "Audio Fail Track",
         channel: "Official",
         duration_sec: 210,
         url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -865,6 +1004,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         similar_track_title: null,
       },
     ]);
+    engine.getCandidateAudioPreview = vi.fn(async () => {
+      throw new Error("Não foi possível carregar a prévia de áudio.");
+    });
     engine.getCandidateEmbed = vi.fn(async () => ({
       embed_url: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0",
     }));
@@ -872,42 +1014,19 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     render(<App initialEngineMode="demo" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
-    fireEvent.change(input, { target: { value: "Plan Track" } });
+    fireEvent.change(input, { target: { value: "Audio Fail" } });
     fireEvent.submit(input.closest("form")!);
 
-    const downloadBtn = await screen.findByRole("button", { name: "Baixar" });
-    fireEvent.click(downloadBtn);
+    fireEvent.click(await screen.findByRole("button", { name: "Prévia" }));
 
-    const planDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
-    const iframe = await within(planDialog).findByTitle("Prévia no YouTube");
-    expect(iframe).toHaveAttribute("src", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0");
+    const errBox = await screen.findByTestId("candidate-audio-error");
+    expect(errBox).toHaveTextContent("Não foi possível carregar a prévia de áudio.");
 
-    // Toggle hide/show works with 44px hit target
-    const hideBtn = within(planDialog).getByRole("button", { name: "Ocultar prévia" });
-    expect(hideBtn.className).toContain("min-h-[44px]");
-    fireEvent.click(hideBtn);
-    expect(within(planDialog).queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
-
-    const showBtn = within(planDialog).getByRole("button", { name: "Mostrar prévia" });
-    fireEvent.click(showBtn);
-    expect(await within(planDialog).findByTitle("Prévia no YouTube")).toBeInTheDocument();
-
-    // Cancel unmounts Plan Card and embed
-    fireEvent.click(within(planDialog).getByText("Cancelar"));
-    expect(screen.queryByRole("dialog", { name: "Confirmar download" })).not.toBeInTheDocument();
-    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
-
-    // Re-open Plan Card -> preview is automatically visible again, then Confirmar unmounts it
-    fireEvent.change(input, { target: { value: "Plan Track Again" } });
-    fireEvent.submit(input.closest("form")!);
-    fireEvent.click(await screen.findByRole("button", { name: "Baixar" }));
-    const secondDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
-    expect(await within(secondDialog).findByTitle("Prévia no YouTube")).toBeInTheDocument();
-
-    fireEvent.click(within(secondDialog).getByRole("button", { name: "Confirmar download" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Confirmar download" })).not.toBeInTheDocument(),
+    fireEvent.click(screen.getByRole("button", { name: "Ver vídeo no YouTube" }));
+    const iframe = await screen.findByTitle("Prévia no YouTube");
+    expect(iframe).toHaveAttribute(
+      "src",
+      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0",
     );
-    expect(screen.queryByTitle("Prévia no YouTube")).not.toBeInTheDocument();
   });
 });

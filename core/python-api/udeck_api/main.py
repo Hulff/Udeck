@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -12,6 +13,7 @@ import inspect
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -46,7 +48,12 @@ from .intent import is_plausible_plain_track_search, parse_intent, strip_fillers
 from .jobs import JobManager, StaleCandidatesError, derive_download_batch
 from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
-from .media import rank_youtube_candidates, search_youtube, update_ytdlp
+from .media import (
+    fetch_audio_preview_bytes,
+    rank_youtube_candidates,
+    search_youtube,
+    update_ytdlp,
+)
 from .mpd_client import (
     LibraryOutsideMpdError,
     MpdOfflineError,
@@ -531,6 +538,10 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         tuple[str, str, str, int], tuple[float, list[dict[str, Any]]]
     ] = {}
     search_cache_ttl_sec = 120.0
+    _audio_preview_cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
+    audio_preview_ttl_sec = 300.0
+    audio_preview_max_entries = 16
+    _audio_preview_lock = threading.Lock()
 
     @app.exception_handler(AlbumResolverError)
     async def album_resolver_error_handler(
@@ -606,6 +617,71 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             enriched["candidate_id"] = cand_id
             out.append(enriched)
         return out
+
+    @app.get("/api/candidates/{candidate_id}/audio")
+    def api_candidate_audio(candidate_id: str) -> Response:
+        source_url = jobs.candidate_store.get(candidate_id)
+        if not source_url:
+            raise HTTPException(
+                status_code=404,
+                detail="Prévia expirada ou indisponível.",
+            )
+
+        now = time.monotonic()
+        with _audio_preview_lock:
+            expired_keys = [
+                key
+                for key, (ts, _data, _ct) in _audio_preview_cache.items()
+                if (now - ts) > audio_preview_ttl_sec
+            ]
+            for key in expired_keys:
+                _audio_preview_cache.pop(key, None)
+
+            cached = _audio_preview_cache.get(candidate_id)
+            if cached is not None:
+                _audio_preview_cache.move_to_end(candidate_id)
+                _ts, cached_bytes, cached_ct = cached
+                return Response(
+                    content=cached_bytes,
+                    media_type=cached_ct,
+                    headers={"Cache-Control": "private, max-age=300"},
+                )
+
+        try:
+            audio_bytes, content_type = fetch_audio_preview_bytes(
+                source_url,
+                ytdlp_dir=cfg.ytdlp_dir,
+                cookies_from_browser=cfg.cookies_from_browser,
+                cookies_file=cfg.cookies_file,
+                js_runtime=cfg.js_runtime,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Não foi possível carregar a prévia de áudio.",
+            ) from exc
+
+        stored_at = time.monotonic()
+        with _audio_preview_lock:
+            expired_keys = [
+                key
+                for key, (ts, _data, _ct) in _audio_preview_cache.items()
+                if (stored_at - ts) > audio_preview_ttl_sec
+            ]
+            for key in expired_keys:
+                _audio_preview_cache.pop(key, None)
+            if candidate_id in _audio_preview_cache:
+                _audio_preview_cache.move_to_end(candidate_id)
+            else:
+                while len(_audio_preview_cache) >= audio_preview_max_entries:
+                    _audio_preview_cache.popitem(last=False)
+            _audio_preview_cache[candidate_id] = (stored_at, audio_bytes, content_type)
+
+        return Response(
+            content=audio_bytes,
+            media_type=content_type,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
 
     @app.get("/api/candidates/{candidate_id}/embed")
     def api_candidate_embed(candidate_id: str) -> dict[str, str]:

@@ -465,6 +465,9 @@ export function App({
   const getCandidateEmbed = engine.getCandidateEmbed
     ? engine.getCandidateEmbed.bind(engine)
     : undefined;
+  const getCandidateAudioPreview = engine.getCandidateAudioPreview
+    ? engine.getCandidateAudioPreview.bind(engine)
+    : undefined;
 
   useEffect(() => {
     if (plan?.type === "download") {
@@ -3965,6 +3968,7 @@ export function App({
                     }
                     resolveBatchTrackIds={resolveBatchTrackIds}
                     resolveMessageTrackIds={resolveMessageTrackIds}
+                    getCandidateAudioPreview={getCandidateAudioPreview}
                     getCandidateEmbed={getCandidateEmbed}
                   />
                 )}
@@ -5145,6 +5149,7 @@ export function App({
                   <YouTubeEmbedPreview
                     candidateId={plan.result.candidate_id}
                     videoId={plan.result.id}
+                    getCandidateAudioPreview={getCandidateAudioPreview}
                     getCandidateEmbed={getCandidateEmbed}
                   />
                 )}

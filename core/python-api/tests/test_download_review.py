@@ -802,3 +802,157 @@ def test_candidate_embed_endpoint_and_search_registration(tmp_path: Path, monkey
             rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
             for tok in forbidden_tokens:
                 assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+
+def test_candidate_audio_preview_endpoint_and_cache(tmp_path: Path, monkeypatch) -> None:
+    """GET /api/candidates/{id}/audio streams extracted bytes with in-memory TTL cache and no disk/DB persistence."""
+    vid_1 = "dQw4w9WgXcQ"
+
+    def fake_search(query: str, limit: int = 3, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": vid_1,
+                "title": f"{query} Audio",
+                "channel": "Official Channel",
+                "duration_sec": 212,
+                "url": f"https://www.youtube.com/watch?v={vid_1}",
+                "thumbnail_url": f"https://i.ytimg.com/vi/{vid_1}/hqdefault.jpg",
+                "similar_in_library": False,
+                "similar_track_title": None,
+            }
+        ]
+
+    fetch_calls: list[str] = []
+
+    def fake_fetch_audio_preview_bytes(source_url: str, **_kwargs) -> tuple[bytes, str]:
+        fetch_calls.append(source_url)
+        return b"FAKE_M4A_AUDIO_BYTES", "audio/mp4"
+
+    monkeypatch.setattr("udeck_api.main.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.main.fetch_audio_preview_bytes", fake_fetch_audio_preview_bytes)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        r_search = client.post("/api/search", json={"query": "Never Gonna", "limit": 3}, headers=headers)
+        assert r_search.status_code == 200
+        cand_id = r_search.json()[0]["candidate_id"]
+
+        # Requires authentication
+        unauth = client.get(f"/api/candidates/{cand_id}/audio")
+        assert unauth.status_code == 401
+
+        # First fetch -> calls fetch_audio_preview_bytes and caches in memory
+        res_1 = client.get(f"/api/candidates/{cand_id}/audio", headers=headers)
+        assert res_1.status_code == 200
+        assert res_1.content == b"FAKE_M4A_AUDIO_BYTES"
+        assert res_1.headers["content-type"].startswith("audio/mp4")
+        assert res_1.headers["cache-control"] == "private, max-age=300"
+        assert len(fetch_calls) == 1
+
+        # Second fetch -> served from in-memory cache (no second yt-dlp extraction)
+        res_2 = client.get(f"/api/candidates/{cand_id}/audio", headers=headers)
+        assert res_2.status_code == 200
+        assert res_2.content == b"FAKE_M4A_AUDIO_BYTES"
+        assert res_2.headers["content-type"].startswith("audio/mp4")
+        assert len(fetch_calls) == 1
+
+        # Unknown candidate -> 404
+        res_missing = client.get("/api/candidates/cand_missing_999/audio", headers=headers)
+        assert res_missing.status_code == 404
+        assert res_missing.json()["detail"] == "Prévia expirada ou indisponível."
+
+        # Extraction/network failure -> 502 with sanitized pt-BR message (no URL/stacktrace)
+        def failing_fetch(_source_url: str, **_kwargs) -> tuple[bytes, str]:
+            raise RuntimeError("https://secret-cdn.example.com/stream?sig=123 failed")
+
+        monkeypatch.setattr("udeck_api.main.fetch_audio_preview_bytes", failing_fetch)
+        cand_err = app.state.jobs.candidate_store.register(
+            "https://www.youtube.com/watch?v=9bZkp7q19f0",
+            raw_id="9bZkp7q19f0",
+        )
+        res_err = client.get(f"/api/candidates/{cand_err}/audio", headers=headers)
+        assert res_err.status_code == 502
+        assert res_err.json()["detail"] == "Não foi possível carregar a prévia de áudio."
+        assert "secret-cdn.example.com" not in res_err.text
+        assert "Traceback" not in res_err.text
+
+        # Expired/cleared candidate -> 404 even if cached in _audio_preview_cache
+        app.state.jobs.candidate_store.clear()
+        res_expired = client.get(f"/api/candidates/{cand_id}/audio", headers=headers)
+        assert res_expired.status_code == 404
+
+        # Embed endpoint remains intact
+        cand_embed = app.state.jobs.candidate_store.register(
+            f"https://www.youtube.com/watch?v={vid_1}",
+            raw_id=vid_1,
+        )
+        res_embed = client.get(f"/api/candidates/{cand_embed}/embed", headers=headers)
+        assert res_embed.status_code == 200
+        assert res_embed.json() == {"embed_url": f"https://www.youtube-nocookie.com/embed/{vid_1}?rel=0"}
+
+        # Security invariant: zero URLs/video IDs persisted in SQLite and zero preview files on disk
+        assert [p for p in cfg.music_dir.rglob("*") if p.is_file()] == []
+        forbidden_tokens = (vid_1, "9bZkp7q19f0", "http://", "https://", "youtube.com", "secret-cdn")
+        for table in ("download_jobs", "chat_events", "album_cache", "tracks"):
+            rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
+            for tok in forbidden_tokens:
+                assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"
+
+
+def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> None:
+    """fetch_audio_preview_bytes forwards yt-dlp headers, caps max_bytes, and maps content types."""
+    import io
+    import types
+    import urllib.request
+    from udeck_api.media import fetch_audio_preview_bytes
+
+    captured_ydl_opts: list[dict] = []
+    captured_requests: list[urllib.request.Request] = []
+
+    class FakeYdl:
+        def __init__(self, opts: dict) -> None:
+            captured_ydl_opts.append(opts)
+
+        def __enter__(self) -> "FakeYdl":
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            assert download is False
+            assert url == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            return {
+                "url": "https://audio-cdn.example.test/stream",
+                "ext": "m4a",
+                "http_headers": {"User-Agent": "TestUA/1.0", "Referer": "https://www.youtube.com/"},
+            }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+    def fake_urlopen(req: urllib.request.Request, timeout: int = 15) -> FakeResponse:
+        assert timeout == 15
+        captured_requests.append(req)
+        return FakeResponse(b"0123456789ABCDEF")
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYdl))
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    audio_bytes, content_type = fetch_audio_preview_bytes(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        max_bytes=10,
+    )
+    assert audio_bytes == b"0123456789"
+    assert content_type == "audio/mp4"
+    assert captured_ydl_opts[0]["skip_download"] is True
+    assert captured_ydl_opts[0]["quiet"] is True
+    assert captured_ydl_opts[0]["no_warnings"] is True
+    assert captured_requests[0].get_header("User-agent") == "TestUA/1.0"

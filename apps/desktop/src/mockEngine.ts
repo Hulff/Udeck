@@ -90,6 +90,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
 > & {
   resolveReview?: UdeckEngine["resolveReview"];
   getCandidateEmbed?: UdeckEngine["getCandidateEmbed"];
+  getCandidateAudioPreview?: UdeckEngine["getCandidateAudioPreview"];
   search(query: string, limit?: number, signal?: AbortSignal, refresh?: boolean, chatId?: string | null): Promise<SearchResult[]>;
   recordCandidateSelected?(chatId: string, candidate: SearchResult, position: number, refMessageId?: string): Promise<ChatEvent>;
   rejectCandidates?(chatId: string, rejectedIds: string[], refMessageId?: string, query?: string): Promise<ChatEvent>;
@@ -1618,6 +1619,12 @@ export const mockEngine: PrototypePlaybackEngine = {
       throw new DOMException("Aborted", "AbortError");
     }
     return { embed_url: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0" };
+  },
+  async getCandidateAudioPreview(_candidateId, signal) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    return new Blob([new Uint8Array(64)], { type: "audio/mp4" });
   },
   async startDownload(input) {
     await Promise.resolve();

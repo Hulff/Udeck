@@ -31,6 +31,7 @@ export type { PlaybackEngine } from "./playback.js";
 export interface UdeckEngine {
   search(query: string, limit?: number): Promise<SearchResult[]>;
   getCandidateEmbed?(candidateId: string, signal?: AbortSignal): Promise<{ embed_url: string }>;
+  getCandidateAudioPreview?(candidateId: string, signal?: AbortSignal): Promise<Blob>;
   startDownload(input: {
     query: string;
     source_url: string;
