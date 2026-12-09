@@ -494,12 +494,17 @@ export function App({
     [apiConnection],
   );
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : activeHttpEngine);
-  const getCandidateEmbed = engine.getCandidateEmbed
-    ? engine.getCandidateEmbed.bind(engine)
-    : undefined;
-  const getCandidateAudioPreview = engine.getCandidateAudioPreview
-    ? engine.getCandidateAudioPreview.bind(engine)
-    : undefined;
+  const getCandidateEmbed = useMemo(
+    () => (engine.getCandidateEmbed ? engine.getCandidateEmbed.bind(engine) : undefined),
+    [engine],
+  );
+  const getCandidateAudioPreview = useMemo(
+    () =>
+      engine.getCandidateAudioPreview
+        ? engine.getCandidateAudioPreview.bind(engine)
+        : undefined,
+    [engine],
+  );
 
   useEffect(() => {
     if (plan?.type === "download") {

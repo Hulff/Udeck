@@ -738,6 +738,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 js_runtime=cfg.js_runtime,
             )
         except Exception as exc:
+            logger.warning("Audio preview failed: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=502,
                 detail="Não foi possível carregar a prévia de áudio.",

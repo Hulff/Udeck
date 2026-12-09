@@ -2693,6 +2693,9 @@ html {
 .library-dense-row:hover .library-play-icon-btn,
 .library-dense-row:focus-within .library-play-icon-btn,
 .library-dense-row.playing .library-play-icon-btn,
+.library-album-track-row:hover .library-play-icon-btn,
+.library-album-track-row:focus-within .library-play-icon-btn,
+.library-album-track-row.playing .library-play-icon-btn,
 .library-play-icon-btn:hover,
 .library-play-icon-btn.playing {
   opacity: 1;
@@ -2720,7 +2723,13 @@ html {
 
 .library-dense-row:hover .library-edit-icon-btn,
 .library-dense-row:focus-within .library-edit-icon-btn,
-.library-dense-row.playing .library-edit-icon-btn {
+.library-dense-row.playing .library-edit-icon-btn,
+.library-album-track-row:hover .library-edit-icon-btn,
+.library-album-track-row:focus-within .library-edit-icon-btn,
+.library-album-track-row.playing .library-edit-icon-btn,
+.library-album-track-row.selected .library-edit-icon-btn,
+.library-edit-icon-btn:hover,
+.library-edit-icon-btn:focus-visible {
   opacity: 1;
 }
 

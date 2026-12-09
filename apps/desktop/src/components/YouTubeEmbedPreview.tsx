@@ -56,12 +56,18 @@ export function YouTubeEmbedPreview({
     errorMessage: null,
   });
 
+  const getCandidateAudioPreviewRef = useRef(getCandidateAudioPreview);
+  getCandidateAudioPreviewRef.current = getCandidateAudioPreview;
+  const getCandidateEmbedRef = useRef(getCandidateEmbed);
+  getCandidateEmbedRef.current = getCandidateEmbed;
+
   useEffect(() => {
     setMode(hasAudioSupport ? "audio" : "video");
   }, [trimmedCandId, trimmedVideoId, hasAudioSupport]);
 
   useEffect(() => {
-    if (mode !== "audio" || !trimmedCandId || !getCandidateAudioPreview) {
+    const fetchAudio = getCandidateAudioPreviewRef.current;
+    if (mode !== "audio" || !trimmedCandId || !fetchAudio) {
       return;
     }
 
@@ -71,7 +77,7 @@ export function YouTubeEmbedPreview({
 
     setAudioState({ status: "loading", blobUrl: null, errorMessage: null });
 
-    void getCandidateAudioPreview(trimmedCandId, controller.signal)
+    void fetchAudio(trimmedCandId, controller.signal)
       .then((blob) => {
         if (disposed || controller.signal.aborted) return;
         if (typeof URL.createObjectURL !== "function") {
@@ -101,17 +107,18 @@ export function YouTubeEmbedPreview({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [mode, trimmedCandId, getCandidateAudioPreview]);
+  }, [mode, trimmedCandId, hasAudioSupport]);
 
   useEffect(() => {
     if (mode !== "video") {
       return;
     }
 
-    if (trimmedCandId && getCandidateEmbed) {
+    const fetchEmbed = getCandidateEmbedRef.current;
+    if (trimmedCandId && fetchEmbed) {
       const controller = new AbortController();
       setVideoState({ status: "loading", embedUrl: null, errorMessage: null });
-      void getCandidateEmbed(trimmedCandId, controller.signal)
+      void fetchEmbed(trimmedCandId, controller.signal)
         .then((res) => {
           if (controller.signal.aborted) return;
           if (typeof res?.embed_url === "string" && YOUTUBE_EMBED_URL_RE.test(res.embed_url)) {
@@ -148,7 +155,7 @@ export function YouTubeEmbedPreview({
       embedUrl: null,
       errorMessage: "Prévia expirada ou indisponível.",
     });
-  }, [mode, trimmedCandId, trimmedVideoId, getCandidateEmbed]);
+  }, [mode, trimmedCandId, trimmedVideoId, hasVideoSupport]);
 
   return (
     <div

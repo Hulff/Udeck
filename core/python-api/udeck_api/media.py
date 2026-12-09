@@ -833,7 +833,12 @@ def fetch_audio_preview_bytes(
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "format": "worstaudio[ext=m4a]/worstaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+        "format": (
+            "worstaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8][ext=m4a]/"
+            "worstaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8][ext=webm]/"
+            "bestaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8]/"
+            "bestaudio"
+        ),
         "logger": collector,
     }
     _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
@@ -871,11 +876,77 @@ def fetch_audio_preview_bytes(
         str(selected.get("mime_type") or info.get("mime_type") or ""),
     )
 
-    req = urllib.request.Request(stream_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        audio_bytes = resp.read(max_bytes)
+    audio_bytes = b""
+    direct_error: Exception | None = None
+    try:
+        req = urllib.request.Request(stream_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            resp_ct = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
+            candidate_bytes = resp.read(max_bytes)
+            if (
+                candidate_bytes
+                and not candidate_bytes.lstrip().startswith(b"#EXTM3U")
+                and "mpegurl" not in resp_ct
+                and not resp_ct.startswith("text/")
+            ):
+                audio_bytes = candidate_bytes
+    except Exception as exc:
+        direct_error = exc
+
+    if not audio_bytes and shutil.which("ffmpeg"):
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="udeck_preview_") as tmpdir:
+            tmp_root = Path(tmpdir)
+            dl_opts: dict[str, Any] = {
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "format": "worstaudio/bestaudio/best",
+                "outtmpl": str(tmp_root / "preview.%(ext)s"),
+                "logger": collector,
+            }
+            _apply_cookie_opts(
+                dl_opts,
+                cookies_from_browser=cookies_from_browser,
+                cookies_file=cookies_file,
+            )
+            _apply_js_runtime_opts(dl_opts, js_runtime=js_runtime)
+            with YoutubeDL(dl_opts) as ydl:
+                _run_ydl_extract(ydl, source_url, download=True, collector=collector)
+            downloaded = next(
+                (p for p in tmp_root.iterdir() if p.is_file() and p.stat().st_size > 0),
+                None,
+            )
+            if downloaded is not None:
+                mp3_path = tmp_root / "preview.mp3"
+                proc = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(downloaded),
+                        "-t",
+                        "30",
+                        "-vn",
+                        "-acodec",
+                        "libmp3lame",
+                        "-b:a",
+                        "128k",
+                        str(mp3_path),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=20,
+                    **subprocess_kwargs(),
+                )
+                if proc.returncode == 0 and mp3_path.is_file() and mp3_path.stat().st_size > 0:
+                    audio_bytes = mp3_path.read_bytes()[:max_bytes]
+                    content_type = "audio/mpeg"
 
     if not audio_bytes:
+        if direct_error is not None:
+            raise direct_error
         raise RuntimeError("Empty audio preview stream")
 
     return audio_bytes, content_type
