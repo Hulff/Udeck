@@ -344,6 +344,8 @@ export const IntentProposalSchema = z.object({
   fallback_notice: z.string().nullable().optional(),
   fallback_source: z.enum(["youtube_top3"]).nullable().optional(),
   fallback_candidates: z.array(SearchResultSchema).nullable().optional(),
+  reasoning: z.string().nullable().optional(),
+  reasoning_duration_ms: z.number().int().nullable().optional(),
   diagnostic_id: z.string().optional(),
 });
 export type IntentProposal = z.infer<typeof IntentProposalSchema>;

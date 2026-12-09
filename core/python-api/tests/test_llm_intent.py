@@ -503,3 +503,128 @@ def test_clarification_guard_requires_two_distinct_concrete_options(tmp_path: Pa
     assert p_valid.clarification == "Isso é uma música só ou duas (Amor e Fé; Sol e Chuva)?"
     assert "clarification" in p_valid.needs_choice
     assert len(p_valid.clarification_options) == 2
+
+
+def test_llm_reasoning_extraction_sanitization_and_duration(tmp_path: Path, monkeypatch) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "udeck-intent-0.6b-Q4_K_M.gguf").write_bytes(b"0" * (1024 * 1024))
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        model_dir=model_dir,
+        model_name="udeck-intent-0.6b-q4_k_m",
+        model_filename="udeck-intent-0.6b-Q4_K_M.gguf",
+        llm_intent_enabled=True,
+    )
+    rt = llm_runtime.LlmRuntime(cfg)
+
+    assistant_payload = {
+        "intent": "download_album",
+        "slots": {
+            "track": None,
+            "album": "Fear of the Dark",
+            "artist": "Iron Maiden",
+            "count": None,
+            "kind": None,
+            "include": None,
+            "exclude": None,
+            "range": None,
+            "tracks": None,
+        },
+        "clarification": "",
+    }
+    raw_responses: list[dict] = []
+
+    def fake_urlopen(_req, timeout=15):
+        return _FakeHttpResponse(raw_responses.pop(0))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
+    monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
+
+    # 1. <think>...</think> extraction + sanitization (paths, URLs, YouTube refs, tokens/cookies)
+    noisy_think = (
+        "Identificando pedido de álbum para Iron Maiden. "
+        "Ignorar ~/secret/cookies.txt /home/alice/udeck.db C:\\Users\\alice\\token.txt "
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ http://127.0.0.1:8000/api/jobs "
+        "youtube.com/watch?v=abc12345678 youtu.be/xyz98765432 "
+        "Bearer supersecrettoken123 cookie=SAPISID_SECRET token=tok_999"
+    )
+    raw_responses.append(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": f"<think>{noisy_think}</think>\n{json.dumps(assistant_payload)}"
+                    }
+                }
+            ]
+        }
+    )
+    p_think, err = rt.parse_album_intent("coloca o disco Fear of the Dark do Iron Maiden")
+    assert err is None
+    assert p_think is not None
+    assert p_think.reasoning is not None
+    assert "Identificando pedido de álbum para Iron Maiden." in p_think.reasoning
+    for forbidden in (
+        "~/secret",
+        "/home/alice",
+        "C:\\Users",
+        "http://",
+        "https://",
+        "youtube.com",
+        "youtu.be",
+        "dQw4w9WgXcQ",
+        "supersecrettoken123",
+        "SAPISID_SECRET",
+        "tok_999",
+        "cookies.txt",
+    ):
+        assert forbidden not in p_think.reasoning
+    assert isinstance(p_think.reasoning_duration_ms, int)
+    assert p_think.reasoning_duration_ms >= 0
+
+    # 2. Separate reasoning_content from llama-server + truncation <= 2000 chars
+    long_reasoning = "Analisando pedido. " + ("detalhe " * 400)
+    raw_responses.append(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(assistant_payload),
+                        "reasoning_content": long_reasoning,
+                    }
+                }
+            ]
+        }
+    )
+    p_rc, err = rt.parse_album_intent("coloca o disco Fear of the Dark do Iron Maiden")
+    assert err is None
+    assert p_rc is not None
+    assert p_rc.reasoning is not None
+    assert len(p_rc.reasoning) <= 2000
+    assert p_rc.reasoning.startswith("Analisando pedido.")
+    assert isinstance(p_rc.reasoning_duration_ms, int)
+    assert p_rc.reasoning_duration_ms >= 0
+
+    # 3. Empty <think></think> leaves reasoning and reasoning_duration_ms as None
+    raw_responses.append(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": f"<think>   </think>\n{json.dumps(assistant_payload)}",
+                    }
+                }
+            ]
+        }
+    )
+    p_empty, err = rt.parse_album_intent("coloca o disco Fear of the Dark do Iron Maiden")
+    assert err is None
+    assert p_empty is not None
+    assert p_empty.reasoning is None
+    assert p_empty.reasoning_duration_ms is None
+

@@ -31,6 +31,8 @@ import {
 } from "@udeck/contracts";
 import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
+import { Source, Sources, SourcesContent, SourcesTrigger } from "./ai-elements/sources";
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -90,6 +92,42 @@ function formatCandidateDate(cand: AlbumCandidate): string {
     if (year) return year[1];
   }
   return cand.year ? String(cand.year) : "";
+}
+
+function renderAiElements(msg: AppChatMessage) {
+  const hasReasoning = Boolean(msg.reasoning && msg.reasoning.trim());
+  const sources = msg.sources ?? [];
+  const hasSources = sources.length > 0;
+  if (!hasReasoning && !hasSources) return null;
+
+  return (
+    <div className="grid gap-2" data-testid={`ai-elements-${msg.id}`}>
+      {hasReasoning && (
+        <Reasoning
+          isStreaming={Boolean(msg.loading)}
+          durationMs={msg.reasoningDurationMs ?? undefined}
+        >
+          <ReasoningTrigger />
+          <ReasoningContent>{msg.reasoning}</ReasoningContent>
+        </Reasoning>
+      )}
+      {hasSources && (
+        <Sources>
+          <SourcesTrigger count={sources.length} />
+          <SourcesContent>
+            {sources.map((src) => (
+              <Source
+                key={`${src.provider}:${src.id}`}
+                provider={src.provider}
+                label={src.label}
+                detail={src.detail}
+              />
+            ))}
+          </SourcesContent>
+        </Sources>
+      )}
+    </div>
+  );
 }
 
 export function ChatMessageList({
@@ -170,7 +208,7 @@ export function ChatMessageList({
       .map((m) =>
         m.role === "user"
           ? m.id
-          : `${m.id}:${m.status}:${m.collapsed}:${m.loading}:${m.results?.length ?? 0}:${m.albumCandidates?.length ?? 0}:${m.pendingClarification?.options.length ?? 0}:${m.text}`,
+          : `${m.id}:${m.status}:${m.collapsed}:${m.loading}:${m.results?.length ?? 0}:${m.albumCandidates?.length ?? 0}:${m.pendingClarification?.options.length ?? 0}:${m.reasoning ? 1 : 0}:${m.sources?.length ?? 0}:${m.text}`,
       )
       .join("|");
     if (versionKey === lastRenderedVersionRef.current) return;
@@ -481,6 +519,7 @@ export function ChatMessageList({
                       })}
                     </div>
                   )}
+                  {renderAiElements(msg)}
                   {msgEvents.length > 0 && (
                     <div className="grid gap-1">
                       <button
@@ -530,6 +569,7 @@ export function ChatMessageList({
                       </p>
                     </div>
                   </div>
+                  {renderAiElements(msg)}
                   {!msg.emptyQueryPrompt && !msg.unsupportedModeMessage && (
                     <div className="flex justify-end">
                       <button
@@ -548,14 +588,14 @@ export function ChatMessageList({
 
             // Loading state for pending turn
             if (msg.loading) {
+              const aiElements = renderAiElements(msg);
               return (
-                <div
-                  key={msg.id}
-                  data-testid={`app-turn-${msg.id}`}
-                  className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5"
-                >
-                  <RefreshCw size={15} className="spin-icon text-accent shrink-0" />
-                  <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
+                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
+                  <div className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5">
+                    <RefreshCw size={15} className="spin-icon text-accent shrink-0" />
+                    <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
+                  </div>
+                  {aiElements}
                 </div>
               );
             }
@@ -575,6 +615,7 @@ export function ChatMessageList({
                       </div>
                     </div>
                   )}
+                  {renderAiElements(msg)}
                   <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
                     <div>
                       <h2 className="text-[16px] font-semibold text-text">Qual álbum você quer revisar?</h2>
@@ -670,15 +711,15 @@ export function ChatMessageList({
             if (msg.mode === "album" && msg.albumCandidates?.length === 0 && !msg.results) {
               const artistDraft = albumArtistDrafts[msg.id] ?? "";
               return (
-                <form
-                  key={msg.id}
-                  data-testid={`app-turn-${msg.id}`}
-                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    onRetryEmptyAlbumSearch(msg, artistDraft);
-                  }}
-                >
+                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
+                  {renderAiElements(msg)}
+                  <form
+                    className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onRetryEmptyAlbumSearch(msg, artistDraft);
+                    }}
+                  >
                   <div>
                     <h2 className="text-[15px] font-semibold text-text">Nenhum álbum encontrado</h2>
                     <p className="text-[13px] text-text-muted mt-0.5">
@@ -701,7 +742,8 @@ export function ChatMessageList({
                       Tentar de novo
                     </button>
                   </div>
-                </form>
+                  </form>
+                </div>
               );
             }
 
@@ -713,6 +755,7 @@ export function ChatMessageList({
                   data-testid={`app-turn-${msg.id}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
+                  {renderAiElements(msg)}
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">
                       {msg.artistFuzzyFallback
@@ -752,6 +795,7 @@ export function ChatMessageList({
                   data-testid={`app-turn-${msg.id}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
+                  {renderAiElements(msg)}
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">{choice.artist.name}</h2>
                     <p className="text-[13px] text-text-muted mt-0.5">
@@ -796,6 +840,7 @@ export function ChatMessageList({
                   data-testid={`clarification-card-${msg.id}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
+                  {renderAiElements(msg)}
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">Qual opção você quis dizer?</h2>
                     <p className="text-[13px] text-text-muted mt-0.5">{clarification.question}</p>
@@ -847,6 +892,7 @@ export function ChatMessageList({
                     </pre>
                   )}
                 </div>
+                {renderAiElements(msg)}
 
                 {shownResults.length === 0 ? (
                   <div className="rounded-[12px] border border-border bg-surface p-4 mt-3 grid gap-3">

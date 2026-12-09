@@ -60,6 +60,8 @@ class IntentProposal(BaseModel):
     fallback_notice: str | None = None
     fallback_source: Literal["youtube_top3"] | None = None
     fallback_candidates: list[dict[str, Any]] | None = None
+    reasoning: str | None = None
+    reasoning_duration_ms: int | None = None
 
 
 _FILLER_PREFIX_RE = re.compile(
@@ -1290,4 +1292,6 @@ def build_hybrid_divergence_clarification(
         needs_choice=needs_choice,
         clarification="Encontrei duas interpretações possíveis. Qual você prefere?",
         clarification_options=[opt_a, opt_b],
+        reasoning=llm_proposal.reasoning,
+        reasoning_duration_ms=llm_proposal.reasoning_duration_ms,
     )

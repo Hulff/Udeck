@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlbumTrackItem, DownloadJob, IntentEngineMode, ModelStatus } from "@udeck/contracts";
 import { App } from "../src/App";
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "../src/components/ai-elements/reasoning";
+import { Source, Sources, SourcesContent, SourcesTrigger } from "../src/components/ai-elements/sources";
 import { mockEngine, type PrototypeEngine } from "../src/mockEngine";
 
 function setViewportWidth(width: number) {
@@ -1507,5 +1509,167 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       ),
     );
     expect(await screen.findByRole("dialog", { name: "BE NOT AFRAID" })).toBeInTheDocument();
+  });
+
+  it("renders collapsible Reasoning (open while streaming, auto-collapsed when done, manual toggle) and Sources discriminating YouTube vs MusicBrainz", async () => {
+    // 1. Standalone Reasoning lifecycle: streaming -> open ("Pensando..."), done -> auto-collapsed ("Pensou por Xs"), manual toggle
+    const { rerender } = render(
+      <Reasoning isStreaming={true} durationMs={2400}>
+        <ReasoningTrigger />
+        <ReasoningContent>Analisando intenção de álbum sem caminhos locais.</ReasoningContent>
+      </Reasoning>,
+    );
+
+    const trigger = screen.getByTestId("ai-reasoning-trigger");
+    expect(trigger.className).toContain("min-h-[44px]");
+    expect(trigger).toHaveTextContent("Pensando...");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Analisando intenção de álbum sem caminhos locais.")).toBeInTheDocument();
+
+    rerender(
+      <Reasoning isStreaming={false} durationMs={2400}>
+        <ReasoningTrigger />
+        <ReasoningContent>Analisando intenção de álbum sem caminhos locais.</ReasoningContent>
+      </Reasoning>,
+    );
+
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
+    expect(trigger).toHaveTextContent("Pensou por 2s");
+    expect(screen.queryByText("Analisando intenção de álbum sem caminhos locais.")).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Analisando intenção de álbum sem caminhos locais.")).toBeInTheDocument();
+
+    // 2. Standalone Sources: count label ("2 fontes") + YouTube vs MusicBrainz discrimination without YouTube URLs/IDs
+    render(
+      <Sources>
+        <SourcesTrigger count={2} />
+        <SourcesContent>
+          <Source provider="youtube" label="Busca de faixas para “Under Pressure”" detail="3 opções" />
+          <Source provider="musicbrainz" label="Catálogo de álbuns para “Fear of the Dark”" detail="1 álbum" />
+        </SourcesContent>
+      </Sources>,
+    );
+
+    const sourcesTrigger = screen.getByTestId("ai-sources-trigger");
+    expect(sourcesTrigger.className).toContain("min-h-[44px]");
+    expect(sourcesTrigger).toHaveTextContent("2 fontes");
+    expect(sourcesTrigger).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(sourcesTrigger);
+    expect(sourcesTrigger).toHaveAttribute("aria-expanded", "true");
+    const ytSource = screen.getByTestId("ai-source-youtube");
+    const mbSource = screen.getByTestId("ai-source-musicbrainz");
+    expect(within(ytSource).getByText("YouTube")).toBeInTheDocument();
+    expect(within(ytSource).getByText(/Busca de faixas\/áudio/)).toBeInTheDocument();
+    expect(within(mbSource).getByText("MusicBrainz")).toBeInTheDocument();
+    expect(within(mbSource).getByText(/Catálogo de álbuns\/artistas\/lançamentos/)).toBeInTheDocument();
+    expect(screen.queryByText(/youtube\.com|youtu\.be|watch\?v=/)).not.toBeInTheDocument();
+  });
+
+  it("populates Reasoning and discriminated Sources in App turns for YouTube search, MusicBrainz album, and fallback cascade", async () => {
+    const { engine } = makeTestEngine([]);
+    engine.parseIntent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        intent: "search_track" as const,
+        slots: { track: "Under Pressure" },
+        source: "llm" as const,
+        mode: null,
+        inferred_slots: [],
+        needs_choice: [],
+        clarification: null,
+        clarification_options: [],
+        fallback_notice: null,
+        reasoning: "Consulta direta de faixa única para Queen.",
+        reasoning_duration_ms: 1800,
+      })
+      .mockResolvedValueOnce({
+        intent: "download_album" as const,
+        slots: { album: "BE NOT AFRAID", artist: "Polyphia" },
+        source: "llm" as const,
+        mode: null,
+        inferred_slots: [],
+        needs_choice: [],
+        clarification: null,
+        clarification_options: [],
+        fallback_notice: null,
+        reasoning: "Pedido explícito de álbum completo.",
+        reasoning_duration_ms: 3100,
+      })
+      .mockResolvedValueOnce({
+        intent: "search_track" as const,
+        slots: { track: "aquela musica eletrônica" },
+        source: "default" as const,
+        mode: null,
+        inferred_slots: [],
+        needs_choice: [],
+        clarification: null,
+        clarification_options: [],
+        fallback_notice: "O modelo demorou — usando busca direta.",
+        fallback_source: "youtube_top3" as const,
+        fallback_candidates: [
+          {
+            id: "dQw4w9WgXcQ",
+            title: "Música Eletrônica Mix",
+            channel: "Canal Oficial",
+            duration_sec: 215,
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            thumbnail_url: null,
+            similar_in_library: false,
+            similar_track_title: null,
+          },
+        ],
+        reasoning: "Raciocínio parcial antes do fallback.",
+        reasoning_duration_ms: 950,
+      });
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const input = screen.getByLabelText("Mensagem");
+
+    // Turn 1: YouTube search turn with LLM reasoning
+    fireEvent.change(input, { target: { value: "Under Pressure" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Under Pressure Official Audio")).toBeInTheDocument();
+    const turn1ReasoningTrigger = screen.getByTestId("ai-reasoning-trigger");
+    expect(turn1ReasoningTrigger).toHaveTextContent("Pensou por 2s");
+    expect(turn1ReasoningTrigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(turn1ReasoningTrigger);
+    expect(screen.getByText("Consulta direta de faixa única para Queen.")).toBeInTheDocument();
+
+    const turn1SourcesTrigger = screen.getByTestId("ai-sources-trigger");
+    expect(turn1SourcesTrigger).toHaveTextContent("1 fonte");
+    fireEvent.click(turn1SourcesTrigger);
+    expect(within(screen.getByTestId("ai-source-youtube")).getByText("YouTube")).toBeInTheDocument();
+
+    // Turn 2: MusicBrainz album turn (auto-opens AlbumPlanCard)
+    fireEvent.change(input, { target: { value: "álbum BE NOT AFRAID do Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const albumDialog = await screen.findByRole("dialog", { name: "BE NOT AFRAID" });
+    fireEvent.click(within(albumDialog).getByText("Cancelar"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    const sourceTriggers = screen.getAllByTestId("ai-sources-trigger");
+    const turn2SourcesTrigger = sourceTriggers[sourceTriggers.length - 1];
+    expect(turn2SourcesTrigger).toHaveTextContent("2 fontes");
+    fireEvent.click(turn2SourcesTrigger);
+    expect(screen.getAllByTestId("ai-source-musicbrainz").length).toBeGreaterThanOrEqual(1);
+
+    // Turn 3: Fallback cascade turn (youtube_top3) without leaking YouTube URLs/IDs into Sources
+    fireEvent.change(input, { target: { value: "aquela musica eletrônica" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Música Eletrônica Mix")).toBeInTheDocument();
+    const allSourcesTriggers = screen.getAllByTestId("ai-sources-trigger");
+    const turn3SourcesTrigger = allSourcesTriggers[allSourcesTriggers.length - 1];
+    expect(turn3SourcesTrigger).toHaveTextContent("1 fonte");
+    fireEvent.click(turn3SourcesTrigger);
+    const sourcesContent = screen.getAllByTestId("ai-sources-content").at(-1)!;
+    expect(within(sourcesContent).getByText("YouTube")).toBeInTheDocument();
+    expect(sourcesContent.textContent).not.toContain("dQw4w9WgXcQ");
+    expect(sourcesContent.textContent).not.toContain("youtube.com");
   });
 });

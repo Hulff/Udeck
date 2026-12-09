@@ -75,6 +75,14 @@ export interface AppBatchOutcome {
   failedJobs: Array<{ jobId: string; query: string; errorMessage: string }>;
 }
 
+export const ChatMessageSourceSchema = z.object({
+  id: z.string(),
+  provider: z.enum(["youtube", "musicbrainz"]),
+  label: z.string(),
+  detail: z.string().optional(),
+});
+export type ChatMessageSource = z.infer<typeof ChatMessageSourceSchema>;
+
 export interface AppChatMessage {
   id: string;
   role: "app";
@@ -111,6 +119,9 @@ export interface AppChatMessage {
   canReopen?: boolean;
   chosenCandidateId?: string;
   batchOutcome?: AppBatchOutcome;
+  reasoning?: string | null;
+  reasoningDurationMs?: number | null;
+  sources?: Array<{ id: string; provider: "youtube" | "musicbrainz"; label: string; detail?: string }>;
 }
 
 export type ChatMessage = UserChatMessage | AppChatMessage;
@@ -135,6 +146,9 @@ export const PersistedChatMessageSchema = z.object({
   planTitle: z.string().optional(),
   canReopen: z.boolean().optional(),
   chosenCandidateId: z.string().optional(),
+  reasoning: z.string().nullable().optional(),
+  reasoningDurationMs: z.number().int().nullable().optional(),
+  sources: z.array(ChatMessageSourceSchema).optional(),
 });
 export type PersistedChatMessage = z.infer<typeof PersistedChatMessageSchema>;
 
@@ -342,6 +356,17 @@ export function sanitizeMessagesForPersistence(
       planKind: msg.planKind,
       planTitle: msg.planTitle,
       canReopen: msg.canReopen,
+      ...(msg.reasoning ? { reasoning: msg.reasoning, reasoningDurationMs: msg.reasoningDurationMs ?? null } : {}),
+      ...(msg.sources?.length
+        ? {
+            sources: msg.sources.map((s) => ({
+              id: s.id,
+              provider: s.provider,
+              label: s.label,
+              ...(s.detail ? { detail: s.detail } : {}),
+            })),
+          }
+        : {}),
     };
   });
 }
@@ -386,6 +411,8 @@ export function restorePersistedMessages(persisted: PersistedChatMessage[]): Cha
       planKind: item.planKind,
       planTitle: item.planTitle,
       canReopen: Boolean(nq || item.planTitle) && !item.emptyQueryPrompt && !item.unsupportedModeMessage,
+      ...(item.reasoning ? { reasoning: item.reasoning, reasoningDurationMs: item.reasoningDurationMs ?? null } : {}),
+      ...(item.sources?.length ? { sources: item.sources } : {}),
     };
   });
 }

@@ -29,6 +29,23 @@ PATH_LEAK_RE = re.compile(
     r"(~/[^\s\"']+|[a-zA-Z]:[/\\][^\s\"']+|/[a-zA-Z0-9_.\-/]+|\brm\s+-rf\b)",
     re.IGNORECASE,
 )
+_REASONING_MAX_CHARS = 2000
+_THINK_BLOCK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+_THINK_TAG_RE = re.compile(r"</?think>", re.IGNORECASE)
+_REASONING_URL_RE = re.compile(
+    r"(?:https?://[^\s\"'<>]+|(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)(?:/[^\s\"'<>]*)?)",
+    re.IGNORECASE,
+)
+_REASONING_PATH_RE = re.compile(
+    r"(~/[^\s\"']+|[a-zA-Z]:[/\\][^\s\"']+|(?:(?<=^)|(?<=[\s(\"'=,:]))/[a-zA-Z_][a-zA-Z0-9_.\-/]*|\brm\s+-rf\b)",
+    re.IGNORECASE,
+)
+_REASONING_SECRET_RE = re.compile(
+    r"(?:\bBearer\s+[A-Za-z0-9\-._~+/]+=*|\bwatch\?v=[A-Za-z0-9_-]{6,}|\bcookies\.txt\b|"
+    r"\b(?:__Secure-[A-Za-z0-9_-]+|cookies?(?:_from_browser|_file)?|token|auth(?:orization)?|"
+    r"api[_-]?key|secret|password|sapisid|apisid|psid|hsid|ssid|sid)\s*[:=]\s*[^\s,;\"']+)",
+    re.IGNORECASE,
+)
 VALID_INTENTS = {
     "search",
     "download_result",
@@ -411,6 +428,52 @@ def sanitize_untrusted_text(value: str) -> str:
         return ""
     cleaned = PATH_LEAK_RE.sub("", value)
     return " ".join(cleaned.split())
+
+
+def sanitize_reasoning_text(value: str, max_len: int = _REASONING_MAX_CHARS) -> str:
+    """Sanitize extracted model reasoning by removing paths, URLs, YouTube refs, and secrets."""
+    if not value:
+        return ""
+    cleaned = _THINK_TAG_RE.sub("", value)
+    cleaned = _REASONING_URL_RE.sub("", cleaned)
+    cleaned = _REASONING_SECRET_RE.sub("", cleaned)
+    cleaned = _REASONING_PATH_RE.sub("", cleaned)
+    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
+    normalized = "\n".join(line for line in lines if line).strip()
+    if not normalized:
+        return ""
+    if len(normalized) > max_len:
+        return normalized[: max(1, max_len - 1)].rstrip() + "…"
+    return normalized
+
+
+def _extract_content_and_reasoning(message: dict[str, Any]) -> tuple[str, str]:
+    """Extract JSON content and sanitized reasoning from an LLM chat completion message."""
+    raw_content = message.get("content")
+    content_str = raw_content if isinstance(raw_content, str) else ""
+
+    think_parts = _THINK_BLOCK_RE.findall(content_str)
+    if think_parts:
+        clean_content = _THINK_BLOCK_RE.sub("", content_str)
+    elif "</think>" in content_str.lower():
+        split_idx = content_str.lower().index("</think>")
+        think_parts = [content_str[:split_idx]]
+        clean_content = content_str[split_idx + len("</think>") :]
+    else:
+        clean_content = content_str
+
+    if "</think>" in clean_content.lower():
+        clean_content = re.split(r"</think>", clean_content, maxsplit=1, flags=re.IGNORECASE)[1]
+
+    raw_parts = [part.strip() for part in think_parts if part and part.strip()]
+    reasoning_content = message.get("reasoning_content")
+    if isinstance(reasoning_content, str) and reasoning_content.strip():
+        rc = reasoning_content.strip()
+        if rc not in raw_parts:
+            raw_parts.append(rc)
+
+    combined_reasoning = "\n\n".join(raw_parts)
+    return clean_content, sanitize_reasoning_text(combined_reasoning)
 
 
 def _extract_clarification_tracks(
@@ -991,6 +1054,7 @@ class LlmRuntime:
         timeout: float = 15.0,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        meta_out: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any] | None, str | None]:
         if not self._can_invoke_llm():
             return None, "unavailable"
@@ -1038,15 +1102,19 @@ class LlmRuntime:
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
+        started_at = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-            content = body["choices"][0]["message"]["content"]
-            if "</think>" in content:
-                content = content.split("</think>", 1)[1]
+            duration_ms = max(0, int(round((time.monotonic() - started_at) * 1000)))
+            message = body["choices"][0]["message"]
+            content, reasoning_text = _extract_content_and_reasoning(message)
             parsed = json.loads(content.strip())
             if not isinstance(parsed, dict):
                 return None, "invalid"
+            if meta_out is not None:
+                meta_out["reasoning"] = reasoning_text or None
+                meta_out["reasoning_duration_ms"] = duration_ms if reasoning_text else None
             with self._lock:
                 self.loaded = True
                 self.last_used_at = time.time()
@@ -1072,12 +1140,14 @@ class LlmRuntime:
         *,
         has_active_plan: bool = False,
     ) -> tuple[IntentProposal | None, str | None]:
+        call_meta: dict[str, Any] = {}
         raw, err = self._call_task_with_status(
             "album_intent",
             f"{text} (has_active_plan={str(has_active_plan).lower()})",
             timeout=self.config.llm_intent_timeout_sec,
             temperature=0.0,
             max_tokens=None if self._is_finetuned_intent_model() else self.config.llm_intent_max_tokens,
+            meta_out=call_meta,
         )
         if raw is None:
             return None, err
@@ -1231,6 +1301,9 @@ class LlmRuntime:
                     clarification_options = built_options
                     needs_choice.append("clarification")
 
+        reasoning_val = call_meta.get("reasoning")
+        reasoning_duration_val = call_meta.get("reasoning_duration_ms")
+
         return (
             IntentProposal(
                 intent=proposal_intent,
@@ -1251,6 +1324,12 @@ class LlmRuntime:
                 needs_choice=needs_choice,
                 clarification=clarification_clean,
                 clarification_options=clarification_options,
+                reasoning=reasoning_val if isinstance(reasoning_val, str) and reasoning_val else None,
+                reasoning_duration_ms=(
+                    reasoning_duration_val
+                    if isinstance(reasoning_duration_val, int) and reasoning_val
+                    else None
+                ),
             ),
             None,
         )

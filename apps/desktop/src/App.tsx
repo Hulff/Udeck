@@ -107,6 +107,21 @@ type ReviewPlan =
   | { type: "bulk_edit"; bulkPlan: BulkEditPlan; tracks: Track[] };
 type DownloadStreamState = "inactive" | "connecting" | "connected" | "disconnected";
 
+type AppChatSource = NonNullable<AppChatMessage["sources"]>[number];
+
+function appendChatSource(
+  existing: AppChatMessage["sources"] | undefined,
+  next: AppChatSource,
+): AppChatSource[] {
+  const current = existing ?? [];
+  if (current.some((src) => src.provider === next.provider && src.id === next.id)) {
+    return current.map((src) =>
+      src.provider === next.provider && src.id === next.id ? next : src,
+    );
+  }
+  return [...current, next];
+}
+
 interface BoundAlbumPlanState extends AlbumPlanState {
   messageId?: string;
   requestId?: string;
@@ -1919,6 +1934,12 @@ export function App({
           loading: false,
           planKind: "album",
           planTitle: planRes.title,
+          sources: appendChatSource(msg.sources, {
+            id: "musicbrainz-album-tracks",
+            provider: "musicbrainz",
+            label: `Faixas de “${planRes.title}”`,
+            detail: `${planRes.total_count} ${planRes.total_count === 1 ? "faixa" : "faixas"}`,
+          }),
           summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
           canReopen: true,
         }));
@@ -1980,6 +2001,12 @@ export function App({
             command: `Últimos álbuns de “${latest.artist.name}”`,
             pendingLatestChoice: null,
             loading: false,
+            sources: appendChatSource(msg.sources, {
+              id: "musicbrainz-artist-latest",
+              provider: "musicbrainz",
+              label: `Lançamentos de ${latest.artist.name}`,
+              detail: `${latest.albums?.length ?? 0} ${(latest.albums?.length ?? 0) === 1 ? "álbum" : "álbuns"}`,
+            }),
             canReopen: true,
           }));
         }
@@ -2000,6 +2027,12 @@ export function App({
           artistFuzzyFallback: undefined,
           planKind: "latest",
           planTitle: planRes.title,
+          sources: appendChatSource(msg.sources, {
+            id: "musicbrainz-artist-latest",
+            provider: "musicbrainz",
+            label: `Lançamentos de ${latest.artist.name}`,
+            detail: `${latest.tracks.length} ${latest.tracks.length === 1 ? "faixa" : "faixas"}`,
+          }),
           summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
           canReopen: true,
         }));
@@ -2074,6 +2107,12 @@ export function App({
         command: `Planejar ${planRes.items.length} ${planRes.items.length === 1 ? "faixa" : "faixas"}`,
         planKind: "album",
         planTitle: planRes.title,
+        sources: appendChatSource(msg.sources, {
+          id: "youtube-track-batch",
+          provider: "youtube",
+          label: `Plano de faixas (${planRes.items.length})`,
+          detail: "Preparado para busca de áudio",
+        }),
         summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
         canReopen: true,
       }));
@@ -2198,6 +2237,7 @@ export function App({
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
       const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
+      const totalFound = found.length;
       const cmd = `Buscar ${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`;
 
       updateAppMessage(appMsgId, requestId, (msg) => ({
@@ -2210,6 +2250,15 @@ export function App({
         irrelevantResults: irrelevant,
         showAnyway: false,
         canReopen: true,
+        sources: appendChatSource(msg.sources, {
+          id: "youtube-search",
+          provider: "youtube",
+          label: `Busca de faixas para “${normalizedQuery}”`,
+          detail:
+            totalFound === 0
+              ? "Nenhum resultado"
+              : `${totalFound} ${totalFound === 1 ? "opção" : "opções"}`,
+        }),
         summary: msg.collapsed
           ? `${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`
           : msg.summary,
@@ -2267,6 +2316,7 @@ export function App({
       const primary = res.candidates.slice(0, 5);
       const other = res.other_candidates ?? [];
       const cleanAlbum = res.query.album || albumText.trim();
+      const totalMatches = primary.length + other.length;
 
       if (primary.length === 1 && other.length === 0 && res.can_auto_pick !== false) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
@@ -2279,6 +2329,12 @@ export function App({
           albumArtists: res.artists,
           intentSlotsHint: slotOverrides,
           planTitle: primary[0].title,
+          sources: appendChatSource(msg.sources, {
+            id: "musicbrainz-album-search",
+            provider: "musicbrainz",
+            label: `Catálogo de álbuns para “${cleanAlbum}”`,
+            detail: "1 álbum",
+          }),
           canReopen: true,
         }));
         await openAlbumPlan(primary[0], {
@@ -2304,6 +2360,15 @@ export function App({
         albumArtists: res.artists,
         showOtherTypes: false,
         intentSlotsHint: slotOverrides,
+        sources: appendChatSource(msg.sources, {
+          id: "musicbrainz-album-search",
+          provider: "musicbrainz",
+          label: `Catálogo de álbuns para “${cleanAlbum}”`,
+          detail:
+            totalMatches === 0
+              ? "Nenhum álbum encontrado"
+              : `${totalMatches} ${totalMatches === 1 ? "álbum" : "álbuns"}`,
+        }),
         canReopen: primary.length > 0 || other.length > 0,
         summary: msg.collapsed
           ? `${primary.length} álbuns para “${cleanAlbum}”`
@@ -2338,11 +2403,21 @@ export function App({
     try {
       const res = await engine.searchArtists(artistText.trim(), false, signal);
       if (isStaleTurn(requestId, signal)) return;
+      const artistSource: AppChatSource = {
+        id: "musicbrainz-artist-search",
+        provider: "musicbrainz",
+        label: `Artistas para “${artistText.trim()}”`,
+        detail:
+          res.artists.length === 0
+            ? "Nenhum artista encontrado"
+            : `${res.artists.length} ${res.artists.length === 1 ? "artista" : "artistas"}`,
+      };
       if (res.artists.length === 0) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
           loading: false,
           status: "failed",
+          sources: appendChatSource(msg.sources, artistSource),
           errorMessage: `Artista “${artistText.trim()}” não encontrado. Confira a grafia ou busque a música diretamente.`,
         }));
         return;
@@ -2361,6 +2436,7 @@ export function App({
           artistCandidates: [],
           artistFuzzyFallback: false,
           pendingLatestChoice: null,
+          sources: appendChatSource(msg.sources, artistSource),
           canReopen: true,
         }));
         await openLatestPlan(res.artists[0], resolvedKind, resolvedCount, inferredSlots, proposalSource, {
@@ -2385,6 +2461,7 @@ export function App({
             inferredSlots,
             proposalSource,
           },
+          sources: appendChatSource(msg.sources, artistSource),
           canReopen: true,
         }));
         return;
@@ -2404,6 +2481,7 @@ export function App({
           needsKindChoice,
         },
         intentSlotsHint: { inferred: inferredSlots, source: proposalSource },
+        sources: appendChatSource(msg.sources, artistSource),
         canReopen: true,
       }));
     } catch (error) {
@@ -2460,6 +2538,15 @@ export function App({
         opts?.signal,
       );
       if (isStaleTurn(requestId, opts?.signal)) return;
+      const reasoning = proposal.reasoning?.trim() ? proposal.reasoning.trim() : null;
+      const reasoningDurationMs = reasoning ? (proposal.reasoning_duration_ms ?? null) : null;
+      if (reasoning) {
+        updateAppMessage(appMsgId, requestId, (msg) => ({
+          ...msg,
+          reasoning,
+          reasoningDurationMs,
+        }));
+      }
       if (proposal.fallback_notice) {
         notify.info({
           id: "intent:llm-fallback",
@@ -2482,6 +2569,14 @@ export function App({
           irrelevantResults: [],
           showAnyway: false,
           canReopen: true,
+          reasoning: reasoning ?? msg.reasoning ?? null,
+          reasoningDurationMs: reasoning ? reasoningDurationMs : (msg.reasoningDurationMs ?? null),
+          sources: appendChatSource(msg.sources, {
+            id: "youtube-fallback-top3",
+            provider: "youtube",
+            label: `Top ${fallbackCandidates.length} no YouTube para “${normalizedQuery}”`,
+            detail: "Sugestão direta após fallback",
+          }),
           text: "Não ficou claro — aqui estão as 3 opções mais próximas no YouTube para você escolher:",
           summary: msg.collapsed
             ? `${fallbackCandidates.length} ${fallbackCandidates.length === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`
@@ -2512,6 +2607,7 @@ export function App({
         clarificationOptions.length >= 2 &&
         distinctClarificationLabels.size >= 2
       ) {
+        const hasArtistCheck = clarificationOptions.some((opt) => opt.id === "artist_latest");
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
           loading: false,
@@ -2521,6 +2617,16 @@ export function App({
             options: clarificationOptions,
             originalText: raw,
           },
+          ...(hasArtistCheck
+            ? {
+                sources: appendChatSource(msg.sources, {
+                  id: "musicbrainz-artist-check",
+                  provider: "musicbrainz",
+                  label: `Verificação de artista para “${stripped}”`,
+                  detail: "Correspondência exata no catálogo",
+                }),
+              }
+            : {}),
         }));
         return;
       }
@@ -2816,6 +2922,9 @@ export function App({
             albumCandidates: undefined,
             artistCandidates: undefined,
             artistFuzzyFallback: undefined,
+            reasoning: undefined,
+            reasoningDurationMs: undefined,
+            sources: undefined,
           };
         }
         if (item.role === "app" && item.status === "pending" && !item.collapsed) {
@@ -3045,6 +3154,9 @@ export function App({
       status: "pending",
       loading: true,
       errorMessage: undefined,
+      reasoning: undefined,
+      reasoningDurationMs: undefined,
+      sources: undefined,
     }));
     await executeTurnForMessage(msg.id, nextReqId, msg.normalizedQuery, msg.mode, "", {
       refresh: true,
@@ -3951,6 +4063,9 @@ export function App({
                         status: "pending",
                         loading: true,
                         errorMessage: undefined,
+                        reasoning: undefined,
+                        reasoningDurationMs: undefined,
+                        sources: undefined,
                       }));
                       void executeTurnForMessage(msg.id, nextReqId, msg.normalizedQuery, msg.mode, "", {
                         refresh: true,
