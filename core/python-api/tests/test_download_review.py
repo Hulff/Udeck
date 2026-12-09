@@ -1325,3 +1325,276 @@ def test_album_confirm_playlist_error_falls_back_gracefully(tmp_path: Path, monk
             rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
             for tok in (fb_vid, "OLAK5uy_boom", "http://", "https://", "youtube.com"):
                 assert tok not in rows_dump
+
+
+def test_search_youtube_thumbnail_extraction_and_fetch_remote_cover_bytes(monkeypatch) -> None:
+    """COV-DL-01: search_youtube extracts thumbnails with 11-char fallback; fetch_remote_cover_bytes validates host/size/type."""
+    import types
+    from udeck_api.media import fetch_remote_cover_bytes, search_youtube
+
+    class FakeSearchYdl:
+        def __init__(self, _opts: dict) -> None:
+            pass
+
+        def __enter__(self) -> "FakeSearchYdl":
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def extract_info(self, _target: str, download: bool = False) -> dict:
+            assert download is False
+            return {
+                "entries": [
+                    {
+                        "id": "dQw4w9WgXcQ",
+                        "title": "Track One",
+                        "channel": "Channel One",
+                        "duration": 200,
+                        "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+                    },
+                    {
+                        "id": "AbCdEfGhI_1",
+                        "title": "Track Two",
+                        "channel": "Channel Two",
+                        "duration": 210,
+                        "thumbnails": [
+                            {"url": "https://i.ytimg.com/vi/AbCdEfGhI_1/default.jpg"},
+                            {"url": "https://i.ytimg.com/vi/AbCdEfGhI_1/hqdefault.jpg"},
+                        ],
+                    },
+                    {
+                        "id": "XyZ12345_99",
+                        "title": "Track Three",
+                        "channel": "Channel Three",
+                        "duration": 220,
+                    },
+                    {
+                        "id": "not11",
+                        "title": "Track Four",
+                        "channel": "Channel Four",
+                        "duration": 230,
+                    },
+                ]
+            }
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeSearchYdl))
+    found = search_youtube("test query", limit=4)
+    assert found[0]["thumbnail_url"] == "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"
+    assert found[1]["thumbnail_url"] == "https://i.ytimg.com/vi/AbCdEfGhI_1/hqdefault.jpg"
+    assert found[2]["thumbnail_url"] == "https://i.ytimg.com/vi/XyZ12345_99/hqdefault.jpg"
+    assert found[3]["thumbnail_url"] is None
+
+    # Disallowed scheme / host rejected without network calls
+    assert fetch_remote_cover_bytes("http://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg") is None
+    assert fetch_remote_cover_bytes("https://evil.example/cover.jpg") is None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/oversize.jpg"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/jpeg"},
+                content=b"\xff\xd8\xff\xe0" + (b"0" * (2 * 1024 * 1024 + 64)),
+            )
+        if request.url.path.endswith("/badtype.html"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b"<html>nope</html>",
+            )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "image/jpeg"},
+            content=b"\xff\xd8\xff\xe0VALID_JPEG",
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_client_cls = httpx.Client
+    monkeypatch.setattr(
+        "udeck_api.media.httpx.Client",
+        lambda *args, **kwargs: real_client_cls(transport=transport, **{k: v for k, v in kwargs.items() if k != "transport"}),
+    )
+
+    assert fetch_remote_cover_bytes("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg") == (
+        b"\xff\xd8\xff\xe0VALID_JPEG",
+        "image/jpeg",
+    )
+    assert fetch_remote_cover_bytes("https://lh3.googleusercontent.com/cover.jpg") == (
+        b"\xff\xd8\xff\xe0VALID_JPEG",
+        "image/jpeg",
+    )
+    assert fetch_remote_cover_bytes("https://i.ytimg.com/vi/oversize.jpg") is None
+    assert fetch_remote_cover_bytes("https://img.youtube.com/vi/badtype.html") is None
+
+
+def test_candidate_and_job_cover_endpoints_cache_and_zero_forbidden_tokens(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """COV-DL-01: /api/candidates/{id}/cover and /api/jobs/{id}/cover serve cached cover bytes with zero YouTube URL/ID persistence."""
+    vid_1 = "dQw4w9WgXcQ"
+    vid_2 = "AbCdEfGhI_1"
+    thumb_1 = f"https://i.ytimg.com/vi/{vid_1}/hqdefault.jpg"
+    thumb_2 = f"https://i.ytimg.com/vi/{vid_2}/hqdefault.jpg"
+
+    def fake_search_main(query: str, limit: int = 3, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": vid_1,
+                "title": f"{query} Audio",
+                "channel": "Official Channel",
+                "duration_sec": 212,
+                "url": f"https://www.youtube.com/watch?v={vid_1}",
+                "thumbnail_url": thumb_1,
+                "similar_in_library": False,
+                "similar_track_title": None,
+            }
+        ]
+
+    def fake_search_jobs(query: str, limit: int = 5, *_args, **_kwargs) -> list[dict]:
+        return [
+            {
+                "id": vid_1,
+                "title": f"{query} (Video)",
+                "channel": "Channel One",
+                "duration_sec": 240,
+                "url": f"https://www.youtube.com/watch?v={vid_1}",
+                "thumbnail_url": thumb_1,
+            },
+            {
+                "id": vid_2,
+                "title": f"{query} (Audio)",
+                "channel": "Channel Two",
+                "duration_sec": 241,
+                "url": f"https://www.youtube.com/watch?v={vid_2}",
+                "thumbnail_url": thumb_2,
+            },
+        ]
+
+    fetch_calls: list[str] = []
+
+    def fake_fetch_remote_cover(url: str) -> tuple[bytes, str] | None:
+        fetch_calls.append(url)
+        return b"\xff\xd8\xff\xe0COVER_BYTES", "image/jpeg"
+
+    release_download = threading.Event()
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        release_download.wait(timeout=5.0)
+        out = music_dir / f"downloaded.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"audio-data")
+        return {"id": vid_2, "title": "Picked Track", "artist": "Artist"}, out
+
+    monkeypatch.setattr("udeck_api.main.search_youtube", fake_search_main)
+    monkeypatch.setattr("udeck_api.main.fetch_remote_cover_bytes", fake_fetch_remote_cover)
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search_jobs)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 241,
+            "bitrate_kbps": 192,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Picked Track",
+            "artist": "Artist",
+            "album": "Test Album",
+            "has_cover": True,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        # 1. /api/search registers thumbnail in memory and exposes only coverRef
+        r_search = client.post("/api/search", json={"query": "Never Gonna", "limit": 3}, headers=headers)
+        assert r_search.status_code == 200
+        search_items = r_search.json()
+        cand_id = search_items[0]["candidate_id"]
+        assert search_items[0]["coverRef"] == f"/api/candidates/{cand_id}/cover"
+        assert search_items[0]["thumbnail_url"] is None
+
+        # Candidate cover endpoint requires auth and caches in memory
+        assert client.get(f"/api/candidates/{cand_id}/cover").status_code == 401
+        cov_1 = client.get(f"/api/candidates/{cand_id}/cover", headers=headers)
+        assert cov_1.status_code == 200
+        assert cov_1.content == b"\xff\xd8\xff\xe0COVER_BYTES"
+        assert cov_1.headers["content-type"].startswith("image/jpeg")
+        assert cov_1.headers["cache-control"] == "private, max-age=300"
+        cov_2 = client.get(f"/api/candidates/{cand_id}/cover", headers=headers)
+        assert cov_2.status_code == 200
+        assert len(fetch_calls) == 1
+
+        # 2. Album batch -> needs_review candidate coverRef + zero forbidden tokens
+        plan = client.post(
+            "/api/albums/plan",
+            json={
+                "release_group_id": "rg-cov-1",
+                "release_id": "rel-cov-1",
+                "title": "Cover Album",
+                "artist": "Artist",
+                "tracks": [{"position": 1, "track_number": 1, "disc": 1, "title": "Ambiguous Track", "artist": "Artist", "duration_ms": 240000}],
+            },
+            headers=headers,
+        ).json()
+        conf = client.post(
+            "/api/albums/confirm",
+            json={"plan_id": plan["plan_id"], "selected_positions": [1]},
+            headers=headers,
+        ).json()
+        job_id = conf["jobs"][0]["job_id"]
+        review_job = _wait_for_job_status(client, headers, job_id, {"needs_review"})
+        review_cands = review_job["needs_review_candidates"]
+        assert len(review_cands) == 2
+        assert review_cands[0]["coverRef"] == f"/api/candidates/{review_cands[0]['id']}/cover"
+        assert review_cands[1]["coverRef"] == f"/api/candidates/{review_cands[1]['id']}/cover"
+
+        # 3. Pick second candidate -> job gets in-memory thumbnail & /api/jobs/{id}/cover works while downloading
+        pick_resp = client.post(
+            f"/api/jobs/{job_id}/resolve",
+            json={"type": "pick", "candidateId": review_cands[1]["id"]},
+            headers=headers,
+        )
+        assert pick_resp.status_code == 200
+        picked_job = pick_resp.json()
+        assert picked_job["coverRef"] == f"/api/jobs/{job_id}/cover"
+        assert picked_job["trackId"] is None
+
+        assert client.get(f"/api/jobs/{job_id}/cover").status_code == 401
+        job_cov = client.get(f"/api/jobs/{job_id}/cover", headers=headers)
+        assert job_cov.status_code == 200
+        assert job_cov.content == b"\xff\xd8\xff\xe0COVER_BYTES"
+
+        # Let download finish -> trackId & /api/tracks/{trackId}/cover exposed
+        release_download.set()
+        done_job = _wait_for_job_status(client, headers, job_id, {"done"})
+        assert done_job["trackId"]
+        assert done_job["coverRef"] == f"/api/tracks/{done_job['trackId']}/cover"
+
+        # Expiry -> 404 on /cover endpoints
+        app.state.jobs.candidate_store.clear()
+        app.state.jobs._clear_job_thumbnail(job_id)
+        assert client.get(f"/api/candidates/{cand_id}/cover", headers=headers).status_code == 404
+        assert client.get(f"/api/jobs/{job_id}/cover", headers=headers).status_code == 404
+
+        # Security assertion: zero YouTube URLs/IDs/thumbnail URLs in SQLite or /api/jobs
+        forbidden_tokens = (
+            vid_1,
+            vid_2,
+            "http://",
+            "https://",
+            "youtube.com",
+            "youtu.be",
+            "videoId",
+            "thumbnail",
+        )
+        all_jobs_dump = json.dumps(client.get("/api/jobs", headers=headers).json())
+        for tok in forbidden_tokens:
+            assert tok not in all_jobs_dump, f"Forbidden token {tok!r} found in /api/jobs"
+        for table in ("download_jobs", "chat_events", "album_cache", "tracks"):
+            rows_dump = json.dumps([dict(r) for r in app.state.db._conn.execute(f"SELECT * FROM {table}").fetchall()])
+            for tok in forbidden_tokens:
+                assert tok not in rows_dump, f"Forbidden token {tok!r} found in SQLite table {table}"

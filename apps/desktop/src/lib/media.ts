@@ -1,4 +1,4 @@
-const SAFE_API_TRACK_COVER_RE = /^\/api\/tracks\/([^/?#]+)\/cover(\?[^#]*)?$/;
+const SAFE_API_COVER_RE = /^\/api\/(?:tracks|jobs|candidates)\/([^/?#]+)\/cover(\?[^#]*)?$/;
 
 export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (!raw) return null;
@@ -23,7 +23,7 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) {
     return trimmed;
   }
-  const apiMatch = trimmed.match(SAFE_API_TRACK_COVER_RE);
+  const apiMatch = trimmed.match(SAFE_API_COVER_RE);
   if (apiMatch && apiMatch[1] !== "." && apiMatch[1] !== "..") {
     return `/local-api${trimmed}`;
   }

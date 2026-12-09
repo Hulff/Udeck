@@ -9,10 +9,12 @@ import subprocess
 import sys
 import threading
 import urllib.request
+from urllib.parse import urlsplit
 import warnings
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
 from rapidfuzz import fuzz
 
 from . import covers
@@ -21,6 +23,106 @@ from .platform_utils import subprocess_kwargs
 from .rules import normalize_text
 
 logger = logging.getLogger(__name__)
+
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_ALLOWED_REMOTE_COVER_HOSTS = frozenset({
+    "i.ytimg.com",
+    "img.youtube.com",
+    "lh3.googleusercontent.com",
+})
+_MAX_REMOTE_COVER_BYTES = 2 * 1024 * 1024
+
+
+def _extract_entry_thumbnail_url(entry: dict[str, Any], vid: str) -> str | None:
+    """Extract a thumbnail URL from a yt-dlp entry or fall back to hqdefault for 11-char YouTube IDs."""
+    raw_thumb = entry.get("thumbnail")
+    if isinstance(raw_thumb, str) and raw_thumb.strip():
+        return raw_thumb.strip()
+    thumbnails = entry.get("thumbnails")
+    if isinstance(thumbnails, list):
+        for item in reversed(thumbnails):
+            if isinstance(item, dict):
+                cand = item.get("url")
+                if isinstance(cand, str) and cand.strip():
+                    return cand.strip()
+    if vid and _YT_ID_RE.fullmatch(vid):
+        return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+    return None
+
+
+def _validate_remote_cover_url(url: str) -> str | None:
+    """Allow only HTTPS URLs pointing to trusted YouTube/Google image hosts."""
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https":
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if (parsed.hostname or "").lower() not in _ALLOWED_REMOTE_COVER_HOSTS:
+        return None
+    if parsed.port is not None and parsed.port != 443:
+        return None
+    return cleaned
+
+
+def fetch_remote_cover_bytes(
+    url: str,
+    *,
+    timeout: float = 5.0,
+    max_bytes: int = _MAX_REMOTE_COVER_BYTES,
+) -> tuple[bytes, str] | None:
+    """Fetch remote cover bytes over HTTPS from an allowlisted image host (max 2 MB)."""
+    safe_url = _validate_remote_cover_url(url)
+    if not safe_url:
+        return None
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            with client.stream("GET", safe_url) as resp:
+                if resp.status_code != 200:
+                    return None
+                raw_cl = resp.headers.get("content-length")
+                if raw_cl is not None:
+                    try:
+                        if int(raw_cl) > max_bytes:
+                            return None
+                    except ValueError:
+                        return None
+                content_type = (
+                    (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                )
+                if (
+                    content_type
+                    and not content_type.startswith("image/")
+                    and content_type != "application/octet-stream"
+                ):
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return None
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError):
+        return None
+
+    if not data:
+        return None
+    looks_like_img = covers._looks_like_image(data)
+    if not looks_like_img and not content_type.startswith("image/"):
+        return None
+    mime_type = covers._detect_image_mime(data) if looks_like_img else content_type
+    return data, mime_type
 
 
 def _parse_cookies_from_browser(value: str | tuple[str, ...] | None) -> tuple[str, ...] | None:
@@ -225,7 +327,7 @@ def search_youtube(
                 "channel": channel,
                 "duration_sec": entry.get("duration"),
                 "url": str(entry.get("url") or f"https://www.youtube.com/watch?v={vid}"),
-                "thumbnail_url": entry.get("thumbnail"),
+                "thumbnail_url": _extract_entry_thumbnail_url(entry, vid),
                 "similar_in_library": similar,
                 "similar_track_title": similar_title,
             }
@@ -290,6 +392,7 @@ def fetch_youtube_playlist_entries(
                 "channel": channel,
                 "duration_sec": duration_sec,
                 "url": resolved_url,
+                "thumbnail_url": _extract_entry_thumbnail_url(entry, vid),
                 "playlist_index": entry.get("playlist_index"),
             }
         )

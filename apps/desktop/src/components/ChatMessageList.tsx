@@ -29,6 +29,7 @@ import {
   type ReviewAction,
   type SearchResult,
 } from "@udeck/contracts";
+import { CoverImage } from "./CoverImage";
 import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
@@ -934,9 +935,18 @@ export function ChatMessageList({
                         return (
                           <div key={result.id} className="grid gap-2">
                             <article className="result-card">
-                              <div className="cover">
-                                <Music2 size={19} />
-                                <span>0{index + 1}</span>
+                              <div className="cover overflow-hidden">
+                                <CoverImage
+                                  src={result.coverRef}
+                                  alt=""
+                                  className="h-full w-full object-cover"
+                                  fallback={
+                                    <>
+                                      <Music2 size={19} aria-hidden="true" />
+                                      <span>0{index + 1}</span>
+                                    </>
+                                  }
+                                />
                               </div>
                               <div className="result-info">
                                 <h3>{result.title}</h3>

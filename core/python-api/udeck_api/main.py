@@ -57,6 +57,7 @@ from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
 from .media import (
     fetch_audio_preview_bytes,
+    fetch_remote_cover_bytes,
     rank_youtube_candidates,
     search_youtube,
     update_ytdlp,
@@ -550,6 +551,84 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     audio_preview_ttl_sec = 300.0
     audio_preview_max_entries = 16
     _audio_preview_lock = threading.Lock()
+    _cover_bytes_cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
+    cover_bytes_ttl_sec = 300.0
+    cover_bytes_max_entries = 64
+    _cover_bytes_lock = threading.Lock()
+
+    def _serve_remote_cover(remote_url: str | None) -> Response:
+        if not remote_url:
+            raise HTTPException(
+                status_code=404,
+                detail="Capa expirada ou indisponível.",
+            )
+
+        now = time.monotonic()
+        with _cover_bytes_lock:
+            expired_keys = [
+                key
+                for key, (ts, _data, _ct) in _cover_bytes_cache.items()
+                if (now - ts) > cover_bytes_ttl_sec
+            ]
+            for key in expired_keys:
+                _cover_bytes_cache.pop(key, None)
+
+            cached = _cover_bytes_cache.get(remote_url)
+            if cached is not None:
+                _cover_bytes_cache.move_to_end(remote_url)
+                _ts, cached_bytes, cached_ct = cached
+                return Response(
+                    content=cached_bytes,
+                    media_type=cached_ct,
+                    headers={"Cache-Control": "private, max-age=300"},
+                )
+
+        fetched = fetch_remote_cover_bytes(remote_url)
+        if fetched is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Capa expirada ou indisponível.",
+            )
+        cover_bytes, content_type = fetched
+
+        stored_at = time.monotonic()
+        with _cover_bytes_lock:
+            expired_keys = [
+                key
+                for key, (ts, _data, _ct) in _cover_bytes_cache.items()
+                if (stored_at - ts) > cover_bytes_ttl_sec
+            ]
+            for key in expired_keys:
+                _cover_bytes_cache.pop(key, None)
+            if remote_url in _cover_bytes_cache:
+                _cover_bytes_cache.move_to_end(remote_url)
+            else:
+                while len(_cover_bytes_cache) >= cover_bytes_max_entries:
+                    _cover_bytes_cache.popitem(last=False)
+            _cover_bytes_cache[remote_url] = (stored_at, cover_bytes, content_type)
+
+        return Response(
+            content=cover_bytes,
+            media_type=content_type,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
+    def _register_search_candidate(item: dict[str, Any]) -> dict[str, Any]:
+        enriched = dict(item)
+        cand_url = str(enriched.get("url") or "")
+        cand_raw_id = enriched.get("id")
+        cand_thumb_url = str(enriched.get("thumbnail_url") or "").strip() or None
+        cand_id = jobs.candidate_store.register(
+            cand_url,
+            raw_id=str(cand_raw_id) if cand_raw_id is not None else None,
+            thumbnail_url=cand_thumb_url,
+        )
+        enriched["candidate_id"] = cand_id
+        enriched["coverRef"] = (
+            f"/api/candidates/{cand_id}/cover" if cand_thumb_url else None
+        )
+        enriched["thumbnail_url"] = None
+        return enriched
 
     @app.exception_handler(AlbumResolverError)
     async def album_resolver_error_handler(
@@ -613,18 +692,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             if norm_q and items:
                 search_cache[cache_key] = (now, [dict(item) for item in items])
 
-        out: list[dict[str, Any]] = []
-        for item in items:
-            enriched = dict(item)
-            cand_url = str(enriched.get("url") or "")
-            cand_raw_id = enriched.get("id")
-            cand_id = jobs.candidate_store.register(
-                cand_url,
-                raw_id=str(cand_raw_id) if cand_raw_id is not None else None,
-            )
-            enriched["candidate_id"] = cand_id
-            out.append(enriched)
-        return out
+        return [_register_search_candidate(item) for item in items]
 
     @app.get("/api/candidates/{candidate_id}/audio")
     def api_candidate_audio(candidate_id: str) -> Response:
@@ -704,6 +772,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return {
             "embed_url": f"https://www.youtube-nocookie.com/embed/{video_id}?rel=0"
         }
+
+    @app.get("/api/candidates/{candidate_id}/cover")
+    def api_candidate_cover(candidate_id: str) -> Response:
+        thumb_url = jobs.candidate_store.get_thumbnail_url(candidate_id)
+        return _serve_remote_cover(thumb_url)
+
+    @app.get("/api/jobs/{job_id}/cover")
+    def api_job_cover(job_id: str) -> Response:
+        thumb_url = jobs.get_job_thumbnail_url(job_id)
+        return _serve_remote_cover(thumb_url)
 
     @app.post("/api/downloads")
     async def api_start_download(body: DownloadRequest) -> dict[str, Any]:
@@ -944,17 +1022,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     items = []
                 if items:
                     ranked_top3 = rank_youtube_candidates(stripped_query, items)[:3]
-                    registered_top3: list[dict[str, Any]] = []
-                    for item in ranked_top3:
-                        cand_item = dict(item)
-                        cand_url = str(cand_item.get("url") or "")
-                        cand_raw_id = cand_item.get("id")
-                        cand_id = jobs.candidate_store.register(
-                            cand_url,
-                            raw_id=str(cand_raw_id) if cand_raw_id is not None else None,
-                        )
-                        cand_item["candidate_id"] = cand_id
-                        registered_top3.append(cand_item)
+                    registered_top3 = [
+                        _register_search_candidate(item) for item in ranked_top3
+                    ]
                     proposal.intent = "search_track"
                     proposal.slots.track = stripped_query
                     proposal.needs_choice = [

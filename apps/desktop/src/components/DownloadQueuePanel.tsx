@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Music2, X } from "lucide-react";
+import { CoverImage } from "./CoverImage";
 import {
   deriveDownloadBatch,
   getJobBatchId,
@@ -173,26 +174,38 @@ export function DownloadQueuePanel({
     return (
       <article className="download-job" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
         <div className="download-job-main">
-          <div className="download-job-title">
-            <strong>{job.query}</strong>
-            <div className="download-job-badges">
-              <span className={`job-status ${job.status}`}>{downloadStatusLabel(stageKey)}</span>
-              <span className="job-format-progress">
-                {job.format.toUpperCase()} · {isIndeterminate ? "…" : `${pct}%`}
-                {speedText ? ` · ${speedText}` : ""}
-                {etaText ? ` · ${etaText}` : ""}
-              </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-[8px] bg-surface-raised border border-border overflow-hidden shrink-0 grid place-items-center text-text-muted">
+              <CoverImage
+                src={job.coverRef}
+                alt=""
+                className="h-full w-full object-cover"
+                fallback={<Music2 size={16} aria-hidden="true" />}
+              />
             </div>
-          </div>
-          <div
-            className={`job-progress ${isIndeterminate ? "indeterminate" : ""}`}
-            role="progressbar"
-            aria-label={`Progresso de ${job.query}`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={isIndeterminate ? undefined : pct}
-          >
-            <span style={isIndeterminate ? undefined : { width: `${pct}%` }} />
+            <div className="min-w-0 flex-1 grid gap-1">
+              <div className="download-job-title">
+                <strong>{job.query}</strong>
+                <div className="download-job-badges">
+                  <span className={`job-status ${job.status}`}>{downloadStatusLabel(stageKey)}</span>
+                  <span className="job-format-progress">
+                    {job.format.toUpperCase()} · {isIndeterminate ? "…" : `${pct}%`}
+                    {speedText ? ` · ${speedText}` : ""}
+                    {etaText ? ` · ${etaText}` : ""}
+                  </span>
+                </div>
+              </div>
+              <div
+                className={`job-progress ${isIndeterminate ? "indeterminate" : ""}`}
+                role="progressbar"
+                aria-label={`Progresso de ${job.query}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={isIndeterminate ? undefined : pct}
+              >
+                <span style={isIndeterminate ? undefined : { width: `${pct}%` }} />
+              </div>
+            </div>
           </div>
           {isNeedsReview && (
             <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">

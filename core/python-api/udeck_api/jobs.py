@@ -62,7 +62,7 @@ class StaleCandidatesError(ValueError):
 
 
 class CandidateSourceStore:
-    """In-memory TTL store mapping opaque candidate IDs to transient source URLs."""
+    """In-memory TTL store mapping opaque candidate IDs to transient source and thumbnail URLs."""
 
     def __init__(
         self,
@@ -72,44 +72,55 @@ class CandidateSourceStore:
         self._ttl_sec = max(0.0, float(ttl_sec))
         self._clock = clock
         self._lock = threading.Lock()
-        self._entries: dict[str, tuple[str, float, str | None]] = {}
+        self._entries: dict[str, tuple[str, float, str | None, str | None]] = {}
 
     def _prune_locked(self, now: float) -> None:
-        expired = [cid for cid, (_, exp, _) in self._entries.items() if exp <= now]
+        expired = [cid for cid, (_, exp, _, _) in self._entries.items() if exp <= now]
         for cid in expired:
             self._entries.pop(cid, None)
 
-    def register(self, source_url: str, raw_id: str | None = None) -> str:
+    def register(
+        self,
+        source_url: str,
+        raw_id: str | None = None,
+        thumbnail_url: str | None = None,
+    ) -> str:
         now = self._clock()
         cand_id = f"cand_{uuid.uuid4().hex[:12]}"
+        clean_thumb = (
+            thumbnail_url.strip()
+            if isinstance(thumbnail_url, str) and thumbnail_url.strip()
+            else None
+        )
         with self._lock:
             self._prune_locked(now)
-            self._entries[cand_id] = (source_url, now + self._ttl_sec, raw_id)
+            self._entries[cand_id] = (source_url, now + self._ttl_sec, raw_id, clean_thumb)
         return cand_id
 
-    def get(self, candidate_id: str) -> str | None:
+    def _get_entry(
+        self, candidate_id: str
+    ) -> tuple[str, float, str | None, str | None] | None:
         now = self._clock()
         with self._lock:
             entry = self._entries.get(candidate_id)
             if entry is None:
                 return None
-            source_url, expires_at, _ = entry
-            if expires_at <= now:
+            if entry[1] <= now:
                 self._entries.pop(candidate_id, None)
                 return None
-            return source_url
+            return entry
+
+    def get(self, candidate_id: str) -> str | None:
+        entry = self._get_entry(candidate_id)
+        return entry[0] if entry is not None else None
 
     def get_raw_id(self, candidate_id: str) -> str | None:
-        now = self._clock()
-        with self._lock:
-            entry = self._entries.get(candidate_id)
-            if entry is None:
-                return None
-            _, expires_at, raw_id = entry
-            if expires_at <= now:
-                self._entries.pop(candidate_id, None)
-                return None
-            return raw_id
+        entry = self._get_entry(candidate_id)
+        return entry[2] if entry is not None else None
+
+    def get_thumbnail_url(self, candidate_id: str) -> str | None:
+        entry = self._get_entry(candidate_id)
+        return entry[3] if entry is not None else None
 
     def has(self, candidate_id: str) -> bool:
         return self.get(candidate_id) is not None
@@ -215,8 +226,49 @@ class JobManager:
         self._logs: dict[str, deque[str]] = {}
         self._last_progress_emit: dict[str, float] = {}
         self._candidate_store = CandidateSourceStore(ttl_sec=candidate_ttl_sec, clock=clock)
+        self._job_thumb_ttl_sec = max(0.0, float(candidate_ttl_sec))
+        self._clock = clock
+        self._job_thumb_lock = threading.Lock()
+        self._job_thumbnails: dict[str, tuple[str, float]] = {}
         self._transient_urls: dict[str, str] = {}
         self._job_meta: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _resolve_youtube_thumbnail(source_url: str, explicit_thumb: str | None = None) -> str | None:
+        clean_thumb = explicit_thumb.strip() if isinstance(explicit_thumb, str) and explicit_thumb.strip() else None
+        if clean_thumb:
+            return clean_thumb
+        vid = covers.extract_youtube_video_id(source_url)
+        if vid:
+            return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        return None
+
+    def _set_job_thumbnail(self, job_id: str, thumbnail_url: str | None) -> None:
+        clean = thumbnail_url.strip() if isinstance(thumbnail_url, str) and thumbnail_url.strip() else None
+        if not job_id or not clean:
+            return
+        now = self._clock()
+        with self._job_thumb_lock:
+            expired = [jid for jid, (_, exp) in self._job_thumbnails.items() if exp <= now]
+            for jid in expired:
+                self._job_thumbnails.pop(jid, None)
+            self._job_thumbnails[job_id] = (clean, now + self._job_thumb_ttl_sec)
+
+    def get_job_thumbnail_url(self, job_id: str) -> str | None:
+        now = self._clock()
+        with self._job_thumb_lock:
+            entry = self._job_thumbnails.get(job_id)
+            if entry is None:
+                return None
+            thumb_url, expires_at = entry
+            if expires_at <= now:
+                self._job_thumbnails.pop(job_id, None)
+                return None
+            return thumb_url
+
+    def _clear_job_thumbnail(self, job_id: str) -> None:
+        with self._job_thumb_lock:
+            self._job_thumbnails.pop(job_id, None)
 
     @property
     def candidate_store(self) -> CandidateSourceStore:
@@ -248,6 +300,13 @@ class JobManager:
         review_reason = job.get("review_reason") if "review_reason" in job else job.get("reviewReason")
         review_message = job.get("review_message") if "review_message" in job else job.get("reviewMessage")
         existing_track_id = job.get("existing_track_id") if "existing_track_id" in job else job.get("existingTrackId")
+        track_id = job.get("track_id") if "track_id" in job else job.get("trackId")
+        job_id = str(job.get("job_id") or "")
+        cover_ref: str | None = None
+        if track_id:
+            cover_ref = f"/api/tracks/{track_id}/cover"
+        elif job_id and self.get_job_thumbnail_url(job_id):
+            cover_ref = f"/api/jobs/{job_id}/cover"
         chat_id = job.get("chat_id") if "chat_id" in job else job.get("chatId")
         batch_id = job.get("album_batch_id") if "album_batch_id" in job else job.get("batchId")
         return {
@@ -258,6 +317,8 @@ class JobManager:
             "reviewReason": review_reason,
             "reviewMessage": review_message,
             "existingTrackId": existing_track_id,
+            "trackId": track_id,
+            "coverRef": cover_ref,
             "staleCandidates": stale_candidates,
         }
 
@@ -342,11 +403,13 @@ class JobManager:
             "review_reason": None,
             "review_message": None,
             "existing_track_id": None,
+            "track_id": None,
             "output_path": "",
             "error_message": None,
             "cover_warning": None,
             "created_at": int(time.time()),
         }
+        self._set_job_thumbnail(job_id, self._resolve_youtube_thumbnail(source_url))
         self._job_meta[job_id] = {
             "artist": artist,
             "title": title,
@@ -469,18 +532,24 @@ class JobManager:
 
             raw_source_url = str(tr.get("source_url") or "")
             playlist_candidate_id: str | None = None
+            job_thumb_url: str | None = None
             if raw_source_url:
                 self._transient_urls[job_id] = raw_source_url
+                job_thumb_url = self._resolve_youtube_thumbnail(raw_source_url)
             else:
                 matched_entry = playlist_matches.get(idx)
                 if matched_entry:
                     matched_url = str(matched_entry.get("url") or "").strip()
                     matched_raw_id = str(matched_entry.get("id") or "").strip() or None
+                    matched_thumb = str(matched_entry.get("thumbnail_url") or "").strip() or None
                     if matched_url:
+                        resolved_thumb = self._resolve_youtube_thumbnail(matched_url, matched_thumb)
                         playlist_candidate_id = self._candidate_store.register(
                             matched_url,
                             raw_id=matched_raw_id,
+                            thumbnail_url=resolved_thumb,
                         )
+                        job_thumb_url = resolved_thumb
 
             job = {
                 "job_id": job_id,
@@ -507,11 +576,13 @@ class JobManager:
                 "review_reason": None,
                 "review_message": None,
                 "existing_track_id": None,
+                "track_id": None,
                 "output_path": "",
                 "error_message": None,
                 "cover_warning": None,
                 "created_at": base_ts + idx,
             }
+            self._set_job_thumbnail(job_id, job_thumb_url)
             parsed_dur = int(duration_ms) if duration_ms is not None else None
             self._job_meta[job_id] = {
                 "artist": tr_artist,
@@ -596,8 +667,13 @@ class JobManager:
         for cand in raw_candidates:
             cand_url = str(cand.get("url") or "").strip()
             raw_id = str(cand.get("id") or "").strip() or None
+            thumb_url = str(cand.get("thumbnail_url") or "").strip() or None
             opaque_id = (
-                self._candidate_store.register(cand_url, raw_id=raw_id)
+                self._candidate_store.register(
+                    cand_url,
+                    raw_id=raw_id,
+                    thumbnail_url=thumb_url,
+                )
                 if cand_url
                 else f"cand_{uuid.uuid4().hex[:12]}"
             )
@@ -613,6 +689,7 @@ class JobManager:
                     "artist": str(cand.get("channel") or cand.get("artist") or ""),
                     "durationSec": dur_sec,
                     "similarity": float(sim_raw),
+                    "coverRef": f"/api/candidates/{opaque_id}/cover" if (cand_url and thumb_url) else None,
                 }
             )
         return sanitized
@@ -734,6 +811,13 @@ class JobManager:
                         emit_stage("needs_review", None, speed=None, eta=None)
                         return
                     download_url = str(match_res["candidate"]["url"])
+                    matched_thumb = match_res["candidate"].get("thumbnail_url")
+                    self._set_job_thumbnail(
+                        job_id,
+                        self._resolve_youtube_thumbnail(download_url, matched_thumb),
+                    )
+                elif not self.get_job_thumbnail_url(job_id):
+                    self._set_job_thumbnail(job_id, self._resolve_youtube_thumbnail(download_url))
 
                 download_kwargs: dict[str, Any] = {}
                 sig_params = inspect.signature(download_audio).parameters
@@ -825,6 +909,7 @@ class JobManager:
                         year=resolved_year,
                     )
 
+                job["track_id"] = persisted_id
                 job["output_path"] = str(out_path)
                 await self._notify_library_file_changed(out_path, rescan=False)
                 emit_stage("done", 100.0, speed=None, eta=0, cover_warning=cover_warning)
@@ -884,6 +969,7 @@ class JobManager:
             job["review_reason"] = None
             job["review_message"] = None
             job["existing_track_id"] = None
+            job["track_id"] = None
             job["error_message"] = None
             job["needs_review_candidates"] = None
             cancel_ev = threading.Event()
@@ -918,6 +1004,8 @@ class JobManager:
                     picked_title = str(cand.get("title") or "")
                     break
             self._transient_urls[job_id] = source_url
+            picked_thumb = self._candidate_store.get_thumbnail_url(candidate_id)
+            self._set_job_thumbnail(job_id, self._resolve_youtube_thumbnail(source_url, picked_thumb))
             if chat_id:
                 self.db.insert_chat_event(
                     str(chat_id),
@@ -928,6 +1016,7 @@ class JobManager:
             return _requeue_same_job()
 
         if action_type == "none_of_these":
+            self._clear_job_thumbnail(job_id)
             cands = job.get("needs_review_candidates") or []
             rejected_ids: list[str] = []
             excluded: set[str] = meta.setdefault("excluded_ids", set())
@@ -956,6 +1045,7 @@ class JobManager:
             return _requeue_same_job()
 
         if action_type == "refine":
+            self._clear_job_thumbnail(job_id)
             new_query = str(action.get("query") or "").strip()
             if not new_query:
                 raise ValueError("Informe o termo para refinar a busca.")
@@ -972,6 +1062,7 @@ class JobManager:
             return _requeue_same_job()
 
         if action_type == "retry":
+            self._clear_job_thumbnail(job_id)
             self._transient_urls.pop(job_id, None)
             next_attempt = int(job.get("attempt") or 1) + 1
             if chat_id:
@@ -984,6 +1075,7 @@ class JobManager:
             return _requeue_same_job()
 
         if action_type == "skip":
+            self._clear_job_thumbnail(job_id)
             self._transient_urls.pop(job_id, None)
             job["status"] = "skipped"
             job["stage"] = "skipped"
@@ -1004,6 +1096,7 @@ class JobManager:
         if action_type == "keep_existing":
             if job.get("review_reason") != "already_in_library":
                 raise ValueError("Ação disponível apenas quando a faixa já existe na biblioteca.")
+            self._clear_job_thumbnail(job_id)
             self._transient_urls.pop(job_id, None)
             job["status"] = "skipped"
             job["stage"] = "skipped"
@@ -1023,6 +1116,7 @@ class JobManager:
         if action_type == "download_anyway":
             if job.get("review_reason") != "already_in_library":
                 raise ValueError("Ação disponível apenas quando a faixa já existe na biblioteca.")
+            self._clear_job_thumbnail(job_id)
             self._transient_urls.pop(job_id, None)
             meta["skip_library_check"] = True
             return _requeue_same_job()

@@ -16,6 +16,7 @@ export const ChatCandidateSnapshotSchema = z.object({
   artist: z.string(),
   durationSec: z.number().nullable(),
   similarity: z.number().min(0).max(1),
+  coverRef: z.string().nullable().optional(),
 });
 export type ChatCandidateSnapshot = z.infer<typeof ChatCandidateSnapshotSchema>;
 

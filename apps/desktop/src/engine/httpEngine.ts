@@ -82,13 +82,16 @@ import { mockEngine, type CoverBackfillResult } from "../mockEngine";
 
 const FORBIDDEN_COVER_QUERY_RE = /[?&](token|access_token|auth|key|secret)=/i;
 
-/** Normalize a track cover reference against the active API base URL without embedding tokens. */
-export function normalizeTrackCoverRef(
-  track: Pick<Track, "id" | "has_cover" | "coverRef">,
+/** Normalize an API cover reference against the active base URL without embedding tokens. */
+export function normalizeApiCoverRef(
+  rawCoverRef: string | null | undefined,
   baseUrl = "/local-api",
 ): string | null {
   const normalizedBase = baseUrl.trim().replace(/\/+$/, "") || "/local-api";
-  const rawCover = track.coverRef?.trim() ?? "";
+  const rawCover = rawCoverRef?.trim() ?? "";
+  if (!rawCover) {
+    return null;
+  }
   if (rawCover.startsWith("/api/")) {
     if (rawCover.includes("..") || FORBIDDEN_COVER_QUERY_RE.test(rawCover)) {
       return null;
@@ -104,10 +107,26 @@ export function normalizeTrackCoverRef(
     }
     return rawCover;
   }
-  if (rawCover && FORBIDDEN_COVER_QUERY_RE.test(rawCover)) {
+  if (FORBIDDEN_COVER_QUERY_RE.test(rawCover)) {
     return null;
   }
-  if (track.has_cover && !rawCover) {
+  return rawCover;
+}
+
+/** Normalize a track cover reference against the active API base URL without embedding tokens. */
+export function normalizeTrackCoverRef(
+  track: Pick<Track, "id" | "has_cover" | "coverRef">,
+  baseUrl = "/local-api",
+): string | null {
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, "") || "/local-api";
+  const normalizedCover = normalizeApiCoverRef(track.coverRef, normalizedBase);
+  if (normalizedCover !== null) {
+    return normalizedCover;
+  }
+  if (track.coverRef?.trim()) {
+    return null;
+  }
+  if (track.has_cover) {
     return `${normalizedBase}/api/tracks/${encodeURIComponent(track.id)}/cover`;
   }
   return track.coverRef ?? null;
@@ -122,6 +141,54 @@ function mapTrackCover(track: Track, baseUrl: string): Track {
     return track;
   }
   return { ...track, coverRef: nextCoverRef };
+}
+
+function mapSearchResultCover(result: SearchResult, baseUrl: string): SearchResult {
+  const nextCoverRef = normalizeApiCoverRef(result.coverRef, baseUrl);
+  if (nextCoverRef === result.coverRef) {
+    return result;
+  }
+  if (nextCoverRef === null && result.coverRef === undefined) {
+    return result;
+  }
+  return { ...result, coverRef: nextCoverRef };
+}
+
+function mapCandidateCover<T extends { coverRef?: string | null }>(candidate: T, baseUrl: string): T {
+  const nextCoverRef = normalizeApiCoverRef(candidate.coverRef, baseUrl);
+  if (nextCoverRef === candidate.coverRef) {
+    return candidate;
+  }
+  if (nextCoverRef === null && candidate.coverRef === undefined) {
+    return candidate;
+  }
+  return { ...candidate, coverRef: nextCoverRef };
+}
+
+/** Normalize coverRef on a DownloadJob and its review candidates against the active base URL. */
+export function normalizeDownloadJobCover(job: DownloadJob, baseUrl = "/local-api"): DownloadJob {
+  const fallbackRawCover =
+    job.coverRef ?? (job.trackId ? `/api/tracks/${encodeURIComponent(job.trackId)}/cover` : null);
+  const nextCoverRef = normalizeApiCoverRef(fallbackRawCover, baseUrl);
+  const nextCandidates = job.needs_review_candidates
+    ? job.needs_review_candidates.map((cand) => mapCandidateCover(cand, baseUrl))
+    : job.needs_review_candidates;
+
+  const coverChanged =
+    nextCoverRef !== job.coverRef && !(nextCoverRef === null && job.coverRef === undefined);
+  const candidatesChanged =
+    Array.isArray(nextCandidates) &&
+    Array.isArray(job.needs_review_candidates) &&
+    nextCandidates.some((cand, idx) => cand !== job.needs_review_candidates![idx]);
+
+  if (!coverChanged && !candidatesChanged) {
+    return job;
+  }
+  return {
+    ...job,
+    ...(coverChanged || nextCoverRef !== null ? { coverRef: nextCoverRef } : {}),
+    ...(candidatesChanged ? { needs_review_candidates: nextCandidates } : {}),
+  };
 }
 
 export interface HttpEngineOptions {
@@ -215,7 +282,9 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
       body: JSON.stringify({ query, limit, refresh }),
       signal,
     });
-    const parsed = SearchResultSchema.array().parse(rows);
+    const parsed = SearchResultSchema.array()
+      .parse(rows)
+      .map((item) => mapSearchResultCover(item, this.baseUrl));
     this.searchCache.set(cacheKey, { expiresAt: Date.now() + 60_000, data: parsed });
     return parsed;
   }
@@ -246,11 +315,14 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
 
   async startDownload(input: { query: string; source_url: string; title?: string; artist?: string; format?: DownloadFormat }): Promise<DownloadJob> {
     const row = await this.call<unknown>("/api/downloads", { method: "POST", body: JSON.stringify(input) });
-    return DownloadJobSchema.parse(row);
+    return normalizeDownloadJobCover(DownloadJobSchema.parse(row), this.baseUrl);
   }
 
   async cancelDownload(jobId: string): Promise<DownloadJob> {
-    return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+    return normalizeDownloadJobCover(
+      DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" })),
+      this.baseUrl,
+    );
   }
 
   async retryDownload(jobId: string): Promise<DownloadJob> {
@@ -258,7 +330,10 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   }
 
   async retryJob(jobId: string): Promise<DownloadJob> {
-    return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/retry`, { method: "POST" }));
+    return normalizeDownloadJobCover(
+      DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/retry`, { method: "POST" })),
+      this.baseUrl,
+    );
   }
 
   async retryFailed(batchId: string): Promise<DownloadJob[]> {
@@ -266,7 +341,10 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   }
 
   async skipJob(jobId: string): Promise<DownloadJob> {
-    return DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }));
+    return normalizeDownloadJobCover(
+      DownloadJobSchema.parse(await this.call(`/api/downloads/${encodeURIComponent(jobId)}/cancel`, { method: "POST" })),
+      this.baseUrl,
+    );
   }
 
   async resolveReview(jobId: string, action: ReviewAction): Promise<DownloadJob> {
@@ -275,7 +353,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
       method: "POST",
       body: JSON.stringify(parsedAction),
     });
-    return DownloadJobSchema.parse(row);
+    return normalizeDownloadJobCover(DownloadJobSchema.parse(row), this.baseUrl);
   }
 
   async deleteDownloadJob(jobId: string): Promise<void> {
@@ -292,7 +370,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     void this.readSseEvents(
       "/api/downloads/events",
       controller.signal,
-      (raw) => onEvent(DownloadJobSchema.parse(JSON.parse(raw))),
+      (raw) => onEvent(normalizeDownloadJobCover(DownloadJobSchema.parse(JSON.parse(raw)), this.baseUrl)),
       onStatus,
     ).catch((error: unknown) => {
       if (!controller.signal.aborted) console.error("Udeck download event stream failed", error);
@@ -543,9 +621,16 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean },
     signal?: AbortSignal,
   ): Promise<IntentProposal> {
-    return IntentProposalSchema.parse(
+    const parsed = IntentProposalSchema.parse(
       await this.call("/api/intent/parse", { method: "POST", body: JSON.stringify(input), signal }),
     );
+    if (!parsed.fallback_candidates?.length) {
+      return parsed;
+    }
+    return {
+      ...parsed,
+      fallback_candidates: parsed.fallback_candidates.map((item) => mapSearchResultCover(item, this.baseUrl)),
+    };
   }
 
   async recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void> {
@@ -637,9 +722,13 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     selected_positions?: number[];
     audio_format?: DownloadFormat;
   }): Promise<AlbumConfirmResponse> {
-    return AlbumConfirmResponseSchema.parse(
+    const parsed = AlbumConfirmResponseSchema.parse(
       await this.call("/api/albums/confirm", { method: "POST", body: JSON.stringify(input) }),
     );
+    return {
+      ...parsed,
+      jobs: parsed.jobs.map((job) => normalizeDownloadJobCover(job, this.baseUrl)),
+    };
   }
 
   async planTrackBatch(input: {
@@ -658,23 +747,31 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     format?: DownloadFormat;
     chat_id?: string | null;
   }): Promise<TrackBatchConfirmResponse> {
-    return TrackBatchConfirmResponseSchema.parse(
+    const parsed = TrackBatchConfirmResponseSchema.parse(
       await this.call("/api/tracks/batch/confirm", { method: "POST", body: JSON.stringify(input) }),
     );
+    return {
+      ...parsed,
+      jobs: parsed.jobs.map((job) => normalizeDownloadJobCover(job, this.baseUrl)),
+    };
   }
 
   async cancelBatch(batchId: string): Promise<DownloadJob[]> {
     const res = await this.call<{ jobs: unknown }>(`/api/batches/${encodeURIComponent(batchId)}/cancel`, {
       method: "POST",
     });
-    return DownloadJobSchema.array().parse(res.jobs);
+    return DownloadJobSchema.array()
+      .parse(res.jobs)
+      .map((job) => normalizeDownloadJobCover(job, this.baseUrl));
   }
 
   async retryBatch(batchId: string): Promise<DownloadJob[]> {
     const res = await this.call<{ jobs: unknown }>(`/api/batches/${encodeURIComponent(batchId)}/retry`, {
       method: "POST",
     });
-    return DownloadJobSchema.array().parse(res.jobs);
+    return DownloadJobSchema.array()
+      .parse(res.jobs)
+      .map((job) => normalizeDownloadJobCover(job, this.baseUrl));
   }
 
   async listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse> {

@@ -311,5 +311,104 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
     expect(resolveSafeCoverUrl("http://127.0.0.1:45123/api/tracks/../secret/cover")).toBeNull();
     expect(resolveSafeCoverUrl("/api/tracks/t1/cover?token=secret")).toBeNull();
     expect(resolveSafeCoverUrl("/local-api/api/tracks/t1/cover?token=secret")).toBeNull();
+    expect(resolveSafeCoverUrl("/api/jobs/job-1/cover")).toBe("/local-api/api/jobs/job-1/cover");
+    expect(resolveSafeCoverUrl("/api/candidates/cand_abc/cover")).toBe("/local-api/api/candidates/cand_abc/cover");
+    expect(resolveSafeCoverUrl("/api/jobs/../secret/cover")).toBeNull();
+    expect(resolveSafeCoverUrl("/api/candidates/cand_abc/cover?token=secret")).toBeNull();
+  });
+
+  it("HttpEngine normalizes coverRef in search results, needs_review_candidates, and DownloadJob and CoverImage loads them via Bearer auth", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const auth = (init?.headers as Record<string, string>)?.Authorization;
+      if (url === "http://127.0.0.1:45123/api/search") {
+        expect(auth).toBe("Bearer tauri-cover-tok");
+        return new Response(
+          JSON.stringify([
+            {
+              id: "dQw4w9WgXcQ",
+              candidate_id: "cand_search_1",
+              title: "Search Hit",
+              channel: "Official",
+              duration_sec: 212,
+              url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+              thumbnail_url: null,
+              coverRef: "/api/candidates/cand_search_1/cover",
+              similar_in_library: false,
+              similar_track_title: null,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url === "http://127.0.0.1:45123/api/downloads") {
+        expect(auth).toBe("Bearer tauri-cover-tok");
+        return new Response(
+          JSON.stringify({
+            job_id: "job-cov-1",
+            query: "Artist - Track",
+            source_url: "",
+            format: "m4a",
+            status: "needs_review",
+            progress_pct: 0,
+            coverRef: "/api/jobs/job-cov-1/cover",
+            trackId: null,
+            needs_review_candidates: [
+              {
+                id: "cand_rev_1",
+                title: "Candidate One",
+                artist: "Artist",
+                durationSec: 200,
+                similarity: 0.9,
+                coverRef: "/api/candidates/cand_rev_1/cover",
+              },
+            ],
+            output_path: "",
+            error_message: null,
+            created_at: 1760000000,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/cover")) {
+        expect(auth).toBe("Bearer tauri-cover-tok");
+        return new Response(new Blob(["cover-bytes"], { type: "image/jpeg" }), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const engine = new HttpEngine({
+      baseUrl: "http://127.0.0.1:45123",
+      token: "tauri-cover-tok",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const searchResults = await engine.search("Search Hit", 3);
+    expect(searchResults[0].coverRef).toBe("http://127.0.0.1:45123/api/candidates/cand_search_1/cover");
+    expect(needsAuthenticatedCoverFetch(searchResults[0].coverRef!)).toBe(true);
+
+    const job = await engine.startDownload({
+      query: "Artist - Track",
+      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    });
+    expect(job.coverRef).toBe("http://127.0.0.1:45123/api/jobs/job-cov-1/cover");
+    expect(job.needs_review_candidates?.[0]).toMatchObject({
+      id: "cand_rev_1",
+      coverRef: "http://127.0.0.1:45123/api/candidates/cand_rev_1/cover",
+    });
+
+    render(
+      <CoverImage
+        src={job.coverRef}
+        alt="Capa do job"
+        fallback={<span data-testid="job-cover-fallback">Sem capa</span>}
+      />,
+    );
+
+    const img = (await screen.findByAltText("Capa do job")) as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("blob:http://localhost/cover-1");
   });
 });

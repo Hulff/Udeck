@@ -6,6 +6,7 @@ import type {
   ReviewAction,
   ReviewReason,
 } from "@udeck/contracts";
+import { CoverImage } from "./CoverImage";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 
 interface NormalizedCandidate {
@@ -14,6 +15,7 @@ interface NormalizedCandidate {
   artist: string;
   durationSec: number | null;
   similarity: number | null;
+  coverRef: string | null;
 }
 
 interface ReviewJobCardProps {
@@ -70,12 +72,17 @@ function normalizeCandidates(
           : "score" in item && typeof item.score === "number"
             ? Math.max(0, Math.min(1, item.score > 1 ? item.score / 100 : item.score))
             : null;
+      const coverRef =
+        "coverRef" in item && typeof item.coverRef === "string" && item.coverRef.trim()
+          ? item.coverRef
+          : null;
       return {
         id: item.id,
         title: item.title,
         artist,
         durationSec,
         similarity,
+        coverRef,
       };
     });
   }
@@ -85,6 +92,7 @@ function normalizeCandidates(
     artist: c.artist || "Artista desconhecido",
     durationSec: c.durationSec,
     similarity: c.similarity,
+    coverRef: c.coverRef ?? null,
   }));
 }
 
@@ -250,9 +258,18 @@ export function ReviewJobCard({
                       data-testid={`review-candidate-${cand.id}`}
                       data-candidate-id={cand.id}
                     >
-                      <div className="cover">
-                        <Music2 size={19} aria-hidden="true" />
-                        <span>0{index + 1}</span>
+                      <div className="cover overflow-hidden">
+                        <CoverImage
+                          src={cand.coverRef}
+                          alt=""
+                          className="h-full w-full object-cover"
+                          fallback={
+                            <>
+                              <Music2 size={19} aria-hidden="true" />
+                              <span>0{index + 1}</span>
+                            </>
+                          }
+                        />
                       </div>
                       <div className="result-info">
                         <h3>{cand.title}</h3>

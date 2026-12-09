@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DownloadJob, ReviewAction } from "@udeck/contracts";
 import { App } from "../src/App";
+import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
+import { ReviewJobCard } from "../src/components/ReviewJobCard";
 import { HttpEngine } from "../src/engine/httpEngine";
 import {
   autoResolveMockTrack,
@@ -808,5 +810,104 @@ describe("Download review (needs_review) Stage 3", () => {
       expect(outcomeCard).toHaveTextContent("0 de 3 baixadas. Baixando faixas restantes…");
     });
     expect(screen.getAllByTestId(`batch-outcome-${batchId}`)).toHaveLength(1);
+  });
+
+  it("renders CoverImage in ReviewJobCard candidates and DownloadQueuePanel items with clean SVG fallback", () => {
+    const validCoverDataUri =
+      "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'/%3E";
+
+    const reviewJob: DownloadJob = {
+      job_id: "job-cov-review",
+      query: "Artist - Cover Review",
+      source_url: "",
+      format: "m4a",
+      status: "needs_review",
+      stage: "needs_review",
+      progress_pct: 0,
+      progress: null,
+      reviewReason: "ambiguous",
+      reviewMessage: "Encontramos mais de uma opção parecida. Escolha qual baixar.",
+      coverRef: validCoverDataUri,
+      needs_review_candidates: [
+        {
+          id: "cand_cov_1",
+          title: "Option With Cover",
+          artist: "Artist",
+          durationSec: 200,
+          similarity: 0.91,
+          coverRef: validCoverDataUri,
+        },
+        {
+          id: "cand_cov_2",
+          title: "Option Without Cover",
+          artist: "Artist",
+          durationSec: 202,
+          similarity: 0.85,
+          coverRef: null,
+        },
+      ],
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000020000).toISOString(),
+    };
+
+    const queueJobNoCover: DownloadJob = {
+      job_id: "job-cov-queue-fallback",
+      query: "Artist - Queue Fallback",
+      source_url: "",
+      format: "opus",
+      status: "downloading",
+      stage: "downloading",
+      progress_pct: 42,
+      progress: 42,
+      coverRef: null,
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000021000).toISOString(),
+    };
+
+    render(
+      <div>
+        <ReviewJobCard
+          job={reviewJob}
+          busy={false}
+          onResolveReview={() => undefined}
+        />
+        <DownloadQueuePanel
+          jobs={[reviewJob, queueJobNoCover]}
+          busy={false}
+          hasOpenPlan={false}
+          jobActionId={null}
+          variant="rail"
+          onClearLogs={() => undefined}
+          onCancelJob={() => undefined}
+          onRequestCancelBatch={() => undefined}
+          onCopyText={() => undefined}
+        />
+      </div>,
+    );
+
+    const cand1Card = screen.getByTestId("review-candidate-cand_cov_1");
+    const cand1Img = cand1Card.querySelector("img");
+    expect(cand1Img).not.toBeNull();
+    expect(cand1Img?.getAttribute("src")).toBe(validCoverDataUri);
+
+    const cand2Card = screen.getByTestId("review-candidate-cand_cov_2");
+    expect(cand2Card.querySelector("img")).toBeNull();
+    expect(cand2Card.querySelector("svg")).not.toBeNull();
+
+    // Firing error on candidate image switches cleanly to SVG fallback
+    fireEvent.error(cand1Img!);
+    expect(cand1Card.querySelector("img")).toBeNull();
+    expect(cand1Card.querySelector("svg")).not.toBeNull();
+
+    const queueWithCover = screen.getByTestId("download-job-job-cov-review");
+    const queueImg = queueWithCover.querySelector("img");
+    expect(queueImg).not.toBeNull();
+    expect(queueImg?.getAttribute("src")).toBe(validCoverDataUri);
+
+    const queueWithoutCover = screen.getByTestId("download-job-job-cov-queue-fallback");
+    expect(queueWithoutCover.querySelector("img")).toBeNull();
+    expect(queueWithoutCover.querySelector("svg")).not.toBeNull();
   });
 });
