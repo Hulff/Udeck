@@ -657,14 +657,17 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
       expect(searchSpy).toHaveBeenCalledWith("Polyphia - Faixa Um", 3, expect.anything(), true, expect.anything()),
     );
 
-    const candidateReplaceBtn = await screen.findByRole("button", { name: "Substituir" });
+    const chatLog = await screen.findByTestId("chat-message-list");
+    const candidateReplaceBtn = await within(chatLog).findByRole("button", { name: "Substituir" });
     fireEvent.click(candidateReplaceBtn);
 
     const planDialog = await screen.findByRole("dialog", { name: "Confirmar substituição" });
+    expect(planDialog).toHaveClass("plan-card");
     expect(planDialog).toHaveTextContent(".trash");
     expect(planDialog).toHaveTextContent("30 dias");
     expect(planDialog).toHaveTextContent("Desfazer");
     expect(within(planDialog).getByTestId("replace-plan-diff")).toHaveTextContent("Polyphia — Faixa Um");
+    expect(within(planDialog).getByTestId("replace-plan-diff")).toHaveTextContent("NLND");
     expect(within(planDialog).getByTestId("replace-plan-diff")).toHaveTextContent("Polyphia - Faixa Um (Studio Master)");
 
     fireEvent.click(within(planDialog).getByRole("button", { name: "Confirmar" }));
@@ -677,6 +680,42 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
         }),
       ),
     );
+    await waitFor(() => expect(screen.queryByTestId("replace-target-banner")).not.toBeInTheDocument());
+  });
+
+  it("SUB-02: clears substitution banner when clicking Cancelar", async () => {
+    const { engine } = makeMetadataTestEngine([
+      {
+        id: "k2",
+        path: "Music/K2.m4a",
+        title: "Faixa Dois",
+        artist: "Polyphia",
+        album: "NLND",
+        year: 2018,
+        genre: "Rock",
+        labels: [],
+        duration_sec: 190,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 4_100_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000003,
+      },
+    ]);
+    engine.search = vi.fn(async () => []);
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Faixa Dois");
+
+    fireEvent.click(screen.getByRole("button", { name: "Substituir" }));
+    const banner = await screen.findByTestId("replace-target-banner");
+    expect(banner).toHaveTextContent("Substituindo: Polyphia — Faixa Dois");
+
+    fireEvent.click(within(banner).getByRole("button", { name: "Cancelar" }));
     await waitFor(() => expect(screen.queryByTestId("replace-target-banner")).not.toBeInTheDocument());
   });
 });

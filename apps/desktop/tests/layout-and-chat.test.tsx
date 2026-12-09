@@ -1731,7 +1731,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       ),
     );
 
-    const pickBtn = await screen.findByRole("button", { name: "Substituir" });
+    const chatLog = await screen.findByTestId("chat-message-list");
+    const pickBtn = await within(chatLog).findByRole("button", { name: "Substituir" });
     fireEvent.click(pickBtn);
 
     const planDialog = await screen.findByRole("dialog", { name: "Confirmar substituição" });

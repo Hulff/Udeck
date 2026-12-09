@@ -928,7 +928,9 @@ export function ChatMessageList({
                     <p className="response-copy">
                       {msg.text && !msg.text.startsWith("Buscando ") && !msg.text.startsWith("Buscando “")
                         ? msg.text
-                        : "Encontrei estas opções. Escolha uma para revisar o plano de download."}
+                        : replaceTarget
+                          ? "Encontrei estas opções. Escolha a nova versão para substituir a faixa atual."
+                          : "Encontrei estas opções. Escolha uma para revisar o plano de download."}
                     </p>
                     <div className="result-list">
                       {shownResults.map((result, index) => {

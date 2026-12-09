@@ -3113,6 +3113,7 @@ export function App({
     setPage("chat");
     setMenuOpen(false);
     setPlan(null);
+    setReplaceTarget(null);
     setAlbumPlan(null);
     setTrackBatchPlan(null);
     setDraft("");
@@ -3216,6 +3217,7 @@ export function App({
     setPage("chat");
     setMenuOpen(false);
     setPlan(null);
+    setReplaceTarget(null);
     setAlbumPlan(null);
     setTrackBatchPlan(null);
     setDraft("");
@@ -5470,6 +5472,11 @@ export function App({
                         ? `${plan.replaceTarget.artist} — ${plan.replaceTarget.title}`
                         : plan.replaceTarget.title}
                     </strong>
+                    {plan.replaceTarget.album && (
+                      <span className="text-[11px] text-text-muted truncate">
+                        Álbum: {plan.replaceTarget.album}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="plan-item my-0 border border-accent">
@@ -5522,7 +5529,6 @@ export function App({
                     videoId={plan.result.id}
                     getCandidateAudioPreview={getCandidateAudioPreview}
                     getCandidateEmbed={getCandidateEmbed}
-                    replaceTarget={replaceTarget}
                   />
                 )}
               </div>
