@@ -872,16 +872,81 @@ class JobManager:
                 if cover_warning:
                     self._append_log(job_id, f"AVISO: {cover_warning}")
 
+                prev_track = (
+                    await asyncio.to_thread(self.db.get_track, replace_track_id)
+                    if replace_track_id
+                    else None
+                )
                 probed = await asyncio.to_thread(probe_audio, out_path)
                 fp = await asyncio.to_thread(fingerprint_audio, out_path)
                 has_cover = bool(probed["has_cover"] or covers.has_embedded_cover(out_path))
-                resolved_artist = artist or probed["artist"] or str(info.get("artist") or info.get("channel") or "").removesuffix(" - Topic")
-                resolved_title = title or probed["title"] or str(info.get("track") or info.get("title") or out_path.stem)
-                resolved_album = str(job.get("album_title") or probed["album"] or "")
-                resolved_album_artist = str(job.get("album_artist") or "")
-                resolved_track_no = job.get("track_number")
-                resolved_disc_no = job.get("disc_number")
-                resolved_year = job.get("year")
+                if not has_cover and prev_track and prev_track.get("path"):
+                    prev_path = Path(str(prev_track["path"]))
+                    if prev_path.is_file():
+                        try:
+                            cover_data = await asyncio.to_thread(covers.read_embedded_cover, prev_path)
+                            if cover_data is not None and cover_data[1]:
+                                mime, raw_cover = cover_data
+                                if mime == "image/jpeg" or raw_cover.startswith(b"\xff\xd8"):
+                                    jpeg_bytes = raw_cover
+                                else:
+                                    jpeg_bytes = await asyncio.to_thread(
+                                        covers.prepare_cover_jpeg, raw_cover, square_crop=False
+                                    )
+                                await asyncio.to_thread(covers.embed_cover_bytes, out_path, jpeg_bytes)
+                                has_cover = True
+                        except Exception:
+                            pass
+
+                prev_title = str(prev_track.get("title") or "").strip() if prev_track else ""
+                prev_artist = str(prev_track.get("artist") or "").strip() if prev_track else ""
+                prev_album = str(prev_track.get("album") or "").strip() if prev_track else ""
+                prev_album_artist = str(prev_track.get("album_artist") or "").strip() if prev_track else ""
+                prev_track_no = prev_track.get("track_number") if prev_track else None
+                prev_disc_no = prev_track.get("disc_number") if prev_track else None
+                prev_year = prev_track.get("year") if prev_track else None
+                prev_genre = str(prev_track.get("genre") or "").strip() if prev_track else ""
+                prev_labels = (
+                    [
+                        str(lbl).strip()
+                        for lbl in (prev_track.get("labels") or [])
+                        if isinstance(lbl, str) and lbl.strip()
+                    ]
+                    if prev_track
+                    else []
+                )
+
+                resolved_artist = (
+                    prev_artist
+                    or artist
+                    or probed["artist"]
+                    or str(info.get("artist") or info.get("channel") or "").removesuffix(" - Topic")
+                )
+                resolved_title = (
+                    prev_title
+                    or title
+                    or probed["title"]
+                    or str(info.get("track") or info.get("title") or out_path.stem)
+                )
+                resolved_album = str(job.get("album_title") or prev_album or probed["album"] or "")
+                resolved_album_artist = str(job.get("album_artist") or prev_album_artist or "")
+                resolved_track_no = (
+                    job.get("track_number")
+                    if job.get("track_number") is not None
+                    else prev_track_no
+                )
+                resolved_disc_no = (
+                    job.get("disc_number")
+                    if job.get("disc_number") is not None
+                    else prev_disc_no
+                )
+                resolved_year = (
+                    job.get("year")
+                    if job.get("year") is not None
+                    else prev_year
+                )
+                resolved_genre = str(job.get("genre") or prev_genre or "")
+                resolved_labels = prev_labels
 
                 emit_stage("indexing", 98.0, speed=None, eta=None)
                 vid = str(info.get("id") or "").strip()
@@ -899,10 +964,12 @@ class JobManager:
                     "track_number": resolved_track_no,
                     "disc_number": resolved_disc_no,
                     "year": resolved_year,
+                    "genre": resolved_genre,
+                    "labels": resolved_labels,
                     "duration_sec": probed["duration_sec"],
                     "bitrate_kbps": probed["bitrate_kbps"],
                     "codec": probed["codec"],
-                    "file_size_bytes": probed["file_size_bytes"],
+                    "file_size_bytes": out_path.stat().st_size if out_path.is_file() else probed["file_size_bytes"],
                     "has_cover": has_cover,
                     "fingerprint": fp,
                     "is_live": detect_is_live(resolved_title),
@@ -916,11 +983,14 @@ class JobManager:
                 if (
                     artist
                     or title
+                    or (prev_track is not None and (resolved_artist or resolved_title))
                     or resolved_album
                     or resolved_album_artist
                     or resolved_track_no is not None
                     or resolved_disc_no is not None
                     or resolved_year is not None
+                    or resolved_genre
+                    or resolved_labels
                 ):
                     write_track_tags(
                         self.db,
@@ -932,6 +1002,8 @@ class JobManager:
                         track_number=resolved_track_no,
                         disc_number=resolved_disc_no,
                         year=resolved_year,
+                        genre=resolved_genre,
+                        labels=resolved_labels,
                     )
 
                 job["track_id"] = persisted_id

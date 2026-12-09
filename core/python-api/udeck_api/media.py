@@ -510,6 +510,9 @@ def rank_youtube_candidates(query: str, items: list[dict[str, Any]]) -> list[dic
             "- topic" in channel_lower
             or "- topic" in title_lower
             or "official audio" in norm_haystack
+            or "official visualizer" in norm_haystack
+            or "visualizer" in norm_haystack
+            or "vizualizer" in norm_haystack
             or "vevo" in norm_haystack
         ):
             score += 15.0

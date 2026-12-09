@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -23,9 +24,11 @@ from udeck_api.albums import (  # noqa: E402
     match_youtube_track,
     strip_video_suffixes,
 )
+from udeck_api import covers  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.jobs import derive_download_batch  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
+from udeck_api.trash import _read_audio_tags  # noqa: E402
 
 
 def _wait_for_job_status(client: TestClient, headers: dict[str, str], job_id: str, targets: set[str]) -> dict:
@@ -1895,3 +1898,165 @@ def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
         assert old_file.is_file()
         assert app.state.db.get_track(old_track_id) is not None
         assert list(cfg.trash_dir.iterdir()) == []
+
+
+def test_substitution_inherits_all_tags_and_embedded_cover_from_previous_track(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """SUB-03: replace_track_id inherits all non-empty tags + cover when missing, and keeps move_to_trash undoable."""
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    cfg.ensure_dirs()
+    old_file = cfg.music_dir / "Fleetwood Mac" / "Dreams (Old).m4a"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.2",
+            "-c:a",
+            "aac",
+            str(old_file),
+        ],
+        capture_output=True,
+        check=True,
+    )
+    cover_proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=royalblue:s=32x32",
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    cover_jpeg = bytes(cover_proc.stdout)
+    assert cover_jpeg.startswith(b"\xff\xd8")
+    covers.embed_cover_bytes(old_file, cover_jpeg)
+
+    def fake_download(url, music_dir, audio_format="m4a", ytdlp_dir=None, on_progress=None, cancel_event=None):
+        out = music_dir / "Fleetwood Mac" / f"Dreams (Replacement).{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.2",
+                "-c:a",
+                "aac",
+                str(out),
+            ],
+            capture_output=True,
+            check=True,
+        )
+        return {"id": "newVidTags01", "title": "Dreams (YouTube Upload)", "artist": "Random Uploader"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda p: {
+            "duration_sec": 257,
+            "bitrate_kbps": 256,
+            "codec": "m4a",
+            "file_size_bytes": p.stat().st_size,
+            "title": "Dreams (YouTube Upload)",
+            "artist": "Random Uploader",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda p: "fp-new-dreams-tags")
+
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    old_track_id = "old-dreams-tags-1"
+    app.state.db.upsert_track(
+        {
+            "id": old_track_id,
+            "path": str(old_file),
+            "title": "Dreams (Edited)",
+            "artist": "Fleetwood Mac",
+            "album": "Rumours (Deluxe)",
+            "album_artist": "Fleetwood Mac",
+            "track_number": 2,
+            "disc_number": 1,
+            "year": 1977,
+            "genre": "Classic Rock",
+            "labels": ["Favoritas", "Vinil"],
+            "duration_sec": 257,
+            "bitrate_kbps": 128,
+            "codec": "m4a",
+            "file_size_bytes": old_file.stat().st_size,
+            "has_cover": True,
+            "fingerprint": "fp-old-dreams-tags",
+            "is_live": False,
+            "status": "present",
+            "created_at": 1_700_000_000,
+        }
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/downloads",
+            json={
+                "query": "Fleetwood Mac - Dreams",
+                "source_url": "https://www.youtube.com/watch?v=newVidTags01",
+                "format": "m4a",
+                "title": "Dreams (YouTube Upload)",
+                "replace_track_id": old_track_id,
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        done_job = _wait_for_job_status(client, headers, resp.json()["job_id"], {"done"})
+        new_track_id = done_job["trackId"]
+        assert new_track_id
+        assert new_track_id != old_track_id
+
+        new_track = app.state.db.get_track(new_track_id)
+        assert new_track is not None
+        assert new_track["title"] == "Dreams (Edited)"
+        assert new_track["artist"] == "Fleetwood Mac"
+        assert new_track["album"] == "Rumours (Deluxe)"
+        assert new_track["album_artist"] == "Fleetwood Mac"
+        assert new_track["track_number"] == 2
+        assert new_track["disc_number"] == 1
+        assert new_track["year"] == 1977
+        assert new_track["genre"] == "Classic Rock"
+        assert new_track["labels"] == ["Favoritas", "Vinil"]
+        assert new_track["has_cover"] is True
+
+        new_path = Path(new_track["path"])
+        disk_tags = _read_audio_tags(new_path)
+        assert disk_tags["title"] == "Dreams (Edited)"
+        assert disk_tags["artist"] == "Fleetwood Mac"
+        assert disk_tags["album"] == "Rumours (Deluxe)"
+        assert disk_tags["album_artist"] == "Fleetwood Mac"
+        assert disk_tags["track_number"] == 2
+        assert disk_tags["disc_number"] == 1
+        assert disk_tags["year"] == 1977
+        assert disk_tags["genre"] == "Classic Rock"
+        assert covers.read_embedded_cover(new_path) == ("image/jpeg", cover_jpeg)
+
+        activities = client.get("/api/activity", headers=headers).json()
+        assert activities[0]["action"] == "move_to_trash"
+        undo_resp = client.post("/api/activity/undo", json={}, headers=headers)
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert old_file.is_file()
+        assert app.state.db.get_track(old_track_id) is not None

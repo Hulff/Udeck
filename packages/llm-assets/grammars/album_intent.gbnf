@@ -1,10 +1,13 @@
-root ::= "{" ws "\"intent\"" ws ":" ws intent ws "," ws "\"slots\"" ws ":" ws slots-obj ws "," ws "\"clarification\"" ws ":" ws string ws "}"
+root ::= (think-block ws-opt)? "{" ws "\"intent\"" ws ":" ws intent ws "," ws "\"slots\"" ws ":" ws slots-obj ws "," ws "\"clarification\"" ws ":" ws string ws "}"
+
+think-block ::= "<think>" ([^<] | "<" [^/])* "</think>"
+ws-opt ::= [ \t\r\n]*
 
 intent ::= "\"search_track\"" | "\"search_tracks\"" | "\"download_album\"" | "\"download_latest\"" | "\"edit_selection\"" | "\"other\""
 
 slots-obj ::= "{" ws "\"track\"" ws ":" ws str-or-null ws "," ws "\"album\"" ws ":" ws str-or-null ws "," ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"count\"" ws ":" ws pos-int-or-null ws "," ws "\"kind\"" ws ":" ws kind-or-null ws "," ws "\"include\"" ws ":" ws int-array-or-null ws "," ws "\"exclude\"" ws ":" ws int-array-or-null ws "," ws "\"range\"" ws ":" ws int-pair-or-null ws "," ws "\"tracks\"" ws ":" ws track-list-or-null ws "}"
 
-kind-or-null ::= "\"tracks\"" | "\"release\"" | "null"
+kind-or-null ::= "\"tracks\"" | "\"release\"" | "\"albums\"" | "null"
 
 str-or-null ::= string | "null"
 

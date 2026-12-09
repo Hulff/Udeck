@@ -44,7 +44,7 @@ interface ChatMessageListProps {
   onShowAnyway: (message: AppChatMessage) => void;
   onDownloadResult: (message: AppChatMessage, result: SearchResult) => void;
   onReopenMessage: (message: AppChatMessage) => void;
-  onRetryLive: (message: AppChatMessage) => void;
+  onRetryLive?: (message: AppChatMessage, tag?: string) => void;
   onSelectAlbumArtist: (message: AppChatMessage, artistName: string) => void;
   onToggleOtherAlbumTypes: (messageId: string) => void;
   onSelectAlbumCandidate: (message: AppChatMessage, candidate: AlbumCandidate) => void;
@@ -61,7 +61,7 @@ interface ChatMessageListProps {
   onResolveReview?: (jobId: string, action: ReviewAction) => void;
   chatEvents?: ChatEvent[];
   onPinArtist?: (artist: string) => void;
-  onRejectCandidates?: (message: AppChatMessage, results: SearchResult[]) => void;
+  onRejectCandidates?: (message: AppChatMessage, results: SearchResult[], tag?: string) => void;
   onPlayTrackByTitleOrId?: (titleOrId: string) => void;
   onPlayTracks?: (trackIds: string[], startIndex?: number) => void;
   onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
@@ -77,6 +77,8 @@ const MODE_LABELS: Record<IntentMode, string> = {
   album: "Álbum",
   latest: "Últimas",
 };
+
+const REFINEMENT_SEARCH_TAGS = ["audio", "official audio", "visualizer", "lyrics"] as const;
 
 function formatDuration(seconds: number | null) {
   if (seconds === null) return "Duração desconhecida";
@@ -96,21 +98,22 @@ function formatCandidateDate(cand: AlbumCandidate): string {
   return cand.year ? String(cand.year) : "";
 }
 
-function renderAiElements(msg: AppChatMessage) {
+function renderAiElements(msg: AppChatMessage, llmActive = false) {
   const hasReasoning = Boolean(msg.reasoning && msg.reasoning.trim());
+  const showLiveReasoning = Boolean(msg.loading && llmActive && !hasReasoning);
   const sources = msg.sources ?? [];
   const hasSources = sources.length > 0;
-  if (!hasReasoning && !hasSources) return null;
+  if (!hasReasoning && !showLiveReasoning && !hasSources) return null;
 
   return (
     <div className="grid gap-2" data-testid={`ai-elements-${msg.id}`}>
-      {hasReasoning && (
+      {(hasReasoning || showLiveReasoning) && (
         <Reasoning
           isStreaming={Boolean(msg.loading)}
           durationMs={msg.reasoningDurationMs ?? undefined}
         >
           <ReasoningTrigger />
-          <ReasoningContent>{msg.reasoning}</ReasoningContent>
+          {hasReasoning && <ReasoningContent>{msg.reasoning}</ReasoningContent>}
         </Reasoning>
       )}
       {hasSources && (
@@ -1012,12 +1015,25 @@ export function ChatMessageList({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        className="quick-chip"
+                        className="quick-chip min-h-[44px]"
                         disabled={!isLatestInteractive || busy}
-                        onClick={() => (onRejectCandidates ? onRejectCandidates(msg, shownResults) : onRetryLive(msg))}
+                        onClick={() => (onRejectCandidates ? onRejectCandidates(msg, shownResults) : onRetryLive?.(msg))}
                       >
-                        Nenhum destes · tentar ao vivo
+                        Nenhum destes · buscar outros
                       </button>
+                      {REFINEMENT_SEARCH_TAGS.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          className="quick-chip min-h-[44px]"
+                          disabled={!isLatestInteractive || busy}
+                          onClick={() =>
+                            onRejectCandidates ? onRejectCandidates(msg, shownResults, tag) : onRetryLive?.(msg, tag)
+                          }
+                        >
+                          {tag}
+                        </button>
+                      ))}
                       {(() => {
                         const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
                         if (msgEvents.length === 0) return null;

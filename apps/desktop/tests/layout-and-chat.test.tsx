@@ -1748,4 +1748,69 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     );
     await waitFor(() => expect(screen.queryByTestId("replace-target-banner")).not.toBeInTheDocument());
   });
+
+  it("replaces tentar ao vivo with buscar outros + refinement tag chips without stacking tags", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Under Pressure" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await screen.findByText("Under Pressure Official Audio");
+
+    expect(screen.queryByRole("button", { name: /tentar ao vivo/i })).not.toBeInTheDocument();
+
+    const retryOtherBtn = screen.getByRole("button", { name: "Nenhum destes · buscar outros" });
+    expect(retryOtherBtn.className).toContain("min-h-[44px]");
+
+    const expectedTags = ["audio", "official audio", "visualizer", "lyrics"] as const;
+    for (const tag of expectedTags) {
+      const chip = screen.getByRole("button", { name: tag });
+      expect(chip.className).toContain("quick-chip");
+      expect(chip.className).toContain("min-h-[44px]");
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "visualizer" }));
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenCalledWith(
+        "Under Pressure visualizer",
+        3,
+        expect.anything(),
+        true,
+        expect.anything(),
+      ),
+    );
+    await screen.findByText("Under Pressure visualizer Official Audio");
+
+    fireEvent.click(screen.getByRole("button", { name: "lyrics" }));
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenCalledWith(
+        "Under Pressure lyrics",
+        3,
+        expect.anything(),
+        true,
+        expect.anything(),
+      ),
+    );
+    expect(searchSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining("visualizer lyrics"),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    await screen.findByText("Under Pressure lyrics Official Audio");
+
+    fireEvent.click(screen.getByRole("button", { name: "Nenhum destes · buscar outros" }));
+    await waitFor(() =>
+      expect(searchSpy).toHaveBeenLastCalledWith(
+        "Under Pressure",
+        3,
+        expect.anything(),
+        true,
+        expect.anything(),
+      ),
+    );
+  });
 });

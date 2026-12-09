@@ -3184,14 +3184,26 @@ export function App({
     }
   }
 
-  async function handleRejectCandidates(msg: AppChatMessage, shownResults: SearchResult[]) {
+  const RETRY_TAG_SUFFIX_RE = /\s+(?:official\s+audio|audio|visualizer|lyrics|ao\s+vivo)$/i;
+
+  function stripTrailingRetryTag(query: string): string {
+    let current = (query ?? "").trim();
+    while (RETRY_TAG_SUFFIX_RE.test(current)) {
+      current = current.replace(RETRY_TAG_SUFFIX_RE, "").trim();
+    }
+    return current;
+  }
+
+  async function handleRejectCandidates(msg: AppChatMessage, shownResults: SearchResult[], tag?: string) {
+    const baseQuery = stripTrailingRetryTag(msg.normalizedQuery);
+    const nextQuery = tag ? `${baseQuery} ${tag}`.trim() : baseQuery;
     const chatId = activeChatIdRef.current;
     if (chatId && shownResults.length > 0) {
       await engine.rejectCandidates?.(
         chatId,
         shownResults.map((r) => r.id),
         msg.id,
-        msg.normalizedQuery,
+        nextQuery,
       );
       void refreshChatEvents(chatId);
     }
@@ -3210,8 +3222,9 @@ export function App({
       reasoningDurationMs: undefined,
       sources: undefined,
     }));
-    await executeTurnForMessage(msg.id, nextReqId, msg.normalizedQuery, msg.mode, "", {
+    await executeTurnForMessage(msg.id, nextReqId, nextQuery, msg.mode, "", {
       refresh: true,
+      directTrackSearch: true,
       signal: ctrl.signal,
     });
   }
@@ -4188,8 +4201,8 @@ export function App({
                       });
                     }}
                     onReopenMessage={handleReopenMessage}
-                    onRetryLive={(msg) => {
-                      void handleComposerSubmit(`${msg.normalizedQuery} ao vivo`, "track");
+                    onRetryLive={(msg, tag) => {
+                      void handleRejectCandidates(msg, msg.results ?? [], tag);
                     }}
                     onSelectAlbumArtist={(msg, artistName) => {
                       abortAllInFlight();
@@ -4294,7 +4307,7 @@ export function App({
                     onResolveReview={(jobId, action) => void handleResolveReview(jobId, action)}
                     chatEvents={chatEvents}
                     onPinArtist={(artist) => void updateChatContext({ ...chatContextRef.current, artist })}
-                    onRejectCandidates={(msg, shown) => void handleRejectCandidates(msg, shown)}
+                    onRejectCandidates={(msg, shown, tag) => void handleRejectCandidates(msg, shown, tag)}
                     onPlayTracks={
                       playbackEngine
                         ? (trackIds, startIndex) => void handlePlayTracks(trackIds, startIndex ?? 0, activeChatIdRef.current)

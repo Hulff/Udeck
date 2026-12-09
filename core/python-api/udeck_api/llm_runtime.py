@@ -1082,7 +1082,8 @@ class LlmRuntime:
             for ex in prompt_cfg["few_shot"]:
                 messages.append({"role": "user", "content": ex["user"]})
                 messages.append({"role": "assistant", "content": ex["assistant"]})
-            messages.append({"role": "user", "content": f"{user_text} /no_think"})
+            suffix = " /no_think" if defaults.get("no_think") else ""
+            messages.append({"role": "user", "content": f"{user_text}{suffix}"})
             default_max_tokens = defaults.get("max_tokens", 200)
 
         eff_temp = defaults.get("temperature", 0.1) if temperature is None else temperature
