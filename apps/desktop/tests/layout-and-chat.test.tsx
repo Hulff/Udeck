@@ -1362,4 +1362,150 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       expect(btn.className).toContain("min-h-[44px]");
     }
   });
+
+  it("routes clarification_options for download_latest and download_album to the right flows", async () => {
+    const { engine } = makeTestEngine([]);
+    const searchArtistsSpy = vi.fn(async (query: string) => ({
+      query,
+      artists: [
+        { id: "art-djavan", name: "Djavan", country: "BR", begin_year: 1973, disambiguation: null, score: 100 },
+      ],
+      fuzzy_fallback: false,
+      cached: false,
+    }));
+    const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
+    const searchAlbumsSpy = vi.fn(engine.searchAlbums.bind(engine));
+
+    engine.searchArtists = searchArtistsSpy;
+    engine.getArtistLatest = getArtistLatestSpy;
+    engine.searchAlbums = searchAlbumsSpy;
+
+    engine.parseIntent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        intent: "search_track" as const,
+        slots: {
+          track: "Djavan",
+          tracks: null,
+          artist: null,
+          album: null,
+          kind: null,
+          count: null,
+          include: null,
+          exclude: null,
+          range: null,
+        },
+        source: "default" as const,
+        mode: null,
+        inferred_slots: [],
+        needs_choice: ["clarification"],
+        clarification: "Você quer ver lançamentos de Djavan ou buscar como música?",
+        clarification_options: [
+          {
+            id: "artist_latest",
+            label: "Ver últimos 3 álbuns de Djavan",
+            intent: "download_latest" as const,
+            query: null,
+            tracks: null,
+            artist: "Djavan",
+            album: null,
+            kind: "albums" as const,
+            count: 3,
+          },
+          {
+            id: "search_track",
+            label: "Buscar música: Djavan",
+            intent: "search_track" as const,
+            query: "Djavan",
+            tracks: null,
+            artist: null,
+            album: null,
+            kind: null,
+            count: null,
+          },
+        ],
+        fallback_notice: null,
+      })
+      .mockResolvedValueOnce({
+        intent: "search_track" as const,
+        slots: {
+          track: "BE NOT AFRAID Polyphia",
+          tracks: null,
+          artist: null,
+          album: null,
+          kind: null,
+          count: null,
+          include: null,
+          exclude: null,
+          range: null,
+        },
+        source: "default" as const,
+        mode: null,
+        inferred_slots: [],
+        needs_choice: ["clarification"],
+        clarification: "Encontrei duas interpretações possíveis. Qual você prefere?",
+        clarification_options: [
+          {
+            id: "rules_option",
+            label: "Buscar música: BE NOT AFRAID Polyphia",
+            intent: "search_track" as const,
+            query: "BE NOT AFRAID Polyphia",
+            tracks: null,
+            artist: null,
+            album: null,
+            kind: null,
+            count: null,
+          },
+          {
+            id: "llm_option",
+            label: "Baixar álbum: BE NOT AFRAID — Polyphia",
+            intent: "download_album" as const,
+            query: null,
+            tracks: null,
+            artist: "Polyphia",
+            album: "BE NOT AFRAID",
+            kind: null,
+            count: null,
+          },
+        ],
+        fallback_notice: null,
+      });
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // 1. Choose download_latest (with kind="albums", count=3) from clarification_options
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Djavan" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const latestBtn = await screen.findByRole("button", { name: "Ver últimos 3 álbuns de Djavan" });
+    expect(latestBtn.className).toContain("min-h-[44px]");
+    fireEvent.click(latestBtn);
+
+    await waitFor(() => expect(searchArtistsSpy).toHaveBeenCalledWith("Djavan", false, expect.any(AbortSignal)));
+    await waitFor(() =>
+      expect(getArtistLatestSpy).toHaveBeenCalledWith("art-djavan", 3, "albums", false, false, undefined),
+    );
+    expect(await screen.findByText("Qual álbum você quer revisar?")).toBeInTheDocument();
+
+    // 2. Choose download_album from clarification_options
+    fireEvent.change(input, { target: { value: "BE NOT AFRAID Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const albumBtn = await screen.findByRole("button", { name: "Baixar álbum: BE NOT AFRAID — Polyphia" });
+    expect(albumBtn.className).toContain("min-h-[44px]");
+    fireEvent.click(albumBtn);
+
+    await waitFor(() =>
+      expect(searchAlbumsSpy).toHaveBeenCalledWith(
+        "BE NOT AFRAID",
+        "Polyphia",
+        false,
+        false,
+        5,
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(await screen.findByRole("dialog", { name: "BE NOT AFRAID" })).toBeInTheDocument();
+  });
 });

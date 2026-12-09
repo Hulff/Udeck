@@ -979,6 +979,10 @@ class LlmRuntime:
         st = self.status()
         return st["can_load"] or self.loaded
 
+    def is_enabled(self) -> bool:
+        """Return True when the local LLM model can be invoked (installed + RAM or loaded)."""
+        return self._can_invoke_llm()
+
     def _call_task_with_status(
         self,
         task: str,

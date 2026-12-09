@@ -16,7 +16,13 @@ if str(API_ROOT) not in sys.path:
 from udeck_api import main as udeck_main  # noqa: E402
 from udeck_api.albums import RateLimiter, match_youtube_track  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
-from udeck_api.intent import IntentProposal, IntentSlots, parse_intent  # noqa: E402
+from udeck_api.intent import (  # noqa: E402
+    IntentProposal,
+    IntentSlots,
+    build_hybrid_divergence_clarification,
+    is_single_entity_query,
+    parse_intent,
+)
 from udeck_api.main import create_app  # noqa: E402
 from udeck_api.media import rank_youtube_candidates  # noqa: E402
 
@@ -1018,3 +1024,217 @@ def test_intent_parse_hybrid_cascade_falls_back_to_youtube_top3(tmp_path: Path, 
         assert res_offline.status_code == 200
         assert res_offline.json()["intent"] == "search_track"
         assert res_offline.json()["fallback_source"] is None
+
+
+def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypatch) -> None:
+    # 1. Pure helper unit tests
+    rules_track = IntentProposal(
+        intent="search_track",
+        slots=IntentSlots(track="Fear of the Dark Iron Maiden"),
+        source="default",
+    )
+    llm_agree_track = IntentProposal(
+        intent="search_track",
+        slots=IntentSlots(track="Fear of the Dark", artist="Iron Maiden"),
+        source="llm",
+    )
+    assert build_hybrid_divergence_clarification(rules_track, llm_agree_track, "Fear of the Dark Iron Maiden") is None
+
+    llm_diff_intent = IntentProposal(
+        intent="download_album",
+        slots=IntentSlots(album="Fear of the Dark", artist="Iron Maiden"),
+        source="llm",
+    )
+    div_intent = build_hybrid_divergence_clarification(
+        rules_track, llm_diff_intent, "Fear of the Dark Iron Maiden"
+    )
+    assert div_intent is not None
+    assert div_intent.clarification == "Encontrei duas interpretações possíveis. Qual você prefere?"
+    assert len(div_intent.clarification_options) == 2
+    assert div_intent.clarification_options[0].intent == "search_track"
+    assert div_intent.clarification_options[0].query == "Fear of the Dark Iron Maiden"
+    assert div_intent.clarification_options[1].intent == "download_album"
+    assert div_intent.clarification_options[1].album == "Fear of the Dark"
+    assert div_intent.clarification_options[1].artist == "Iron Maiden"
+
+    rules_album = IntentProposal(
+        intent="download_album",
+        slots=IntentSlots(album="Fear of the Dark", artist="Iron Maiden"),
+        source="rules",
+    )
+    llm_diff_slot = IntentProposal(
+        intent="download_album",
+        slots=IntentSlots(album="The Number of the Beast", artist="Iron Maiden"),
+        source="llm",
+    )
+    div_slot = build_hybrid_divergence_clarification(
+        rules_album, llm_diff_slot, "álbum Fear of the Dark"
+    )
+    assert div_slot is not None
+    assert len(div_slot.clarification_options) == 2
+
+    # 2. End-to-end /api/intent/parse in hybrid mode
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    llm_calls: list[str] = []
+    llm_enabled_flag = {"value": False}
+    llm_next: dict[str, tuple[IntentProposal | None, str | None]] = {"value": (None, "unavailable")}
+
+    monkeypatch.setattr(app.state.llm, "is_enabled", lambda: llm_enabled_flag["value"])
+
+    def fake_parse_album_intent(text: str, *, has_active_plan: bool = False):
+        llm_calls.append(text)
+        return llm_next["value"]
+
+    monkeypatch.setattr(app.state.llm, "parse_album_intent", fake_parse_album_intent)
+    monkeypatch.setattr(
+        app.state.albums,
+        "search_artists",
+        lambda q, limit=3, refresh=False: {"query": q, "artists": [], "fuzzy_fallback": False, "cached": False},
+    )
+
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "hybrid"}, headers=headers)
+
+        # LLM disabled -> no divergence, LLM never called
+        llm_enabled_flag["value"] = False
+        r_off = client.post(
+            "/api/intent/parse",
+            json={"text": "Fear of the Dark Iron Maiden"},
+            headers=headers,
+        )
+        assert r_off.status_code == 200
+        assert r_off.json()["intent"] == "search_track"
+        assert r_off.json()["clarification_options"] == []
+        assert llm_calls == []
+
+        # LLM enabled & agrees -> direct flow without clarification
+        llm_enabled_flag["value"] = True
+        llm_next["value"] = (
+            IntentProposal(
+                intent="search_track",
+                slots=IntentSlots(track="Fear of the Dark Iron Maiden"),
+                source="llm",
+            ),
+            None,
+        )
+        r_agree = client.post(
+            "/api/intent/parse",
+            json={"text": "Fear of the Dark Iron Maiden"},
+            headers=headers,
+        )
+        assert r_agree.status_code == 200
+        assert r_agree.json()["intent"] == "search_track"
+        assert r_agree.json()["clarification_options"] == []
+        assert len(llm_calls) == 1
+
+        # LLM enabled & diverges -> 2 concrete options
+        llm_next["value"] = (
+            IntentProposal(
+                intent="download_album",
+                slots=IntentSlots(album="Fear of the Dark", artist="Iron Maiden"),
+                source="llm",
+            ),
+            None,
+        )
+        r_div = client.post(
+            "/api/intent/parse",
+            json={"text": "Fear of the Dark Iron Maiden"},
+            headers=headers,
+        )
+        assert r_div.status_code == 200
+        body_div = r_div.json()
+        assert body_div["clarification"] == "Encontrei duas interpretações possíveis. Qual você prefere?"
+        assert len(body_div["clarification_options"]) == 2
+        intents = [opt["intent"] for opt in body_div["clarification_options"]]
+        assert intents == ["search_track", "download_album"]
+        assert body_div["clarification_options"][1]["album"] == "Fear of the Dark"
+        assert body_div["clarification_options"][1]["artist"] == "Iron Maiden"
+
+
+def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatch) -> None:
+    assert is_single_entity_query("Djavan") is True
+    assert is_single_entity_query("baixa Radiohead") is True
+    assert is_single_entity_query("Legião Urbana") is True
+    assert is_single_entity_query("Djavan - Samurai") is False
+    assert is_single_entity_query("Numb e Encore") is False
+    assert is_single_entity_query("álbum Djavan") is False
+    assert is_single_entity_query("últimas músicas de Djavan") is False
+    assert is_single_entity_query("Red Hot Chili Peppers") is False
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    mb_calls: list[str] = []
+
+    def fake_search_artists(query: str, limit: int = 8, refresh: bool = False):
+        mb_calls.append(query)
+        if query == "Djavan":
+            return {
+                "query": query,
+                "artists": [
+                    {"id": "art-djavan", "name": "Djavan", "score": 100, "country": "BR", "begin_year": 1973, "disambiguation": None}
+                ],
+                "fuzzy_fallback": False,
+                "cached": False,
+            }
+        if query == "Offline":
+            raise RuntimeError("MusicBrainz offline")
+        return {"query": query, "artists": [], "fuzzy_fallback": True, "cached": False}
+
+    monkeypatch.setattr(app.state.albums, "search_artists", fake_search_artists)
+
+    with TestClient(app) as client:
+        # Works 100% without LLM (quick mode)
+        client.post("/api/llm/settings", json={"intent_mode": "quick"}, headers=headers)
+
+        # 1. Exact artist match -> 2 options (download_latest vs search_track)
+        r_artist = client.post("/api/intent/parse", json={"text": "Djavan"}, headers=headers)
+        assert r_artist.status_code == 200
+        body_artist = r_artist.json()
+        assert body_artist["clarification"] == "Você quer ver lançamentos de Djavan ou buscar como música?"
+        opts = body_artist["clarification_options"]
+        assert len(opts) == 2
+        assert opts[0] == {
+            "id": "artist_latest",
+            "label": "Ver lançamentos de Djavan",
+            "intent": "download_latest",
+            "query": None,
+            "tracks": None,
+            "artist": "Djavan",
+            "album": None,
+            "kind": None,
+            "count": None,
+        }
+        assert opts[1] == {
+            "id": "search_track",
+            "label": "Buscar música: Djavan",
+            "intent": "search_track",
+            "query": "Djavan",
+            "tracks": None,
+            "artist": None,
+            "album": None,
+            "kind": None,
+            "count": None,
+        }
+
+        # 2. Separator query -> does not trigger MusicBrainz probe
+        mb_calls.clear()
+        r_sep = client.post("/api/intent/parse", json={"text": "Djavan - Samurai"}, headers=headers)
+        assert r_sep.status_code == 200
+        assert r_sep.json()["intent"] == "search_track"
+        assert r_sep.json()["clarification_options"] == []
+        assert mb_calls == []
+
+        # 3. Empty/fuzzy MusicBrainz result -> normal search_track
+        r_empty = client.post("/api/intent/parse", json={"text": "Samurai"}, headers=headers)
+        assert r_empty.status_code == 200
+        assert r_empty.json()["intent"] == "search_track"
+        assert r_empty.json()["clarification_options"] == []
+
+        # 4. MusicBrainz error -> normal search_track without error
+        r_err = client.post("/api/intent/parse", json={"text": "Offline"}, headers=headers)
+        assert r_err.status_code == 200
+        assert r_err.json()["intent"] == "search_track"
+        assert r_err.json()["clarification_options"] == []

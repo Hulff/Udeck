@@ -111,6 +111,11 @@ def test_llm_gate_skips_when_off_mode_rule_or_plain_track(tmp_path: Path, monkey
 
     # 2. Setting OFF by default -> never calls LLM even on conversational request
     _cfg, app = _make_llm_app(tmp_path, enabled_env=False)
+    monkeypatch.setattr(
+        app.state.albums,
+        "search_artists",
+        lambda q, limit=3, refresh=False: {"query": q, "artists": [], "fuzzy_fallback": False, "cached": False},
+    )
     headers = {"Authorization": "Bearer tok"}
     with TestClient(app) as client:
         st = client.get("/api/llm/status", headers=headers).json()
@@ -125,7 +130,7 @@ def test_llm_gate_skips_when_off_mode_rule_or_plain_track(tmp_path: Path, monkey
         assert r_off.json()["source"] == "default"
         assert r_off.json()["intent"] == "search_track"
 
-        # Enable setting, but explicit mode / matching rule / plain track must STILL skip LLM
+        # Enable setting (hybrid), explicit mode chip must STILL skip LLM
         assert client.post("/api/llm/settings", json={"intent_llm_enabled": True}, headers=headers).json()["intent_llm_enabled"] is True
 
         r_mode = client.post(
@@ -135,6 +140,8 @@ def test_llm_gate_skips_when_off_mode_rule_or_plain_track(tmp_path: Path, monkey
         )
         assert r_mode.json()["source"] == "mode"
 
+        # When local LLM is disabled/unavailable (e.g. insufficient RAM), hybrid skips LLM on rule/plain queries
+        monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 0.5)
         r_rule = client.post(
             "/api/intent/parse",
             json={"text": "baixar álbum Fear of the Dark de Iron Maiden"},

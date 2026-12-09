@@ -44,7 +44,14 @@ from .albums import (
 )
 from .config import AppConfig
 from .db import Database
-from .intent import is_plausible_plain_track_search, parse_intent, strip_fillers
+from .intent import (
+    ClarificationOption,
+    build_hybrid_divergence_clarification,
+    is_plausible_plain_track_search,
+    is_single_entity_query,
+    parse_intent,
+    strip_fillers,
+)
 from .jobs import JobManager, StaleCandidatesError, derive_download_batch
 from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
@@ -867,18 +874,19 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 has_active_plan=body.has_active_plan,
                 known_artists=known_artists,
             )
-            if (
+            complex_hybrid_query = (
                 body.mode is None
                 and intent_mode == "hybrid"
                 and proposal.source == "default"
-                and body.text.strip()
+                and bool(body.text.strip())
                 and (
                     not is_plausible_plain_track_search(
                         body.text, has_active_plan=body.has_active_plan
                     )
                     or proposal.intent == "other"
                 )
-            ):
+            )
+            if complex_hybrid_query:
                 try:
                     llm_proposal, err_reason = llm.parse_album_intent(
                         body.text,
@@ -893,6 +901,26 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     proposal.fallback_notice = _llm_fallback_notice(
                         err_reason, rules_fallback=False
                     )
+            elif (
+                body.mode is None
+                and intent_mode == "hybrid"
+                and proposal.intent != "other"
+                and body.text.strip()
+                and llm.is_enabled()
+            ):
+                try:
+                    llm_proposal, _err_reason = llm.parse_album_intent(
+                        body.text,
+                        has_active_plan=body.has_active_plan,
+                    )
+                except Exception:
+                    llm_proposal = None
+                if llm_proposal is not None:
+                    divergent = build_hybrid_divergence_clarification(
+                        proposal, llm_proposal, body.text
+                    )
+                    if divergent is not None:
+                        proposal = divergent
 
             stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
             if (
@@ -950,6 +978,53 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 proposal.fallback_notice = _llm_fallback_notice(
                     err_reason, rules_fallback=True
                 )
+
+        stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
+        if (
+            body.mode is None
+            and proposal.intent == "search_track"
+            and not proposal.clarification_options
+            and proposal.fallback_source is None
+            and stripped_query
+            and is_single_entity_query(stripped_query)
+        ):
+            try:
+                artist_res = albums.search_artists(stripped_query, limit=3)
+            except Exception:
+                artist_res = None
+            if isinstance(artist_res, dict) and not artist_res.get("fuzzy_fallback"):
+                norm_query = normalize_text(stripped_query)
+                best_artist: dict[str, Any] | None = None
+                for art in artist_res.get("artists") or []:
+                    if not isinstance(art, dict) or not art.get("name"):
+                        continue
+                    if (
+                        float(art.get("score") or 0) >= 90
+                        or normalize_text(str(art["name"])) == norm_query
+                    ):
+                        best_artist = art
+                        break
+                if best_artist is not None:
+                    artist_name = str(best_artist["name"]).strip()
+                    proposal.clarification = (
+                        f"Você quer ver lançamentos de {artist_name} ou buscar como música?"
+                    )
+                    proposal.clarification_options = [
+                        ClarificationOption(
+                            id="artist_latest",
+                            label=f"Ver lançamentos de {artist_name}",
+                            intent="download_latest",
+                            artist=artist_name,
+                        ),
+                        ClarificationOption(
+                            id="search_track",
+                            label=f"Buscar música: {stripped_query}",
+                            intent="search_track",
+                            query=stripped_query,
+                        ),
+                    ]
+                    if "clarification" not in proposal.needs_choice:
+                        proposal.needs_choice.append("clarification")
 
         if cfg.diagnostic_intent_log:
             logger.info(

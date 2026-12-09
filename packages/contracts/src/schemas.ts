@@ -327,6 +327,8 @@ export const ClarificationOptionSchema = z.object({
   tracks: z.array(z.string()).nullable().optional(),
   artist: z.string().nullable().optional(),
   album: z.string().nullable().optional(),
+  kind: z.enum(["tracks", "release", "albums"]).nullable().optional(),
+  count: z.number().int().nullable().optional(),
 });
 export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
 

@@ -6,6 +6,7 @@ import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
 
 from .rules import normalize_text
 
@@ -34,6 +35,8 @@ class ClarificationOption(BaseModel):
     tracks: list[str] | None = None
     artist: str | None = None
     album: str | None = None
+    kind: str | None = None
+    count: int | None = None
 
 
 class IntentProposal(BaseModel):
@@ -1058,4 +1061,233 @@ def parse_intent(
         slots=IntentSlots(track=cleaned),
         source="default",
         mode=mode,
+    )
+
+
+_CLARIFIABLE_INTENTS = {"search_track", "download_tracks", "download_album", "download_latest"}
+_HYBRID_SLOT_SIMILARITY_THRESHOLD = 0.65
+_SINGLE_ENTITY_SEPARATORS = ("-", "–", "—", ":", ";", ",", "+", "\n")
+_SINGLE_ENTITY_CONNECTOR_RE = re.compile(r"\s+(?:e|and)\s+", re.IGNORECASE)
+_SINGLE_ENTITY_EXCLUDED_TOKENS = {
+    "album",
+    "albuns",
+    "disco",
+    "discos",
+    "ep",
+    "eps",
+    "cd",
+    "single",
+    "singles",
+    "discografia",
+    "ultimo",
+    "ultima",
+    "ultimos",
+    "ultimas",
+    "latest",
+    "newest",
+    "last",
+    "lancamento",
+    "lancamentos",
+    "lancou",
+    "release",
+    "releases",
+    "novidade",
+    "novidades",
+    "novo",
+    "nova",
+    "novos",
+    "novas",
+    "recente",
+    "recentes",
+    "recent",
+    "deluxe",
+    "remaster",
+    "remastered",
+    "edition",
+    "edicao",
+    "anniversary",
+    "expanded",
+    "completo",
+    "completa",
+    "inteiro",
+    "inteira",
+    "whole",
+    "entire",
+    "full",
+    "faixa",
+    "faixas",
+    "musica",
+    "musicas",
+    "track",
+    "tracks",
+    "song",
+    "songs",
+}
+
+
+def is_single_entity_query(raw_text: str) -> bool:
+    """Return True when cleaned query is 1-3 words with no separators, connectors, or album/latest keywords."""
+    cleaned = _strip_fillers(raw_text).strip(" \"'")
+    if not cleaned or _URL_RE.search(cleaned):
+        return False
+    if any(sep in cleaned for sep in _SINGLE_ENTITY_SEPARATORS):
+        return False
+    if _SINGLE_ENTITY_CONNECTOR_RE.search(cleaned):
+        return False
+    words = cleaned.split()
+    if not (1 <= len(words) <= 3):
+        return False
+    if _NUMERIC_ITEM_RE.match(cleaned) or cleaned.isdigit():
+        return False
+    norm_tokens = set(normalize_text(cleaned).split())
+    if not norm_tokens or (norm_tokens & _SINGLE_ENTITY_EXCLUDED_TOKENS):
+        return False
+    return True
+
+
+def _extract_primary_slot_for_compare(proposal: IntentProposal, raw_text: str) -> str:
+    if proposal.intent == "download_album":
+        return normalize_text(proposal.slots.album or proposal.slots.track or "")
+    if proposal.intent == "download_latest":
+        return normalize_text(proposal.slots.artist or "")
+    if proposal.intent == "download_tracks":
+        artist_norm = normalize_text(proposal.slots.artist or "")
+        parts: list[str] = []
+        for item in proposal.slots.tracks or []:
+            item_norm = normalize_text(item)
+            if artist_norm and item_norm.startswith(f"{artist_norm} "):
+                item_norm = item_norm[len(artist_norm) :].strip()
+            if item_norm:
+                parts.append(item_norm)
+        return " ".join(parts)
+    return normalize_text(proposal.slots.track or _strip_fillers(raw_text) or "")
+
+
+def _proposal_to_clarification_option(
+    opt_id: str,
+    proposal: IntentProposal,
+    raw_text: str,
+) -> ClarificationOption | None:
+    if proposal.intent == "search_track":
+        base = (proposal.slots.track or _strip_fillers(raw_text) or raw_text).strip()
+        if not base:
+            return None
+        artist = proposal.slots.artist
+        query = (
+            f"{artist} - {base}"
+            if artist and normalize_text(artist) not in normalize_text(base)
+            else base
+        )
+        return ClarificationOption(
+            id=opt_id,
+            label=f"Buscar música: {query}",
+            intent="search_track",
+            query=query,
+            artist=artist,
+        )
+
+    if proposal.intent == "download_album":
+        album = (proposal.slots.album or proposal.slots.track or "").strip()
+        if not album:
+            return None
+        artist = proposal.slots.artist
+        label = f"Baixar álbum: {album} — {artist}" if artist else f"Baixar álbum: {album}"
+        return ClarificationOption(
+            id=opt_id,
+            label=label,
+            intent="download_album",
+            album=album,
+            artist=artist,
+        )
+
+    if proposal.intent == "download_latest":
+        artist = (proposal.slots.artist or "").strip()
+        if not artist:
+            return None
+        kind = proposal.slots.kind
+        count = proposal.slots.count
+        if kind == "albums":
+            label = (
+                f"Últimos {count} álbuns de {artist}"
+                if count
+                else f"Últimos álbuns de {artist}"
+            )
+        elif kind == "tracks" and count:
+            label = f"Últimas {count} músicas de {artist}"
+        else:
+            label = f"Ver lançamentos de {artist}"
+        return ClarificationOption(
+            id=opt_id,
+            label=label,
+            intent="download_latest",
+            artist=artist,
+            kind=kind,
+            count=count,
+        )
+
+    if proposal.intent == "download_tracks":
+        tracks = [t.strip() for t in (proposal.slots.tracks or []) if t and t.strip()]
+        if len(tracks) < 2:
+            return None
+        preview = "; ".join(tracks[:3]) + ("..." if len(tracks) > 3 else "")
+        return ClarificationOption(
+            id=opt_id,
+            label=f"Baixar {len(tracks)} faixas: {preview}",
+            intent="download_tracks",
+            tracks=tracks,
+            artist=proposal.slots.artist,
+        )
+
+    return None
+
+
+def build_hybrid_divergence_clarification(
+    rules_proposal: IntentProposal,
+    llm_proposal: IntentProposal,
+    raw_text: str,
+) -> IntentProposal | None:
+    """Compare concrete rules and LLM proposals and return a 2-option clarification on divergence."""
+    if (
+        rules_proposal.intent not in _CLARIFIABLE_INTENTS
+        or llm_proposal.intent not in _CLARIFIABLE_INTENTS
+    ):
+        return None
+    if (
+        len(rules_proposal.clarification_options) >= 2
+        or len(llm_proposal.clarification_options) >= 2
+    ):
+        return None
+
+    if rules_proposal.intent == llm_proposal.intent:
+        slot_a = _extract_primary_slot_for_compare(rules_proposal, raw_text)
+        slot_b = _extract_primary_slot_for_compare(llm_proposal, raw_text)
+        if not slot_a and not slot_b:
+            similarity = 1.0
+        elif not slot_a or not slot_b:
+            similarity = 0.0
+        else:
+            similarity = fuzz.token_sort_ratio(slot_a, slot_b) / 100.0
+        if similarity >= _HYBRID_SLOT_SIMILARITY_THRESHOLD:
+            return None
+
+    opt_a = _proposal_to_clarification_option("rules_option", rules_proposal, raw_text)
+    opt_b = _proposal_to_clarification_option("llm_option", llm_proposal, raw_text)
+    if opt_a is None or opt_b is None:
+        return None
+    if normalize_text(opt_a.label) == normalize_text(opt_b.label):
+        return None
+
+    needs_choice = list(rules_proposal.needs_choice)
+    if "clarification" not in needs_choice:
+        needs_choice.append("clarification")
+
+    return IntentProposal(
+        intent=rules_proposal.intent,
+        slots=rules_proposal.slots,
+        source=rules_proposal.source,
+        mode=rules_proposal.mode,
+        inferred_slots=list(rules_proposal.inferred_slots),
+        needs_choice=needs_choice,
+        clarification="Encontrei duas interpretações possíveis. Qual você prefere?",
+        clarification_options=[opt_a, opt_b],
     )
