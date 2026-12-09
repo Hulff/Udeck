@@ -1218,4 +1218,148 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     expect(await screen.findByText("Linkin Park Numb Encore Official Audio")).toBeInTheDocument();
   });
+
+  it("keeps album list interactive after cancelling AlbumPlanCard so user can review another album", async () => {
+    const { engine } = makeTestEngine([]);
+    const albumTitles: Record<string, string> = {
+      "mock-rg-poly": "BE NOT AFRAID",
+      "mock-rg-ryd": "Remember That You Will Die",
+    };
+    engine.getAlbumTracks = vi.fn(async (rgId) => ({
+      release_group_id: rgId,
+      release_id: `rel-${rgId}`,
+      title: albumTitles[rgId] ?? rgId,
+      artist: "Polyphia",
+      year: 2022,
+      primary_type: "Album",
+      secondary_types: [],
+      editions: [],
+      tracks: [
+        {
+          position: 1,
+          track_number: 1,
+          disc: 1,
+          title: "Faixa 1",
+          artist: "Polyphia",
+          duration_ms: 180_000,
+          is_bonus: false,
+          is_extra: false,
+        },
+      ],
+      total_duration_ms: 180_000,
+      cached: false,
+    }));
+    engine.planAlbum = vi.fn(async (input) => {
+      const rgId = (input.release_group_id as string) ?? "mock-rg-poly";
+      return {
+        plan_id: `plan-${rgId}`,
+        expires_at: "2099-01-01T00:00:00Z",
+        release_group_id: rgId,
+        release_id: `rel-${rgId}`,
+        title: albumTitles[rgId] ?? rgId,
+        artist: "Polyphia",
+        year: 2022,
+        allow_live: false,
+        audio_format: "m4a",
+        tracks: [
+          {
+            position: 1,
+            track_number: 1,
+            disc: 1,
+            title: "Faixa 1",
+            artist: "Polyphia",
+            duration_ms: 180_000,
+            is_bonus: false,
+            is_extra: false,
+            in_library: false,
+            selected: true,
+          },
+        ],
+        selected_count: 1,
+        total_count: 1,
+        selected_duration_ms: 180_000,
+      };
+    });
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "últimos 2 álbuns do Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Qual álbum você quer revisar?")).toBeInTheDocument();
+    const reviewButtons = screen.getAllByRole("button", { name: "Revisar faixas" });
+    expect(reviewButtons).toHaveLength(2);
+
+    // Open album 1 -> click Cancelar
+    fireEvent.click(reviewButtons[0]);
+    const dialog1 = await screen.findByRole("dialog", { name: "BE NOT AFRAID" });
+    fireEvent.click(within(dialog1).getByText("Cancelar"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText("Plano cancelado")).not.toBeInTheDocument();
+    expect(screen.getByText("Qual álbum você quer revisar?")).toBeInTheDocument();
+
+    // Album list stays interactive -> open album 2
+    const reviewButtonsAfterCancel = screen.getAllByRole("button", { name: "Revisar faixas" });
+    expect(reviewButtonsAfterCancel).toHaveLength(2);
+    expect(reviewButtonsAfterCancel[1]).not.toBeDisabled();
+    fireEvent.click(reviewButtonsAfterCancel[1]);
+
+    expect(await screen.findByRole("dialog", { name: "Remember That You Will Die" })).toBeInTheDocument();
+  });
+
+  it("never auto-selects fuzzy artist fallback with 1 or 3 candidates and renders confirmation prompt", async () => {
+    const { engine } = makeTestEngine([]);
+    const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
+    engine.getArtistLatest = getArtistLatestSpy;
+    engine.searchArtists = vi
+      .fn()
+      .mockResolvedValueOnce({
+        query: "Poliphia",
+        artists: [
+          { id: "art-poly", name: "Polyphia", country: "US", begin_year: 2010, disambiguation: "math rock", score: 92 },
+        ],
+        fuzzy_fallback: true,
+        cached: false,
+      })
+      .mockResolvedValueOnce({
+        query: "Poliphya",
+        artists: [
+          { id: "art-poly", name: "Polyphia", country: "US", begin_year: 2010, disambiguation: "math rock", score: 92 },
+          { id: "art-2", name: "Poliphonia", country: "IT", begin_year: 1998, disambiguation: null, score: 71 },
+          { id: "art-3", name: "Poliphea", country: "BR", begin_year: null, disambiguation: null, score: 65 },
+        ],
+        fuzzy_fallback: true,
+        cached: false,
+      });
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    // Case 1: fuzzy_fallback=true with 1 artist must NOT auto-select
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "últimas do Poliphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(
+      await screen.findByText("Não encontrei “Poliphia” exato. Algum destes artistas corresponde?"),
+    ).toBeInTheDocument();
+    expect(getArtistLatestSpy).not.toHaveBeenCalled();
+    const singleFuzzyBtn = screen.getByRole("button", { name: /Polyphia/ });
+    expect(singleFuzzyBtn.className).toContain("min-h-[44px]");
+
+    // Case 2: fuzzy_fallback=true with 3 artists shows confirmation prompt and 3 buttons
+    fireEvent.change(input, { target: { value: "últimas do Poliphya" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(engine.searchArtists).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByText("Não encontrei “Poliphya” exato. Algum destes artistas corresponde?"),
+    ).toBeInTheDocument();
+    expect(getArtistLatestSpy).not.toHaveBeenCalled();
+    for (const name of ["Polyphia", "Poliphonia", "Poliphea"]) {
+      const btn = screen.getByRole("button", { name: new RegExp(name) });
+      expect(btn.className).toContain("min-h-[44px]");
+    }
+  });
 });

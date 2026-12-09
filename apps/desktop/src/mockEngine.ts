@@ -2594,6 +2594,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       artists: [
         { id: "mock-art-1", name: q || "Polyphia", country: "US", begin_year: 2010, disambiguation: "math rock", score: 100 },
       ],
+      fuzzy_fallback: false,
       cached: false,
     };
   },

@@ -101,6 +101,7 @@ export interface AppChatMessage {
   albumArtists?: string[];
   showOtherTypes?: boolean;
   artistCandidates?: ArtistCandidate[];
+  artistFuzzyFallback?: boolean;
   pendingLatestChoice?: AppLatestChoice | null;
   pendingClarification?: AppClarificationChoice | null;
   planKind?: ChatPlanKind;

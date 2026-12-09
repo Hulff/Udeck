@@ -429,6 +429,7 @@ export type ArtistCandidate = z.infer<typeof ArtistCandidateSchema>;
 export const ArtistSearchResponseSchema = z.object({
   query: z.string(),
   artists: z.array(ArtistCandidateSchema),
+  fuzzy_fallback: z.boolean().optional(),
   cached: z.boolean(),
 });
 export type ArtistSearchResponse = z.infer<typeof ArtistSearchResponseSchema>;

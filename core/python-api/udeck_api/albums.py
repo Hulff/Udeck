@@ -159,6 +159,28 @@ def _plain_lucene_query(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _fuzzy_artist_lucene_query(text: str) -> str:
+    """Build a Lucene fuzzy artist query for tokens >= 3 chars, falling back to an unquoted query."""
+    plain = _plain_lucene_query(text)
+    tokens = plain.split()
+    fuzzy_tokens = [f"{_escape_lucene(tok)}~" for tok in tokens if len(tok) >= 3]
+    if fuzzy_tokens:
+        return f"artist:({' '.join(fuzzy_tokens)})"
+    return plain or _escape_lucene(text)
+
+
+def _format_artist_candidate(art: dict[str, Any]) -> dict[str, Any]:
+    life = art.get("life-span") or {}
+    return {
+        "id": str(art.get("id") or ""),
+        "name": str(art.get("name") or ""),
+        "country": str(art.get("country") or "") or None,
+        "begin_year": _extract_year(life.get("begin")),
+        "disambiguation": str(art.get("disambiguation") or "") or None,
+        "score": int(art.get("score") or 0),
+    }
+
+
 def _query_requests_other_types(text: str) -> bool:
     norm = normalize_text(text)
     return any(marker in norm for marker in _OTHER_TYPE_QUERY_MARKERS)
@@ -588,27 +610,27 @@ class MusicBrainzClient:
         if not q_clean:
             raise AlbumResolverError(400, "invalid_query", "Informe o nome do artista para buscar.")
 
-        cache_key = f"artist_search:{q_clean.lower()}|{limit}"
+        cache_key = f"artist_search:v2:{q_clean.lower()}|{limit}"
         if not refresh:
             cached = self.db.get_album_cache(cache_key)
             if cached is not None:
                 return {**cached, "cached": True}
 
         data = self._get_json("/artist", {"query": f'artist:"{_escape_lucene(q_clean)}"', "limit": limit})
-        artists: list[dict[str, Any]] = []
-        for art in data.get("artists") or []:
-            life = art.get("life-span") or {}
-            artists.append(
-                {
-                    "id": str(art.get("id") or ""),
-                    "name": str(art.get("name") or ""),
-                    "country": str(art.get("country") or "") or None,
-                    "begin_year": _extract_year(life.get("begin")),
-                    "disambiguation": str(art.get("disambiguation") or "") or None,
-                    "score": int(art.get("score") or 0),
-                }
-            )
-        result = {"query": q_clean, "artists": artists, "cached": False}
+        artists = [_format_artist_candidate(art) for art in (data.get("artists") or [])]
+        fuzzy_fallback = False
+        if not artists:
+            fuzzy_query = _fuzzy_artist_lucene_query(q_clean)
+            fuzzy_limit = min(limit, 3)
+            fuzzy_data = self._get_json("/artist", {"query": fuzzy_query, "limit": fuzzy_limit})
+            artists = [_format_artist_candidate(art) for art in (fuzzy_data.get("artists") or [])][:fuzzy_limit]
+            fuzzy_fallback = True
+        result = {
+            "query": q_clean,
+            "artists": artists,
+            "fuzzy_fallback": fuzzy_fallback,
+            "cached": False,
+        }
         self.db.set_album_cache(cache_key, result, self.cache_ttl_sec)
         return result
 

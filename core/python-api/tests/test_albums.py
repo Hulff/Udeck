@@ -718,3 +718,91 @@ def test_artist_latest_albums_endpoint_prioritizes_albums_eps_and_caches(tmp_pat
         assert r2.status_code == 200
         assert r2.json()["cached"] is True
         assert calls["rg"] == 1
+
+
+def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None:
+    seen_queries: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/ws/2/artist":
+            return httpx.Response(404, json={"error": "Not Found"})
+        q = request.url.params.get("query", "")
+        limit = request.url.params.get("limit", "")
+        seen_queries.append((q, limit))
+        if q == 'artist:"Polyphia"':
+            return httpx.Response(
+                200,
+                json={"artists": [{"id": "art-poly", "name": "Polyphia", "country": "US", "score": 100}]},
+            )
+        if q == 'artist:"Poliphia"':
+            return httpx.Response(200, json={"artists": []})
+        if q == "artist:(Poliphia~)":
+            return httpx.Response(
+                200,
+                json={
+                    "artists": [
+                        {"id": "art-poly", "name": "Polyphia", "country": "US", "score": 92},
+                        {"id": "art-2", "name": "Poliphonia", "country": "IT", "score": 71},
+                        {"id": "art-3", "name": "Poliphea", "country": "BR", "score": 65},
+                        {"id": "art-4", "name": "Poliphia Band", "country": "ES", "score": 50},
+                    ]
+                },
+            )
+        if q == 'artist:"Bo"':
+            return httpx.Response(200, json={"artists": []})
+        if q == "Bo":
+            return httpx.Response(
+                200,
+                json={"artists": [{"id": "art-bo", "name": "Bo Burnham", "country": "US", "score": 88}]},
+            )
+        return httpx.Response(200, json={"artists": []})
+
+    app = _make_client_with_transport(tmp_path, handler)
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        # Exact match returns fuzzy_fallback=False with a single MB call
+        exact = client.get("/api/artists/search", params={"q": "Polyphia"}, headers=headers)
+        assert exact.status_code == 200
+        ebody = exact.json()
+        assert ebody["fuzzy_fallback"] is False
+        assert ebody["cached"] is False
+        assert [a["id"] for a in ebody["artists"]] == ["art-poly"]
+        assert seen_queries == [('artist:"Polyphia"', "8")]
+
+        # Exact empty -> 1 fuzzy fallback query limited to top 3 with fuzzy_fallback=True
+        seen_queries.clear()
+        fuzzy = client.get("/api/artists/search", params={"q": "Poliphia"}, headers=headers)
+        assert fuzzy.status_code == 200
+        fbody = fuzzy.json()
+        assert fbody["fuzzy_fallback"] is True
+        assert fbody["cached"] is False
+        assert [a["id"] for a in fbody["artists"]] == ["art-poly", "art-2", "art-3"]
+        assert seen_queries == [('artist:"Poliphia"', "8"), ("artist:(Poliphia~)", "3")]
+
+        # Cached fuzzy fallback does not trigger new MB requests
+        seen_queries.clear()
+        fuzzy_cached = client.get("/api/artists/search", params={"q": "Poliphia"}, headers=headers)
+        assert fuzzy_cached.status_code == 200
+        assert fuzzy_cached.json()["cached"] is True
+        assert fuzzy_cached.json()["fuzzy_fallback"] is True
+        assert [a["id"] for a in fuzzy_cached.json()["artists"]] == ["art-poly", "art-2", "art-3"]
+        assert seen_queries == []
+
+        # Short token (< 3 chars) falls back to unquoted query
+        seen_queries.clear()
+        short = client.get("/api/artists/search", params={"q": "Bo"}, headers=headers)
+        assert short.status_code == 200
+        assert short.json()["fuzzy_fallback"] is True
+        assert [a["id"] for a in short.json()["artists"]] == ["art-bo"]
+        assert seen_queries == [('artist:"Bo"', "8"), ("Bo", "3")]
+
+        # Both exact and fuzzy empty -> empty list
+        seen_queries.clear()
+        empty = client.get("/api/artists/search", params={"q": "Artista Totalmente Inexistente"}, headers=headers)
+        assert empty.status_code == 200
+        assert empty.json()["artists"] == []
+        assert empty.json()["fuzzy_fallback"] is True
+        assert seen_queries == [
+            ('artist:"Artista Totalmente Inexistente"', "8"),
+            ("artist:(Artista~ Totalmente~ Inexistente~)", "3"),
+        ]

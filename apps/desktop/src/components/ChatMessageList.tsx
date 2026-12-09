@@ -714,7 +714,11 @@ export function ChatMessageList({
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
                   <div>
-                    <h2 className="text-[16px] font-semibold text-text">Qual artista você quis dizer?</h2>
+                    <h2 className="text-[16px] font-semibold text-text">
+                      {msg.artistFuzzyFallback
+                        ? `Não encontrei “${msg.normalizedQuery}” exato. Algum destes artistas corresponde?`
+                        : "Qual artista você quis dizer?"}
+                    </h2>
                     <p className="text-[12px] text-text-muted mt-0.5">Selecione um artista para consultar os lançamentos.</p>
                   </div>
                   <div className="grid gap-2">

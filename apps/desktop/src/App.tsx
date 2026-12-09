@@ -1575,7 +1575,17 @@ export function App({
       albumPlan?.requestId ??
       trackBatchPlan?.requestId ??
       (plan && (plan.type === "download" || plan.type === "retry") ? plan.requestId : undefined);
-    if (targetMsgId && targetReqId) {
+    const targetMsg =
+      targetMsgId && targetReqId
+        ? messagesRef.current.find(
+            (m): m is AppChatMessage =>
+              m.id === targetMsgId && m.role === "app" && m.requestId === targetReqId,
+          )
+        : undefined;
+    const preserveAlbumList = Boolean(
+      albumPlan && ((targetMsg?.albumCandidates?.length ?? 0) > 0 || (targetMsg?.albumOtherCandidates?.length ?? 0) > 0),
+    );
+    if (targetMsgId && targetReqId && !preserveAlbumList) {
       updateAppMessage(targetMsgId, targetReqId, (msg) => ({
         ...msg,
         status: "cancelled",
@@ -1586,6 +1596,7 @@ export function App({
         results: undefined,
         albumCandidates: undefined,
         artistCandidates: undefined,
+        artistFuzzyFallback: undefined,
       }));
     }
     setPlan(null);
@@ -1963,6 +1974,8 @@ export function App({
             albumCandidates: latest.albums ?? [],
             albumOtherCandidates: [],
             albumArtists: [],
+            artistCandidates: undefined,
+            artistFuzzyFallback: undefined,
             normalizedQuery: latest.artist.name,
             command: `Últimos álbuns de “${latest.artist.name}”`,
             pendingLatestChoice: null,
@@ -1983,6 +1996,8 @@ export function App({
         updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
           ...msg,
           loading: false,
+          artistCandidates: undefined,
+          artistFuzzyFallback: undefined,
           planKind: "latest",
           planTitle: planRes.title,
           summary: msg.collapsed ? `Plano pendente · ${planRes.title}` : msg.summary,
@@ -2335,14 +2350,16 @@ export function App({
       const needsKindChoice = needsChoice.includes("kind") && kind !== "albums";
       const resolvedKind = kind ?? "release";
       const resolvedCount = count ?? 5;
+      const isFuzzyFallback = Boolean(res.fuzzy_fallback);
 
-      if (res.artists.length === 1 && !needsKindChoice) {
+      if (res.artists.length === 1 && !needsKindChoice && !isFuzzyFallback) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
           loading: false,
           normalizedQuery: artistText.trim(),
           command: `Últimos lançamentos de “${res.artists[0].name}”`,
           artistCandidates: [],
+          artistFuzzyFallback: false,
           pendingLatestChoice: null,
           canReopen: true,
         }));
@@ -2354,12 +2371,13 @@ export function App({
         return;
       }
 
-      if (res.artists.length === 1) {
+      if (res.artists.length === 1 && !isFuzzyFallback) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
           loading: false,
           normalizedQuery: artistText.trim(),
           artistCandidates: [],
+          artistFuzzyFallback: false,
           pendingLatestChoice: {
             artist: res.artists[0],
             kind: resolvedKind,
@@ -2372,11 +2390,13 @@ export function App({
         return;
       }
 
+      const displayedArtists = isFuzzyFallback ? res.artists.slice(0, 3) : res.artists;
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
         normalizedQuery: artistText.trim(),
-        artistCandidates: res.artists,
+        artistCandidates: displayedArtists,
+        artistFuzzyFallback: isFuzzyFallback,
         pendingLatestChoice: null,
         planMeta: {
           resolvedKind,
@@ -2795,6 +2815,7 @@ export function App({
             irrelevantResults: undefined,
             albumCandidates: undefined,
             artistCandidates: undefined,
+            artistFuzzyFallback: undefined,
           };
         }
         if (item.role === "app" && item.status === "pending" && !item.collapsed) {
@@ -2916,6 +2937,7 @@ export function App({
           outcome: summary,
           albumCandidates: undefined,
           artistCandidates: undefined,
+          artistFuzzyFallback: undefined,
         }));
       }
       setAlbumPlan(null);
@@ -4011,6 +4033,7 @@ export function App({
                         updateAppMessage(msg.id, msg.requestId, (m) => ({
                           ...m,
                           artistCandidates: [],
+                          artistFuzzyFallback: false,
                           pendingLatestChoice: {
                             artist,
                             kind: resolvedKind,
