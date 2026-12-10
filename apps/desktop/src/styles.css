@@ -336,9 +336,10 @@ html {
   overflow-anchor: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-strong) #111518;
+  scrollbar-gutter: stable;
   display: flex;
   align-items: center;
-  padding: 12px 0;
+  padding: 24px 12px;
 }
 
 .conversation::-webkit-scrollbar {
@@ -554,6 +555,45 @@ html {
 .messages {
   width: 100%;
   align-self: flex-start;
+}
+
+.search-query-label {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.search-refinements {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-refinement-form {
+  display: flex;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.search-refinement-input {
+  flex: 1 1 150px;
+  min-width: min(100%, 130px);
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.search-refinement-input::placeholder {
+  color: var(--color-text-muted);
 }
 
 .user-bubble {
@@ -1297,6 +1337,7 @@ html {
 
   .conversation {
     width: calc(100% - 32px);
+    padding: 20px 8px;
   }
 
   .welcome {

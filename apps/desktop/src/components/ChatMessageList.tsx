@@ -181,6 +181,7 @@ export function ChatMessageList({
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [albumArtistDrafts, setAlbumArtistDrafts] = useState<Record<string, string>>({});
+  const [refinementDrafts, setRefinementDrafts] = useState<Record<string, string>>({});
   const nearBottomRef = useRef(true);
   const lastRenderedVersionRef = useRef("");
 
@@ -935,6 +936,7 @@ export function ChatMessageList({
                           ? "Encontrei estas opções. Escolha a nova versão para substituir a faixa atual."
                           : "Encontrei estas opções. Escolha uma para revisar o plano de download."}
                     </p>
+                    <p className="search-query-label">Busca usada: “{msg.normalizedQuery}”</p>
                     <div className="result-list">
                       {shownResults.map((result, index) => {
                         const previewKey = `search:${msg.id}:${result.id}`;
@@ -1012,7 +1014,7 @@ export function ChatMessageList({
                         );
                       })}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="search-refinements">
                       <button
                         type="button"
                         className="quick-chip min-h-[44px]"
@@ -1034,6 +1036,39 @@ export function ChatMessageList({
                           {tag}
                         </button>
                       ))}
+                      <form
+                        className="search-refinement-form"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const suffix = (refinementDrafts[msg.id] ?? "").trim();
+                          if (!suffix || !isLatestInteractive || busy) return;
+                          if (onRejectCandidates) onRejectCandidates(msg, shownResults, suffix);
+                          else onRetryLive?.(msg, suffix);
+                          setRefinementDrafts((current) => ({ ...current, [msg.id]: "" }));
+                        }}
+                      >
+                        <label className="sr-only" htmlFor={`search-refinement-${msg.id}`}>
+                          Outro refinamento de busca
+                        </label>
+                        <input
+                          id={`search-refinement-${msg.id}`}
+                          className="search-refinement-input"
+                          type="text"
+                          value={refinementDrafts[msg.id] ?? ""}
+                          placeholder="Ex.: acústico"
+                          disabled={!isLatestInteractive || busy}
+                          onChange={(event) =>
+                            setRefinementDrafts((current) => ({ ...current, [msg.id]: event.target.value }))
+                          }
+                        />
+                        <button
+                          type="submit"
+                          className="quick-chip min-h-[44px]"
+                          disabled={!isLatestInteractive || busy || !(refinementDrafts[msg.id] ?? "").trim()}
+                        >
+                          Aplicar refinamento
+                        </button>
+                      </form>
                       {(() => {
                         const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
                         if (msgEvents.length === 0) return null;

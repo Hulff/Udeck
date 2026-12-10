@@ -2260,7 +2260,7 @@ export function App({
     appMsgId: string,
     requestId: string,
     normalizedQuery: string,
-    opts?: { refresh?: boolean; signal?: AbortSignal },
+    opts?: { refresh?: boolean; signal?: AbortSignal; searchBaseQuery?: string; refinementSuffix?: string },
   ) {
     if (engineMode === "api" && connectionRef.current !== "connected") {
       if (isStaleTurn(requestId, opts?.signal)) return;
@@ -2279,19 +2279,24 @@ export function App({
         await creatingChatPromiseRef.current;
         if (isStaleTurn(requestId, opts?.signal)) return;
       }
-      const found = await engine.search(normalizedQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
+      const found = await engine.search(effectiveQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
       if (isStaleTurn(requestId, opts?.signal)) return;
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
       const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
       const totalFound = found.length;
-      const cmd = `Buscar ${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`;
+      const cmd = `Buscar ${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${effectiveQuery}”`;
 
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
         status: "pending",
-        normalizedQuery,
+        normalizedQuery: effectiveQuery,
+        planMeta: {
+          ...msg.planMeta,
+          searchBaseQuery: opts?.searchBaseQuery ?? normalizedQuery,
+          searchRefinementSuffix: opts?.refinementSuffix ?? "",
+        },
         command: cmd,
         results: relevant,
         irrelevantResults: irrelevant,
@@ -2300,14 +2305,14 @@ export function App({
         sources: appendChatSource(msg.sources, {
           id: "youtube-search",
           provider: "youtube",
-          label: `Busca de faixas para “${normalizedQuery}”`,
+          label: `Busca de faixas para “${effectiveQuery}”`,
           detail:
             totalFound === 0
               ? "Nenhum resultado"
               : `${totalFound} ${totalFound === 1 ? "opção" : "opções"}`,
         }),
         summary: msg.collapsed
-          ? `${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`
+          ? `${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${effectiveQuery}”`
           : msg.summary,
       }));
     } catch (error) {
@@ -2326,7 +2331,12 @@ export function App({
         inFlightControllersRef.current.set(nextReqId, ctrl);
         activeTurnRequestIdRef.current = nextReqId;
         updateAppMessageById(appMsgId, (m) => ({ ...m, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined }));
-        void runTrackSearchForMessage(appMsgId, nextReqId, normalizedQuery, { refresh: true, signal: ctrl.signal }).finally(() => {
+        void runTrackSearchForMessage(appMsgId, nextReqId, normalizedQuery, {
+          refresh: true,
+          signal: ctrl.signal,
+          searchBaseQuery: opts?.searchBaseQuery,
+          refinementSuffix: opts?.refinementSuffix,
+        }).finally(() => {
           inFlightControllersRef.current.delete(nextReqId);
         });
       });
@@ -2549,7 +2559,13 @@ export function App({
     raw: string,
     activeMode: IntentMode | null,
     typedArtist: string,
-    opts?: { refresh?: boolean; signal?: AbortSignal; directTrackSearch?: boolean },
+    opts?: {
+      refresh?: boolean;
+      signal?: AbortSignal;
+      directTrackSearch?: boolean;
+      searchBaseQuery?: string;
+      refinementSuffix?: string;
+    },
   ) {
     // 1. Check implemented mode before sending any search request
     if (activeMode && !implementedModeSet.has(activeMode)) {
@@ -2579,6 +2595,8 @@ export function App({
       await runTrackSearchForMessage(appMsgId, requestId, stripped, {
         refresh: opts.refresh,
         signal: opts.signal,
+        searchBaseQuery: opts.searchBaseQuery,
+        refinementSuffix: opts.refinementSuffix,
       });
       inFlightControllersRef.current.delete(requestId);
       return;
@@ -2825,7 +2843,13 @@ export function App({
   async function handleComposerSubmit(
     overrideText?: string,
     overrideMode?: IntentMode | null,
-    opts?: { refresh?: boolean; directTrackSearch?: boolean; preservePrior?: boolean },
+    opts?: {
+      refresh?: boolean;
+      directTrackSearch?: boolean;
+      preservePrior?: boolean;
+      searchBaseQuery?: string;
+      refinementSuffix?: string;
+    },
   ) {
     if (isComposingRef.current) return;
     const raw = (overrideText ?? draft).trim();
@@ -2948,6 +2972,8 @@ export function App({
     await executeTurnForMessage(appMsgId, requestId, raw, activeMode, typedArtist, {
       refresh: opts?.refresh,
       directTrackSearch: opts?.directTrackSearch,
+      searchBaseQuery: opts?.searchBaseQuery,
+      refinementSuffix: opts?.refinementSuffix,
       signal: controller.signal,
     });
   }
@@ -3221,15 +3247,20 @@ export function App({
   }
 
   async function handleRejectCandidates(msg: AppChatMessage, shownResults: SearchResult[], tag?: string) {
-    const baseQuery = stripTrailingRetryTag(msg.normalizedQuery);
-    const nextQuery = tag ? `${baseQuery} ${tag}`.trim() : baseQuery;
+    const recordedBaseQuery = msg.planMeta?.searchBaseQuery;
+    const baseQuery = typeof recordedBaseQuery === "string" && recordedBaseQuery.trim()
+      ? recordedBaseQuery.trim()
+      : stripTrailingRetryTag(msg.normalizedQuery);
+    const refinementSuffix = tag?.trim() ?? "";
+    const nextQuery = [baseQuery, refinementSuffix].filter(Boolean).join(" ");
+    const effectiveNextQuery = applyChatContextToQuery(nextQuery, chatContextRef.current);
     const chatId = activeChatIdRef.current;
     if (chatId && shownResults.length > 0) {
       await engine.rejectCandidates?.(
         chatId,
         shownResults.map((r) => r.id),
         msg.id,
-        nextQuery,
+        effectiveNextQuery,
       );
       void refreshChatEvents(chatId);
     }
@@ -3237,6 +3268,8 @@ export function App({
       refresh: true,
       directTrackSearch: true,
       preservePrior: true,
+      searchBaseQuery: baseQuery,
+      refinementSuffix,
     });
   }
 
