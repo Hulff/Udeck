@@ -54,7 +54,7 @@ def _make_llm_app(tmp_path: Path, *, enabled_env: bool = False, with_model: bool
 def test_album_intent_assets_contract() -> None:
     assets_dir = REPO_ROOT / "packages" / "llm-assets"
     gbnf = (assets_dir / "grammars" / "album_intent.gbnf").read_text(encoding="utf-8").strip()
-    assert gbnf.startswith('root ::= "{"')
+    assert gbnf.startswith('root ::= (think-block ws-opt)? "{"')
     for forbidden in ("path", "filepath", "output_path"):
         assert f'"{forbidden}"' not in gbnf.lower()
         assert f'\\"{forbidden}\\"' not in gbnf.lower()
@@ -66,8 +66,9 @@ def test_album_intent_assets_contract() -> None:
     assert prompt["version"] == "1.3.0"
     defaults = prompt["defaults"]
     assert defaults["temperature"] == 0.0
-    assert defaults["no_think"] is True
-    assert defaults["max_tokens"] <= 256
+    assert defaults["no_think"] is False
+    assert defaults["max_tokens"] == 384
+    assert defaults["target_ctx"] == 1024
     assert defaults["timeout_sec"] == 8
     assert "untrusted" in prompt["system"].lower()
     assert len(prompt["few_shot"]) >= 2
@@ -211,11 +212,11 @@ def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path:
     sent_payload, sent_timeout = captured_requests[0]
     assert sent_timeout == 8.0
     assert sent_payload["temperature"] == 0.0
-    assert sent_payload["max_tokens"] == 180
+    assert sent_payload["max_tokens"] == 384
     assert "grammar" in sent_payload
     assert "response_format" not in sent_payload
     assert "chat_template_kwargs" not in sent_payload
-    assert sent_payload["messages"][-1]["content"].endswith("/no_think")
+    assert not sent_payload["messages"][-1]["content"].endswith("/no_think")
 
 
 def test_llm_fallbacks_on_timeout_invalid_json_ram_guard_and_settings_persistence(tmp_path: Path, monkeypatch) -> None:
@@ -317,7 +318,7 @@ def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, m
     monkeypatch.setattr(llm_runtime, "get_free_ram_mb", lambda: 8192.0)
     monkeypatch.setattr(llm_runtime.LlmRuntime, "is_binary_available", lambda self: False)
 
-    # 1. search_tracks -> download_tracks with shared artist & fewshot=False + /no_think prefix + max_tokens=220
+    # 1. search_tracks -> download_tracks with shared artist & fewshot=False and current prompt defaults
     next_response["body"] = {
         "intent": "search_tracks",
         "slots": {
@@ -346,14 +347,14 @@ def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, m
     assert p_tracks.clarification_options == []
 
     sent = captured_payloads[-1]
-    assert sent["max_tokens"] == 220
+    assert sent["max_tokens"] == 384
     assert "grammar" in sent
     assert "response_format" not in sent
     assert "chat_template_kwargs" not in sent
     assert len(sent["messages"]) == 2
     assert sent["messages"][0]["role"] == "system"
     assert sent["messages"][1]["role"] == "user"
-    assert sent["messages"][1]["content"].startswith("/no_think ")
+    assert sent["messages"][1]["content"].startswith("coloca Creep")
     assert not sent["messages"][1]["content"].endswith("/no_think")
 
     # 2. download_album using slots.track reference when slots.album is None

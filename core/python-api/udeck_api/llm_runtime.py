@@ -1147,7 +1147,7 @@ class LlmRuntime:
             f"{text} (has_active_plan={str(has_active_plan).lower()})",
             timeout=self.config.llm_intent_timeout_sec,
             temperature=0.0,
-            max_tokens=None if self._is_finetuned_intent_model() else self.config.llm_intent_max_tokens,
+            max_tokens=self.config.llm_intent_max_tokens,
             meta_out=call_meta,
         )
         if raw is None:

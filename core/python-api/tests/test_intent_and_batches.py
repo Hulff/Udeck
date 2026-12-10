@@ -1078,16 +1078,14 @@ def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypa
     app = create_app(cfg)
     headers = {"Authorization": "Bearer tok"}
     llm_calls: list[str] = []
-    llm_enabled_flag = {"value": False}
     llm_next: dict[str, tuple[IntentProposal | None, str | None]] = {"value": (None, "unavailable")}
-
-    monkeypatch.setattr(app.state.llm, "is_enabled", lambda: llm_enabled_flag["value"])
 
     def fake_parse_album_intent(text: str, *, has_active_plan: bool = False):
         llm_calls.append(text)
         return llm_next["value"]
 
     monkeypatch.setattr(app.state.llm, "parse_album_intent", fake_parse_album_intent)
+    monkeypatch.setattr(app.state.llm, "is_enabled", lambda: True)
     monkeypatch.setattr(
         app.state.albums,
         "search_artists",
@@ -1095,13 +1093,12 @@ def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypa
     )
 
     with TestClient(app) as client:
-        client.post("/api/llm/settings", json={"intent_mode": "hybrid"}, headers=headers)
+        client.post("/api/llm/settings", json={"intent_mode": "quick"}, headers=headers)
 
-        # LLM disabled -> no divergence, LLM never called
-        llm_enabled_flag["value"] = False
+        # Quick mode -> no divergence, LLM never called
         r_off = client.post(
             "/api/intent/parse",
-            json={"text": "Fear of the Dark Iron Maiden"},
+            json={"text": "coloca aquele disco do Fear of the Dark do Iron Maiden"},
             headers=headers,
         )
         assert r_off.status_code == 200
@@ -1110,7 +1107,7 @@ def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypa
         assert llm_calls == []
 
         # LLM enabled & agrees -> direct flow without clarification
-        llm_enabled_flag["value"] = True
+        client.post("/api/llm/settings", json={"intent_mode": "hybrid"}, headers=headers)
         llm_next["value"] = (
             IntentProposal(
                 intent="search_track",
@@ -1121,7 +1118,7 @@ def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypa
         )
         r_agree = client.post(
             "/api/intent/parse",
-            json={"text": "Fear of the Dark Iron Maiden"},
+            json={"text": "coloca aquele disco do Fear of the Dark do Iron Maiden"},
             headers=headers,
         )
         assert r_agree.status_code == 200
@@ -1133,14 +1130,14 @@ def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypa
         llm_next["value"] = (
             IntentProposal(
                 intent="download_album",
-                slots=IntentSlots(album="Fear of the Dark", artist="Iron Maiden"),
+                slots=IntentSlots(album="The Number of the Beast", artist="Iron Maiden"),
                 source="llm",
             ),
             None,
         )
         r_div = client.post(
             "/api/intent/parse",
-            json={"text": "Fear of the Dark Iron Maiden"},
+            json={"text": "álbum Fear of the Dark de Iron Maiden"},
             headers=headers,
         )
         assert r_div.status_code == 200
@@ -1148,8 +1145,9 @@ def test_hybrid_divergence_clarification_helper_and_api(tmp_path: Path, monkeypa
         assert body_div["clarification"] == "Encontrei duas interpretações possíveis. Qual você prefere?"
         assert len(body_div["clarification_options"]) == 2
         intents = [opt["intent"] for opt in body_div["clarification_options"]]
-        assert intents == ["search_track", "download_album"]
-        assert body_div["clarification_options"][1]["album"] == "Fear of the Dark"
+        assert intents == ["download_album", "download_album"]
+        assert body_div["clarification_options"][0]["album"] == "Fear of the Dark"
+        assert body_div["clarification_options"][1]["album"] == "The Number of the Beast"
         assert body_div["clarification_options"][1]["artist"] == "Iron Maiden"
 
 
@@ -1238,3 +1236,40 @@ def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatc
         assert r_err.status_code == 200
         assert r_err.json()["intent"] == "search_track"
         assert r_err.json()["clarification_options"] == []
+
+
+def test_track_identified_album_reference_resolves_via_musicbrainz(tmp_path: Path, monkeypatch) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    album_lookups: list[tuple[str, str | None]] = []
+
+    monkeypatch.setattr(app.state.llm, "parse_album_intent", lambda *_a, **_kw: (
+        IntentProposal(
+            intent="download_album",
+            slots=IntentSlots(track="Karma Police", artist="Radiohead"),
+            source="llm",
+        ),
+        None,
+    ))
+
+    def find_album(track: str, artist: str | None = None):
+        album_lookups.append((track, artist))
+        return {"album": "OK Computer", "artist": "Radiohead"}
+
+    monkeypatch.setattr(app.state.albums, "find_album_for_track", find_album)
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "llm"}, headers=headers)
+        response = client.post(
+            "/api/intent/parse",
+            json={"text": "todas do mesmo álbum de Karma Police do Radiohead"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["intent"] == "download_album"
+    assert body["slots"]["album"] == "OK Computer"
+    assert body["slots"]["artist"] == "Radiohead"
+    assert "album" in body["inferred_slots"]
+    assert album_lookups == [("Karma Police", "Radiohead")]

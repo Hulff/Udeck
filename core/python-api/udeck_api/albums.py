@@ -493,6 +493,40 @@ class MusicBrainzClient:
                     results.append(cand)
         return results
 
+    def find_album_for_track(self, track: str, artist: str | None = None) -> dict[str, str] | None:
+        """Resolve a track-to-album reference from MusicBrainz recording credits."""
+        track_query = track.strip()
+        if not track_query:
+            return None
+        query = f'recording:"{_escape_lucene(track_query)}"'
+        artist_query = (artist or "").strip()
+        if artist_query:
+            query += f' AND artist:"{_escape_lucene(artist_query)}"'
+        data = self._get_json(
+            "/recording",
+            {"query": query, "limit": 10, "inc": "artist-credits+releases"},
+        )
+        target_track = normalize_text(track_query)
+        target_artist = normalize_text(artist_query) if artist_query else ""
+        matches: list[tuple[float, dict[str, str]]] = []
+        for recording in data.get("recordings") or []:
+            title = str(recording.get("title") or "")
+            title_score = float(fuzz.ratio(normalize_text(title), target_track))
+            credited_artist = _format_artist_credit(recording.get("artist-credit"))
+            if target_artist and fuzz.ratio(normalize_text(credited_artist), target_artist) < 70:
+                continue
+            if title_score < 90:
+                continue
+            for release in recording.get("releases") or []:
+                group = release.get("release-group") or {}
+                album_title = str(group.get("title") or release.get("title") or "").strip()
+                album_artist = _format_artist_credit(
+                    group.get("artist-credit") or release.get("artist-credit") or recording.get("artist-credit")
+                )
+                if album_title:
+                    matches.append((title_score, {"album": album_title, "artist": album_artist}))
+        return max(matches, key=lambda item: item[0])[1] if matches else None
+
     def search_albums(
         self,
         album: str,

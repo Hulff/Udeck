@@ -36,6 +36,40 @@ def _make_client_with_transport(tmp_path: Path, handler, sleeper=None, rate_limi
     return app
 
 
+def test_find_album_for_track_uses_matching_musicbrainz_recording(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/recording")
+        assert 'recording:"Karma Police"' in request.url.params["query"]
+        assert 'artist:"Radiohead"' in request.url.params["query"]
+        return httpx.Response(
+            200,
+            json={
+                "recordings": [
+                    {
+                        "title": "Karma Police",
+                        "artist-credit": [{"name": "Radiohead", "joinphrase": ""}],
+                        "releases": [
+                            {
+                                "title": "OK Computer",
+                                "artist-credit": [{"name": "Radiohead", "joinphrase": ""}],
+                                "release-group": {"title": "OK Computer"},
+                            }
+                        ],
+                    },
+                    {
+                        "title": "Karma",
+                        "artist-credit": [{"name": "Other Artist", "joinphrase": ""}],
+                        "releases": [{"title": "Wrong Album", "release-group": {"title": "Wrong Album"}}],
+                    },
+                ]
+            },
+        )
+
+    app = _make_client_with_transport(tmp_path, handler)
+    result = app.state.albums.find_album_for_track("Karma Police", "Radiohead")
+    assert result == {"album": "OK Computer", "artist": "Radiohead"}
+
+
 def test_search_ambiguous_album_multiple_artists(tmp_path: Path) -> None:
     seen_requests: list[httpx.Request] = []
 

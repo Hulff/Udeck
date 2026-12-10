@@ -1036,6 +1036,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 body.mode is None
                 and intent_mode == "hybrid"
                 and proposal.intent != "other"
+                and (
+                    proposal.source == "rules"
+                    or not is_plausible_plain_track_search(
+                        body.text, has_active_plan=body.has_active_plan
+                    )
+                )
                 and body.text.strip()
                 and llm.is_enabled()
             ):
@@ -1052,7 +1058,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     )
                     if divergent is not None:
                         proposal = divergent
-
             stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
             if (
                 body.mode is None
@@ -1101,6 +1106,23 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 proposal.fallback_notice = _llm_fallback_notice(
                     err_reason, rules_fallback=True
                 )
+
+        # Some natural-language requests identify an album by one of its tracks.
+        # Resolve that reference through MusicBrainz recordings before the UI searches albums.
+        if proposal.intent == "download_album" and proposal.slots.track and not proposal.slots.album:
+            try:
+                track_album = albums.find_album_for_track(
+                    proposal.slots.track, proposal.slots.artist
+                )
+            except Exception:
+                track_album = None
+            if track_album:
+                proposal.slots.album = track_album["album"]
+                proposal.slots.artist = proposal.slots.artist or track_album.get("artist") or None
+                if "album" not in proposal.inferred_slots:
+                    proposal.inferred_slots.append("album")
+                if proposal.slots.artist and "artist" not in proposal.inferred_slots:
+                    proposal.inferred_slots.append("artist")
 
         stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
         if (
