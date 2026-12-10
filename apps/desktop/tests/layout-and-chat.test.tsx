@@ -1486,7 +1486,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     await waitFor(() => expect(searchArtistsSpy).toHaveBeenCalledWith("Djavan", false, expect.any(AbortSignal)));
     await waitFor(() =>
-      expect(getArtistLatestSpy).toHaveBeenCalledWith("art-djavan", 3, "albums", false, false, undefined),
+      expect(getArtistLatestSpy).toHaveBeenCalledWith("art-djavan", 3, "albums", false, false, expect.anything()),
     );
     expect(await screen.findByText("Qual álbum você quer revisar?")).toBeInTheDocument();
 
@@ -1562,9 +1562,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const ytSource = screen.getByTestId("ai-source-youtube");
     const mbSource = screen.getByTestId("ai-source-musicbrainz");
     expect(within(ytSource).getByText("YouTube")).toBeInTheDocument();
-    expect(within(ytSource).getByText(/Busca de faixas\/áudio/)).toBeInTheDocument();
+    expect(within(ytSource).getByText(/Busca de faixas para/)).toBeInTheDocument();
     expect(within(mbSource).getByText("MusicBrainz")).toBeInTheDocument();
-    expect(within(mbSource).getByText(/Catálogo de álbuns\/artistas\/lançamentos/)).toBeInTheDocument();
+    expect(within(mbSource).getByText(/Catálogo de álbuns para/)).toBeInTheDocument();
     expect(screen.queryByText(/youtube\.com|youtu\.be|watch\?v=/)).not.toBeInTheDocument();
   });
 
@@ -1783,7 +1783,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     );
     await screen.findByText("Under Pressure visualizer Official Audio");
 
-    fireEvent.click(screen.getByRole("button", { name: "lyrics" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "lyrics" }).at(-1)!);
     await waitFor(() =>
       expect(searchSpy).toHaveBeenCalledWith(
         "Under Pressure lyrics",
@@ -1802,7 +1802,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     );
     await screen.findByText("Under Pressure lyrics Official Audio");
 
-    fireEvent.click(screen.getByRole("button", { name: "Nenhum destes · buscar outros" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Nenhum destes · buscar outros" }).at(-1)!);
     await waitFor(() =>
       expect(searchSpy).toHaveBeenLastCalledWith(
         "Under Pressure",

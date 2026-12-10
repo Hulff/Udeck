@@ -45,6 +45,25 @@ beforeEach(() => {
 });
 
 describe("Scrollable multi-turn chat history, concurrency safety, persistence, and modes", () => {
+  it("keeps rejected candidate cards intact and appends the refined search turn", async () => {
+    const { engine, searchSpy } = makeChatTestEngine();
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const input = screen.getByLabelText("Mensagem") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Original Song" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(screen.getByText("Original Song Official Audio")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Nenhum destes/i }));
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getAllByText("Original Song Official Audio")).toHaveLength(2));
+    expect(screen.getAllByText("Original Song Official Audio")).toHaveLength(2);
+    expect(Array.from(document.querySelectorAll(".user-bubble")).map((node) => node.textContent)).toEqual([
+      "Original Song",
+      "Original Song",
+    ]);
+    expect(document.querySelectorAll(".user-bubble")).toHaveLength(2);
+  });
+
   it("appends 3 messages in order, separates draft from history, keeps home screen only at length 0, and enforces IME + double submit", async () => {
     let resolveDelayed!: (items: SearchResult[]) => void;
     const delayedSearch = vi.fn(

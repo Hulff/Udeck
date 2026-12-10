@@ -427,7 +427,7 @@ export function App({
   const activeIntentMeta = INTENT_MODE_OPTIONS[activeIntentMode];
   const [filter, setFilter] = useState("Tudo");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [trashSelected, setTrashSelected] = useState(true);
+  const [trashSelectedByGroup, setTrashSelectedByGroup] = useState<Record<string, boolean>>({});
   const [preferredFormat, setPreferredFormat] = useState<DownloadFormat>("m4a");
   const [coverSquareCrop, setCoverSquareCrop] = useState(true);
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
@@ -2275,6 +2275,10 @@ export function App({
 
     try {
       const effectiveQuery = applyChatContextToQuery(normalizedQuery, chatContextRef.current);
+      if (!activeChatIdRef.current && creatingChatPromiseRef.current) {
+        await creatingChatPromiseRef.current;
+        if (isStaleTurn(requestId, opts?.signal)) return;
+      }
       const found = await engine.search(normalizedQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
       if (isStaleTurn(requestId, opts?.signal)) return;
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
@@ -2821,7 +2825,7 @@ export function App({
   async function handleComposerSubmit(
     overrideText?: string,
     overrideMode?: IntentMode | null,
-    opts?: { refresh?: boolean; directTrackSearch?: boolean },
+    opts?: { refresh?: boolean; directTrackSearch?: boolean; preservePrior?: boolean },
   ) {
     if (isComposingRef.current) return;
     const raw = (overrideText ?? draft).trim();
@@ -2892,18 +2896,20 @@ export function App({
 
     // Collapse any older pending app cards to 1-line summaries and append the new turn
     setMessages((current) => [
-      ...current.map((m) => {
-        if (m.role === "app" && m.status === "pending" && !m.collapsed) {
-          return {
-            ...m,
-            loading: false,
-            collapsed: true,
-            canReopen: Boolean(m.normalizedQuery || m.planTitle) && !m.emptyQueryPrompt && !m.unsupportedModeMessage,
-            summary: summarizePendingAppMessage(m, openAlbumSnapshot, openTrackBatchSnapshot),
-          };
-        }
-        return m;
-      }),
+      ...(opts?.preservePrior
+        ? current
+        : current.map((m) => {
+          if (m.role === "app" && m.status === "pending" && !m.collapsed) {
+            return {
+              ...m,
+              loading: false,
+              collapsed: true,
+              canReopen: Boolean(m.normalizedQuery || m.planTitle) && !m.emptyQueryPrompt && !m.unsupportedModeMessage,
+              summary: summarizePendingAppMessage(m, openAlbumSnapshot, openTrackBatchSnapshot),
+            };
+          }
+          return m;
+        })),
       userMsg,
       pendingAppMsg,
     ]);
@@ -3227,25 +3233,10 @@ export function App({
       );
       void refreshChatEvents(chatId);
     }
-    abortAllInFlight();
-    const nextReqId = makeId("req");
-    const ctrl = new AbortController();
-    inFlightControllersRef.current.set(nextReqId, ctrl);
-    activeTurnRequestIdRef.current = nextReqId;
-    updateAppMessageById(msg.id, (m) => ({
-      ...m,
-      requestId: nextReqId,
-      status: "pending",
-      loading: true,
-      errorMessage: undefined,
-      reasoning: undefined,
-      reasoningDurationMs: undefined,
-      sources: undefined,
-    }));
-    await executeTurnForMessage(msg.id, nextReqId, nextQuery, msg.mode, "", {
+    await handleComposerSubmit(nextQuery, msg.mode, {
       refresh: true,
       directTrackSearch: true,
-      signal: ctrl.signal,
+      preservePrior: true,
     });
   }
 
@@ -4686,8 +4677,13 @@ export function App({
                           <label>
                             <input
                               type="checkbox"
-                              checked={trashSelected}
-                              onChange={(event) => setTrashSelected(event.target.checked)}
+                              checked={trashSelectedByGroup[group.group_id] ?? true}
+                              onChange={(event) =>
+                                setTrashSelectedByGroup((current) => ({
+                                  ...current,
+                                  [group.group_id]: event.target.checked,
+                                }))
+                              }
                             />{" "}
                             Mover a cópia candidata para .trash
                           </label>
@@ -4695,7 +4691,7 @@ export function App({
                           <button
                             type="button"
                             className="primary-button"
-                            disabled={!trashSelected || busy || !group.suggested_trash_indices.length}
+                            disabled={!(trashSelectedByGroup[group.group_id] ?? true) || busy || !group.suggested_trash_indices.length}
                             onClick={() => void prepareDuplicatePlan(group)}
                           >
                             Revisar plano

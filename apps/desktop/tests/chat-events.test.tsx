@@ -50,11 +50,14 @@ describe("Chat event log, marked selections, none_of_these, timeline, and ChatCo
     await waitFor(() => {
       expect(screen.getByText(/Acoustic Studio/i)).toBeInTheDocument();
     });
-    const shownTitles = Array.from(document.querySelectorAll(".result-list h3")).map((el) => el.textContent);
-    expect(shownTitles.some((t) => t?.includes("Remastered"))).toBe(false);
+    const resultLists = Array.from(document.querySelectorAll(".result-list"));
+    const latestTitles = Array.from(resultLists.at(-1)?.querySelectorAll("h3") ?? []).map((el) => el.textContent);
+    const originalTitles = Array.from(resultLists[0]?.querySelectorAll("h3") ?? []).map((el) => el.textContent);
+    expect(originalTitles.some((t) => t?.includes("Remastered"))).toBe(true);
+    expect(latestTitles.some((t) => t?.includes("Remastered"))).toBe(false);
 
     // Open "Ver atividade" timeline -> shows recorded events
-    const activityBtn = screen.getByRole("button", { name: /Ver atividade/i });
+    const activityBtn = screen.getAllByRole("button", { name: /Ver atividade/i })[0];
     fireEvent.click(activityBtn);
     await waitFor(() => {
       expect(screen.getByText(/Contexto atualizado/i)).toBeInTheDocument();
@@ -72,7 +75,7 @@ describe("Chat event log, marked selections, none_of_these, timeline, and ChatCo
     const restoredChip = await screen.findByRole("button", { name: /Remover contexto artista/i });
     expect(restoredChip).toHaveTextContent("Artista: Queen Official");
 
-    const restoredActivityBtn = await screen.findByRole("button", { name: /Ver atividade/i });
+    const restoredActivityBtn = (await screen.findAllByRole("button", { name: /Ver atividade/i }))[0];
     fireEvent.click(restoredActivityBtn);
     expect(screen.getByText(/Contexto atualizado/i)).toBeInTheDocument();
   });

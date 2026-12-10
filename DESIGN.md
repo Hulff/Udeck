@@ -122,7 +122,7 @@ Lista agrupada por dia, com filtros em pílula (Tudo, Downloads, Limpeza, Ediç�
  
 ## 6. Navegação
  
-- **Desktop (`>= 1100 px`):** shell em até três colunas sem rolagem da janela principal: barra lateral fixa de `260 px` à esquerda (marca, "Nova conversa", Histórico, Biblioteca, Duplicados com contagem, Configurações e status local no rodapé), coluna central de conversa/conteúdo com largura máxima de `720 px` (rolagem própria na conversa e campo de mensagem fixado no rodapé) e coluna de **Downloads** de `380 px` à direita com rolagem própria e divisor `1 px border` (oculta quando vazia). Não há lista de conversas recentes na lateral nem banner horizontal acima do chat.
+- **Desktop (`>= 1100 px`):** shell em até três colunas sem rolagem da janela principal: barra lateral fixa de `260 px` à esquerda (marca, ação primária **Nova conversa**, lista **Recentes** com até 8 conversas ordenadas por `updatedAt` e conversa ativa destacada, Histórico, Biblioteca, Duplicados com contagem, Configurações e status local no rodapé), coluna central de conversa/conteúdo com largura máxima de `720 px` (rolagem própria na conversa e campo de mensagem fixado no rodapé) e coluna de **Downloads** de `380 px` à direita com rolagem própria e divisor `1 px border` (oculta quando vazia). **Ver todas** abre a lista completa pesquisável. Não há banner horizontal acima do chat.
 - **Desktop estreito / Tablet (`< 1100 px`):** a coluna direita recolhe para um drawer aberto pelo gatilho no rodapé do compositor ou pelo item "Downloads" na barra lateral com badge de contagem e indicador ativo.
 - **Android:** cabeçalho com a marca e Menu; o chat ocupa a tela; o Menu abre os mesmos destinos da lateral (mantendo layout próprio de plataforma conforme seção 8).
  

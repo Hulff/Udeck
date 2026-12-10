@@ -309,11 +309,14 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     // Clicking "x" while dirty shows confirmation instead of closing
     fireEvent.click(within(drawer2).getByRole("button", { name: "Fechar editor" }));
     expect(within(drawer2).getByText("Descartar alterações não salvas?")).toBeInTheDocument();
+    expect(within(drawer2).getByRole("button", { name: "Continuar editando" })).toHaveClass("min-h-[44px]");
+    expect(within(drawer2).getByRole("button", { name: "Descartar" })).toHaveClass("min-h-[44px]");
     fireEvent.click(within(drawer2).getByRole("button", { name: "Continuar editando" }));
     expect(within(drawer2).queryByText("Descartar alterações não salvas?")).not.toBeInTheDocument();
 
     // Add label with comma
     const labelInput = within(drawer2).getByLabelText("Nova etiqueta");
+    expect(within(drawer2).getByRole("button", { name: "Adicionar etiqueta" })).toHaveClass("min-h-[44px]");
     fireEvent.change(labelInput, { target: { value: "Instrumental," } });
     expect(within(drawer2).getByRole("button", { name: "Remover etiqueta Instrumental" })).toBeInTheDocument();
 

@@ -84,7 +84,7 @@ export interface CoverBackfillResult {
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
   "startDownload" | "cancelDownload" | "retryDownload" | "retryJob" | "retryFailed" | "skipJob" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
-  "undoActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "startModelDownload" | "cancelModelDownload" | "deleteModel" | "unloadModel" | "updateYtdlp" |
+  "undoActivity" | "clearActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "startModelDownload" | "cancelModelDownload" | "deleteModel" | "unloadModel" | "updateYtdlp" |
   "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat" | "listChatEvents" | "setChatContext" |
   "updateTrackTags" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {

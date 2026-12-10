@@ -372,7 +372,7 @@ export function TrackTagEditorDrawer({
                 <Button
                   type="button"
                   variant="secondary"
-                  className="min-h-[36px] px-2.5 text-[12px]"
+                  className="min-h-[44px] px-2.5 text-[12px]"
                   onClick={() => setConfirmDiscardOpen(false)}
                 >
                   Continuar editando
@@ -380,7 +380,7 @@ export function TrackTagEditorDrawer({
                 <Button
                   type="button"
                   variant="primary"
-                  className="min-h-[36px] px-2.5 text-[12px]"
+                  className="min-h-[44px] px-2.5 text-[12px]"
                   onClick={onClose}
                 >
                   Descartar
@@ -570,7 +570,7 @@ export function TrackTagEditorDrawer({
                   <Button
                     type="button"
                     variant="secondary"
-                    className="h-10 min-h-[40px] shrink-0 px-3"
+                    className="h-11 min-h-[44px] shrink-0 px-3"
                     onClick={() => addLabelValue(labelDraft)}
                     aria-label="Adicionar etiqueta"
                   >
