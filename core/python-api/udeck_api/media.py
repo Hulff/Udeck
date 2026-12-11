@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import urllib.request
 from urllib.parse import urlsplit
 import warnings
 from pathlib import Path
@@ -23,6 +22,19 @@ from .platform_utils import subprocess_kwargs
 from .rules import normalize_text
 
 logger = logging.getLogger(__name__)
+
+YOUTUBE_AGE_RESTRICTION_MESSAGE = (
+    "O YouTube exige confirmação de idade para esta faixa. Verifique no YouTube se a conta configurada no Udeck "
+    "consegue reproduzi-la. As configurações de cookies são carregadas quando o Udeck inicia; reinicie o app "
+    "após atualizá-las."
+)
+
+
+class YouTubeAgeRestrictionError(RuntimeError):
+    """Safe user-facing error for videos that require an authenticated, age-eligible account."""
+
+    def __init__(self) -> None:
+        super().__init__(YOUTUBE_AGE_RESTRICTION_MESSAGE)
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _ALLOWED_REMOTE_COVER_HOSTS = frozenset({
@@ -150,16 +162,16 @@ def _apply_cookie_opts(
     cookies_from_browser: str | tuple[str, ...] | None = None,
     cookies_file: Path | str | None = None,
 ) -> None:
-    """Apply optional yt-dlp cookie settings; cookies_file takes priority over cookies_from_browser."""
+    """Apply yt-dlp cookies; a missing cookie file falls back to browser cookies when configured."""
     if cookies_file is not None and str(cookies_file).strip():
         path = Path(cookies_file).expanduser()
         if path.is_file():
             opts["cookiefile"] = str(path)
+            return
         else:
             msg = f"Configured yt-dlp cookies_file does not exist: {path}"
             logger.warning(msg)
             warnings.warn(msg, UserWarning, stacklevel=2)
-        return
 
     parsed_browser = _parse_cookies_from_browser(cookies_from_browser)
     if parsed_browser:
@@ -256,6 +268,16 @@ def _run_ydl_extract(
                 "Reexporte o arquivo cookies.txt (preferencialmente de uma janela anônima) "
                 "e atualize UDECK_YTDLP_COOKIES_FILE."
             ) from exc
+        if any(
+            marker in combined
+            for marker in (
+                "sign in to confirm your age",
+                "sign in to confirm you're over 18",
+                "age_check_required",
+                "age_verification_required",
+            )
+        ):
+            raise YouTubeAgeRestrictionError() from exc
         if "sign in to confirm you're not a bot" in combined:
             raise RuntimeError(
                 "YouTube exigiu verificação anti-bot ('Sign in to confirm you're not a bot'). "
@@ -829,6 +851,7 @@ def fetch_audio_preview_bytes(
     if ytdlp_dir:
         _ensure_ytdlp_on_path(ytdlp_dir)
     from yt_dlp import YoutubeDL
+    from yt_dlp.networking import Request
 
     collector = _YdlMessageCollector()
     opts: dict[str, Any] = {
@@ -836,6 +859,7 @@ def fetch_audio_preview_bytes(
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        "socket_timeout": 15,
         "format": (
             "worstaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8][ext=m4a]/"
             "worstaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8][ext=webm]/"
@@ -847,54 +871,57 @@ def fetch_audio_preview_bytes(
     _apply_cookie_opts(opts, cookies_from_browser=cookies_from_browser, cookies_file=cookies_file)
     _apply_js_runtime_opts(opts, js_runtime=js_runtime)
 
+    audio_bytes = b""
+    direct_error: Exception | None = None
+    content_type = "audio/mp4"
     with YoutubeDL(opts) as ydl:
         info = _run_ydl_extract(ydl, source_url, download=False, collector=collector)
 
-    if not isinstance(info, dict):
-        raise RuntimeError("No audio metadata returned for preview")
+        if not isinstance(info, dict):
+            raise RuntimeError("No audio metadata returned for preview")
 
-    selected: dict[str, Any] = info
-    stream_url = str(selected.get("url") or "").strip()
-    if not stream_url:
-        req_formats = selected.get("requested_formats")
-        if isinstance(req_formats, list):
-            for fmt in req_formats:
-                if isinstance(fmt, dict) and fmt.get("url"):
-                    selected = fmt
-                    stream_url = str(fmt["url"]).strip()
-                    break
+        selected: dict[str, Any] = info
+        stream_url = str(selected.get("url") or "").strip()
+        if not stream_url:
+            req_formats = selected.get("requested_formats")
+            if isinstance(req_formats, list):
+                for fmt in req_formats:
+                    if isinstance(fmt, dict) and fmt.get("url"):
+                        selected = fmt
+                        stream_url = str(fmt["url"]).strip()
+                        break
 
-    if not stream_url or not stream_url.startswith(("http://", "https://")):
-        raise RuntimeError("No direct audio stream URL available for preview")
+        if not stream_url or not stream_url.startswith(("http://", "https://")):
+            raise RuntimeError("No direct audio stream URL available for preview")
 
-    raw_headers = selected.get("http_headers") or info.get("http_headers") or {}
-    headers: dict[str, str] = {}
-    if isinstance(raw_headers, dict):
-        for key, value in raw_headers.items():
-            if key is not None and value is not None:
-                headers[str(key)] = str(value)
+        raw_headers = selected.get("http_headers") or info.get("http_headers") or {}
+        headers: dict[str, str] = {}
+        if isinstance(raw_headers, dict):
+            for key, value in raw_headers.items():
+                if key is not None and value is not None:
+                    headers[str(key)] = str(value)
 
-    content_type = _audio_content_type(
-        str(selected.get("ext") or info.get("ext") or ""),
-        str(selected.get("mime_type") or info.get("mime_type") or ""),
-    )
+        content_type = _audio_content_type(
+            str(selected.get("ext") or info.get("ext") or ""),
+            str(selected.get("mime_type") or info.get("mime_type") or ""),
+        )
 
-    audio_bytes = b""
-    direct_error: Exception | None = None
-    try:
-        req = urllib.request.Request(stream_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            resp_ct = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
-            candidate_bytes = resp.read(max_bytes)
-            if (
-                candidate_bytes
-                and not candidate_bytes.lstrip().startswith(b"#EXTM3U")
-                and "mpegurl" not in resp_ct
-                and not resp_ct.startswith("text/")
-            ):
-                audio_bytes = candidate_bytes
-    except Exception as exc:
-        direct_error = exc
+        try:
+            # Keep the request inside YoutubeDL so its configured cookie jar is reused
+            # for CDN hosts that require the same authenticated session.
+            req = Request(stream_url, headers=headers)
+            with ydl.urlopen(req) as resp:
+                resp_ct = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
+                candidate_bytes = resp.read(max_bytes)
+                if (
+                    candidate_bytes
+                    and not candidate_bytes.lstrip().startswith(b"#EXTM3U")
+                    and "mpegurl" not in resp_ct
+                    and not resp_ct.startswith("text/")
+                ):
+                    audio_bytes = candidate_bytes
+        except Exception as exc:
+            direct_error = exc
 
     if not audio_bytes and shutil.which("ffmpeg"):
         import tempfile

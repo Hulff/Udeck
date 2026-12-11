@@ -3,6 +3,15 @@ import { useEffect, useRef, useState } from "react";
 export const YOUTUBE_EMBED_URL_RE =
   /^https:\/\/www\.(youtube-nocookie|youtube)\.com\/embed\/[A-Za-z0-9_-]{11}(\?.*)?$/;
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const YOUTUBE_AGE_RESTRICTION_MESSAGE =
+  "O YouTube exige confirmação de idade para esta faixa. Verifique no YouTube se a conta configurada no Udeck consegue reproduzi-la. As configurações de cookies são carregadas quando o Udeck inicia; reinicie o app após atualizá-las.";
+
+function audioPreviewErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message === YOUTUBE_AGE_RESTRICTION_MESSAGE) {
+    return error.message;
+  }
+  return "Não foi possível carregar a prévia de áudio.";
+}
 
 export interface YouTubeEmbedPreviewProps {
   candidateId?: string | null;
@@ -91,12 +100,12 @@ export function YouTubeEmbedPreview({
         objectUrl = URL.createObjectURL(blob);
         setAudioState({ status: "ready", blobUrl: objectUrl, errorMessage: null });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (disposed || controller.signal.aborted) return;
         setAudioState({
           status: "error",
           blobUrl: null,
-          errorMessage: "Não foi possível carregar a prévia de áudio.",
+          errorMessage: audioPreviewErrorMessage(error),
         });
       });
 

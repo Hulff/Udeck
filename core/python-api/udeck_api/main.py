@@ -57,6 +57,7 @@ from .jobs import JobManager, StaleCandidatesError, derive_download_batch
 from .library_query import LibraryQueryError, query_library_tracks
 from .llm_runtime import LlmRuntime
 from .media import (
+    YouTubeAgeRestrictionError,
     fetch_audio_preview_bytes,
     fetch_remote_cover_bytes,
     rank_youtube_candidates,
@@ -782,7 +783,11 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             logger.warning("Audio preview failed: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=502,
-                detail="Não foi possível carregar a prévia de áudio.",
+                detail=(
+                    str(exc)
+                    if isinstance(exc, YouTubeAgeRestrictionError)
+                    else "Não foi possível carregar a prévia de áudio."
+                ),
             ) from exc
 
         stored_at = time.monotonic()

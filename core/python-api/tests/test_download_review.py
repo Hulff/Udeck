@@ -909,14 +909,18 @@ def test_candidate_audio_preview_endpoint_and_cache(tmp_path: Path, monkeypatch)
 
 
 def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> None:
-    """fetch_audio_preview_bytes forwards yt-dlp headers, caps max_bytes, and maps content types."""
+    """Preview reads the CDN stream through yt-dlp's authenticated request session."""
     import io
     import types
-    import urllib.request
     from udeck_api.media import fetch_audio_preview_bytes
 
     captured_ydl_opts: list[dict] = []
-    captured_requests: list[urllib.request.Request] = []
+    captured_requests = []
+
+    class FakeRequest:
+        def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
+            self.url = url
+            self.headers = headers or {}
 
     class FakeYdl:
         def __init__(self, opts: dict) -> None:
@@ -927,6 +931,10 @@ def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> Non
 
         def __exit__(self, *_args) -> None:
             return None
+
+        def urlopen(self, req: FakeRequest) -> "FakeResponse":
+            captured_requests.append(req)
+            return FakeResponse(b"0123456789ABCDEF")
 
         def extract_info(self, url: str, download: bool = False) -> dict:
             assert download is False
@@ -944,24 +952,69 @@ def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> Non
         def __exit__(self, *_args) -> None:
             return None
 
-    def fake_urlopen(req: urllib.request.Request, timeout: int = 15) -> FakeResponse:
-        assert timeout == 15
-        captured_requests.append(req)
-        return FakeResponse(b"0123456789ABCDEF")
-
-    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYdl))
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setitem(
+        sys.modules,
+        "yt_dlp",
+        types.SimpleNamespace(
+            YoutubeDL=FakeYdl,
+            networking=types.SimpleNamespace(Request=FakeRequest),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "yt_dlp.networking",
+        types.SimpleNamespace(Request=FakeRequest),
+    )
 
     audio_bytes, content_type = fetch_audio_preview_bytes(
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         max_bytes=10,
+        cookies_from_browser="firefox:default",
     )
     assert audio_bytes == b"0123456789"
     assert content_type == "audio/mp4"
     assert captured_ydl_opts[0]["skip_download"] is True
     assert captured_ydl_opts[0]["quiet"] is True
     assert captured_ydl_opts[0]["no_warnings"] is True
-    assert captured_requests[0].get_header("User-agent") == "TestUA/1.0"
+    assert captured_ydl_opts[0]["cookiesfrombrowser"] == ("firefox", "default")
+    assert captured_ydl_opts[0]["socket_timeout"] == 15
+    assert captured_requests[0].headers["User-Agent"] == "TestUA/1.0"
+
+
+def test_candidate_audio_preview_returns_safe_age_restriction_guidance(tmp_path: Path, monkeypatch) -> None:
+    from udeck_api.media import YouTubeAgeRestrictionError
+
+    def fake_search(query: str, limit: int = 3, *_args, **_kwargs) -> list[dict]:
+        return [{
+            "id": "dQw4w9WgXcQ",
+            "title": "Track",
+            "channel": "Channel",
+            "duration_sec": 180,
+            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "thumbnail_url": None,
+            "similar_in_library": False,
+            "similar_track_title": None,
+        }]
+
+    def age_restricted_preview(*_args, **_kwargs) -> tuple[bytes, str]:
+        raise YouTubeAgeRestrictionError()
+
+    monkeypatch.setattr("udeck_api.main.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.main.fetch_audio_preview_bytes", age_restricted_preview)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        result = client.post("/api/search", json={"query": "Track", "limit": 1}, headers=headers)
+        candidate_id = result.json()[0]["candidate_id"]
+
+        response = client.get(f"/api/candidates/{candidate_id}/audio", headers=headers)
+
+    assert response.status_code == 502
+    assert "confirmação de idade" in response.json()["detail"]
+    assert "dQw4w9WgXcQ" not in response.text
 
 
 def test_fetch_youtube_playlist_entries_and_matching(tmp_path: Path, monkeypatch) -> None:

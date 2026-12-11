@@ -96,10 +96,16 @@ def test_missing_cookies_file_warns_without_crashing(tmp_path: Path, monkeypatch
     missing = tmp_path / "does_not_exist_cookies.txt"
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        media.download_audio("https://example.com/v1", tmp_path, cookies_file=missing)
+        media.download_audio(
+            "https://example.com/v1",
+            tmp_path,
+            cookies_from_browser="firefox:default",
+            cookies_file=missing,
+        )
 
     assert any("does not exist" in str(w.message) for w in caught)
     assert "cookiefile" not in captured_opts[-1]
+    assert captured_opts[-1]["cookiesfrombrowser"] == ("firefox", "default")
 
 
 @pytest.mark.parametrize(
@@ -218,3 +224,36 @@ def test_invalid_cookies_warning_surfaces_guidance(tmp_path: Path, monkeypatch: 
     msg = str(exc_info.value)
     assert "cookies.txt" in msg
     assert "UDECK_YTDLP_COOKIES_FILE" in msg
+
+
+@pytest.mark.parametrize(
+    "raw_err",
+    [
+        "ERROR: [youtube] J1Gyi8xo0tM: Sign in to confirm your age.",
+        "ERROR: [youtube] J1Gyi8xo0tM: AGE_VERIFICATION_REQUIRED",
+    ],
+)
+def test_age_restriction_error_has_safe_user_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_err: str
+) -> None:
+    class AgeRestrictedYoutubeDL:
+        def __init__(self, opts: dict) -> None:
+            pass
+
+        def __enter__(self) -> AgeRestrictedYoutubeDL:
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = True) -> dict:
+            raise RuntimeError(raw_err)
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=AgeRestrictedYoutubeDL))
+
+    with pytest.raises(media.YouTubeAgeRestrictionError) as exc_info:
+        media.download_audio("https://example.com/private-video", tmp_path)
+
+    assert "confirmação de idade" in str(exc_info.value)
+    assert "UDECK_YTDLP_COOKIES" not in str(exc_info.value)
+    assert "J1Gyi8xo0tM" not in str(exc_info.value)
