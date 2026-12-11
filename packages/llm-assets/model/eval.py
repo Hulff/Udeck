@@ -40,7 +40,6 @@ def norm(task, o):
     o = json.loads(json.dumps(o))
     if task == "parse_query": return {k: nstr(v) for k, v in o.items()}
     o.pop("confidence", None)
-    if task == "duplicate_verdict": o.pop("reason", None)
     if task == "chat_router":
         o.pop("clarification", None); o["query"] = nstr(o["query"])
     if task == "album_intent":

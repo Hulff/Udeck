@@ -4,7 +4,6 @@ import type {
   SearchResult,
   DownloadFormat,
   DuplicateAction,
-  LlmDuplicateVerdict,
   DuplicateGroup,
   ChatFilter,
   PlanCard,
@@ -57,7 +56,6 @@ export interface UdeckEngine {
   ): Promise<LibraryQueryResult>;
   scanLibrary(): Promise<{ scanned: number; added: number; removed: number }>;
   listDuplicates(): Promise<DuplicateGroup[]>;
-  requestDuplicateVerdict(groupId: string): Promise<LlmDuplicateVerdict | null>;
   planDuplicatesApply(
     groupId: string,
     actions: DuplicateAction[]

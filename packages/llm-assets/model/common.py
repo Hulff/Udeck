@@ -17,9 +17,8 @@ from udeck_api.llm_request import (
     render_album_intent_input,
 )
 
-TASKS = ["parse_query", "album_intent", "chat_router", "duplicate_verdict"]
-KEY_FIELD = {"parse_query": "title", "album_intent": "intent",
-             "chat_router": "intent", "duplicate_verdict": "keep_index"}
+TASKS = ["parse_query", "album_intent", "chat_router"]
+KEY_FIELD = {"parse_query": "title", "album_intent": "intent", "chat_router": "intent"}
 NO_THINK = "/no_think "
 
 

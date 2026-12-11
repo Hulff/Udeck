@@ -67,7 +67,7 @@ Os dois clientes usam uma única interface TypeScript, então as telas são idê
 
 - **`Track`:** `id`, `path`, `title`, `artist`, `album`, `duration_sec`, `bitrate_kbps`, `codec`, `file_size_bytes`, `has_cover`, `fingerprint?`, `is_live` **(v1.1)**, `created_at`
 - **`DownloadJob`:** `job_id`, `query`, `source_url`, `status` (`queued | downloading | converting | tagging | done | error | canceled`) **(v1.1)**, `progress_pct`, `output_path`, `error_message?` **(v1.1)**
-- **`DuplicateGroup`:** `group_id`, `confidence_tier` (`high | possible`), `signals[]`, `copies[]`, `rule_winner_id`, `llm_verdict?`
+- **`DuplicateGroup`:** `group_id`, `confidence_tier` (`high | possible`), `signals[]`, `copies[]`, `rule_winner_id`, `verdict`
 - **`ActivityLogEntry` (v1.1):** `id`, `action`, `targets[]`, `before_state` (paths e tags anteriores, para `rename` e `write_tags`), `created_at`, `expires_at` (30 dias, com job de purga)
 
 ### Restrições do LLM
@@ -117,7 +117,7 @@ Os dois clientes usam uma única interface TypeScript, então as telas são idê
 2. **Classificação de "live" (v1.1):** uma cópia é `is_live` se o título ou as tags tiverem marcadores como "live", "ao vivo", "concert" ou "acoustic session", ou se a duração diferir mais de 15 s do grupo. Estúdio vs. estúdio usa ±2 s.
 3. **Tiers (v1.1):** estúdio vs. live nunca passa de `possible`. No Android, sem Chromaprint, título + duração sozinhos nunca geram `high`.
 4. **Vencedor por regras (v1.1):** primeiro codec (lossless > AAC/Opus > MP3 de mesma origem), depois bitrate como desempate, depois tags completas, depois maior tamanho. Um MP3 de 320 kbps com fonte de 128 kbps não vence por bitrate.
-5. **Veredito do LLM sob demanda:** com o modelo ativo e a checagem de RAM aprovada, ele recebe só fatos medidos e devolve `keep`, `confidence`, 1 frase de `reason` e até 3 ações tipadas (`rename`, `write_tags`, `embed_cover`, `move_to_trash`).
+5. **Veredito determinístico:** regras locais escolhem a cópia a manter e explicam a decisão com base em fatos medidos. Ações que alteram arquivos continuam dependendo de confirmação do usuário.
 6. **Execução segura:** ações vêm como checkboxes (desmarcadas se confiança < 0,6). **Apply** executa as marcadas e grava no `activity_log` o estado anterior de cada arquivo, para o undo.
 
 ### Fluxo D: Ciclo de vida do modelo e proteção de RAM

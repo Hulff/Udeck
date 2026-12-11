@@ -46,7 +46,11 @@ def _rank(copy: Mapping[str, Any]) -> tuple[Any, ...]:
         -effective_kbps,
         not bool(copy.get("tags", copy.get("has_complete_tags", False))),
         not bool(copy.get("cover", copy.get("has_cover", False))),
-        -float(copy.get("mb", 0) or 0),
+        -float(
+            copy.get("mb")
+            if copy.get("mb") is not None
+            else (copy.get("file_size_bytes", 0) or 0) / 1_000_000
+        ),
         _CODEC_ORDER[codec],
         int(copy.get("index", 0)),
     )

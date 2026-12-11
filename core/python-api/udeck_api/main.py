@@ -1885,14 +1885,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     def api_list_duplicates() -> list[dict[str, Any]]:
         return find_duplicate_groups(db)
 
-    @app.post("/api/duplicates/{group_id}/verdict")
-    def api_duplicate_verdict(group_id: str) -> dict[str, Any] | None:
-        groups = find_duplicate_groups(db)
-        grp = next((g for g in groups if g["group_id"] == group_id), None)
-        if not grp:
-            raise HTTPException(status_code=404, detail="Duplicate group not found")
-        return llm.duplicate_verdict(grp)
-
     @app.post("/api/duplicates/plan")
     def api_plan_duplicates(body: DuplicatePlanRequest) -> dict[str, Any]:
         groups = find_duplicate_groups(db)

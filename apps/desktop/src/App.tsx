@@ -4705,7 +4705,7 @@ export function App({
                         <div className="duplicate-toolbar">
                           <span>
                             1 grupo · confiança: {group.confidence_tier === "high" ? "alta" : "possível"}
-                            {group.llm_verdict ? ` (${group.llm_verdict.confidence.toFixed(2)})` : ""}
+                            {` (${group.verdict.confidence.toFixed(2)})`}
                           </span>
                           <span className="tier">Sinais: {group.signals.join(" · ")}</span>
                         </div>
@@ -4752,7 +4752,7 @@ export function App({
                           </span>
                           <div>
                             <strong>Vencedora pelas regras determinísticas</strong>
-                            <p>{group.llm_verdict?.reason ?? "Sem sugestão do modelo."} A sugestão não executa nenhuma ação.</p>
+                            <p>{group.verdict.reason} A sugestão não executa nenhuma ação.</p>
                           </div>
                         </div>
                         <div className="action-checks">

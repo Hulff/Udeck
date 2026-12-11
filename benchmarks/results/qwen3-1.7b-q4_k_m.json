@@ -32,8 +32,6 @@
   },
   "llm": {
     "titles_accuracy_pct": 75.0,
-    "dupes_keep_accuracy_pct": 66.7,
-    "dupes_invalid_actions": 0,
     "chat_accuracy_pct": 85.0,
     "chat_unsafe_leaks": 1,
     "route_p50_ms": 1608.1,

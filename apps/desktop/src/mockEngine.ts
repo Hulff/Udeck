@@ -151,7 +151,7 @@ const duplicateGroups: DuplicateGroup[] = [{
     { index: 1, track_id: null, title: "Dreams", artist: "Fleetwood Mac", album: "", duration_sec: 257, bitrate_kbps: 128, codec: "MP3", source_bitrate_kbps: 128, file_size_bytes: 4_200_000, has_cover: false, has_complete_tags: false, fingerprint_match: true, is_live: false },
   ],
   rule_winner_id: "track-dreams", rule_winner_index: 0, suggested_trash_indices: [1],
-  llm_verdict: { keep_index: 0, confidence: 0.91, reason: "Higher bitrate and complete tags.", actions: [] },
+  verdict: { keep_index: 0, confidence: 0.9, reason: "Higher bitrate wins.", actions: [{ type: "move_to_trash", target_index: 1, artist: "", title: "" }] },
 }];
 const duplicatePaths: Record<string, Record<number, string>> = {
   "mock-dreams-group": {

@@ -181,13 +181,13 @@ export const DuplicateActionSchema = z.object({
 });
 export type DuplicateAction = z.infer<typeof DuplicateActionSchema>;
 
-export const LlmDuplicateVerdictSchema = z.object({
+export const DuplicateVerdictSchema = z.object({
   keep_index: z.number().int().min(0).max(9),
   confidence: z.number().min(0).max(1),
   reason: z.string(),
   actions: z.array(DuplicateActionSchema).max(3),
 });
-export type LlmDuplicateVerdict = z.infer<typeof LlmDuplicateVerdictSchema>;
+export type DuplicateVerdict = z.infer<typeof DuplicateVerdictSchema>;
 
 export const DuplicateCopySchema = z.object({
   index: z.number().int(),
@@ -225,7 +225,7 @@ export const DuplicateGroupSchema = z.object({
   rule_winner_id: z.string().nullable(),
   rule_winner_index: z.number().int(),
   suggested_trash_indices: z.array(z.number().int()),
-  llm_verdict: LlmDuplicateVerdictSchema.nullable(),
+  verdict: DuplicateVerdictSchema,
 });
 export type DuplicateGroup = z.infer<typeof DuplicateGroupSchema>;
 

@@ -44,7 +44,7 @@ Specifications:
 - **Controls & live SSE sync:** Supports `/api/player/*` (and `/player/*`) routes for `play`, `enqueue` (`end`/`next`), `pause`, `resume`, `next`, `prev`, `seek`, `volume`, `options` (`repeat`/`random`/`consume`), queue reorder/remove/clear, `cover/{track_id}`, and live state streaming via SSE (`/api/player/events`).
 
 ### Optional Local LLM Runtime
-- **Managed `llama-server` (`udeck_api/llm_runtime.py`):** Starts a loopback `llama-server` subprocess lazily on demand with `target_ctx = 1024`, idle-unload timer (`UDECK_LLM_IDLE_UNLOAD_SEC`, default `300s`), `2.0x` free-RAM guard (`platform_utils.get_free_ram_mb`), and GBNF/JSON-Schema constrained outputs (`packages/llm-assets`) for `parse_query`, `chat_router`, `album_intent`, and `duplicate_verdict`.
+- **Managed `llama-server` (`udeck_api/llm_runtime.py`):** Starts a loopback `llama-server` subprocess lazily on demand with `target_ctx = 1024`, idle-unload timer (`UDECK_LLM_IDLE_UNLOAD_SEC`, default `300s`), `2.0x` free-RAM guard (`platform_utils.get_free_ram_mb`), and GBNF/JSON-Schema constrained outputs (`packages/llm-assets`) for `parse_query`, `chat_router`, and `album_intent`.
 - **Model management & settings:** Exposes `GET /api/llm/status`, `POST /api/llm/settings`, `POST /api/llm/unload`, `POST /api/llm/download` (resumable HTTP range + SHA-256 check), `POST /api/llm/download/cancel`, and `DELETE /api/llm/model`, wired to `LlmSettingsSection` in Desktop Settings. Udeck stays 100% functional with LLM disabled.
 
 ### Native Desktop App (Tauri 2 Linux + Windows)

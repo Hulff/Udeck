@@ -15,7 +15,6 @@ import {
   DuplicateGroupSchema,
   IntentProposalSchema,
   LibraryQueryResultSchema,
-  LlmDuplicateVerdictSchema,
   ModelStatusSchema,
   MpdConnectionTestResultSchema,
   MpdSettingsSchema,
@@ -60,7 +59,6 @@ import {
   type IntentProposal,
   type LibraryFilters,
   type LibraryQueryResult,
-  type LlmDuplicateVerdict,
   type ModelStatus,
   type MpdConnectionTestResult,
   type MpdSettings,
@@ -542,11 +540,6 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
 
   async listDuplicates(): Promise<DuplicateGroup[]> {
     return DuplicateGroupSchema.array().parse(await this.call("/api/duplicates"));
-  }
-
-  async requestDuplicateVerdict(groupId: string): Promise<LlmDuplicateVerdict | null> {
-    const value = await this.call<unknown>(`/api/duplicates/${encodeURIComponent(groupId)}/verdict`, { method: "POST" });
-    return value === null ? null : LlmDuplicateVerdictSchema.parse(value);
   }
 
   async planDuplicatesApply(groupId: string, actions: DuplicateAction[]): Promise<PlanCard> {

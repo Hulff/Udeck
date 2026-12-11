@@ -9,7 +9,7 @@ import {
   MpdSettingsSchema,
   MpdSettingsPatchSchema,
   DownloadJobSchema,
-  LlmDuplicateVerdictSchema,
+  DuplicateVerdictSchema,
   ChatSessionSchema,
   ChatSessionMessageSchema,
   ChatListParamsSchema,
@@ -165,7 +165,7 @@ describe("Contracts & Rules Parity Tests", () => {
         { type: "move_to_trash", target_index: 1, artist: "", title: "" },
       ],
     };
-    expect(() => LlmDuplicateVerdictSchema.parse(tooManyActions)).toThrow();
+    expect(() => DuplicateVerdictSchema.parse(tooManyActions)).toThrow();
   });
 
   it("validates chat session & message Zod schemas and JSON Schema 2020-12 exports", () => {

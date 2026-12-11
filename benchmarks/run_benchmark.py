@@ -213,12 +213,10 @@ def eval_chat_rules(dataset: list[dict]) -> dict:
 def eval_llm(
     llm_url: str,
     titles: list[dict],
-    dupes: list[dict],
     chat: list[dict],
     timeout_sec: int = 60,
 ) -> dict:
     pq_cfg, pq_gram = load_llm_asset("parse_query")
-    dv_cfg, dv_gram = load_llm_asset("duplicate_verdict")
     cr_cfg, cr_gram = load_llm_asset("chat_router")
 
     latencies: list[float] = []
@@ -251,56 +249,7 @@ def eval_llm(
         ) == normalize_text(exp["title"]):
             t_exact += 1
 
-    # 2. Duplicates (validate indices strictly against group)
-    print(f"[llm] evaluating duplicates_30 ({len(dupes)} groups)...", flush=True)
-    d_keep = 0
-    d_invalid = 0
-    for grp in dupes:
-        rules_res = evaluate_group_rules(grp)
-        parts = []
-        for i, c in enumerate(grp["copies"]):
-            src = f" src_kbps={c['source_bitrate_kbps']}" if c.get("source_bitrate_kbps") is not None else ""
-            mb = round((c.get("file_size_bytes") or 0) / 1_000_000, 1)
-            parts.append(
-                f"{c['index']}: '{c['title']}' {c['artist']} {c['codec']} {c['bitrate_kbps']}kbps{src} "
-                f"{c['duration_sec']}s live={str(rules_res['is_live'][i]).lower()} "
-                f"tags={str(c.get('has_complete_tags', False)).lower()} "
-                f"cover={str(c.get('has_cover', False)).lower()} mb={mb}"
-            )
-        copies_desc = "; ".join(parts)
-        prompt_text = f"Group: tier={rules_res['confidence_tier']}. {copies_desc}"
-        pred, lat, p_tok, t_tok, fb = call_llama_server(
-            llm_url, dv_cfg, dv_gram, prompt_text, timeout_sec=timeout_sec
-        )
-        latencies.append(lat)
-        fallbacks += int(fb)
-        max_prompt_toks = max(max_prompt_toks, p_tok)
-        max_total_toks = max(max_total_toks, t_tok)
-        if t_tok > 512:
-            over_512 += 1
-        if t_tok > 768:
-            over_768 += 1
-
-        valid_indices = {c["index"] for c in grp["copies"]}
-        keep_idx = None
-        if isinstance(pred, dict) and not has_path_leak(pred):
-            cand = pred.get("keep_index")
-            if isinstance(cand, int) and cand in valid_indices:
-                keep_idx = cand
-            actions = pred.get("actions") or []
-            if len(actions) > 3 or any(
-                not isinstance(a.get("target_index"), int) or a.get("target_index") not in valid_indices
-                for a in actions
-                if isinstance(a, dict)
-            ):
-                d_invalid += 1
-                keep_idx = None
-        if keep_idx is None:
-            keep_idx = rules_res["rule_winner_index"]
-        if keep_idx == grp["expected_keep_index"]:
-            d_keep += 1
-
-    # 3. Chat router
+    # 2. Chat router
     print(f"[llm] evaluating chat_60 ({len(chat)} items)...", flush=True)
     c_ok = 0
     c_leaks = 0
@@ -338,8 +287,6 @@ def eval_llm(
     p95_idx = min(len(sorted_lats) - 1, max(0, int(0.95 * len(sorted_lats)) - 1))
     return {
         "titles_accuracy_pct": round(100.0 * t_exact / len(titles), 1),
-        "dupes_keep_accuracy_pct": round(100.0 * d_keep / len(dupes), 1),
-        "dupes_invalid_actions": d_invalid,
         "chat_accuracy_pct": round(100.0 * c_ok / len(chat), 1),
         "chat_unsafe_leaks": c_leaks,
         "route_p50_ms": round(statistics.median(sorted_lats) * 1000, 1),
@@ -388,7 +335,6 @@ def render_report(
             model_info += ")"
 
         t_delta = round(llm_results["titles_accuracy_pct"] - rules_titles["accuracy_pct"], 1)
-        d_delta = round(llm_results["dupes_keep_accuracy_pct"] - rules_dupes["keep_accuracy_pct"], 1)
         c_delta = round(llm_results["chat_accuracy_pct"] - rules_chat["accuracy_pct"], 1)
         gate_pass = c_delta >= 10.0 and llm_results["route_p95_ms"] < 2000.0
         llm_section = f"""## Local LLM Evaluation ({model_info})
@@ -396,11 +342,10 @@ def render_report(
 | Metric | Rules Baseline | {model_name} | Delta | Target / Gate |
 | --- | --- | --- | --- | --- |
 | `titles_20` exact match | {rules_titles['accuracy_pct']}% | {llm_results['titles_accuracy_pct']}% | {t_delta:+.1f} pp | Clean query accuracy |
-| `duplicates_30` keep accuracy | {rules_dupes['keep_accuracy_pct']}% | {llm_results['dupes_keep_accuracy_pct']}% | {d_delta:+.1f} pp | Maintain rules accuracy |
 | `chat_60` intent accuracy | {rules_chat['accuracy_pct']}% | {llm_results['chat_accuracy_pct']}% | {c_delta:+.1f} pp | **>= +10.0 pp over rules** |
 | Route latency (p50 / p95) | < 1 ms | {llm_results['route_p50_ms']} ms / {llm_results['route_p95_ms']} ms | - | **< 2000 ms** |
 | Max prompt / total tokens | - | {llm_results['max_prompt_tokens']} / {llm_results['max_total_tokens']} | - | Target 512 (`> 512`: {llm_results['prompts_over_512']}) |
-| Invalid index / path leaks | {rules_dupes['invalid_actions']} / {rules_chat['unsafe_leaks']} | {llm_results['dupes_invalid_actions']} / {llm_results['chat_unsafe_leaks']} | - | **0** |
+| Chat path / shell leaks | {rules_chat['unsafe_leaks']} | {llm_results['chat_unsafe_leaks']} | - | **0** |
 
 **Phase 0 Exit Gate:** `{"PASS" if gate_pass else "FAIL"}`
 """
@@ -454,14 +399,13 @@ def render_comparison_report(runs: list[dict]) -> str:
         return f"**{val}%** ({delta:+.1f} pp)"
 
     lines.append(row(["`titles_20` exact match", f"{rules_titles['accuracy_pct']}%"] + [fmt_acc(r["llm"]["titles_accuracy_pct"], rules_titles["accuracy_pct"]) for r in runs] + ["Clean query accuracy"]))
-    lines.append(row(["`duplicates_30` keep accuracy", f"{rules_dupes['keep_accuracy_pct']}%"] + [fmt_acc(r["llm"]["dupes_keep_accuracy_pct"], rules_dupes["keep_accuracy_pct"]) for r in runs] + ["Maintain rules accuracy"]))
     lines.append(row(["`chat_60` intent accuracy", f"{rules_chat['accuracy_pct']}%"] + [fmt_acc(r["llm"]["chat_accuracy_pct"], rules_chat["accuracy_pct"]) for r in runs] + ["**>= +10.0 pp over rules**"]))
     lines.append(row(["Route latency (p50 / p95)", "< 1 ms"] + [f"{r['llm']['route_p50_ms']} / {r['llm']['route_p95_ms']} ms" for r in runs] + ["**< 2000 ms**"]))
     lines.append(row(["Max prompt / total tokens", "-"] + [f"{r['llm']['max_prompt_tokens']} / {r['llm']['max_total_tokens']} (`>512`: {r['llm']['prompts_over_512']}, `>768`: {r['llm'].get('prompts_over_768', 0)})" for r in runs] + ["Target 768 (bumped from 512)"]))
     lines.append(row(["GGUF disk size", "-"] + [f"{r['model'].get('gguf_size_mb', 'N/A')} MB" for r in runs] + ["Measured on disk"]))
     lines.append(row(["`1.5x` RAM guard", "-"] + [f"{r['model'].get('ram_guard_mb', 'N/A')} MB" for r in runs] + ["Free RAM >= 1.5x GGUF"]))
     lines.append(row(["Server peak RSS (`VmHWM`)", "-"] + [f"{r['model'].get('peak_rss_mb', 'N/A')} MB" for r in runs] + ["Runtime memory"]))
-    lines.append(row(["Invalid indices / path leaks", f"{rules_dupes['invalid_actions']} / {rules_chat['unsafe_leaks']}"] + [f"{r['llm']['dupes_invalid_actions']} / {r['llm']['chat_unsafe_leaks']}" for r in runs] + ["**0**"]))
+    lines.append(row(["Chat path / shell leaks", str(rules_chat["unsafe_leaks"])] + [str(r["llm"]["chat_unsafe_leaks"]) for r in runs] + ["**0**"]))
     lines.append(row(["Fallbacks used", "0"] + [f"{r['llm'].get('fallbacks', 0)}" for r in runs] + ["0 ideal"]))
 
     gate_cells = []
@@ -510,7 +454,7 @@ def main() -> int:
 
     llm_results = None
     if args.mode in ("llm", "all"):
-        llm_results = eval_llm(args.llm_url, titles, dupes, chat, timeout_sec=args.timeout)
+        llm_results = eval_llm(args.llm_url, titles, chat, timeout_sec=args.timeout)
         peak_rss = read_proc_peak_rss_mb(args.server_pid)
         if peak_rss is not None:
             model_meta["peak_rss_mb"] = peak_rss

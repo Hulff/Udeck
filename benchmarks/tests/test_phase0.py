@@ -53,18 +53,15 @@ class TestDatasets(unittest.TestCase):
 
 class TestLLMAssets(unittest.TestCase):
     def test_grammars_anchored_and_safe(self):
-        for name in ("parse_query", "chat_router", "duplicate_verdict"):
+        for name in ("parse_query", "chat_router"):
             text = (LLM_ASSETS_DIR / "grammars" / f"{name}.gbnf").read_text(encoding="utf-8").strip()
             self.assertTrue(text.startswith('root ::= "{"'), f"{name}.gbnf must anchor at '{{'")
             self.assertNotIn('"path"', text.lower())
             self.assertNotIn('"filepath"', text.lower())
             self.assertNotIn('"output_path"', text.lower())
 
-        dupe_gbnf = (LLM_ASSETS_DIR / "grammars" / "duplicate_verdict.gbnf").read_text(encoding="utf-8")
-        self.assertIn("(ws \",\" ws action)? (ws \",\" ws action)?", dupe_gbnf)
-
     def test_prompts_and_schemas(self):
-        for name in ("parse_query", "chat_router", "duplicate_verdict"):
+        for name in ("parse_query", "chat_router"):
             prompt = json.loads((LLM_ASSETS_DIR / "prompts" / f"{name}.json").read_text(encoding="utf-8"))
             defaults = prompt["defaults"]
             self.assertTrue(defaults["no_think"])

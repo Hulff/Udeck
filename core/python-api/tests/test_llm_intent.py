@@ -144,7 +144,7 @@ def test_eval_payload_matches_production_album_intent_request() -> None:
 def test_runtime_and_all_evaluated_tasks_share_server_context() -> None:
     context = expected_server_context()
     assert context == AppConfig().target_ctx == 1024
-    for task in ("album_intent", "parse_query", "chat_router", "duplicate_verdict"):
+    for task in ("album_intent", "parse_query", "chat_router"):
         assert load_task(task)["prompt"]["defaults"]["target_ctx"] == context
 
 

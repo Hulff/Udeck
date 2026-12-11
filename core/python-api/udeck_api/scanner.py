@@ -11,6 +11,7 @@ from rapidfuzz import fuzz
 
 from .covers import has_embedded_cover
 from .db import Database
+from .duplicate_rules import duplicate_verdict
 from .media import fingerprint_audio, probe_audio
 from .rules import clean_title_noise, detect_is_live, evaluate_duplicate_group, normalize_text
 from .trash import _read_audio_tags
@@ -169,7 +170,10 @@ def find_duplicate_groups(db: Database) -> list[dict[str, Any]]:
         for idx, c in enumerate(copies):
             c["is_live"] = eval_res["is_live"][idx]
 
-        winner_idx = eval_res["rule_winner_index"]
+        verdict = duplicate_verdict(copies)
+        assert verdict is not None
+        winner_idx = verdict["keep_index"]
+        suggested_trash_indices = [action["target_index"] for action in verdict["actions"]]
         group_id = hashlib.sha1("|".join(sorted(t["id"] for t in cluster)).encode()).hexdigest()[:12]
         groups.append(
             {
@@ -179,8 +183,8 @@ def find_duplicate_groups(db: Database) -> list[dict[str, Any]]:
                 "copies": copies,
                 "rule_winner_id": cluster[winner_idx]["id"],
                 "rule_winner_index": winner_idx,
-                "suggested_trash_indices": eval_res["suggested_trash_indices"],
-                "llm_verdict": None,
+                "suggested_trash_indices": suggested_trash_indices,
+                "verdict": verdict,
             }
         )
 
