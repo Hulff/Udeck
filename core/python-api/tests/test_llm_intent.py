@@ -356,12 +356,17 @@ def test_llm_fallbacks_on_timeout_invalid_json_ram_guard_and_settings_persistenc
 
 
 def test_default_config_autodiscovers_bundled_model_and_protects_delete(tmp_path: Path, monkeypatch) -> None:
+    from udeck_api import config as config_module
+
     monkeypatch.delenv("UDECK_MODEL_DIR", raising=False)
     monkeypatch.delenv("UDECK_MODEL_NAME", raising=False)
     monkeypatch.delenv("UDECK_MODEL_FILE", raising=False)
 
-    bundled_model = REPO_ROOT / "packages" / "llm-assets" / "model" / "udeck-intent-0.6b-Q4_K_M.gguf"
-    assert bundled_model.is_file()
+    fake_repo_root = tmp_path / "repo"
+    bundled_model = fake_repo_root / "packages" / "llm-assets" / "model" / "udeck-intent-0.6b-Q4_K_M.gguf"
+    bundled_model.parent.mkdir(parents=True)
+    bundled_model.write_bytes(b"fake gguf")
+    monkeypatch.setattr(config_module, "REPO_ROOT", fake_repo_root)
 
     cfg = AppConfig(
         token="tok",
