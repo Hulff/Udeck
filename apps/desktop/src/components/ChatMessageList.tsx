@@ -32,7 +32,6 @@ import {
 import { CoverImage } from "./CoverImage";
 import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
-import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
 import { Source, Sources, SourcesContent, SourcesTrigger } from "./ai-elements/sources";
 
 interface ChatMessageListProps {
@@ -51,7 +50,7 @@ interface ChatMessageListProps {
   onUpdateEmptyAlbumArtist: (messageId: string, artist: string) => void;
   onRetryEmptyAlbumSearch: (message: AppChatMessage, artist: string) => void;
   onSelectArtistCandidate: (message: AppChatMessage, artist: ArtistCandidate) => void;
-  onSelectLatestChoice: (message: AppChatMessage, kind: "release" | "tracks" | "albums") => void;
+  onSelectLatestChoice: (message: AppChatMessage, kind: "tracks" | "albums") => void;
   onSelectClarificationOption?: (message: AppChatMessage, option: ClarificationOption) => void;
   onRetryBatchFailed?: (batchId: string, messageId: string) => void;
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
@@ -70,6 +69,7 @@ interface ChatMessageListProps {
   getCandidateAudioPreview?: (candidateId: string, signal?: AbortSignal) => Promise<Blob>;
   getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
   replaceTarget?: { trackId: string; title: string; artist: string; album?: string } | null;
+  onCorrectIntentChip?: (message: AppChatMessage, key: string, value: string) => void;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -98,24 +98,33 @@ function formatCandidateDate(cand: AlbumCandidate): string {
   return cand.year ? String(cand.year) : "";
 }
 
-function renderAiElements(msg: AppChatMessage, llmActive = false) {
-  const hasReasoning = Boolean(msg.reasoning && msg.reasoning.trim());
-  const showLiveReasoning = Boolean(msg.loading && llmActive && !hasReasoning);
+function renderAiElements(msg: AppChatMessage, onCorrectIntentChip?: ChatMessageListProps["onCorrectIntentChip"]) {
   const sources = msg.sources ?? [];
   const hasSources = sources.length > 0;
-  if (!hasReasoning && !showLiveReasoning && !hasSources) return null;
+  const summary = msg.actionSummary;
+  if (!summary && !hasSources) return null;
 
   return (
     <div className="grid gap-2" data-testid={`ai-elements-${msg.id}`}>
-      {(hasReasoning || showLiveReasoning) && (
-        <Reasoning
-          isStreaming={Boolean(msg.loading)}
-          durationMs={msg.reasoningDurationMs ?? undefined}
-        >
-          <ReasoningTrigger />
-          {hasReasoning && <ReasoningContent>{msg.reasoning}</ReasoningContent>}
-        </Reasoning>
-      )}
+      {summary && <details open className="rounded-[10px] border border-border bg-surface px-3 py-2" data-testid="action-summary">
+        <summary className="cursor-pointer text-[13px] font-semibold text-text">O que o Udeck fez</summary>
+        <div className="grid gap-2 pt-2">
+          {summary.chips.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Entendi">
+            {summary.chips.map((chip) => <div key={chip.key} className="grid gap-1 rounded-[10px] bg-bg border border-border p-2 text-[11px] text-text-muted">
+              <span>{chip.label}: <strong className="font-medium text-text">{chip.value}</strong></span>
+              {onCorrectIntentChip && <form className="flex flex-wrap gap-1" onSubmit={(event) => {
+                event.preventDefault();
+                const input = event.currentTarget.elements.namedItem("value");
+                if (input instanceof HTMLInputElement) onCorrectIntentChip(msg, chip.key, input.value);
+              }}>
+                <input aria-label={`Corrigir ${chip.label}`} name="value" className="min-h-[44px] w-32 rounded border border-border bg-surface px-2 text-text" defaultValue={chip.value} />
+                <button type="submit" className="secondary-button min-h-[44px] px-2">Aplicar</button>
+              </form>}
+            </div>)}
+          </div>}
+          {summary.steps.length > 0 && <ol className="m-0 grid gap-1 pl-5 text-[12px] text-text-muted">{summary.steps.map((step, index) => <li key={`${step.key}-${index}`}>{step.label}{step.detail ? ` · ${step.detail}` : ""}</li>)}</ol>}
+        </div>
+      </details>}
       {hasSources && (
         <Sources>
           <SourcesTrigger count={sources.length} />
@@ -170,6 +179,7 @@ export function ChatMessageList({
   getCandidateAudioPreview,
   getCandidateEmbed,
   replaceTarget = null,
+  onCorrectIntentChip,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
@@ -526,7 +536,7 @@ export function ChatMessageList({
                       })}
                     </div>
                   )}
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   {msgEvents.length > 0 && (
                     <div className="grid gap-1">
                       <button
@@ -576,7 +586,7 @@ export function ChatMessageList({
                       </p>
                     </div>
                   </div>
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   {!msg.emptyQueryPrompt && !msg.unsupportedModeMessage && (
                     <div className="flex justify-end">
                       <button
@@ -595,7 +605,7 @@ export function ChatMessageList({
 
             // Loading state for pending turn
             if (msg.loading) {
-              const aiElements = renderAiElements(msg);
+              const aiElements = renderAiElements(msg, onCorrectIntentChip);
               return (
                 <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
                   <div className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5">
@@ -622,7 +632,7 @@ export function ChatMessageList({
                       </div>
                     </div>
                   )}
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
                     <div>
                       <h2 className="text-[16px] font-semibold text-text">Qual álbum você quer revisar?</h2>
@@ -719,7 +729,7 @@ export function ChatMessageList({
               const artistDraft = albumArtistDrafts[msg.id] ?? "";
               return (
                 <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   <form
                     className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                     onSubmit={(e) => {
@@ -762,7 +772,7 @@ export function ChatMessageList({
                   data-testid={`app-turn-${msg.id}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">
                       {msg.artistFuzzyFallback
@@ -795,18 +805,17 @@ export function ChatMessageList({
 
             if (msg.pendingLatestChoice) {
               const choice = msg.pendingLatestChoice;
-              const tracksCount = choice.count && choice.count > 1 ? choice.count : 5;
               return (
                 <div
                   key={msg.id}
                   data-testid={`app-turn-${msg.id}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">{choice.artist.name}</h2>
                     <p className="text-[13px] text-text-muted mt-0.5">
-                      Você prefere o último lançamento, os últimos álbuns ou as últimas faixas?
+                      Você prefere as músicas mais recentes ou os álbuns mais recentes?
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -814,9 +823,9 @@ export function ChatMessageList({
                       type="button"
                       className="primary-button min-h-[44px]"
                       disabled={!isLatestInteractive || busy}
-                      onClick={() => onSelectLatestChoice(msg, "release")}
+                      onClick={() => onSelectLatestChoice(msg, "tracks")}
                     >
-                      Último lançamento
+                      Músicas
                     </button>
                     <button
                       type="button"
@@ -824,15 +833,7 @@ export function ChatMessageList({
                       disabled={!isLatestInteractive || busy}
                       onClick={() => onSelectLatestChoice(msg, "albums")}
                     >
-                      Últimos álbuns
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-button min-h-[44px]"
-                      disabled={!isLatestInteractive || busy}
-                      onClick={() => onSelectLatestChoice(msg, "tracks")}
-                    >
-                      Últimas {tracksCount} faixas
+                      Álbum
                     </button>
                   </div>
                 </div>
@@ -847,7 +848,7 @@ export function ChatMessageList({
                   data-testid={`clarification-card-${msg.id}`}
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
-                  {renderAiElements(msg)}
+                  {renderAiElements(msg, onCorrectIntentChip)}
                   <div>
                     <h2 className="text-[16px] font-semibold text-text">Qual opção você quis dizer?</h2>
                     <p className="text-[13px] text-text-muted mt-0.5">{clarification.question}</p>
@@ -899,7 +900,7 @@ export function ChatMessageList({
                     </pre>
                   )}
                 </div>
-                {renderAiElements(msg)}
+                {renderAiElements(msg, onCorrectIntentChip)}
 
                 {shownResults.length === 0 ? (
                   <div className="rounded-[12px] border border-border bg-surface p-4 mt-3 grid gap-3">

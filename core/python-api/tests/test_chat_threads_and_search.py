@@ -101,6 +101,14 @@ def test_chat_thread_persistence_strips_heavy_fields_enforces_limits_and_archive
             "timestamp": now_ms - 4000,
             "status": "pending",
             "outcome": "Plano pronto",
+            "actionSummary": {
+                "chips": [
+                    {"key": "artist", "label": "Artista", "value": "<img src=x onerror=alert(1)>", "path": "/private/file"},
+                    {"key": "unknown", "label": "Ignorar", "value": "no"},
+                ],
+                "steps": [{"key": "catalog", "label": "Consultei o catálogo", "detail": "2 resultados", "url": "https://private.invalid"}],
+                "reasoning": "Não deve ser persistido",
+            },
             # Heavy payload fields that must be stripped on SQLite persistence
             "results": [{"id": "big-res", "title": "Heavy"}],
             "albumCandidates": [{"release_group_id": "rg-1", "title": "Heavy"}],
@@ -125,6 +133,10 @@ def test_chat_thread_persistence_strips_heavy_fields_enforces_limits_and_archive
     assert "results" not in m2_saved
     assert "albumCandidates" not in m2_saved
     assert m2_saved["outcome"] == "Plano pronto"
+    assert m2_saved["actionSummary"] == {
+        "chips": [{"key": "artist", "label": "Artista", "value": "<img src=x onerror=alert(1)>"}],
+        "steps": [{"key": "catalog", "label": "Consultei o catálogo", "detail": "2 resultados"}],
+    }
 
     # Archive moves active thread into read-only archived list and clears active
     arch_resp = client.post("/api/chat/thread/archive")

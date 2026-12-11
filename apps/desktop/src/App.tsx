@@ -70,6 +70,7 @@ import { mockEngine, type PrototypeEngine, type PrototypePlaybackEngine } from "
 import { HttpEngine } from "./engine/httpEngine";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
 import { ChatMessageList } from "./components/ChatMessageList";
+import { buildIntentSummaryChips } from "./lib/intentSummary";
 import { ChatSidebarSection } from "./components/ChatSidebarSection";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
@@ -1201,25 +1202,29 @@ export function App({
     );
   }
 
-  function recordActionStep(appMsgId: string, requestId: string, step: { key: "catalog" | "library" | "plan"; label: string; detail?: string }) {
+  function recordActionStep(appMsgId: string, requestId: string, step: { key: "intent" | "catalog" | "library" | "plan"; label: string; detail?: string }) {
     updateAppMessage(appMsgId, requestId, (msg) => {
       const steps = msg.actionSummary?.steps ?? [];
-      if (steps.some((current) => current.key === step.key && current.label === step.label)) return msg;
-      return { ...msg, actionSummary: { chips: msg.actionSummary?.chips ?? [], steps: [...steps, step] } };
+      const existingIndex = steps.findIndex((current) => current.key === step.key);
+      const nextSteps = existingIndex < 0
+        ? [...steps, step]
+        : steps.map((current, index) => index === existingIndex ? step : current);
+      return { ...msg, actionSummary: { chips: msg.actionSummary?.chips ?? [], steps: nextSteps } };
     });
   }
 
   function handleCorrectIntentChip(msg: AppChatMessage, key: string, value: string) {
     const cleanValue = value.trim();
     const chips = (msg.actionSummary?.chips ?? []).map((chip) => chip.key === key ? { ...chip, value: cleanValue } : chip);
-    const query = chips.filter((chip) => ["artist", "track", "album"].includes(chip.key) && chip.value.trim()).map((chip) => chip.value.trim()).join(" ");
+    const query = chips.filter((chip) => ["artist", "track", "tracks", "album"].includes(chip.key) && chip.value.trim()).map((chip) => chip.value.trim()).join(" ");
     if (!query) return;
     abortAllInFlight();
     const nextReqId = makeId("req");
     const ctrl = new AbortController();
     inFlightControllersRef.current.set(nextReqId, ctrl);
     activeTurnRequestIdRef.current = nextReqId;
-    updateAppMessageById(msg.id, (current) => ({ ...current, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined, actionSummary: { chips, steps: [] } }));
+    const intentStep = msg.actionSummary?.steps.find((step) => step.key === "intent");
+    updateAppMessageById(msg.id, (current) => ({ ...current, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined, actionSummary: { chips, steps: intentStep ? [intentStep] : [] } }));
     void runTrackSearchForMessage(msg.id, nextReqId, query, { signal: ctrl.signal, searchBaseQuery: query }).finally(() => inFlightControllersRef.current.delete(nextReqId));
   }
 
@@ -1994,6 +1999,7 @@ export function App({
         return;
       }
       if (opts?.messageId && opts?.requestId) {
+        recordActionStep(opts.messageId, opts.requestId, { key: "plan", label: "Montei um plano", detail: `${planRes.total_count} ${planRes.total_count === 1 ? "faixa" : "faixas"}` });
         updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
           ...msg,
           loading: false,
@@ -2052,6 +2058,17 @@ export function App({
     try {
       const latest = await engine.getArtistLatest(artist.id, count, kind, false, false, turnBinding?.signal);
       if (isStale()) return;
+      const latestIsAlbums = kind === "albums" || latest.kind === "albums";
+      const latestResultCount = latestIsAlbums ? latest.albums?.length ?? 0 : latest.tracks.length;
+      if (turnBinding) {
+        recordActionStep(turnBinding.messageId, turnBinding.requestId, {
+          key: "catalog",
+          label: "Consultei o catálogo de lançamentos",
+          detail: `${latestResultCount} ${latestIsAlbums
+            ? latestResultCount === 1 ? "álbum" : "álbuns"
+            : latestResultCount === 1 ? "faixa" : "faixas"}`,
+        });
+      }
       if (kind === "albums" || latest.kind === "albums") {
         if (turnBinding) {
           updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
@@ -2085,6 +2102,7 @@ export function App({
       });
       if (isStale()) return;
       if (turnBinding) {
+        recordActionStep(turnBinding.messageId, turnBinding.requestId, { key: "plan", label: "Montei um plano", detail: `${planRes.total_count} ${planRes.total_count === 1 ? "faixa" : "faixas"}` });
         updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
           ...msg,
           loading: false,
@@ -2164,6 +2182,7 @@ export function App({
         audio_format: preferredFormat,
       });
       if (isStaleTurn(requestId, signal)) return;
+      recordActionStep(appMsgId, requestId, { key: "plan", label: "Montei um plano", detail: `${planRes.items.length} ${planRes.items.length === 1 ? "faixa" : "faixas"}` });
 
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
@@ -2304,8 +2323,12 @@ export function App({
       const found = await engine.search(effectiveQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
       if (isStaleTurn(requestId, opts?.signal)) return;
       recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de faixas", detail: `${found.length} ${found.length === 1 ? "resultado" : "resultados"}` });
-      const inLibraryCount = found.filter((item) => item.already_in_library).length;
-      recordActionStep(appMsgId, requestId, { key: "library", label: "Comparei com a biblioteca", detail: `${inLibraryCount} já ${inLibraryCount === 1 ? "está" : "estão"} na biblioteca` });
+      const libraryMatchCount = found.filter((item) => item.similar_in_library).length;
+      recordActionStep(appMsgId, requestId, {
+        key: "library",
+        label: "Comparei com a biblioteca",
+        detail: `${libraryMatchCount} ${libraryMatchCount === 1 ? "resultado tem" : "resultados têm"} correspondência parecida`,
+      });
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
       const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
@@ -2395,6 +2418,8 @@ export function App({
         slotOverrides?.signal,
       );
       if (isStaleTurn(requestId, slotOverrides?.signal)) return;
+      const catalogMatches = res.candidates.length + (res.other_candidates?.length ?? 0);
+      recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de álbuns", detail: `${catalogMatches} ${catalogMatches === 1 ? "resultado" : "resultados"}` });
       const primary = res.candidates.slice(0, 5);
       const other = res.other_candidates ?? [];
       const cleanAlbum = res.query.album || albumText.trim();
@@ -2485,6 +2510,7 @@ export function App({
     try {
       const res = await engine.searchArtists(artistText.trim(), false, signal);
       if (isStaleTurn(requestId, signal)) return;
+      recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de artistas", detail: `${res.artists.length} ${res.artists.length === 1 ? "artista" : "artistas"}` });
       const artistSource: AppChatSource = {
         id: "musicbrainz-artist-search",
         provider: "musicbrainz",
@@ -2638,18 +2664,10 @@ export function App({
         opts?.signal,
       );
       if (isStaleTurn(requestId, opts?.signal)) return;
-      const slot = proposal.slots;
-      const chips = [
-        ...(slot.artist ? [{ key: "artist", label: "Artista", value: slot.artist }] : []),
-        ...(slot.track ? [{ key: "track", label: "Faixa", value: slot.track }] : []),
-        ...(slot.album ? [{ key: "album", label: "Álbum", value: slot.album }] : []),
-        ...(slot.kind ? [{ key: "kind", label: "Tipo", value: slot.kind === "albums" ? "álbuns" : slot.kind === "tracks" ? "músicas" : "lançamento" }] : []),
-        ...(slot.count != null ? [{ key: "count", label: "Quantidade", value: String(slot.count) }] : []),
-        ...((slot.exclude?.length ?? 0) > 0 ? [{ key: "exclude", label: "Excluir faixas", value: slot.exclude!.join(", ") }] : []),
-      ];
+      const chips = buildIntentSummaryChips(proposal);
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
-        actionSummary: { chips, steps: [{ key: "catalog", label: `Interpretei o pedido com ${proposal.source === "llm" ? "o modelo local" : proposal.source === "rules" ? "regras locais" : "o modo selecionado"}` }] },
+        actionSummary: { chips, steps: [{ key: "intent", label: `Origem da interpretação: ${proposal.source === "llm" ? "modelo local" : proposal.source === "rules" ? "regras locais" : "modo selecionado"}` }] },
       }));
       if (proposal.fallback_notice) {
         notify.info({
@@ -2661,7 +2679,7 @@ export function App({
 
       if (proposal.fallback_source === "youtube_top3" && (proposal.fallback_candidates?.length ?? 0) > 0) {
         const fallbackCandidates = proposal.fallback_candidates!.slice(0, 3);
-        const normalizedQuery = proposal.slots.track || stripped;
+        const normalizedQuery = stripped;
         const cmd = `Buscar ${fallbackCandidates.length} ${fallbackCandidates.length === 1 ? "resultado" : "resultados"} para “${normalizedQuery}”`;
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
@@ -2794,7 +2812,7 @@ export function App({
         return;
       }
 
-      const normalizedTrackQuery = proposal.slots.track || stripped;
+      const normalizedTrackQuery = stripped;
       await runTrackSearchForMessage(appMsgId, requestId, normalizedTrackQuery, {
         refresh: opts?.refresh,
         signal: opts?.signal,
@@ -4395,6 +4413,7 @@ export function App({
                     resolveMessageTrackIds={resolveMessageTrackIds}
                     getCandidateAudioPreview={getCandidateAudioPreview}
                     getCandidateEmbed={getCandidateEmbed}
+                    onCorrectIntentChip={handleCorrectIntentChip}
                     replaceTarget={replaceTarget}
                   />
                 )}

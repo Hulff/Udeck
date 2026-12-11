@@ -1372,7 +1372,10 @@ def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatc
         r_artist = client.post("/api/intent/parse", json={"text": "Djavan"}, headers=headers)
         assert r_artist.status_code == 200
         body_artist = r_artist.json()
-        assert body_artist["clarification"] == "Você quer ver lançamentos de Djavan ou buscar como música?"
+        assert body_artist["clarification"] == (
+            "Encontrei correspondência de artista para “Djavan”. "
+            "Você quer ver lançamentos ou buscar música com a grafia original?"
+        )
         opts = body_artist["clarification_options"]
         assert len(opts) == 2
         assert opts[0] == {
@@ -1417,6 +1420,110 @@ def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatc
         assert r_err.status_code == 200
         assert r_err.json()["intent"] == "search_track"
         assert r_err.json()["clarification_options"] == []
+
+
+def test_artist_alias_suggestion_keeps_japanese_name_and_original_search_option(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        name_suggestion_threshold=90.0,
+    )
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    seen_queries: list[str] = []
+
+    def fake_search_artists(query: str, limit: int = 8, refresh: bool = False):
+        seen_queries.append(query)
+        return {
+            "query": query,
+            "artists": [
+                {"id": "artist-bts", "name": "BTS", "score": 96, "country": "KR", "begin_year": 2013, "disambiguation": None}
+            ],
+            "fuzzy_fallback": True,
+            "cached": False,
+        }
+
+    monkeypatch.setattr(app.state.albums, "search_artists", fake_search_artists)
+    original = "방탄소년단"
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "quick"}, headers=headers)
+        response = client.post("/api/intent/parse", json={"text": original}, headers=headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert seen_queries == [original]
+    assert body["slots"]["track"] == original
+    assert body["clarification"] == (
+        f"Encontrei correspondência de artista para “{original}”. "
+        "Você quer ver lançamentos ou buscar música com a grafia original?"
+    )
+    assert body["clarification_options"][0]["artist"] == original
+    assert body["clarification_options"][1]["query"] == original
+
+
+def test_local_library_name_match_precedes_musicbrainz_and_keeps_user_spelling(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    app.state.db.upsert_track(
+        {
+            "id": "track-local-name",
+            "path": str(tmp_path / "music" / "tempo-perdido.m4a"),
+            "title": "Tempo Perdido",
+            "artist": "Legião Urbana",
+            "album": "Dois",
+        }
+    )
+    mb_calls: list[str] = []
+
+    def fake_search_artists(query: str, **_kwargs):
+        mb_calls.append(query)
+        raise AssertionError("local exact artist match must precede MusicBrainz")
+
+    monkeypatch.setattr(app.state.albums, "search_artists", fake_search_artists)
+    headers = {"Authorization": "Bearer tok"}
+    original = "LEGIAO URBANA"
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "quick"}, headers=headers)
+        response = client.post("/api/intent/parse", json={"text": original}, headers=headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert mb_calls == []
+    assert body["clarification_options"][0]["id"] == "library_artist_latest"
+    assert body["clarification_options"][0]["artist"] == original
+    assert body["clarification_options"][1]["query"] == original
+
+
+def test_model_cannot_translate_or_rewrite_artist_or_title_slots(tmp_path: Path, monkeypatch) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    original = "봄날 da 방탄소년단"
+    monkeypatch.setattr(
+        app.state.llm,
+        "parse_album_intent",
+        lambda *_args, **_kwargs: (
+            IntentProposal(
+                intent="search_track",
+                slots=IntentSlots(track="Spring Day", artist="BTS"),
+                source="llm",
+            ),
+            None,
+        ),
+    )
+    headers = {"Authorization": "Bearer tok"}
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "llm"}, headers=headers)
+        response = client.post("/api/intent/parse", json={"text": original}, headers=headers)
+
+    assert response.status_code == 200
+    slots = response.json()["slots"]
+    assert slots["track"] == original
+    assert slots["artist"] is None
 
 
 def test_track_identified_album_reference_resolves_via_musicbrainz(tmp_path: Path, monkeypatch) -> None:

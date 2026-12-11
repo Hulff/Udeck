@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,7 @@ if str(API_ROOT) not in sys.path:
 from udeck_api.albums import MusicBrainzClient, RateLimiter  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
+from udeck_api.rules import normalize_name_for_comparison, original_name_text  # noqa: E402
 
 
 def _make_client_with_transport(tmp_path: Path, handler, sleeper=None, rate_limiter=None):
@@ -40,6 +42,7 @@ def test_find_album_for_track_uses_matching_musicbrainz_recording(tmp_path: Path
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("/recording")
         assert 'recording:"Karma Police"' in request.url.params["query"]
+        assert 'alias:"Karma Police"' in request.url.params["query"]
         assert 'artist:"Radiohead"' in request.url.params["query"]
         return httpx.Response(
             200,
@@ -68,6 +71,55 @@ def test_find_album_for_track_uses_matching_musicbrainz_recording(tmp_path: Path
     app = _make_client_with_transport(tmp_path, handler)
     result = app.state.albums.find_album_for_track("Karma Police", "Radiohead")
     assert result == {"album": "OK Computer", "artist": "Radiohead"}
+
+
+def test_name_comparison_folds_only_case_and_accents_and_keeps_original_span() -> None:
+    assert normalize_name_for_comparison("Legião Urbana") == normalize_name_for_comparison("LEGIAO URBANA")
+    assert normalize_name_for_comparison("THE BEATLES") == normalize_name_for_comparison("The Beatles")
+    assert normalize_name_for_comparison("宇多田ヒカル") == normalize_name_for_comparison("宇多田ヒカル")
+    assert normalize_name_for_comparison("방탄소년단") == normalize_name_for_comparison("방탄소년단")
+    assert normalize_name_for_comparison("AC/DC") != normalize_name_for_comparison("AC DC")
+    assert original_name_text("Quero tocar LEGIAO URBANA", "Legião Urbana") == "LEGIAO URBANA"
+    assert original_name_text("宇多田ヒカル First Love", "宇多田ヒカル") == "宇多田ヒカル"
+    assert original_name_text("방탄소년단 봄날", "BTS") is None
+
+
+def test_find_album_for_track_matches_musicbrainz_title_alias_without_rewriting_query(tmp_path: Path) -> None:
+    queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = request.url.params["query"]
+        queries.append(query)
+        assert 'recording:"봄날" OR alias:"봄날"' in query
+        assert 'artist:"방탄소년단"' in query
+        return httpx.Response(
+            200,
+            json={
+                "recordings": [
+                    {
+                        "score": 96,
+                        "title": "Spring Day",
+                        "artist-credit": [{"name": "BTS", "joinphrase": ""}],
+                        "releases": [
+                            {
+                                "title": "You Never Walk Alone",
+                                "release-group": {"title": "You Never Walk Alone"},
+                                "artist-credit": [{"name": "BTS", "joinphrase": ""}],
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+
+    app = _make_client_with_transport(tmp_path, handler)
+    assert app.state.albums.find_album_for_track("봄날", "방탄소년단") == {
+        "album": "You Never Walk Alone",
+        "artist": "BTS",
+    }
+    # Same original lookup is cached; no second network request or rewritten query.
+    assert app.state.albums.find_album_for_track("봄날", "방탄소년단")["album"] == "You Never Walk Alone"
+    assert len(queries) == 1
 
 
 def test_search_ambiguous_album_multiple_artists(tmp_path: Path) -> None:
@@ -764,14 +816,14 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
         q = request.url.params.get("query", "")
         limit = request.url.params.get("limit", "")
         seen_queries.append((q, limit))
-        if q == 'artist:"Polyphia"':
+        if q == '(artist:"Polyphia" OR alias:"Polyphia")':
             return httpx.Response(
                 200,
                 json={"artists": [{"id": "art-poly", "name": "Polyphia", "country": "US", "score": 100}]},
             )
-        if q == 'artist:"Poliphia"':
+        if q == '(artist:"Poliphia" OR alias:"Poliphia")':
             return httpx.Response(200, json={"artists": []})
-        if q == "artist:(Poliphia~)":
+        if q == '(artist:(Poliphia~) OR alias:(Poliphia~))':
             return httpx.Response(
                 200,
                 json={
@@ -783,7 +835,7 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
                     ]
                 },
             )
-        if q == 'artist:"Bo"':
+        if q == '(artist:"Bo" OR alias:"Bo")':
             return httpx.Response(200, json={"artists": []})
         if q == "Bo":
             return httpx.Response(
@@ -802,7 +854,7 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
         assert ebody["fuzzy_fallback"] is False
         assert ebody["cached"] is False
         assert [a["id"] for a in ebody["artists"]] == ["art-poly"]
-        assert seen_queries == [('artist:"Polyphia"', "8")]
+        assert seen_queries == [('(artist:"Polyphia" OR alias:"Polyphia")', "8")]
 
         # Exact empty -> 1 fuzzy fallback query limited to top 3 with fuzzy_fallback=True
         seen_queries.clear()
@@ -812,7 +864,7 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
         assert fbody["fuzzy_fallback"] is True
         assert fbody["cached"] is False
         assert [a["id"] for a in fbody["artists"]] == ["art-poly", "art-2", "art-3"]
-        assert seen_queries == [('artist:"Poliphia"', "8"), ("artist:(Poliphia~)", "3")]
+        assert seen_queries == [('(artist:"Poliphia" OR alias:"Poliphia")', "8"), ('(artist:(Poliphia~) OR alias:(Poliphia~))', "3")]
 
         # Cached fuzzy fallback does not trigger new MB requests
         seen_queries.clear()
@@ -829,7 +881,7 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
         assert short.status_code == 200
         assert short.json()["fuzzy_fallback"] is True
         assert [a["id"] for a in short.json()["artists"]] == ["art-bo"]
-        assert seen_queries == [('artist:"Bo"', "8"), ("Bo", "3")]
+        assert seen_queries == [('(artist:"Bo" OR alias:"Bo")', "8"), ("Bo", "3")]
 
         # Both exact and fuzzy empty -> empty list
         seen_queries.clear()
@@ -838,9 +890,54 @@ def test_artist_search_fuzzy_fallback_and_empty_handling(tmp_path: Path) -> None
         assert empty.json()["artists"] == []
         assert empty.json()["fuzzy_fallback"] is True
         assert seen_queries == [
-            ('artist:"Artista Totalmente Inexistente"', "8"),
-            ("artist:(Artista~ Totalmente~ Inexistente~)", "3"),
+            ('(artist:"Artista Totalmente Inexistente" OR alias:"Artista Totalmente Inexistente")', "8"),
+            ('(artist:(Artista~ Totalmente~ Inexistente~) OR alias:(Artista~ Totalmente~ Inexistente~))', "3"),
         ]
+
+
+@pytest.mark.parametrize(
+    ("user_name", "comparison_variant", "catalog_name"),
+    [
+        ("Legião Urbana", "LEGIAO URBANA", "Legiao Urbana"),
+        ("The Beatles", "THE BEATLES", "Beatles"),
+        ("宇多田ヒカル", "宇多田ヒカル", "Hikaru Utada"),
+        ("방탄소년단", "방탄소년단", "BTS"),
+    ],
+    ids=["portuguese", "english", "japanese", "korean"],
+)
+def test_artist_alias_search_keeps_original_query_for_pt_en_ja_ko(
+    tmp_path: Path, user_name: str, comparison_variant: str, catalog_name: str
+) -> None:
+    seen_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = request.url.params.get("query", "")
+        seen_queries.append(query)
+        assert "alias:" in query
+        return httpx.Response(
+            200,
+            json={"artists": [{"id": "artist-1", "name": catalog_name, "score": 97}]},
+        )
+
+    app = _make_client_with_transport(tmp_path, handler)
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/artists/search",
+            params={"q": user_name},
+            headers={"Authorization": "Bearer tok"},
+        )
+        cached_response = client.get(
+            "/api/artists/search",
+            params={"q": comparison_variant},
+            headers={"Authorization": "Bearer tok"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["query"] == user_name
+    assert body["artists"][0]["name"] == catalog_name
+    assert seen_queries == [f'(artist:"{user_name}" OR alias:"{user_name}")']
+    assert cached_response.json()["cached"] is True
+    assert cached_response.json()["query"] == comparison_variant
 
 
 def test_resolve_release_youtube_playlist_extracts_free_streaming_and_never_persists_to_sqlite(

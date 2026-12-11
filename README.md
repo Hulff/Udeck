@@ -27,7 +27,7 @@ Specifications:
 - **Thread persistence & diagnostics:** Active/archived chat threads persist in SQLite (`GET/PUT/DELETE /api/chat/thread`, `POST /api/chat/thread/archive`), and optional intent fallthrough corrections are logged via `POST /api/intent/diagnostic/{diag_id}`.
 
 ### MusicBrainz Discovery & Batch Downloads
-- **MusicBrainz WS v2 resolver (`udeck_api/albums.py`):** Resolves albums (`GET /api/albums/search`, `GET /api/albums/{release_group_id}/tracks`) and artist latest releases (`GET /api/artists/search`, `GET /api/artists/{artist_id}/latest`) with strict `1 req/s` rate limiting, retry backoff, Lucene query escaping, fuzzy title matching (`UDECK_ALBUM_FUZZY_THRESHOLD`, default `70.0`), and SQLite `album_cache` (7-day default TTL).
+- **MusicBrainz WS v2 resolver (`udeck_api/albums.py`):** Resolves albums (`GET /api/albums/search`, `GET /api/albums/{release_group_id}/tracks`) and artist latest releases (`GET /api/artists/search`, `GET /api/artists/{artist_id}/latest`) with strict `1 req/s` rate limiting, retry backoff, artist and recording alias search, fuzzy matching thresholds, and SQLite `album_cache` (7-day default TTL). User spelling stays in search queries; comparisons fold case and accents only.
 - **Batch execution & Download Review (`needs_review`):** `POST /api/albums/plan` -> `POST /api/albums/confirm` queues concurrent `yt-dlp` + `ffmpeg` jobs (`JobManager` in `udeck_api/jobs.py`, SSE updates on `/api/downloads/events`) with batch `cancel` (`POST /api/batches/{batch_id}/cancel`) and `retry` (`POST /api/batches/{batch_id}/retry`). Ambiguous, duration-mismatched, or already-owned YouTube matches pause in `needs_review` using opaque TTL candidate tokens (`CandidateSourceStore`) and resolve in-chat via `ReviewJobCard` -> `POST /api/jobs/{job_id}/resolve` (`pick`, `refine`, `retry`, `skip`, `keep_existing`, `download_anyway`).
 
 ### Local Library, Tag Editing & Covers
@@ -187,6 +187,7 @@ pnpm --filter @udeck/desktop tauri:build
 - `UDECK_MUSICBRAINZ_USER_AGENT` — identified User-Agent sent to MusicBrainz WS v2 (`Udeck/1.1 (...)`)
 - `UDECK_MUSICBRAINZ_CACHE_TTL_SEC` — SQLite cache TTL for MusicBrainz lookups (default `604800` / 7 days)
 - `UDECK_ALBUM_FUZZY_THRESHOLD` — minimum normalized title similarity threshold for MusicBrainz artist release-group matching (default `70.0`)
+- `UDECK_NAME_SUGGESTION_THRESHOLD` — MusicBrainz score needed to suggest a close artist or recording name (default `90.0`)
 - `UDECK_BATCH_CONCURRENCY` — concurrent workers for album/latest batches (default `2`)
 - `UDECK_SEARCH_RELEVANCE_THRESHOLD` — minimum relevance threshold for YouTube search matching (default `55.0`)
 - `UDECK_DIAGNOSTIC_INTENT_LOG` — enable (`1`) local logging of intent fallthrough / manual corrections for `core/python-api/scripts/intent_fallthrough_report.py`

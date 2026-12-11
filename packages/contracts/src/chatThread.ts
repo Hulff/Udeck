@@ -52,7 +52,7 @@ export interface AppIntentSlotsHint {
 
 export interface AppLatestChoice {
   artist: ArtistCandidate;
-  kind?: "release" | "tracks" | "albums";
+  kind?: "tracks" | "albums";
   count?: number;
   inferredSlots: string[];
   proposalSource?: "mode" | "rules" | "llm" | "default";
@@ -62,6 +62,7 @@ export interface AppClarificationChoice {
   question: string;
   options: ClarificationOption[];
   originalText: string;
+  type?: "latest_kind";
 }
 
 export interface AppBatchOutcome {
@@ -73,6 +74,12 @@ export interface AppBatchOutcome {
   failed: number;
   skipped: number;
   failedJobs: Array<{ jobId: string; query: string; errorMessage: string }>;
+}
+
+export type AppIntentSummaryChipKey = "artist" | "track" | "tracks" | "album" | "kind" | "count" | "exclude";
+export interface AppIntentSummary {
+  chips: Array<{ key: AppIntentSummaryChipKey; label: string; value: string }>;
+  steps: Array<{ key: "intent" | "catalog" | "library" | "plan"; label: string; detail?: string }>;
 }
 
 export const ChatMessageSourceSchema = z.object({
@@ -121,6 +128,7 @@ export interface AppChatMessage {
   batchOutcome?: AppBatchOutcome;
   reasoning?: string | null;
   reasoningDurationMs?: number | null;
+  actionSummary?: AppIntentSummary;
   sources?: Array<{ id: string; provider: "youtube" | "musicbrainz"; label: string; detail?: string }>;
 }
 
@@ -148,6 +156,10 @@ export const PersistedChatMessageSchema = z.object({
   chosenCandidateId: z.string().optional(),
   reasoning: z.string().nullable().optional(),
   reasoningDurationMs: z.number().int().nullable().optional(),
+  actionSummary: z.object({
+    chips: z.array(z.object({ key: z.enum(["artist", "track", "tracks", "album", "kind", "count", "exclude"]), label: z.string(), value: z.string() }).strict()),
+    steps: z.array(z.object({ key: z.enum(["intent", "catalog", "library", "plan"]), label: z.string(), detail: z.string().optional() }).strict()),
+  }).strict().optional(),
   sources: z.array(ChatMessageSourceSchema).optional(),
 });
 export type PersistedChatMessage = z.infer<typeof PersistedChatMessageSchema>;
@@ -357,6 +369,7 @@ export function sanitizeMessagesForPersistence(
       planTitle: msg.planTitle,
       canReopen: msg.canReopen,
       ...(msg.reasoning ? { reasoning: msg.reasoning, reasoningDurationMs: msg.reasoningDurationMs ?? null } : {}),
+      ...(msg.actionSummary ? { actionSummary: msg.actionSummary } : {}),
       ...(msg.sources?.length
         ? {
             sources: msg.sources.map((s) => ({
@@ -412,6 +425,7 @@ export function restorePersistedMessages(persisted: PersistedChatMessage[]): Cha
       planTitle: item.planTitle,
       canReopen: Boolean(nq || item.planTitle) && !item.emptyQueryPrompt && !item.unsupportedModeMessage,
       ...(item.reasoning ? { reasoning: item.reasoning, reasoningDurationMs: item.reasoningDurationMs ?? null } : {}),
+      ...(item.actionSummary ? { actionSummary: item.actionSummary } : {}),
       ...(item.sources?.length ? { sources: item.sources } : {}),
     };
   });

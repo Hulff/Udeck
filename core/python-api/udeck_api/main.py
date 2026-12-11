@@ -50,6 +50,7 @@ from .intent import (
     is_plausible_plain_track_search,
     is_single_entity_query,
     parse_intent,
+    resolve_latest_kind_clarification,
     strip_fillers,
 )
 from .jobs import JobManager, StaleCandidatesError, derive_download_batch
@@ -69,7 +70,7 @@ from .mpd_client import (
     NonLoopbackHostError,
 )
 from .playback import PlaybackService
-from .rules import normalize_text
+from .rules import normalize_name_for_comparison, normalize_text, original_name_text
 from .scanner import find_duplicate_groups, reconcile_library, scan_library_dir
 from .security import LocalSecurityMiddleware, consume_confirmed_plan, create_plan
 from .trash import (
@@ -209,6 +210,7 @@ class IntentParseRequest(BaseModel):
     text: str
     mode: Literal["track", "album", "latest"] | None = None
     has_active_plan: bool = False
+    artist_context: str | None = None
 
 
 class IntentDiagnosticCorrectionRequest(BaseModel):
@@ -556,6 +558,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         cache_ttl_sec=cfg.musicbrainz_cache_ttl_sec,
         diagnostic_enabled=cfg.diagnostic_intent_log,
         album_fuzzy_threshold=cfg.album_fuzzy_threshold,
+        name_suggestion_threshold=cfg.name_suggestion_threshold,
     )
     jobs = JobManager(
         db,
@@ -710,7 +713,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.post("/api/search")
     def api_search(body: SearchRequest) -> list[dict[str, Any]]:
-        norm_q = normalize_text(body.query)
+        norm_q = normalize_name_for_comparison(body.query)
         cache_key = ("track", norm_q, "youtube", body.limit)
         now = time.monotonic()
         items: list[dict[str, Any]] | None = None
@@ -1058,7 +1061,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     )
                     if divergent is not None:
                         proposal = divergent
-            stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
+            stripped_query = (strip_fillers(body.text) or "").strip()
             if (
                 body.mode is None
                 and intent_mode == "hybrid"
@@ -1107,6 +1110,53 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     err_reason, rules_fallback=True
                 )
 
+        # Model output can classify intent, but names must remain source text.
+        rule_names = parse_intent(
+            body.text,
+            mode=body.mode,
+            has_active_plan=body.has_active_plan,
+            known_artists=known_artists,
+        )
+
+        def preserve_name(value: str | None, rule_value: str | None) -> str | None:
+            return original_name_text(body.text, value) or original_name_text(body.text, rule_value)
+
+        def preserve_track(value: str, rule_value: str | None) -> str | None:
+            for candidate in (value, rule_value or ""):
+                direct = original_name_text(body.text, candidate)
+                if direct:
+                    return direct
+                if " - " in candidate:
+                    artist_part, title_part = candidate.split(" - ", 1)
+                    original_artist = original_name_text(body.text, artist_part)
+                    original_title = original_name_text(body.text, title_part)
+                    if original_artist and original_title:
+                        return f"{original_artist} - {original_title}"
+            return None
+
+        proposal.slots.artist = preserve_name(proposal.slots.artist, rule_names.slots.artist)
+        proposal.slots.album = preserve_name(proposal.slots.album, rule_names.slots.album)
+        proposal.slots.track = preserve_name(proposal.slots.track, rule_names.slots.track)
+        if proposal.slots.tracks is not None:
+            restored_tracks: list[str] = []
+            for index, value in enumerate(proposal.slots.tracks):
+                rule_value = (
+                    rule_names.slots.tracks[index]
+                    if rule_names.slots.tracks and index < len(rule_names.slots.tracks)
+                    else None
+                )
+                restored = preserve_track(value, rule_value)
+                if restored:
+                    restored_tracks.append(restored)
+            proposal.slots.tracks = restored_tracks or None
+
+        proposal = resolve_latest_kind_clarification(
+            proposal,
+            body.text,
+            mode=body.mode,
+            artist_context=body.artist_context,
+        )
+
         # Some natural-language requests identify an album by one of its tracks.
         # Resolve that reference through MusicBrainz recordings before the UI searches albums.
         if proposal.intent == "download_album" and proposal.slots.track and not proposal.slots.album:
@@ -1124,7 +1174,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 if proposal.slots.artist and "artist" not in proposal.inferred_slots:
                     proposal.inferred_slots.append("artist")
 
-        stripped_query = (proposal.slots.track or strip_fillers(body.text) or "").strip()
+        stripped_query = (strip_fillers(body.text) or "").strip()
         if (
             body.mode is None
             and proposal.intent == "search_track"
@@ -1133,33 +1183,54 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             and stripped_query
             and is_single_entity_query(stripped_query)
         ):
-            try:
-                artist_res = albums.search_artists(stripped_query, limit=3)
-            except Exception:
+            query_name = normalize_name_for_comparison(stripped_query)
+            library_tracks = db.list_tracks(include_missing=False)
+            local_artist = next(
+                (
+                    str(track.get("artist") or track.get("album_artist") or "").strip()
+                    for track in library_tracks
+                    if normalize_name_for_comparison(str(track.get("artist") or track.get("album_artist") or "")) == query_name
+                ),
+                None,
+            )
+            local_title_match = any(
+                normalize_name_for_comparison(str(track.get("title") or "")) == query_name
+                for track in library_tracks
+            )
+            if local_artist:
+                artist_res = {
+                    "artists": [{"id": "", "name": stripped_query, "score": 100}],
+                    "fuzzy_fallback": False,
+                    "source": "library",
+                }
+            elif local_title_match:
                 artist_res = None
-            if isinstance(artist_res, dict) and not artist_res.get("fuzzy_fallback"):
-                norm_query = normalize_text(stripped_query)
+            else:
+                try:
+                    # search_artists checks the SQLite catalog cache before MusicBrainz.
+                    artist_res = albums.search_artists(stripped_query, limit=3)
+                except Exception:
+                    artist_res = None
+            if isinstance(artist_res, dict):
+                norm_query = normalize_name_for_comparison(stripped_query)
                 best_artist: dict[str, Any] | None = None
                 for art in artist_res.get("artists") or []:
                     if not isinstance(art, dict) or not art.get("name"):
                         continue
-                    if (
-                        float(art.get("score") or 0) >= 90
-                        or normalize_text(str(art["name"])) == norm_query
-                    ):
+                    if float(art.get("score") or 0) >= cfg.name_suggestion_threshold or normalize_name_for_comparison(str(art["name"])) == norm_query:
                         best_artist = art
                         break
                 if best_artist is not None:
-                    artist_name = str(best_artist["name"]).strip()
                     proposal.clarification = (
-                        f"Você quer ver lançamentos de {artist_name} ou buscar como música?"
+                        f"Encontrei correspondência de artista para “{stripped_query}”. "
+                        "Você quer ver lançamentos ou buscar música com a grafia original?"
                     )
                     proposal.clarification_options = [
                         ClarificationOption(
-                            id="artist_latest",
-                            label=f"Ver lançamentos de {artist_name}",
+                            id="library_artist_latest" if artist_res.get("source") == "library" else "artist_latest",
+                            label=f"Ver lançamentos de {stripped_query}",
                             intent="download_latest",
-                            artist=artist_name,
+                            artist=stripped_query,
                         ),
                         ClarificationOption(
                             id="search_track",

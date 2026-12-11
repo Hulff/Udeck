@@ -831,6 +831,32 @@ class Database:
                 except ValueError:
                     pass
             clean_msg = {k: msg[k] for k in allowed_keys if k in msg}
+            summary = msg.get("actionSummary")
+            if isinstance(summary, dict):
+                chip_keys = {"artist", "track", "tracks", "album", "kind", "count", "exclude"}
+                step_keys = {"intent", "catalog", "library", "plan"}
+                chips: list[dict[str, str]] = []
+                steps: list[dict[str, str]] = []
+                raw_chips = summary.get("chips")
+                if isinstance(raw_chips, list):
+                    for chip in raw_chips[:10]:
+                        if not isinstance(chip, dict) or chip.get("key") not in chip_keys:
+                            continue
+                        label, value = chip.get("label"), chip.get("value")
+                        if isinstance(label, str) and isinstance(value, str):
+                            chips.append({"key": chip["key"], "label": label[:80], "value": value[:500]})
+                raw_steps = summary.get("steps")
+                if isinstance(raw_steps, list):
+                    for step in raw_steps[:4]:
+                        if not isinstance(step, dict) or step.get("key") not in step_keys:
+                            continue
+                        label, detail = step.get("label"), step.get("detail")
+                        if isinstance(label, str):
+                            clean_step = {"key": step["key"], "label": label[:120]}
+                            if isinstance(detail, str):
+                                clean_step["detail"] = detail[:160]
+                            steps.append(clean_step)
+                clean_msg["actionSummary"] = {"chips": chips, "steps": steps}
             kept.append(clean_msg)
         if max_messages > 0 and len(kept) > max_messages:
             kept = kept[-max_messages:]

@@ -71,6 +71,47 @@ def normalize_text(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def normalize_name_for_comparison(text: str) -> str:
+    """Fold case and accents only; keep punctuation, spacing, and writing system."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFD", text)
+    without_accents = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return " ".join(without_accents.casefold().split())
+
+
+def original_name_text(text: str, extracted: str | None) -> str | None:
+    """Return extracted name as typed by the user when it matches by case/accents only."""
+    if not text or not extracted:
+        return None
+
+    def folded_with_offsets(value: str) -> tuple[str, list[int]]:
+        chars: list[str] = []
+        offsets: list[int] = []
+        pending_space = False
+        for index, source_char in enumerate(value):
+            decomposed = unicodedata.normalize("NFD", source_char)
+            folded = "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
+            for char in folded:
+                if char.isspace():
+                    pending_space = bool(chars)
+                    continue
+                if pending_space:
+                    chars.append(" ")
+                    offsets.append(index)
+                    pending_space = False
+                chars.append(char)
+                offsets.append(index)
+        return "".join(chars), offsets
+
+    haystack, offsets = folded_with_offsets(text)
+    needle, _ = folded_with_offsets(extracted)
+    start = haystack.find(needle)
+    if start < 0 or not needle:
+        return None
+    return text[offsets[start] : offsets[start + len(needle) - 1] + 1]
+
+
 def clean_title_noise(text: str, strip_live: bool = False) -> str:
     """Strip common YouTube noise markers and normalize identically to TypeScript cleanTitleNoise."""
     if not text:

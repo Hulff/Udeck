@@ -13,7 +13,7 @@ from rapidfuzz import fuzz
 
 from .db import Database
 from .intent import parse_album_and_artist
-from .rules import normalize_text
+from .rules import normalize_name_for_comparison, normalize_text
 
 logger = logging.getLogger("udeck_api.albums")
 
@@ -166,8 +166,14 @@ def _fuzzy_artist_lucene_query(text: str) -> str:
     tokens = plain.split()
     fuzzy_tokens = [f"{_escape_lucene(tok)}~" for tok in tokens if len(tok) >= 3]
     if fuzzy_tokens:
-        return f"artist:({' '.join(fuzzy_tokens)})"
+        tokens = " ".join(fuzzy_tokens)
+        return f'(artist:({tokens}) OR alias:({tokens}))'
     return plain or _escape_lucene(text)
+
+
+def _artist_lucene_query(text: str) -> str:
+    escaped = _escape_lucene(text)
+    return f'(artist:"{escaped}" OR alias:"{escaped}")'
 
 
 def _format_artist_candidate(art: dict[str, Any]) -> dict[str, Any]:
@@ -361,6 +367,7 @@ class MusicBrainzClient:
         sleeper: Callable[[float], None] = time.sleep,
         diagnostic_enabled: bool = False,
         album_fuzzy_threshold: float = 70.0,
+        name_suggestion_threshold: float = 90.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.db = db
@@ -371,6 +378,7 @@ class MusicBrainzClient:
         self._sleeper = sleeper
         self.diagnostic_enabled = diagnostic_enabled
         self.album_fuzzy_threshold = album_fuzzy_threshold
+        self.name_suggestion_threshold = name_suggestion_threshold
         self._clock = clock
         self._yt_playlist_cache: dict[tuple[str, str | None], tuple[float, str | None]] = {}
         self._yt_playlist_lock = threading.Lock()
@@ -498,24 +506,50 @@ class MusicBrainzClient:
         track_query = track.strip()
         if not track_query:
             return None
-        query = f'recording:"{_escape_lucene(track_query)}"'
         artist_query = (artist or "").strip()
+        target_track = normalize_name_for_comparison(track_query)
+        target_artist = normalize_name_for_comparison(artist_query) if artist_query else ""
+        local_matches = [
+            row
+            for row in self.db.list_tracks(include_missing=False)
+            if normalize_name_for_comparison(str(row.get("title") or "")) == target_track
+            and (not target_artist or normalize_name_for_comparison(str(row.get("artist") or row.get("album_artist") or "")) == target_artist)
+            and str(row.get("album") or "").strip()
+        ]
+        if len(local_matches) == 1:
+            local = local_matches[0]
+            return {"album": str(local["album"]), "artist": str(local.get("artist") or artist_query)}
+        title_lucene = _escape_lucene(track_query)
+        query = f'(recording:"{title_lucene}" OR alias:"{title_lucene}")'
         if artist_query:
-            query += f' AND artist:"{_escape_lucene(artist_query)}"'
+            artist_lucene = _escape_lucene(artist_query)
+            query += f' AND (artist:"{artist_lucene}" OR artistname:"{artist_lucene}" OR alias:"{artist_lucene}")'
+        cache_key = (
+            "recording_alias:v1:"
+            f"{normalize_name_for_comparison(track_query)}|"
+            f"{normalize_name_for_comparison(artist_query)}"
+        )
+        cached = self.db.get_album_cache(cache_key)
+        if cached is not None:
+            match = cached.get("match")
+            return dict(match) if isinstance(match, dict) else None
         data = self._get_json(
             "/recording",
             {"query": query, "limit": 10, "inc": "artist-credits+releases"},
         )
-        target_track = normalize_text(track_query)
-        target_artist = normalize_text(artist_query) if artist_query else ""
         matches: list[tuple[float, dict[str, str]]] = []
         for recording in data.get("recordings") or []:
             title = str(recording.get("title") or "")
-            title_score = float(fuzz.ratio(normalize_text(title), target_track))
+            catalog_score = float(recording.get("score") or 0)
+            title_score = max(
+                catalog_score,
+                float(fuzz.ratio(normalize_name_for_comparison(title), target_track)),
+            )
             credited_artist = _format_artist_credit(recording.get("artist-credit"))
-            if target_artist and fuzz.ratio(normalize_text(credited_artist), target_artist) < 70:
+            artist_score = float(fuzz.ratio(normalize_name_for_comparison(credited_artist), target_artist)) if target_artist else 100.0
+            if target_artist and artist_score < 70 and catalog_score < self.name_suggestion_threshold:
                 continue
-            if title_score < 90:
+            if title_score < self.name_suggestion_threshold:
                 continue
             for release in recording.get("releases") or []:
                 group = release.get("release-group") or {}
@@ -525,7 +559,9 @@ class MusicBrainzClient:
                 )
                 if album_title:
                     matches.append((title_score, {"album": album_title, "artist": album_artist}))
-        return max(matches, key=lambda item: item[0])[1] if matches else None
+        match = max(matches, key=lambda item: item[0])[1] if matches else None
+        self.db.set_album_cache(cache_key, {"match": match}, self.cache_ttl_sec)
+        return match
 
     def search_albums(
         self,
@@ -687,13 +723,13 @@ class MusicBrainzClient:
         if not q_clean:
             raise AlbumResolverError(400, "invalid_query", "Informe o nome do artista para buscar.")
 
-        cache_key = f"artist_search:v2:{q_clean.lower()}|{limit}"
+        cache_key = f"artist_search:v3:{normalize_name_for_comparison(q_clean)}|{limit}"
         if not refresh:
             cached = self.db.get_album_cache(cache_key)
             if cached is not None:
-                return {**cached, "cached": True}
+                return {**cached, "query": q_clean, "cached": True}
 
-        data = self._get_json("/artist", {"query": f'artist:"{_escape_lucene(q_clean)}"', "limit": limit})
+        data = self._get_json("/artist", {"query": _artist_lucene_query(q_clean), "limit": limit})
         artists = [_format_artist_candidate(art) for art in (data.get("artists") or [])]
         fuzzy_fallback = False
         if not artists:

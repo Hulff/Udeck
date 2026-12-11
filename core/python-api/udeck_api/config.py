@@ -132,6 +132,7 @@ class AppConfig:
     )
     batch_concurrency: int = field(default_factory=lambda: _env_int("UDECK_BATCH_CONCURRENCY", 2))
     album_fuzzy_threshold: float = field(default_factory=lambda: _env_float("UDECK_ALBUM_FUZZY_THRESHOLD", 70.0))
+    name_suggestion_threshold: float = field(default_factory=lambda: _env_float("UDECK_NAME_SUGGESTION_THRESHOLD", 90.0))
     llm_intent_enabled: bool = field(
         default_factory=lambda: os.environ.get("UDECK_LLM_INTENT_ENABLED", "").strip().lower() in ("1", "true", "yes")
     )

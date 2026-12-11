@@ -716,6 +716,39 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.queryByText("Qual opção você quis dizer?")).not.toBeInTheDocument();
   });
 
+  it("searches with original Japanese and Korean text when model slots contain translated names", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    engine.parseIntent = vi.fn(async () => ({
+      intent: "search_track" as const,
+      slots: {
+        track: "Spring Day",
+        tracks: null,
+        artist: "BTS",
+        album: null,
+        kind: null,
+        count: null,
+        include: null,
+        exclude: null,
+        range: null,
+      },
+      source: "llm" as const,
+      mode: null,
+      inferred_slots: [],
+      needs_choice: [],
+      clarification_options: [],
+      fallback_notice: null,
+    }));
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const input = screen.getByLabelText("Mensagem");
+    const original = "봄날 da 宇多田ヒカル";
+    fireEvent.change(input, { target: { value: original } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText(`${original} Official Audio`)).toBeInTheDocument();
+    expect(searchSpy.mock.calls[0]?.[0]).toBe(original);
+  });
+
   it("offers only songs or albums in pendingLatestChoice and opens album review", async () => {
     const { engine } = makeTestEngine([]);
     const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
@@ -1614,9 +1647,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.queryByText(/youtube\.com|youtu\.be|watch\?v=/)).not.toBeInTheDocument();
   });
 
-  it("populates Reasoning and discriminated Sources in App turns for YouTube search, MusicBrainz album, and fallback cascade", async () => {
-    const { engine } = makeTestEngine([]);
-    engine.parseIntent = vi
+  it("keeps model reasoning hidden and shows discriminated Sources for YouTube search, MusicBrainz album, and fallback cascade", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    const parseIntentSpy = vi
       .fn()
       .mockResolvedValueOnce({
         intent: "search_track" as const,
@@ -1670,20 +1703,34 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         reasoning: "Raciocínio parcial antes do fallback.",
         reasoning_duration_ms: 950,
       });
+    engine.parseIntent = parseIntentSpy;
 
     render(<App initialEngineMode="demo" engineOverride={engine} />);
     const input = screen.getByLabelText("Mensagem");
 
-    // Turn 1: YouTube search turn with LLM reasoning
+    // Turn 1: YouTube search. Model reasoning is never shown in the chat UI.
     fireEvent.change(input, { target: { value: "Under Pressure" } });
     fireEvent.submit(input.closest("form")!);
 
     expect(await screen.findByText("Under Pressure Official Audio")).toBeInTheDocument();
-    const turn1ReasoningTrigger = screen.getByTestId("ai-reasoning-trigger");
-    expect(turn1ReasoningTrigger).toHaveTextContent("Pensou por 2s");
-    expect(turn1ReasoningTrigger).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(turn1ReasoningTrigger);
-    expect(screen.getByText("Consulta direta de faixa única para Queen.")).toBeInTheDocument();
+    expect(screen.queryByTestId("ai-reasoning-trigger")).not.toBeInTheDocument();
+    expect(screen.queryByText("Consulta direta de faixa única para Queen.")).not.toBeInTheDocument();
+    const firstSummary = screen.getByTestId("action-summary");
+    expect(firstSummary).toHaveAttribute("open");
+    expect(within(firstSummary).getByText("Origem da interpretação: modelo local")).toBeInTheDocument();
+    expect(within(firstSummary).getByText("Under Pressure")).toBeInTheDocument();
+    expect(within(firstSummary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
+    expect(within(firstSummary).getByText(/Comparei com a biblioteca/)).toBeInTheDocument();
+    expect(within(firstSummary).getByText(/0 resultados têm correspondência parecida/)).toBeInTheDocument();
+
+    const intentCallsBeforeCorrection = parseIntentSpy.mock.calls.length;
+    fireEvent.change(within(firstSummary).getByRole("textbox", { name: "Corrigir Faixa" }), {
+      target: { value: "Under Pressure remasterizada" },
+    });
+    fireEvent.click(within(firstSummary).getByRole("button", { name: "Aplicar" }));
+    expect(await screen.findByText("Under Pressure remasterizada Official Audio")).toBeInTheDocument();
+    expect(parseIntentSpy).toHaveBeenCalledTimes(intentCallsBeforeCorrection);
+    expect(searchSpy.mock.calls.some(([query]) => query === "Under Pressure remasterizada")).toBe(true);
 
     const turn1SourcesTrigger = screen.getByTestId("ai-sources-trigger");
     expect(turn1SourcesTrigger).toHaveTextContent("1 fonte");
@@ -1695,6 +1742,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.submit(input.closest("form")!);
 
     const albumDialog = await screen.findByRole("dialog", { name: "BE NOT AFRAID" });
+    const albumSummary = screen.getAllByTestId("action-summary").at(-1)!;
+    expect(within(albumSummary).getByText(/Consultei o catálogo de álbuns/)).toBeInTheDocument();
+    expect(within(albumSummary).getByText(/Montei um plano/)).toBeInTheDocument();
     fireEvent.click(within(albumDialog).getByText("Cancelar"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
@@ -1709,6 +1759,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.submit(input.closest("form")!);
 
     expect(await screen.findByText("Música Eletrônica Mix")).toBeInTheDocument();
+    expect(screen.queryByTestId("ai-reasoning-trigger")).not.toBeInTheDocument();
+    expect(screen.queryByText("Raciocínio parcial antes do fallback.")).not.toBeInTheDocument();
     const allSourcesTriggers = screen.getAllByTestId("ai-sources-trigger");
     const turn3SourcesTrigger = allSourcesTriggers[allSourcesTriggers.length - 1];
     expect(turn3SourcesTrigger).toHaveTextContent("1 fonte");
@@ -1717,6 +1769,84 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(within(sourcesContent).getByText("YouTube")).toBeInTheDocument();
     expect(sourcesContent.textContent).not.toContain("dQw4w9WgXcQ");
     expect(sourcesContent.textContent).not.toContain("youtube.com");
+  });
+
+  it("builds the activity summary from rules when the model is turned off", async () => {
+    const { engine, searchSpy } = makeTestEngine([], {
+      installed: false,
+      intent_llm_enabled: false,
+      intent_mode: "quick",
+    });
+    const parseIntentSpy = vi.fn().mockResolvedValue({
+      intent: "search_track",
+      slots: {
+        artist: "Adele",
+        track: "Hello",
+        tracks: null,
+        album: null,
+        kind: null,
+        count: null,
+        include: null,
+        exclude: null,
+        range: null,
+      },
+      source: "rules",
+      mode: null,
+      inferred_slots: [],
+      needs_choice: [],
+      clarification: null,
+      clarification_options: [],
+      fallback_notice: null,
+    });
+    engine.parseIntent = parseIntentSpy;
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const quickButton = await screen.findByTestId("intent-mode-quick");
+    expect(quickButton).toHaveAttribute("aria-pressed", "true");
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Adele Hello" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Adele Hello Official Audio")).toBeInTheDocument();
+    const summary = screen.getByTestId("action-summary");
+    expect(within(summary).getByText("Origem da interpretação: regras locais")).toBeInTheDocument();
+    expect(within(summary).getByText("Adele")).toBeInTheDocument();
+    expect(within(summary).getByText("Hello")).toBeInTheDocument();
+    expect(within(summary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
+    expect(parseIntentSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy).toHaveBeenCalledWith("Adele Hello", 3, expect.anything(), undefined, expect.anything());
+  });
+
+  it("shows only a successful rules intent when the catalog search fails", async () => {
+    const { engine } = makeTestEngine([]);
+    engine.parseIntent = vi.fn().mockResolvedValue({
+      intent: "search_track",
+      slots: { track: "<img src=x onerror=alert(1)>" },
+      source: "rules",
+      mode: null,
+      inferred_slots: [],
+      needs_choice: [],
+      clarification: null,
+      clarification_options: [],
+      fallback_notice: null,
+      reasoning: "Esse raciocínio nunca deve aparecer.",
+    });
+    engine.search = vi.fn().mockRejectedValue(new Error("falha no catálogo"));
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Faixa inexistente" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const summary = await screen.findByTestId("action-summary");
+    expect(within(summary).getByText("Origem da interpretação: regras locais")).toBeInTheDocument();
+    expect(within(summary).getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
+    expect(summary.querySelector("img")).toBeNull();
+    expect(within(summary).queryByText(/Consultei o catálogo/)).not.toBeInTheDocument();
+    expect(within(summary).queryByText(/Comparei com a biblioteca/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Esse raciocínio nunca deve aparecer.")).not.toBeInTheDocument();
+    expect(await screen.findAllByText("falha no catálogo")).toHaveLength(2);
   });
 
   it("SUB-02: exposes Substituir only on completed DownloadQueuePanel items with trackId and runs substitution flow", async () => {

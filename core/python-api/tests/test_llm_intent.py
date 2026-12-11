@@ -291,7 +291,9 @@ def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path:
         body = res.json()
         assert body["intent"] == "download_album"
         assert body["source"] == "llm"
-        assert body["slots"]["album"] == "Fear of the Dark"
+        # The user never named an album here. Do not accept the model's
+        # invented title, even when the rest of its response is well formed.
+        assert body["slots"]["album"] is None
         assert body["slots"]["artist"] == "Iron Maiden"
         assert body["slots"]["exclude"] == [3, 7]
         assert body.get("diagnostic_id")
