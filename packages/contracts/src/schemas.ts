@@ -137,6 +137,12 @@ export const DownloadJobSchema = z.object({
   track_number: z.number().int().nullable().optional(),
   disc_number: z.number().int().nullable().optional(),
   year: z.number().int().nullable().optional(),
+  musicbrainz_release_group_id: z.string().nullable().optional(),
+  musicbrainz_release_id: z.string().nullable().optional(),
+  musicbrainz_recording_id: z.string().nullable().optional(),
+  musicbrainz_duration_ms: z.number().int().nullable().optional(),
+  musicbrainz_duration_sec: z.number().int().nullable().optional(),
+  musicbrainz_duration_match: z.boolean().nullable().optional(),
   needs_review_candidates: z
     .array(z.union([SearchResultSchema, ReviewCandidateSchema]))
     .nullable()
@@ -462,6 +468,8 @@ export const AlbumTrackItemSchema = z.object({
   artist: z.string(),
   duration_ms: z.number().nullable(),
   recording_id: z.string().nullable().optional(),
+  release_group_id: z.string().nullable().optional(),
+  release_id: z.string().nullable().optional(),
   is_bonus: z.boolean().default(false),
   is_extra: z.boolean().default(false),
   in_library: z.boolean().optional(),

@@ -1384,6 +1384,92 @@ def test_album_confirm_playlist_error_falls_back_gracefully(tmp_path: Path, monk
                 assert tok not in rows_dump
 
 
+def test_album_download_persists_musicbrainz_ids_and_checks_downloaded_duration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Jobs retain MusicBrainz identity and flag a post-download duration mismatch using only temp files."""
+    download_index = [0]
+
+    def fake_download(_url, music_dir, audio_format="m4a", *_args, **_kwargs):
+        download_index[0] += 1
+        out = music_dir / f"mb-track-{download_index[0]}.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"temporary test audio")
+        return {"id": f"temp-video-{download_index[0]}", "title": "Temporary", "artist": "Test Artist"}, out
+
+    def fake_probe(path: Path) -> dict:
+        actual_duration = 195 if path.stem.endswith("1") else 196
+        return {
+            "duration_sec": actual_duration,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": path.stat().st_size,
+            "title": "Temporary",
+            "artist": "Test Artist",
+            "album": "Test Release",
+            "has_cover": False,
+        }
+
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr("udeck_api.jobs.probe_audio", fake_probe)
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda _path: None)
+
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=1)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    tracks = [
+        {
+            "position": index,
+            "track_number": index,
+            "disc": 1,
+            "title": f"Temporary Track {index}",
+            "artist": "Test Artist",
+            "duration_ms": 180_000,
+            "recording_id": f"recording-{index}",
+            "source_url": f"https://example.invalid/track-{index}",
+        }
+        for index in (1, 2)
+    ]
+
+    with TestClient(app) as client:
+        plan = client.post(
+            "/api/albums/plan",
+            json={
+                "release_group_id": "release-group-test",
+                "release_id": "release-test",
+                "title": "Test Release",
+                "artist": "Test Artist",
+                "tracks": tracks,
+            },
+            headers=headers,
+        )
+        assert plan.status_code == 200
+
+        confirmed = client.post(
+            "/api/albums/confirm",
+            json={"plan_id": plan.json()["plan_id"], "selected_positions": [1, 2]},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200
+        job_ids = [job["job_id"] for job in confirmed.json()["jobs"]]
+
+        jobs = [_wait_for_job_status(client, headers, job_id, {"done"}) for job_id in job_ids]
+
+    assert jobs[0]["musicbrainz_release_group_id"] == "release-group-test"
+    assert jobs[0]["musicbrainz_release_id"] == "release-test"
+    assert jobs[0]["musicbrainz_recording_id"] == "recording-1"
+    assert jobs[0]["musicbrainz_duration_ms"] == 180_000
+    assert jobs[0]["musicbrainz_duration_sec"] == 195
+    assert jobs[0]["musicbrainz_duration_match"] is True
+    assert jobs[1]["musicbrainz_recording_id"] == "recording-2"
+    assert jobs[1]["musicbrainz_duration_sec"] == 196
+    assert jobs[1]["musicbrainz_duration_match"] is False
+    assert any(
+        "duração diferente do MusicBrainz" in line
+        for line in app.state.jobs.get_job_logs(job_ids[1])
+    )
+
+
 def test_search_youtube_thumbnail_extraction_and_fetch_remote_cover_bytes(monkeypatch) -> None:
     """COV-DL-01: search_youtube extracts thumbnails with 11-char fallback; fetch_remote_cover_bytes validates host/size/type."""
     import types

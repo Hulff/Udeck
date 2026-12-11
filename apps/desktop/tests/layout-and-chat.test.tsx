@@ -449,6 +449,49 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.getByTestId("downloads-rail")).toBeInTheDocument();
   });
 
+  it("lets the user choose a MusicBrainz release edition before confirming the album download", async () => {
+    const { engine, confirmAlbumSpy } = makeTestEngine([]);
+    const getAlbumTracks = engine.getAlbumTracks.bind(engine);
+    const getAlbumTracksSpy = vi.spyOn(engine, "getAlbumTracks").mockImplementation(async (rgId, releaseId, refresh, signal) => {
+      const result = await getAlbumTracks(rgId, releaseId, refresh, signal);
+      const standardEdition = result.editions[0];
+      return {
+        ...result,
+        release_id: releaseId ?? result.release_id,
+        editions: [
+          standardEdition,
+          {
+            ...standardEdition,
+            release_id: "rel-jp",
+            date: "2026-10-24",
+            country: "JP",
+            edition_label: "Edição japonesa",
+            is_standard: false,
+          },
+        ],
+      };
+    });
+    const planAlbumSpy = vi.spyOn(engine, "planAlbum");
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.click(screen.getByRole("button", { name: "Álbum" }));
+    fireEvent.change(input, { target: { value: "Be Not Afraid Polyphia" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const dialog = await screen.findByRole("dialog", { name: "BE NOT AFRAID" });
+    const edition = within(dialog).getByLabelText("Edição do álbum") as HTMLSelectElement;
+    expect(edition.options).toHaveLength(2);
+    fireEvent.change(edition, { target: { value: "rel-jp" } });
+
+    await waitFor(() => {
+      expect(getAlbumTracksSpy).toHaveBeenLastCalledWith("rg-poly", "rel-jp", false, undefined);
+      expect(planAlbumSpy).toHaveBeenLastCalledWith(expect.objectContaining({ release_id: "rel-jp" }));
+    });
+    expect(confirmAlbumSpy).not.toHaveBeenCalled();
+    expect(within(dialog).getByLabelText("Edição do álbum")).toHaveValue("rel-jp");
+  });
+
   it("switches 3-way intent mode (Quick / Hybrid / LLM) in composer footer in demo mode with 44px hit targets and aria-pressed", async () => {
     const { engine, setIntentModeSpy } = makeTestEngine([]);
     render(<App initialEngineMode="demo" engineOverride={engine} />);

@@ -315,7 +315,8 @@ def test_rate_limiter_enforces_1rps_and_503_backoff(tmp_path: Path) -> None:
     limiter = RateLimiter(min_interval=1.0, clock=fake_clock, sleeper=fake_sleep)
     attempts = [0]
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["User-Agent"] == "UdeckTest/1.1 (test@example.com)"
         attempts[0] += 1
         now[0] += 0.2
         if attempts[0] == 1:

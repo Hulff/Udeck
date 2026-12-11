@@ -593,6 +593,16 @@ class JobManager:
                 "output_path": "",
                 "error_message": None,
                 "cover_warning": None,
+                "musicbrainz_release_group_id": (
+                    release_group_id or str(tr.get("release_group_id") or "").strip() or None
+                ),
+                "musicbrainz_release_id": (
+                    release_id or str(tr.get("release_id") or "").strip() or None
+                ),
+                "musicbrainz_recording_id": str(tr.get("recording_id") or "").strip() or None,
+                "musicbrainz_duration_ms": int(duration_ms) if duration_ms is not None else None,
+                "musicbrainz_duration_sec": None,
+                "musicbrainz_duration_match": None,
                 "created_at": base_ts + idx,
             }
             self._set_job_thumbnail(job_id, job_thumb_url)
@@ -880,6 +890,20 @@ class JobManager:
                     else None
                 )
                 probed = await asyncio.to_thread(probe_audio, out_path)
+                expected_duration_ms = job.get("musicbrainz_duration_ms")
+                actual_duration_sec = int(probed.get("duration_sec") or 0)
+                if expected_duration_ms is not None and int(expected_duration_ms) > 0 and actual_duration_sec > 0:
+                    expected_duration_ms = int(expected_duration_ms)
+                    job["musicbrainz_duration_sec"] = actual_duration_sec
+                    job["musicbrainz_duration_match"] = (
+                        abs((actual_duration_sec * 1000) - expected_duration_ms) <= 15_000
+                    )
+                    if not job["musicbrainz_duration_match"]:
+                        self._append_log(
+                            job_id,
+                            "AVISO: duração diferente do MusicBrainz "
+                            f"(catálogo: {expected_duration_ms / 1000:.0f}s; arquivo: {actual_duration_sec}s).",
+                        )
                 fp = await asyncio.to_thread(fingerprint_audio, out_path)
                 has_cover = bool(probed["has_cover"] or covers.has_embedded_cover(out_path))
                 if not has_cover and prev_track and prev_track.get("path"):

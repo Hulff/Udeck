@@ -136,6 +136,13 @@ function formatEta(seconds?: number | null) {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+function formatDuration(seconds?: number | null) {
+  if (seconds === null || seconds === undefined || seconds < 0) return "--:--";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
 export function DownloadQueuePanel({
   jobs,
   busy,
@@ -222,6 +229,12 @@ export function DownloadQueuePanel({
                 </button>
               )}
             </div>
+          )}
+          {job.musicbrainz_duration_match === false && (
+            <p className="text-[12px] text-warning m-0 leading-snug" role="status">
+              Duração diferente do MusicBrainz: catálogo {formatDuration((job.musicbrainz_duration_ms ?? 0) / 1000)};
+              arquivo {formatDuration(job.musicbrainz_duration_sec)}.
+            </p>
           )}
           {shortError && (
             <p className="job-error clamped">{shortError}</p>

@@ -57,6 +57,46 @@ beforeEach(() => {
 });
 
 describe("Download review (needs_review) Stage 3", () => {
+  it("shows a post-download MusicBrainz duration mismatch", () => {
+    const job: DownloadJob = {
+      job_id: "job-duration-mismatch",
+      query: "Artist - Temporary Track",
+      source_url: "",
+      format: "m4a",
+      status: "done",
+      stage: "done",
+      progress_pct: 100,
+      progress: 100,
+      musicbrainz_release_group_id: "release-group-test",
+      musicbrainz_release_id: "release-test",
+      musicbrainz_recording_id: "recording-test",
+      musicbrainz_duration_ms: 180_000,
+      musicbrainz_duration_sec: 196,
+      musicbrainz_duration_match: false,
+      output_path: "",
+      error_message: null,
+      created_at: new Date(1760000000000).toISOString(),
+    };
+
+    render(
+      <DownloadQueuePanel
+        jobs={[job]}
+        busy={false}
+        hasOpenPlan={false}
+        jobActionId={null}
+        variant="rail"
+        onClearLogs={() => undefined}
+        onCancelJob={() => undefined}
+        onRequestCancelBatch={() => undefined}
+        onCopyText={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Duração diferente do MusicBrainz: catálogo 3:00; arquivo 3:16.",
+    );
+  });
+
   it("keeps Downloads panel read-only, shows Revisar: 1 (not Falhas: 1), amber Precisa de revisão, sanitized Ver detalhes, and Ir para o chat scrolls to card", async () => {
     const batchId = "batch-power-blood";
     const doneJobs = makeDoneBatchJobs(11, batchId);

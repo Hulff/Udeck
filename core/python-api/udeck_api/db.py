@@ -161,6 +161,12 @@ class Database:
             ("replace_track_id", "TEXT"),
             ("chat_id", "TEXT"),
             ("attempt", "INTEGER NOT NULL DEFAULT 1"),
+            ("musicbrainz_release_group_id", "TEXT"),
+            ("musicbrainz_release_id", "TEXT"),
+            ("musicbrainz_recording_id", "TEXT"),
+            ("musicbrainz_duration_ms", "INTEGER"),
+            ("musicbrainz_duration_sec", "INTEGER"),
+            ("musicbrainz_duration_match", "INTEGER"),
         ):
             if col_name not in job_cols:
                 self._conn.execute(f"ALTER TABLE download_jobs ADD COLUMN {col_name} {col_def}")
@@ -484,8 +490,10 @@ class Database:
                     job_id, query, source_url, format, status, progress_pct, output_path, error_message,
                     album_batch_id, album_title, album_artist, track_number, disc_number, year,
                     needs_review_candidates_json, review_reason, review_message, existing_track_id,
-                    track_id, replace_track_id, chat_id, attempt, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    track_id, replace_track_id, chat_id, attempt, created_at,
+                    musicbrainz_release_group_id, musicbrainz_release_id, musicbrainz_recording_id,
+                    musicbrainz_duration_ms, musicbrainz_duration_sec, musicbrainz_duration_match
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     query=excluded.query,
                     source_url=excluded.source_url,
@@ -500,7 +508,13 @@ class Database:
                     track_id=excluded.track_id,
                     replace_track_id=COALESCE(excluded.replace_track_id, download_jobs.replace_track_id),
                     chat_id=COALESCE(excluded.chat_id, download_jobs.chat_id),
-                    attempt=excluded.attempt
+                    attempt=excluded.attempt,
+                    musicbrainz_release_group_id=COALESCE(excluded.musicbrainz_release_group_id, download_jobs.musicbrainz_release_group_id),
+                    musicbrainz_release_id=COALESCE(excluded.musicbrainz_release_id, download_jobs.musicbrainz_release_id),
+                    musicbrainz_recording_id=COALESCE(excluded.musicbrainz_recording_id, download_jobs.musicbrainz_recording_id),
+                    musicbrainz_duration_ms=COALESCE(excluded.musicbrainz_duration_ms, download_jobs.musicbrainz_duration_ms),
+                    musicbrainz_duration_sec=COALESCE(excluded.musicbrainz_duration_sec, download_jobs.musicbrainz_duration_sec),
+                    musicbrainz_duration_match=COALESCE(excluded.musicbrainz_duration_match, download_jobs.musicbrainz_duration_match)
                 """,
                 (
                     job["job_id"],
@@ -526,6 +540,14 @@ class Database:
                     chat_id,
                     attempt,
                     int(job.get("created_at") or time.time()),
+                    job.get("musicbrainz_release_group_id"),
+                    job.get("musicbrainz_release_id"),
+                    job.get("musicbrainz_recording_id"),
+                    job.get("musicbrainz_duration_ms"),
+                    job.get("musicbrainz_duration_sec"),
+                    None
+                    if job.get("musicbrainz_duration_match") is None
+                    else int(bool(job.get("musicbrainz_duration_match"))),
                 ),
             )
             self._conn.commit()
@@ -534,6 +556,8 @@ class Database:
         d = dict(row)
         raw_cands = d.pop("needs_review_candidates_json", None)
         d["needs_review_candidates"] = json.loads(raw_cands) if raw_cands else None
+        if d.get("musicbrainz_duration_match") is not None:
+            d["musicbrainz_duration_match"] = bool(d["musicbrainz_duration_match"])
         if d.get("attempt") is None:
             d["attempt"] = 1
         return d
