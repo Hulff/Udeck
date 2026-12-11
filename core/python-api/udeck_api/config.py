@@ -8,6 +8,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .llm_request import DEFAULT_TARGET_CTX
+
 
 def _default_repo_root() -> Path:
     meipass = getattr(sys, "_MEIPASS", None)
@@ -115,7 +117,7 @@ class AppConfig:
     )
     llm_idle_unload_sec: int = field(default_factory=lambda: _env_int("UDECK_LLM_IDLE_UNLOAD_SEC", 300))
     ram_guard_multiplier: float = 2.0
-    target_ctx: int = 768
+    target_ctx: int = DEFAULT_TARGET_CTX
     cookies_from_browser: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_COOKIES_FROM_BROWSER"))
     cookies_file: Path | None = field(default_factory=lambda: _env_optional_path("UDECK_YTDLP_COOKIES_FILE"))
     js_runtime: str | None = field(default_factory=lambda: _env_optional_str("UDECK_YTDLP_JS_RUNTIME"))

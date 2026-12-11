@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -17,6 +18,16 @@ from udeck_api import llm_runtime  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
 from udeck_api.intent import is_plausible_plain_track_search  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
+
+MODEL_ROOT = REPO_ROOT / "packages" / "llm-assets" / "model"
+if str(MODEL_ROOT) not in sys.path:
+    sys.path.insert(0, str(MODEL_ROOT))
+from common import (
+    build_eval_payload,
+    expected_server_context,
+    load_task,
+    validate_server_context,
+)  # noqa: E402
 
 
 class _FakeHttpResponse:
@@ -66,6 +77,7 @@ def test_album_intent_assets_contract() -> None:
     assert prompt["version"] == "1.3.0"
     defaults = prompt["defaults"]
     assert defaults["temperature"] == 0.0
+    assert defaults["empty_think"] is True
     assert defaults["no_think"] is False
     assert defaults["max_tokens"] == 384
     assert defaults["target_ctx"] == 1024
@@ -92,6 +104,84 @@ def test_album_intent_assets_contract() -> None:
     assert "clarification" in schema["properties"]
     assert "tracks" in schema["properties"]["slots"]["properties"]
     assert schema["properties"]["slots"]["properties"]["tracks"]["maxItems"] <= 9
+
+    slots_schema = schema["properties"]["slots"]["properties"]
+    kind_values = {value for value in slots_schema["kind"]["enum"] if value is not None}
+    kind_rule = re.search(r"^kind-or-null ::= (.+)$", gbnf, re.MULTILINE)
+    assert kind_rule is not None
+    grammar_kind_values = set(re.findall(r'\\"([^"\\]+)\\"', kind_rule.group(1)))
+    assert grammar_kind_values == kind_values == {"tracks", "release"}
+
+    count_rule = re.search(r"^count-int ::= (.+)$", gbnf, re.MULTILINE)
+    assert count_rule is not None
+    assert count_rule.group(1) == '[1-9] | "1" [0-9] | "2" [0-5]'
+    assert slots_schema["count"]["minimum"] == 1
+    assert slots_schema["count"]["maximum"] == 25
+    assert 1 <= 25 <= slots_schema["count"]["maximum"]
+
+
+def test_eval_payload_matches_production_album_intent_request() -> None:
+    task_assets = load_task("album_intent")
+    text = "deixa só as faixas 2 a 4 (has_active_plan=false)"
+    evaluated = build_eval_payload("album_intent", task_assets, text)
+    runtime_text = llm_runtime.render_album_intent_input("deixa só as faixas 2 a 4", False)
+    production = llm_runtime.build_task_payload(
+        task_assets["prompt"],
+        task_assets["grammar"],
+        runtime_text,
+        finetuned_model=True,
+        temperature=0.0,
+        max_tokens=384,
+    )
+    assert evaluated == production
+    assert evaluated["temperature"] == 0.0
+    assert evaluated["max_tokens"] == 384
+    assert len(evaluated["messages"]) == 2
+    assert evaluated["messages"][-1]["content"].count("has_active_plan=") == 1
+    assert evaluated["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_runtime_and_all_evaluated_tasks_share_server_context() -> None:
+    context = expected_server_context()
+    assert context == AppConfig().target_ctx == 1024
+    for task in ("album_intent", "parse_query", "chat_router", "duplicate_verdict"):
+        assert load_task(task)["prompt"]["defaults"]["target_ctx"] == context
+
+
+def test_eval_context_preflight_accepts_match_and_rejects_mismatch() -> None:
+    assert validate_server_context({"default_generation_settings": {"n_ctx": 1024}}) == 1024
+    try:
+        validate_server_context({"default_generation_settings": {"n_ctx": 768}})
+    except ValueError as exc:
+        assert "expected 1024, server reports 768" in str(exc)
+    else:
+        raise AssertionError("eval must reject a server with the wrong context")
+
+
+def test_eval_context_preflight_rejects_unknown_server_context() -> None:
+    try:
+        validate_server_context({"default_generation_settings": {}})
+    except ValueError as exc:
+        assert "did not report a valid" in str(exc)
+    else:
+        raise AssertionError("eval must not claim parity when /props omits n_ctx")
+
+
+def test_album_intent_context_suffix_is_server_owned_and_not_duplicated() -> None:
+    assert llm_runtime.render_album_intent_input("busca música", False) == (
+        "busca música (has_active_plan=false)"
+    )
+    assert llm_runtime.render_album_intent_input(
+        "busca música (has_active_plan=true)", False
+    ) == "busca música (has_active_plan=false)"
+
+
+def test_album_intent_python_count_mapper_matches_schema_bounds() -> None:
+    assert llm_runtime._normalize_album_count(1) == 1
+    assert llm_runtime._normalize_album_count(25) == 25
+    assert llm_runtime._normalize_album_count(0) is None
+    assert llm_runtime._normalize_album_count(26) is None
+    assert llm_runtime._normalize_album_count(True) is None
 
 
 def test_llm_gate_skips_when_off_mode_rule_or_plain_track(tmp_path: Path, monkeypatch) -> None:
@@ -215,7 +305,7 @@ def test_llm_album_intent_happy_path_sanitization_and_no_auto_download(tmp_path:
     assert sent_payload["max_tokens"] == 384
     assert "grammar" in sent_payload
     assert "response_format" not in sent_payload
-    assert "chat_template_kwargs" not in sent_payload
+    assert sent_payload["chat_template_kwargs"] == {"enable_thinking": False}
     assert not sent_payload["messages"][-1]["content"].endswith("/no_think")
 
 
@@ -350,7 +440,7 @@ def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, m
     assert sent["max_tokens"] == 384
     assert "grammar" in sent
     assert "response_format" not in sent
-    assert "chat_template_kwargs" not in sent
+    assert sent["chat_template_kwargs"] == {"enable_thinking": False}
     assert len(sent["messages"]) == 2
     assert sent["messages"][0]["role"] == "system"
     assert sent["messages"][1]["role"] == "user"

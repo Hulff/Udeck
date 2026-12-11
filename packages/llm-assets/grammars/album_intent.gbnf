@@ -5,15 +5,17 @@ ws-opt ::= [ \t\r\n]*
 
 intent ::= "\"search_track\"" | "\"search_tracks\"" | "\"download_album\"" | "\"download_latest\"" | "\"edit_selection\"" | "\"other\""
 
-slots-obj ::= "{" ws "\"track\"" ws ":" ws str-or-null ws "," ws "\"album\"" ws ":" ws str-or-null ws "," ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"count\"" ws ":" ws pos-int-or-null ws "," ws "\"kind\"" ws ":" ws kind-or-null ws "," ws "\"include\"" ws ":" ws int-array-or-null ws "," ws "\"exclude\"" ws ":" ws int-array-or-null ws "," ws "\"range\"" ws ":" ws int-pair-or-null ws "," ws "\"tracks\"" ws ":" ws track-list-or-null ws "}"
+slots-obj ::= "{" ws "\"track\"" ws ":" ws str-or-null ws "," ws "\"album\"" ws ":" ws str-or-null ws "," ws "\"artist\"" ws ":" ws str-or-null ws "," ws "\"count\"" ws ":" ws count-int-or-null ws "," ws "\"kind\"" ws ":" ws kind-or-null ws "," ws "\"include\"" ws ":" ws int-array-or-null ws "," ws "\"exclude\"" ws ":" ws int-array-or-null ws "," ws "\"range\"" ws ":" ws int-pair-or-null ws "," ws "\"tracks\"" ws ":" ws track-list-or-null ws "}"
 
-kind-or-null ::= "\"tracks\"" | "\"release\"" | "\"albums\"" | "null"
+kind-or-null ::= "\"tracks\"" | "\"release\"" | "null"
 
 str-or-null ::= string | "null"
 
 pos-int ::= [1-9] [0-9]?
 
-pos-int-or-null ::= pos-int | "null"
+count-int ::= [1-9] | "1" [0-9] | "2" [0-5]
+
+count-int-or-null ::= count-int | "null"
 
 int-array ::= "[" ws pos-int (ws "," ws pos-int)* ws "]"
 

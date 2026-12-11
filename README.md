@@ -13,6 +13,7 @@ Specifications:
 ## Status
 
 - **Phase 0 (Validation & Spike):** `PASS` — Qwen3 `0.6B`/`1.7B` `Q4_K_M` passed `>= +10 pp` intent accuracy (`78.3%`/`85.0%` vs `68.3%` rules) and `< 2 s` route latency (`p95` `821 ms`/`1792 ms`), locking `target_ctx = 768` and `2.0x` RAM guard; Android `youtubedl-android` (`0.18.1`) + `ffmpeg` + SAF `DocumentsContract.moveDocument` verified on physical device.
+- **Phase 1 (Intent contract & eval parity):** `COMPLETE` — GBNF count/kind now agrees with schema and Python; production and eval share request construction; longest album prompt measures `350` tokens, with runtime context `1024` and `384` output tokens reserved. Album intent now uses empty-think in production and eval by default; no-flag local 90-case eval scored `90.0%` exact, `98.9%` intent accuracy, and zero invalid outputs. Four pre-existing full-suite failures are itemized in `.planning/quick/20261210-llm-contract-alignment/SUMMARY.md`.
 - **v1.0 (Desktop Local App):** Complete — loopback FastAPI/SQLite core + React/Vite/Tailwind v4 UI with deterministic intent parsing, MusicBrainz album/latest discovery, batch downloads, faceted library queries, duplicate detection, and reversible `.trash`.
 - **v1.1 (Local LLM Runtime & CI/CD):** Complete — `pyproject.toml` packaging, backend-managed loopback `llama-server` (lazy start + idle-unload), resumable SHA-256 GGUF downloader, and optional LLM controls in Desktop Settings.
 - **v2.0 (Native Desktop Tauri 2 Linux + Windows & Dual-Mode MPD):** Complete — Tauri 2 native host shell (`apps/desktop/src-tauri`) with Python sidecar supervisor and tray, Windows compatibility, PyInstaller sidecar bundler (`scripts/build-sidecar.py`), dual-mode MPD (`external` vs `managed`), and Multi-OS Linux/Windows CI & Release workflows.
@@ -43,7 +44,7 @@ Specifications:
 - **Controls & live SSE sync:** Supports `/api/player/*` (and `/player/*`) routes for `play`, `enqueue` (`end`/`next`), `pause`, `resume`, `next`, `prev`, `seek`, `volume`, `options` (`repeat`/`random`/`consume`), queue reorder/remove/clear, `cover/{track_id}`, and live state streaming via SSE (`/api/player/events`).
 
 ### Optional Local LLM Runtime
-- **Managed `llama-server` (`udeck_api/llm_runtime.py`):** Starts a loopback `llama-server` subprocess lazily on demand with `target_ctx = 768`, idle-unload timer (`UDECK_LLM_IDLE_UNLOAD_SEC`, default `300s`), `2.0x` free-RAM guard (`platform_utils.get_free_ram_mb`), and GBNF/JSON-Schema constrained outputs (`packages/llm-assets`) for `parse_query`, `chat_router`, `album_intent`, and `duplicate_verdict`.
+- **Managed `llama-server` (`udeck_api/llm_runtime.py`):** Starts a loopback `llama-server` subprocess lazily on demand with `target_ctx = 1024`, idle-unload timer (`UDECK_LLM_IDLE_UNLOAD_SEC`, default `300s`), `2.0x` free-RAM guard (`platform_utils.get_free_ram_mb`), and GBNF/JSON-Schema constrained outputs (`packages/llm-assets`) for `parse_query`, `chat_router`, `album_intent`, and `duplicate_verdict`.
 - **Model management & settings:** Exposes `GET /api/llm/status`, `POST /api/llm/settings`, `POST /api/llm/unload`, `POST /api/llm/download` (resumable HTTP range + SHA-256 check), `POST /api/llm/download/cancel`, and `DELETE /api/llm/model`, wired to `LlmSettingsSection` in Desktop Settings. Udeck stays 100% functional with LLM disabled.
 
 ### Native Desktop App (Tauri 2 Linux + Windows)
@@ -58,7 +59,7 @@ Udeck/
 ├── packages/
 │   ├── contracts/                 # Zod + TS schemas, UdeckEngine interface, parity fixtures
 │   ├── tokens/                    # Canonical design tokens + Tailwind v4 & NativeWind v4 presets
-│   └── llm-assets/                # GBNF grammars, JSON Schemas, /no_think prompts (target_ctx=768)
+│   └── llm-assets/                # GBNF grammars, JSON Schemas, /no_think prompts (target_ctx=1024)
 ├── core/
 │   └── python-api/
 │       ├── pyproject.toml         # udeck-api package metadata & dev extras (ruff, pytest)

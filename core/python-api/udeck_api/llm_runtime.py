@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from .config import AppConfig
 from .intent import ClarificationOption, IntentProposal, IntentSlots, _extract_multi_track_queries
+from .llm_request import build_task_payload, render_album_intent_input
 from .platform_utils import get_free_ram_mb as _platform_get_free_ram_mb
 from .platform_utils import subprocess_kwargs
 from .rules import clean_title_noise, normalize_text
@@ -86,6 +87,12 @@ def verify_file_sha256(path: Path, expected_sha256: str) -> bool:
                 break
             h.update(chunk)
     return h.hexdigest().lower() == expected_sha256.strip().lower()
+
+
+def _normalize_album_count(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 25:
+        return value
+    return None
 
 
 class DownloadCancelledError(Exception):
@@ -1069,35 +1076,14 @@ class LlmRuntime:
 
         prompt_cfg = json.loads(prompt_path.read_text(encoding="utf-8"))
         grammar_text = grammar_path.read_text(encoding="utf-8")
-        defaults = prompt_cfg.get("defaults") or {}
-        if self._is_finetuned_intent_model():
-            prefix = "/no_think " if defaults.get("no_think") else ""
-            messages = [
-                {"role": "system", "content": prompt_cfg["system"]},
-                {"role": "user", "content": f"{prefix}{user_text}"},
-            ]
-            default_max_tokens = defaults.get("max_tokens", 220)
-        else:
-            messages = [{"role": "system", "content": prompt_cfg["system"]}]
-            for ex in prompt_cfg["few_shot"]:
-                messages.append({"role": "user", "content": ex["user"]})
-                messages.append({"role": "assistant", "content": ex["assistant"]})
-            suffix = " /no_think" if defaults.get("no_think") else ""
-            messages.append({"role": "user", "content": f"{user_text}{suffix}"})
-            default_max_tokens = defaults.get("max_tokens", 200)
-
-        eff_temp = defaults.get("temperature", 0.1) if temperature is None else temperature
-        eff_max_tokens = default_max_tokens if max_tokens is None else max_tokens
-
-        payload: dict[str, Any] = {
-            "messages": messages,
-            "temperature": eff_temp,
-            "max_tokens": eff_max_tokens,
-        }
-        if grammar_text:
-            payload["grammar"] = grammar_text
-        else:
-            payload["response_format"] = {"type": "json_object"}
+        payload = build_task_payload(
+            prompt_cfg,
+            grammar_text,
+            user_text,
+            finetuned_model=self._is_finetuned_intent_model(),
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
         req = urllib.request.Request(
             self.config.llm_url,
             data=json.dumps(payload).encode("utf-8"),
@@ -1144,7 +1130,7 @@ class LlmRuntime:
         call_meta: dict[str, Any] = {}
         raw, err = self._call_task_with_status(
             "album_intent",
-            f"{text} (has_active_plan={str(has_active_plan).lower()})",
+            render_album_intent_input(text, has_active_plan),
             timeout=self.config.llm_intent_timeout_sec,
             temperature=0.0,
             max_tokens=self.config.llm_intent_max_tokens,
@@ -1211,8 +1197,7 @@ class LlmRuntime:
         ):
             artist = track_artists[0]
 
-        raw_count = slots_raw.get("count")
-        count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) and 1 <= raw_count <= 25 else None
+        count = _normalize_album_count(slots_raw.get("count"))
 
         raw_kind = slots_raw.get("kind")
         kind = raw_kind if raw_kind in ("tracks", "release") else None
