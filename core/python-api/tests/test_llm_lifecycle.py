@@ -311,7 +311,9 @@ def test_managed_llama_server_lifecycle_idle_unload_delete_and_shutdown(tmp_path
         model_filename="Qwen3-1.7B-Q4_K_M.gguf",
         llama_server_bin=bin_path,
         llm_port=8123,
-        llm_idle_unload_sec=1,
+        # Keep inference's startup assertion independent from suite load; set
+        # the short timeout only when exercising the idle-unload behavior.
+        llm_idle_unload_sec=30,
         llm_intent_enabled=True,
     )
     app = create_app(cfg)
@@ -346,6 +348,7 @@ def test_managed_llama_server_lifecycle_idle_unload_delete_and_shutdown(tmp_path
         assert rt.is_server_running() is False
 
         # 3. Start again and verify idle-unload timer terminates automatically
+        cfg.llm_idle_unload_sec = 1
         assert rt.ensure_started(timeout=2.0) is True
         assert len(spawned) == 2
         assert rt.is_server_running() is True
