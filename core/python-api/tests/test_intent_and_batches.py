@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +22,9 @@ from udeck_api.intent import (  # noqa: E402
     IntentSlots,
     build_hybrid_divergence_clarification,
     is_single_entity_query,
+    latest_kind_from_text,
     parse_intent,
+    resolve_latest_kind_clarification,
 )
 from udeck_api.main import create_app  # noqa: E402
 from udeck_api.media import rank_youtube_candidates  # noqa: E402
@@ -54,13 +57,12 @@ def test_intent_rules_positive_negative_and_mode_overrides() -> None:
     assert p3.slots.artist == "Polyphia"
     assert p3.slots.kind == "tracks"
 
-    # Single latest (ambiguous release vs track, default release inferred)
+    # Explicit “música” means tracks, not an ambiguous release.
     p4 = parse_intent("última música de Radiohead")
     assert p4.intent == "download_latest"
     assert p4.slots.artist == "Radiohead"
-    assert p4.slots.kind == "release"
-    assert "kind" in p4.inferred_slots
-    assert "kind" in p4.needs_choice
+    assert p4.slots.kind == "tracks"
+    assert "kind" not in p4.needs_choice
 
     # New releases ("novas do Queen")
     p5 = parse_intent("novas do Queen")
@@ -68,6 +70,8 @@ def test_intent_rules_positive_negative_and_mode_overrides() -> None:
     assert p5.slots.artist == "Queen"
     assert p5.slots.count == 5
     assert "count" in p5.inferred_slots
+    assert p5.slots.kind is None
+    assert "kind" in p5.needs_choice
 
     # Selection edits
     pe1 = parse_intent("tira a 3 e a 7", has_active_plan=True)
@@ -140,6 +144,81 @@ def test_intent_rules_positive_negative_and_mode_overrides() -> None:
     assert pma2.slots.artist == "Polyphia"
     assert pma2.slots.count == 5
     assert pma2.slots.kind == "albums"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("últimas 4 músicas de Polyphia", "tracks"),
+        ("quero as faixas mais recentes do Polyphia", "tracks"),
+        ("latest 3 songs by Polyphia", "tracks"),
+        ("last tracks from Polyphia", "tracks"),
+        ("últimos 2 álbuns do Polyphia", "albums"),
+        ("latest albums by Polyphia", "albums"),
+        ("newest discs from Polyphia", "albums"),
+        ("latest releases by Polyphia", None),
+        ("últimos lançamentos do Polyphia", None),
+    ],
+)
+def test_latest_kind_only_uses_explicit_track_or_album_words(text: str, expected: str | None) -> None:
+    assert latest_kind_from_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "mode", "expected_intent"),
+    [
+        ("Polyphia", "latest", "download_latest"),
+        ("Polyphia", "track", "search_track"),
+        ("Polyphia", "album", "download_album"),
+    ],
+)
+def test_mode_chips_do_not_infer_a_latest_kind_without_a_specific_choice(
+    text: str, mode: str, expected_intent: str
+) -> None:
+    proposal = parse_intent(text, mode=mode)  # type: ignore[arg-type]
+    assert proposal.intent == expected_intent
+    if mode == "latest":
+        assert proposal.slots.kind is None
+        assert proposal.slots.count == 5
+
+
+def test_latest_kind_resolver_overrides_model_kind_and_preserves_pinned_artist_and_count() -> None:
+    hallucinated = IntentProposal(
+        intent="download_latest",
+        slots=IntentSlots(artist="Model Artist", kind="albums", count=1),
+        source="llm",
+    )
+    ambiguous = resolve_latest_kind_clarification(
+        hallucinated, "latest", mode="latest", artist_context="Pinned Artist"
+    )
+    assert ambiguous.slots.artist == "Pinned Artist"
+    assert ambiguous.slots.count == 5
+    assert ambiguous.slots.kind is None
+    assert ambiguous.clarification_type == "latest_kind"
+    assert [(o.label, o.kind, o.artist, o.count) for o in ambiguous.clarification_options] == [
+        ("Músicas", "tracks", "Pinned Artist", 5),
+        ("Álbum", "albums", "Pinned Artist", 5),
+    ]
+
+    explicit = resolve_latest_kind_clarification(
+        hallucinated, "latest 3 songs by Polyphia", mode=None, artist_context="Pinned Artist"
+    )
+    assert explicit.slots.artist == "Polyphia"
+    assert explicit.slots.count == 3
+    assert explicit.slots.kind == "tracks"
+    assert explicit.clarification_type is None
+    assert explicit.clarification_options == []
+
+    unqualified_release = parse_intent("latest release by Polyphia")
+    assert unqualified_release.intent == "download_latest"
+    assert unqualified_release.slots.count == 5
+    assert unqualified_release.slots.kind is None
+    clarified_release = resolve_latest_kind_clarification(
+        hallucinated, "latest release by Polyphia", mode=None
+    )
+    assert clarified_release.slots.count == 5
+    assert clarified_release.slots.artist == "Polyphia"
+    assert clarified_release.clarification_type == "latest_kind"
 
 
 def test_artist_latest_skips_live_compilation_remix_and_future_dates(tmp_path: Path) -> None:
@@ -860,6 +939,108 @@ def test_intent_parse_three_way_modes_and_llm_safe_fallback(tmp_path: Path, monk
             assert body_fb["slots"]["album"] == "Master of Puppets"
             assert body_fb["slots"]["artist"] == "Metallica"
             assert body_fb["fallback_notice"] == expected_notice
+
+
+def test_latest_kind_api_clarification_is_typed_deterministic_and_creates_no_plan_or_job(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer tok"}
+    next_result: dict[str, tuple[IntentProposal | None, str | None]] = {"value": (None, "unavailable")}
+    llm_calls: list[str] = []
+
+    def fake_parse_album_intent(text: str, *, has_active_plan: bool = False):
+        llm_calls.append(text)
+        return next_result["value"]
+
+    monkeypatch.setattr(app.state.llm, "parse_album_intent", fake_parse_album_intent)
+
+    with TestClient(app) as client:
+        client.post("/api/llm/settings", json={"intent_mode": "llm"}, headers=headers)
+        next_result["value"] = (
+            IntentProposal(
+                intent="download_latest",
+                    slots=IntentSlots(artist="Model Artist", kind="albums", count=1),
+                source="llm",
+            ),
+            None,
+        )
+        ambiguous = client.post(
+            "/api/intent/parse",
+            json={"text": "latest", "artist_context": "Pinned Artist"},
+            headers=headers,
+        ).json()
+        assert ambiguous["intent"] == "download_latest"
+        assert ambiguous["clarification_type"] == "latest_kind"
+        assert ambiguous["slots"]["kind"] is None
+        assert ambiguous["slots"]["artist"] == "Pinned Artist"
+        assert ambiguous["slots"]["count"] == 5
+        assert [(o["id"], o["label"], o["kind"], o["artist"], o["count"]) for o in ambiguous["clarification_options"]] == [
+            ("latest_tracks", "Músicas", "tracks", "Pinned Artist", 5),
+            ("latest_albums", "Álbum", "albums", "Pinned Artist", 5),
+        ]
+        assert app.state.jobs.list_jobs() == []
+
+        next_result["value"] = (
+            IntentProposal(
+                intent="download_latest",
+                slots=IntentSlots(artist="Wrong Artist", kind="albums"),
+                source="llm",
+            ),
+            None,
+        )
+        pt_tracks = client.post(
+            "/api/intent/parse",
+            json={"text": "últimas 4 músicas de Polyphia"},
+            headers=headers,
+        ).json()
+        assert pt_tracks["slots"]["kind"] == "tracks"
+        assert pt_tracks["slots"]["artist"] == "Polyphia"
+        assert pt_tracks["slots"]["count"] == 4
+        assert pt_tracks["clarification_type"] is None
+        assert pt_tracks["clarification_options"] == []
+
+        next_result["value"] = (
+            IntentProposal(
+                intent="download_latest",
+                slots=IntentSlots(artist="Wrong Artist", kind="tracks"),
+                source="llm",
+            ),
+            None,
+        )
+        en_albums = client.post(
+            "/api/intent/parse",
+            json={"text": "latest albums by Polyphia"},
+            headers=headers,
+        ).json()
+        assert en_albums["slots"]["kind"] == "albums"
+        assert en_albums["slots"]["artist"] == "Polyphia"
+        assert en_albums["clarification_type"] is None
+
+        # A disabled/unavailable/timed-out model falls back to the same typed rules choice.
+        for reason in ("unavailable", "timeout"):
+            next_result["value"] = (None, reason)
+            response = client.post(
+                "/api/intent/parse",
+                json={"text": "latest releases by Polyphia"},
+                headers=headers,
+            ).json()
+            assert response["clarification_type"] == "latest_kind"
+            assert [option["kind"] for option in response["clarification_options"]] == ["tracks", "albums"]
+            assert response["slots"]["artist"] == "Polyphia"
+            assert response["slots"]["count"] == 5
+        assert len(llm_calls) == 5
+
+        client.post("/api/llm/settings", json={"intent_mode": "quick"}, headers=headers)
+        response_without_model = client.post(
+            "/api/intent/parse",
+            json={"text": "latest releases by Polyphia"},
+            headers=headers,
+        ).json()
+        assert response_without_model["clarification_type"] == "latest_kind"
+        assert response_without_model["clarification_options"] == response["clarification_options"]
+        assert len(llm_calls) == 5
 
 
 def test_rank_youtube_candidates_prefers_official_and_penalizes_noise() -> None:

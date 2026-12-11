@@ -1201,6 +1201,28 @@ export function App({
     );
   }
 
+  function recordActionStep(appMsgId: string, requestId: string, step: { key: "catalog" | "library" | "plan"; label: string; detail?: string }) {
+    updateAppMessage(appMsgId, requestId, (msg) => {
+      const steps = msg.actionSummary?.steps ?? [];
+      if (steps.some((current) => current.key === step.key && current.label === step.label)) return msg;
+      return { ...msg, actionSummary: { chips: msg.actionSummary?.chips ?? [], steps: [...steps, step] } };
+    });
+  }
+
+  function handleCorrectIntentChip(msg: AppChatMessage, key: string, value: string) {
+    const cleanValue = value.trim();
+    const chips = (msg.actionSummary?.chips ?? []).map((chip) => chip.key === key ? { ...chip, value: cleanValue } : chip);
+    const query = chips.filter((chip) => ["artist", "track", "album"].includes(chip.key) && chip.value.trim()).map((chip) => chip.value.trim()).join(" ");
+    if (!query) return;
+    abortAllInFlight();
+    const nextReqId = makeId("req");
+    const ctrl = new AbortController();
+    inFlightControllersRef.current.set(nextReqId, ctrl);
+    activeTurnRequestIdRef.current = nextReqId;
+    updateAppMessageById(msg.id, (current) => ({ ...current, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined, actionSummary: { chips, steps: [] } }));
+    void runTrackSearchForMessage(msg.id, nextReqId, query, { signal: ctrl.signal, searchBaseQuery: query }).finally(() => inFlightControllersRef.current.delete(nextReqId));
+  }
+
   function abortAllInFlight() {
     for (const ctrl of inFlightControllersRef.current.values()) {
       ctrl.abort();
@@ -2018,7 +2040,7 @@ export function App({
 
   async function openLatestPlan(
     artist: ArtistCandidate,
-    kind: "release" | "tracks" | "albums",
+    kind: "tracks" | "albums",
     count: number,
     inferredSlots: string[] = [],
     proposalSource?: "mode" | "rules" | "llm" | "default",
@@ -2281,6 +2303,9 @@ export function App({
       }
       const found = await engine.search(effectiveQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
       if (isStaleTurn(requestId, opts?.signal)) return;
+      recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de faixas", detail: `${found.length} ${found.length === 1 ? "resultado" : "resultados"}` });
+      const inLibraryCount = found.filter((item) => item.already_in_library).length;
+      recordActionStep(appMsgId, requestId, { key: "library", label: "Comparei com a biblioteca", detail: `${inLibraryCount} já ${inLibraryCount === 1 ? "está" : "estão"} na biblioteca` });
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
       const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
@@ -2450,7 +2475,7 @@ export function App({
     appMsgId: string,
     requestId: string,
     artistText: string,
-    kind: "release" | "tracks" | "albums" | null | undefined,
+    kind: "tracks" | "albums" | null | undefined,
     count: number | null | undefined,
     inferredSlots: string[],
     needsChoice: string[],
@@ -2479,8 +2504,8 @@ export function App({
         }));
         return;
       }
-      const needsKindChoice = needsChoice.includes("kind") && kind !== "albums";
-      const resolvedKind = kind ?? "release";
+      const needsKindChoice = needsChoice.includes("kind") || kind == null;
+      const resolvedKind = kind ?? "tracks";
       const resolvedCount = count ?? 5;
       const isFuzzyFallback = Boolean(res.fuzzy_fallback);
 
@@ -2489,7 +2514,7 @@ export function App({
           ...msg,
           loading: false,
           normalizedQuery: artistText.trim(),
-          command: `Últimos lançamentos de “${res.artists[0].name}”`,
+          command: `${resolvedKind === "albums" ? "Últimos álbuns" : "Últimas músicas"} de “${res.artists[0].name}”`,
           artistCandidates: [],
           artistFuzzyFallback: false,
           pendingLatestChoice: null,
@@ -2608,19 +2633,24 @@ export function App({
           text: raw,
           mode: activeMode,
           has_active_plan: false,
+          artist_context: chatContextRef.current.artist ?? null,
         },
         opts?.signal,
       );
       if (isStaleTurn(requestId, opts?.signal)) return;
-      const reasoning = proposal.reasoning?.trim() ? proposal.reasoning.trim() : null;
-      const reasoningDurationMs = reasoning ? (proposal.reasoning_duration_ms ?? null) : null;
-      if (reasoning) {
-        updateAppMessage(appMsgId, requestId, (msg) => ({
-          ...msg,
-          reasoning,
-          reasoningDurationMs,
-        }));
-      }
+      const slot = proposal.slots;
+      const chips = [
+        ...(slot.artist ? [{ key: "artist", label: "Artista", value: slot.artist }] : []),
+        ...(slot.track ? [{ key: "track", label: "Faixa", value: slot.track }] : []),
+        ...(slot.album ? [{ key: "album", label: "Álbum", value: slot.album }] : []),
+        ...(slot.kind ? [{ key: "kind", label: "Tipo", value: slot.kind === "albums" ? "álbuns" : slot.kind === "tracks" ? "músicas" : "lançamento" }] : []),
+        ...(slot.count != null ? [{ key: "count", label: "Quantidade", value: String(slot.count) }] : []),
+        ...((slot.exclude?.length ?? 0) > 0 ? [{ key: "exclude", label: "Excluir faixas", value: slot.exclude!.join(", ") }] : []),
+      ];
+      updateAppMessage(appMsgId, requestId, (msg) => ({
+        ...msg,
+        actionSummary: { chips, steps: [{ key: "catalog", label: `Interpretei o pedido com ${proposal.source === "llm" ? "o modelo local" : proposal.source === "rules" ? "regras locais" : "o modo selecionado"}` }] },
+      }));
       if (proposal.fallback_notice) {
         notify.info({
           id: "intent:llm-fallback",
@@ -2643,8 +2673,6 @@ export function App({
           irrelevantResults: [],
           showAnyway: false,
           canReopen: true,
-          reasoning: reasoning ?? msg.reasoning ?? null,
-          reasoningDurationMs: reasoning ? reasoningDurationMs : (msg.reasoningDurationMs ?? null),
           sources: appendChatSource(msg.sources, {
             id: "youtube-fallback-top3",
             provider: "youtube",
@@ -2690,6 +2718,7 @@ export function App({
             question: proposal.clarification!,
             options: clarificationOptions,
             originalText: raw,
+            type: proposal.clarification_type ?? undefined,
           },
           ...(hasArtistCheck
             ? {
@@ -2747,7 +2776,7 @@ export function App({
           appMsgId,
           requestId,
           artistName,
-          proposal.slots.kind,
+          proposal.slots.kind === "albums" || proposal.slots.kind === "tracks" ? proposal.slots.kind : null,
           proposal.slots.count,
           proposal.inferred_slots,
           proposal.needs_choice,
@@ -2822,7 +2851,7 @@ export function App({
           msg.id,
           nextReqId,
           option.artist || option.query || msg.normalizedQuery,
-          option.kind ?? null,
+          option.kind === "albums" || option.kind === "tracks" ? option.kind : null,
           option.count ?? null,
           [],
           [],
@@ -4304,7 +4333,7 @@ export function App({
                     onSelectArtistCandidate={(msg, artist) => {
                       if (msg.status !== "pending" || msg.collapsed) return;
                       const needsKindChoice = Boolean(msg.planMeta?.needsKindChoice);
-                      const resolvedKind = (msg.planMeta?.resolvedKind as "release" | "tracks" | "albums" | undefined) ?? "release";
+                      const resolvedKind = (msg.planMeta?.resolvedKind as "tracks" | "albums" | undefined) ?? "tracks";
                       const resolvedCount = Number(msg.planMeta?.resolvedCount ?? 5);
                       if (needsKindChoice) {
                         updateAppMessage(msg.id, msg.requestId, (m) => ({
@@ -5697,9 +5726,10 @@ export function App({
                 );
                 return;
               }
-              const nextKind = patch.latestKind ?? albumPlan.latestKind ?? "release";
+              const legacyNextKind = patch.latestKind ?? albumPlan.latestKind ?? "release";
+              const nextKind = legacyNextKind === "release" ? "tracks" : legacyNextKind;
               const nextCount =
-                nextKind === "release"
+                legacyNextKind === "release"
                   ? 1
                   : patch.latestCount ?? (albumPlan.latestKind === "tracks" ? albumPlan.latestCount ?? 5 : 5);
               if (patch.artist && patch.artist !== albumPlan.plan.artist) {

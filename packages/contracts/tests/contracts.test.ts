@@ -886,6 +886,59 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(parsed.clarification_options[1]?.intent).toBe("download_tracks");
   });
 
+  it("validates the exact typed latest-kind choices and matching artist/count payload", () => {
+    const proposal = {
+      intent: "download_latest" as const,
+      slots: { artist: "Polyphia", count: 3, kind: null },
+      source: "rules" as const,
+      clarification: "Você quer as músicas mais recentes ou os álbuns mais recentes?",
+      clarification_type: "latest_kind" as const,
+      clarification_options: [
+        {
+          id: "latest_tracks",
+          label: "Músicas",
+          intent: "download_latest" as const,
+          query: null,
+          tracks: null,
+          artist: "Polyphia",
+          album: null,
+          kind: "tracks" as const,
+          count: 3,
+        },
+        {
+          id: "latest_albums",
+          label: "Álbum",
+          intent: "download_latest" as const,
+          query: null,
+          tracks: null,
+          artist: "Polyphia",
+          album: null,
+          kind: "albums" as const,
+          count: 3,
+        },
+      ],
+    };
+    expect(IntentProposalSchema.parse(proposal).clarification_type).toBe("latest_kind");
+    expect(() => IntentProposalSchema.parse({
+      ...proposal,
+      clarification_options: proposal.clarification_options.slice(0, 1),
+    })).toThrow();
+    expect(() => IntentProposalSchema.parse({
+      ...proposal,
+      clarification_options: [
+        { ...proposal.clarification_options[0], label: "Últimas faixas" },
+        proposal.clarification_options[1],
+      ],
+    })).toThrow();
+    expect(() => IntentProposalSchema.parse({
+      ...proposal,
+      clarification_options: [
+        proposal.clarification_options[0],
+        { ...proposal.clarification_options[1], count: 5 },
+      ],
+    })).toThrow();
+  });
+
   it("accepts null fallback_source and fallback_candidates in IntentProposalSchema", () => {
     const parsed = IntentProposalSchema.parse({
       intent: "search_track",

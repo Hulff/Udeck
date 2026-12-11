@@ -104,7 +104,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   saveCoverSettings?(squareCrop: boolean): Promise<{ square_crop: boolean }>;
   planCoverBackfill?(): Promise<PlanCard>;
   executeCoverBackfill?(planId: string): Promise<CoverBackfillResult>;
-  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean }, signal?: AbortSignal): Promise<IntentProposal>;
+  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean; artist_context?: string | null }, signal?: AbortSignal): Promise<IntentProposal>;
   recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void>;
   searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number, signal?: AbortSignal): Promise<AlbumSearchResponse>;
   getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean, signal?: AbortSignal): Promise<AlbumTracksResponse>;
@@ -2599,7 +2599,8 @@ export const mockEngine: PrototypePlaybackEngine = {
     }
     if (mode === "latest" || (mode !== "album" && /[uú]ltim[ao]s?|novas?/i.test(raw))) {
       const numMatch = raw.match(/(\d+)/);
-      const isAlbums = /\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b/i.test(raw);
+      const isAlbums = /\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|discs?|eps?)\b/i.test(raw);
+      const isTracks = /\b(?:m[uú]sica|m[uú]sicas|faixa|faixas|track|tracks|song|songs)\b/i.test(raw);
       if (isAlbums) {
         const count = numMatch ? Math.max(1, Number(numMatch[1])) : 5;
         const artist =
@@ -2618,15 +2619,20 @@ export const mockEngine: PrototypePlaybackEngine = {
           clarification_options: [],
         };
       }
-      const count = numMatch ? Number(numMatch[1]) : 1;
-      const artist = raw.replace(/^.*?(?:de|da|do)\s+/i, "").replace(/\d+/g, "").trim() || "Polyphia";
+      const count = numMatch ? Number(numMatch[1]) : 5;
+      const artist = raw
+        .replace(/^(?:(?:[uú]ltimas?|latest|newest|last|recent)\s+)?(?:\d+\s+)?(?:m[uú]sicas?|faixas?|tracks?|songs?|releases?|lan[cç]amentos?|novidades)?\s*(?:(?:de|da|do|dos|das|from|by)\s+)?/i, "")
+        .replace(/\b(?:m[uú]sicas?|faixas?|tracks?|songs?|releases?|lan[cç]amentos?|novidades)\b/ig, "")
+        .replace(/\d+/g, "")
+        .trim() || input.artist_context?.trim() || "Polyphia";
+      const kind = isTracks ? "tracks" : null;
       return {
         intent: "download_latest",
-        slots: { artist, count, kind: count > 1 ? "tracks" : "release" },
+        slots: { artist, count, kind },
         source: mode === "latest" ? "mode" : "rules",
         mode,
-        inferred_slots: count === 1 ? ["kind"] : [],
-        needs_choice: count === 1 ? ["kind"] : [],
+        inferred_slots: [],
+        needs_choice: kind ? [] : ["kind"],
         clarification_options: [],
       };
     }

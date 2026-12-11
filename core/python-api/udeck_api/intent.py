@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from rapidfuzz import fuzz
 
 from .rules import normalize_text
@@ -35,7 +35,7 @@ class ClarificationOption(BaseModel):
     tracks: list[str] | None = None
     artist: str | None = None
     album: str | None = None
-    kind: str | None = None
+    kind: Literal["tracks", "release", "albums"] | None = None
     count: int | None = None
 
 
@@ -57,11 +57,39 @@ class IntentProposal(BaseModel):
     needs_choice: list[str] = Field(default_factory=list)
     clarification: str | None = None
     clarification_options: list[ClarificationOption] = Field(default_factory=list)
+    clarification_type: Literal["latest_kind"] | None = None
     fallback_notice: str | None = None
     fallback_source: Literal["youtube_top3"] | None = None
     fallback_candidates: list[dict[str, Any]] | None = None
     reasoning: str | None = None
     reasoning_duration_ms: int | None = None
+
+    @model_validator(mode="after")
+    def validate_latest_kind_clarification(self) -> "IntentProposal":
+        if self.clarification_type != "latest_kind":
+            return self
+        expected = [("latest_tracks", "Músicas", "tracks"), ("latest_albums", "Álbum", "albums")]
+        if (
+            self.intent != "download_latest"
+            or self.slots.kind is not None
+            or len(self.clarification_options) != 2
+            or not self.clarification
+        ):
+            raise ValueError("latest_kind clarification requires an ambiguous download_latest proposal and exactly two options")
+        for option, (option_id, label, kind) in zip(self.clarification_options, expected, strict=True):
+            if (
+                option.id != option_id
+                or option.label != label
+                or option.intent != "download_latest"
+                or option.kind != kind
+                or option.artist != self.slots.artist
+                or option.count != self.slots.count
+                or option.query is not None
+                or option.tracks is not None
+                or option.album is not None
+            ):
+                raise ValueError("latest_kind clarification options must be the exact tracks/albums choices with matching artist/count")
+        return self
 
 
 _FILLER_PREFIX_RE = re.compile(
@@ -318,6 +346,51 @@ _NEW_RELEASES_RE = re.compile(
     r"^(?:(?:quero\s+baixar|baixa|baixar|baixe|download)\s+)?(?:as?\s+|os?\s+)?(?:novas?|novidades|lan[cç]amentos?|new\s+(?:songs?|tracks?|releases?))\s+(?:de|da|do|dos|das|by)\s+(.+)$",
     re.IGNORECASE,
 )
+_LATEST_GENERIC_RE = re.compile(
+    r"^(?:(?:quero\s+(?:baixar|ver|ouvir)|me\s+mostra|mostra(?:r)?|baixa|baixar|baixe|download|buscar|busca|procurar|procura)\s+)?(?:latest|newest|last|recent|most\s+recent|recentes?|[uú]ltimos?)\s+(?:(\d{1,2})\s+)?(?:releases?|launches?|lan[cç]amentos?|novidades)?\s*(?:de|da|do|dos|das|from|by)?\s*(.*)$",
+    re.IGNORECASE,
+)
+_LATEST_TRACK_CUE_RE = re.compile(r"\b(?:m[uú]sicas?|faixas?|tracks?|songs?)\b", re.IGNORECASE)
+_LATEST_ALBUM_CUE_RE = re.compile(r"\b(?:[aá]lbuns?|albums?|discos?|discs?|eps?)\b", re.IGNORECASE)
+_LATEST_COUNT_RE = re.compile(
+    r"\b(?:[uú]ltim[oa]s?|latest|newest|last|recent|recentes?|lan[cç]amentos?|releases?)\s+(\d{1,2})\b|\b(\d{1,2})\s+(?:[uú]ltim[oa]s?|latest|last|recentes?)\b",
+    re.IGNORECASE,
+)
+
+
+def latest_kind_from_text(text: str) -> Literal["tracks", "albums"] | None:
+    """Resolve latest kind only from an explicit songs/tracks or album word."""
+    has_tracks = bool(_LATEST_TRACK_CUE_RE.search(text))
+    has_albums = bool(_LATEST_ALBUM_CUE_RE.search(text))
+    if has_tracks == has_albums:
+        return None
+    return "tracks" if has_tracks else "albums"
+
+
+def _latest_count_from_text(text: str) -> int | None:
+    match = _LATEST_COUNT_RE.search(text)
+    if not match:
+        match = _LATEST_ALBUMS_RE.match(text) or _LATEST_N_RE.match(text)
+        value = match.group(1) if match else None
+        if value is None:
+            leading_count = re.match(r"^\s*(\d{1,2})\s+", text)
+            value = leading_count.group(1) if leading_count else None
+    else:
+        value = match.group(1) or match.group(2)
+    return max(1, int(value)) if value else None
+
+
+def _latest_artist_from_text(text: str) -> str | None:
+    for pattern in (_LATEST_ALBUMS_RE, _LATEST_N_RE, _LATEST_SINGLE_RE, _NEW_RELEASES_RE):
+        match = pattern.match(text.strip())
+        if match:
+            value = match.group(match.lastindex or 1)
+            if value and value.strip():
+                return value.strip().strip("\\\"'")
+    generic = _LATEST_GENERIC_RE.match(text.strip())
+    if generic:
+        return (generic.group(2) or "").strip().strip("\\\"'") or None
+    return None
 
 
 def strip_fillers(text: str, strip_album_prefix: bool = False) -> str:
@@ -892,54 +965,31 @@ def parse_intent(
         )
 
     if mode == "latest":
-        m_latest_albums = _LATEST_ALBUMS_RE.match(raw)
-        if m_latest_albums:
-            count = max(1, int(m_latest_albums.group(1))) if m_latest_albums.group(1) else 5
-            artist_part = m_latest_albums.group(2).strip("\"' ")
-            return IntentProposal(
-                intent="download_latest",
-                slots=IntentSlots(artist=artist_part, count=count, kind="albums"),
-                source="mode",
-                mode=mode,
-            )
-        cleaned = _strip_fillers(raw)
-        nums = _extract_ints(cleaned)
-        if _LATEST_MODE_ALBUMS_RE.search(cleaned):
-            count = max(1, nums[0]) if nums else 5
-            artist_clean = re.sub(
-                r"^(?:os?\s+)?(?:[uú]ltimos?\s+)?(?:\d+\s+)?\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b\s*(?:(?:de|da|do|dos|das|by)\s+)?",
+        kind = latest_kind_from_text(raw)
+        explicit_count = _latest_count_from_text(raw)
+        if explicit_count is None:
+            leading_count = re.match(r"^\s*(\d{1,2})\s+", raw)
+            explicit_count = int(leading_count.group(1)) if leading_count else None
+        count = explicit_count or 5
+        artist = _latest_artist_from_text(raw)
+        if artist is None:
+            cleaned = _strip_fillers(raw)
+            cleaned = re.sub(r"^\d{1,2}\s+", "", cleaned)
+            artist = re.sub(
+                r"^(?:(?:[uú]ltim[oa]s?|latest|newest|last|recent|recentes?)(?:\s+|$))?(?:(?:releases?|launches?|lan[cç]amentos?|novidades|m[uú]sicas?|faixas?|tracks?|songs?|[aá]lbuns?|albums?|discos?|eps?)(?:\s+|$))?(?:(?:de|da|do|dos|das|from|by)\s+)?",
                 "",
                 cleaned,
                 flags=re.IGNORECASE,
-            )
-            artist_clean = re.sub(
-                r"\s+\b(?:[aá]lbum|[aá]lbuns|album|albuns|discos?|eps?)\b$",
-                "",
-                artist_clean,
-                flags=re.IGNORECASE,
-            )
-            artist_clean = re.sub(r"^\d+\s+", "", artist_clean).strip("\"' ")
-            return IntentProposal(
-                intent="download_latest",
-                slots=IntentSlots(artist=artist_clean or cleaned, count=count, kind="albums"),
-                source="mode",
-                mode=mode,
-            )
-        artist = re.sub(r"^\d+\s+", "", cleaned).strip()
-        if nums and nums[0] > 1:
-            return IntentProposal(
-                intent="download_latest",
-                slots=IntentSlots(artist=artist or cleaned, count=nums[0], kind="tracks"),
-                source="mode",
-                mode=mode,
-            )
+            ).strip("\"' ") or None
+            if artist:
+                artist = re.sub(r"^\d{1,2}\s+", "", artist).strip() or None
         return IntentProposal(
             intent="download_latest",
-            slots=IntentSlots(artist=artist or cleaned, count=1, kind="release"),
+            slots=IntentSlots(artist=artist, count=count, kind=kind),
             source="mode",
             mode=mode,
-            inferred_slots=["kind"],
-            needs_choice=["kind"],
+            inferred_slots=["count"] if explicit_count is None else [],
+            needs_choice=[] if kind else ["kind"],
         )
 
     if mode == "track":
@@ -1015,13 +1065,15 @@ def parse_intent(
     m_latest_single = _LATEST_SINGLE_RE.match(raw)
     if m_latest_single:
         artist_part = m_latest_single.group(1).strip("\"' ")
+        kind = latest_kind_from_text(raw)
+        count = _latest_count_from_text(raw) or 5
         return IntentProposal(
             intent="download_latest",
-            slots=IntentSlots(artist=artist_part, count=1, kind="release"),
+            slots=IntentSlots(artist=artist_part, count=count, kind=kind),
             source="rules",
             mode=mode,
-            inferred_slots=["kind"],
-            needs_choice=["kind"],
+            inferred_slots=["count"] if _latest_count_from_text(raw) is None else [],
+            needs_choice=[] if kind else ["kind"],
         )
 
     m_new = _NEW_RELEASES_RE.match(raw)
@@ -1029,10 +1081,27 @@ def parse_intent(
         artist_part = m_new.group(1).strip("\"' ")
         return IntentProposal(
             intent="download_latest",
-            slots=IntentSlots(artist=artist_part, count=5, kind="tracks"),
+            slots=IntentSlots(artist=artist_part, count=5, kind=None),
             source="rules",
             mode=mode,
-            inferred_slots=["count", "kind"],
+            inferred_slots=["count"],
+            needs_choice=["kind"],
+        )
+
+    m_latest_generic = _LATEST_GENERIC_RE.match(raw)
+    if m_latest_generic and m_latest_generic.group(2):
+        count = int(m_latest_generic.group(1) or 5)
+        return IntentProposal(
+            intent="download_latest",
+            slots=IntentSlots(
+                artist=m_latest_generic.group(2).strip("\"' "),
+                count=count,
+                kind=latest_kind_from_text(raw),
+            ),
+            source="rules",
+            mode=mode,
+            inferred_slots=["count"] if m_latest_generic.group(1) is None else [],
+            needs_choice=[] if latest_kind_from_text(raw) else ["kind"],
         )
 
     # (b.5) Deterministic multi-track list parsing (only after album/latest/edit rules fail to match)
@@ -1064,6 +1133,69 @@ def parse_intent(
         source="default",
         mode=mode,
     )
+
+
+def resolve_latest_kind_clarification(
+    proposal: IntentProposal,
+    text: str,
+    *,
+    mode: Literal["track", "album", "latest"] | None = None,
+    artist_context: str | None = None,
+) -> IntentProposal:
+    """Apply deterministic latest-kind rules after merging any optional model result."""
+    rules_proposal = parse_intent(text, mode=mode)
+    if proposal.intent != "download_latest" and rules_proposal.intent != "download_latest":
+        return proposal
+    if proposal.intent != "download_latest":
+        proposal = rules_proposal
+    explicit_kind = latest_kind_from_text(text)
+    if mode == "track":
+        explicit_kind = "tracks"
+    elif mode == "album":
+        explicit_kind = "albums"
+
+    artist = (
+        rules_proposal.slots.artist
+        or (artist_context.strip() if artist_context and artist_context.strip() else None)
+        or proposal.slots.artist
+    )
+    # Preserve only a count stated by the user; models and inferred single-release
+    # rules may supply 1, but the latest flow's default is five.
+    count = _latest_count_from_text(text) or 5
+    proposal.slots = proposal.slots.model_copy(
+        update={"artist": artist, "count": count, "kind": explicit_kind}
+    )
+
+    if explicit_kind is not None:
+        proposal.clarification = None
+        proposal.clarification_options = []
+        proposal.clarification_type = None
+        proposal.needs_choice = [choice for choice in proposal.needs_choice if choice != "kind"]
+        return IntentProposal.model_validate(proposal.model_dump())
+
+    proposal.clarification = "Você quer as músicas mais recentes ou os álbuns mais recentes?"
+    proposal.clarification_type = "latest_kind"
+    proposal.clarification_options = [
+        ClarificationOption(
+            id="latest_tracks",
+            label="Músicas",
+            intent="download_latest",
+            artist=artist,
+            kind="tracks",
+            count=count,
+        ),
+        ClarificationOption(
+            id="latest_albums",
+            label="Álbum",
+            intent="download_latest",
+            artist=artist,
+            kind="albums",
+            count=count,
+        ),
+    ]
+    if "kind" not in proposal.needs_choice:
+        proposal.needs_choice.append("kind")
+    return IntentProposal.model_validate(proposal.model_dump())
 
 
 _CLARIFIABLE_INTENTS = {"search_track", "download_tracks", "download_album", "download_latest"}

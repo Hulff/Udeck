@@ -716,7 +716,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.queryByText("Qual opção você quis dizer?")).not.toBeInTheDocument();
   });
 
-  it("renders 'Últimos álbuns' button in pendingLatestChoice and opens 'Revisar faixas' album cards", async () => {
+  it("offers only songs or albums in pendingLatestChoice and opens album review", async () => {
     const { engine } = makeTestEngine([]);
     const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
     engine.getArtistLatest = getArtistLatestSpy;
@@ -728,7 +728,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.change(input, { target: { value: "Polyphia" } });
     fireEvent.submit(input.closest("form")!);
 
-    const latestAlbumsBtn = await screen.findByRole("button", { name: "Últimos álbuns" });
+    const latestTurn = await screen.findByTestId(/^app-turn-/);
+    const latestAlbumsBtn = within(latestTurn).getByRole("button", { name: "Álbum" });
+    expect(within(latestTurn).getByRole("button", { name: "Músicas" })).toBeInTheDocument();
+    expect(within(latestTurn).queryByRole("button", { name: /lançamento/i })).not.toBeInTheDocument();
     expect(latestAlbumsBtn.className).toContain("min-h-[44px]");
 
     fireEvent.click(latestAlbumsBtn);
@@ -752,6 +755,49 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     fireEvent.click(reviewButtons[0]);
     expect(await screen.findByRole("dialog", { name: "BE NOT AFRAID" })).toBeInTheDocument();
+  });
+
+  it("does not create a latest plan before choosing Músicas or Álbum and keeps the Plan Card confirmation", async () => {
+    const { engine, searchSpy } = makeTestEngine([]);
+    const planAlbumSpy = vi.fn(mockEngine.planAlbum.bind(mockEngine));
+    const startDownloadSpy = vi.fn(mockEngine.startDownload.bind(mockEngine));
+    engine.planAlbum = planAlbumSpy;
+    engine.startDownload = startDownloadSpy;
+    engine.parseIntent = vi.fn(async () => ({
+      intent: "download_latest" as const,
+      slots: { track: null, tracks: null, artist: "Polyphia", album: null, kind: null, count: 5, include: null, exclude: null, range: null },
+      source: "rules" as const,
+      mode: "latest" as const,
+      inferred_slots: [],
+      needs_choice: ["kind"],
+      clarification: "Você quer as músicas mais recentes ou os álbuns mais recentes?",
+      clarification_type: "latest_kind" as const,
+      clarification_options: [
+        { id: "latest_tracks", label: "Músicas", intent: "download_latest" as const, query: null, tracks: null, artist: "Polyphia", album: null, kind: "tracks" as const, count: 5 },
+        { id: "latest_albums", label: "Álbum", intent: "download_latest" as const, query: null, tracks: null, artist: "Polyphia", album: null, kind: "albums" as const, count: 5 },
+      ],
+      fallback_notice: null,
+    }));
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "latest releases" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const latestTurn = await screen.findByTestId(/^app-turn-/);
+    const choice = within(latestTurn).getByRole("button", { name: "Álbum" });
+    expect(planAlbumSpy).not.toHaveBeenCalled();
+    expect(startDownloadSpy).not.toHaveBeenCalled();
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(choice);
+    expect(await screen.findByText("Qual álbum você quer revisar?")).toBeInTheDocument();
+    expect(startDownloadSpy).not.toHaveBeenCalled();
+    expect(planAlbumSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole("button", { name: "Revisar faixas" })[0]!);
+    await waitFor(() => expect(planAlbumSpy).toHaveBeenCalled());
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(startDownloadSpy).not.toHaveBeenCalled();
   });
 
   it("handles direct 'últimos álbuns do Polyphia' rule and renders 'Revisar faixas' cards without pendingLatestChoice", async () => {

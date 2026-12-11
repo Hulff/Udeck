@@ -350,6 +350,32 @@ export const ClarificationOptionSchema = z.object({
 });
 export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
 
+export const LatestKindClarificationOptionSchema = z.discriminatedUnion("kind", [
+  z.object({
+    id: z.literal("latest_tracks"),
+    label: z.literal("Músicas"),
+    intent: z.literal("download_latest"),
+    query: z.null(),
+    tracks: z.null(),
+    artist: z.string().nullable(),
+    album: z.null(),
+    kind: z.literal("tracks"),
+    count: z.number().int().positive(),
+  }).strict(),
+  z.object({
+    id: z.literal("latest_albums"),
+    label: z.literal("Álbum"),
+    intent: z.literal("download_latest"),
+    query: z.null(),
+    tracks: z.null(),
+    artist: z.string().nullable(),
+    album: z.null(),
+    kind: z.literal("albums"),
+    count: z.number().int().positive(),
+  }).strict(),
+]);
+export type LatestKindClarificationOption = z.infer<typeof LatestKindClarificationOptionSchema>;
+
 export const IntentProposalSchema = z.object({
   intent: z.enum(["search_track", "download_tracks", "download_album", "download_latest", "edit_selection", "other"]),
   slots: IntentSlotsSchema,
@@ -358,6 +384,7 @@ export const IntentProposalSchema = z.object({
   inferred_slots: z.array(z.string()).default([]),
   needs_choice: z.array(z.string()).default([]),
   clarification: z.string().nullable().optional(),
+  clarification_type: z.enum(["latest_kind"]).nullable().optional(),
   clarification_options: z.array(ClarificationOptionSchema).default([]),
   fallback_notice: z.string().nullable().optional(),
   fallback_source: z.enum(["youtube_top3"]).nullable().optional(),
@@ -365,6 +392,29 @@ export const IntentProposalSchema = z.object({
   reasoning: z.string().nullable().optional(),
   reasoning_duration_ms: z.number().int().nullable().optional(),
   diagnostic_id: z.string().optional(),
+}).superRefine((proposal, ctx) => {
+  if (proposal.clarification_type !== "latest_kind") return;
+  if (proposal.intent !== "download_latest" || proposal.slots.kind != null || !proposal.clarification) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "latest_kind requires an ambiguous download_latest proposal" });
+    return;
+  }
+  if (proposal.clarification_options.length !== 2) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "latest_kind requires exactly two options" });
+    return;
+  }
+  const parsed = proposal.clarification_options.map((option) => LatestKindClarificationOptionSchema.safeParse(option));
+  if (parsed.some((result) => !result.success)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "latest_kind options must be the exact Músicas and Álbum payloads" });
+    return;
+  }
+  const values = parsed.map((result) => result.success ? result.data : null);
+  if (
+    values[0]?.id !== "latest_tracks" ||
+    values[1]?.id !== "latest_albums" ||
+    values.some((option) => option?.artist !== (proposal.slots.artist ?? null) || option?.count !== (proposal.slots.count ?? null))
+  ) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "latest_kind options must preserve the proposal artist and count in tracks/albums order" });
+  }
 });
 export type IntentProposal = z.infer<typeof IntentProposalSchema>;
 

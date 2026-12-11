@@ -631,7 +631,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   }
 
   async parseIntent(
-    input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean },
+    input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean; artist_context?: string | null },
     signal?: AbortSignal,
   ): Promise<IntentProposal> {
     const parsed = IntentProposalSchema.parse(
