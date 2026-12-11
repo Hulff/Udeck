@@ -11,6 +11,7 @@ export const TrackSchema = z.object({
   track_number: z.number().int().nullable().optional(),
   trackNumber: z.number().int().nullable().optional(),
   disc_number: z.number().int().nullable().optional(),
+  discNumber: z.number().int().nullable().optional(),
   year: z.number().int().nullable().optional(),
   genre: z.string().optional(),
   labels: z.array(z.string()).optional(),

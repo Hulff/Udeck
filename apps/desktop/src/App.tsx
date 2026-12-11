@@ -4648,6 +4648,7 @@ export function App({
                       viewMode={libraryViewMode}
                       queryLibrary={(flt, opts) => engine.queryLibrary(flt, opts)}
                       suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
+                      suggestMusicBrainzMetadata={(trackId) => engine.suggestMusicBrainzMetadata(trackId)}
                       onSaveTrackTags={handleSaveTrackTags}
                       onRequestBulkEditPlan={(bulkPlan, tracks) => setPlan({ type: "bulk_edit", bulkPlan, tracks })}
                       onRequestTrashTracks={(tracks) => void prepareTrashTracksPlan(tracks)}

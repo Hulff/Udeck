@@ -19,7 +19,7 @@ import type {
 } from "./schemas.js";
 import type { LibraryFilters, LibraryQueryResult } from "./libraryFilter.js";
 import type { ChatContext, ChatEventsResponse } from "./chatEvents.js";
-import type { BulkEditPlan, MetadataSuggestField, TrackTagsPatch } from "./libraryMetadata.js";
+import type { BulkEditPlan, MetadataSuggestField, MusicBrainzMetadataSuggestion, TrackTagsPatch } from "./libraryMetadata.js";
 import type {
   ChatDetail,
   ChatListResponse,
@@ -96,6 +96,7 @@ export interface UdeckEngine {
   listChatEvents(chatId: string, cursor?: string | null): Promise<ChatEventsResponse>;
   setChatContext(chatId: string, ctx: ChatContext): Promise<ChatContext>;
   updateTrackTags(id: string, patch: TrackTagsPatch): Promise<Track>;
+  suggestMusicBrainzMetadata(id: string): Promise<MusicBrainzMetadataSuggestion>;
   bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }>;
   listLabels(): Promise<string[]>;
   suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]>;

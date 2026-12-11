@@ -130,6 +130,10 @@ def test_patch_track_tags_updates_disk_db_cover_and_undo(tmp_path: Path) -> None
         genre="Rock",
         labels=["Antiga"],
     )
+    previous_cover = covers.prepare_cover_jpeg(
+        base64.b64decode(_make_png_data_uri().split(",", 1)[1]), square_crop=False
+    )
+    covers.embed_cover_bytes(mp3_path, previous_cover)
     m4a_path = _seed_audio_track(
         app,
         "track2.m4a",
@@ -247,6 +251,7 @@ def test_patch_track_tags_updates_disk_db_cover_and_undo(tmp_path: Path) -> None
         assert reverted_disk["title"] == "Original Title"
         assert reverted_disk["genre"] == "Rock"
         assert reverted_disk["year"] == 2001
+        assert covers.read_embedded_cover(mp3_path) == ("image/jpeg", previous_cover)
 
         # Verify M4A (\xa9gen) & Opus (genre) tag writing + explicit clearing
         res_m4a = client.patch(
@@ -475,3 +480,62 @@ def test_labels_suggest_and_reconcile_preservation(tmp_path: Path) -> None:
         assert refreshed["genre"] == "MPB Psicodélica"
         assert refreshed["labels"] == ["Favoritas", "Clássico"]
         assert refreshed["file_size_bytes"] == s1_path.stat().st_size
+
+
+def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(tmp_path: Path, monkeypatch) -> None:
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+    app = create_app(cfg)
+    audio = _seed_audio_track(
+        app, "mb-existing.mp3", "mp3", tid="mb-existing", title="Título antigo",
+        artist="Artista", album="Álbum", album_artist="Artista", year=2001, track_number=1,
+    )
+    old_cover = covers.prepare_cover_jpeg(
+        base64.b64decode(_make_png_data_uri().split(",", 1)[1]), square_crop=False
+    )
+    covers.embed_cover_bytes(audio, old_cover)
+
+    class FakeAlbums:
+        user_agent = "Udeck tests/1.0"
+
+        def search_albums(self, album, *, artist, limit):
+            assert (album, artist, limit) == ("Álbum", "Artista", 5)
+            return {"candidates": [{"id": "rg-1", "title": "Álbum", "artist": "Artista", "title_similarity": 100}]}
+
+        def get_album_tracks(self, release_group_id):
+            assert release_group_id == "rg-1"
+            return {
+                "release_group_id": "rg-1", "release_id": "rel-1", "title": "Álbum",
+                "artist": "Artista", "year": 2020,
+                "tracks": [{"title": "Título antigo", "artist": "Artista", "recording_id": "rec-1", "duration_ms": 1000, "track_number": 2, "disc": 1}],
+            }
+
+    fake_albums = FakeAlbums()
+    monkeypatch.setattr(app.state.albums, "search_albums", fake_albums.search_albums)
+    monkeypatch.setattr(app.state.albums, "get_album_tracks", fake_albums.get_album_tracks)
+    new_cover = base64.b64decode(_make_png_data_uri().split(",", 1)[1])
+    monkeypatch.setattr(covers, "fetch_musicbrainz_cover", lambda release_id, *, user_agent: new_cover)
+    headers = {"Authorization": "Bearer tok"}
+
+    with TestClient(app) as client:
+        suggestion = client.get("/api/tracks/mb-existing/musicbrainz-suggestion", headers=headers)
+        assert suggestion.status_code == 200
+        data = suggestion.json()
+        assert data["matched"] is True
+        assert data["releaseId"] == "rel-1"
+        assert data["before"]["year"] == 2001
+        assert data["after"]["year"] == 2020
+        assert data["patch"]["trackNumber"] == 2
+        assert "coverRef" in data["patch"]
+        assert app.state.db.get_track("mb-existing")["year"] == 2001  # preview itself makes no changes
+        assert covers.read_embedded_cover(audio) == ("image/jpeg", old_cover)
+
+        applied = client.patch("/api/tracks/mb-existing/tags", json=data["patch"], headers=headers)
+        assert applied.status_code == 200
+        assert _read_audio_tags(audio)["year"] == 2020
+        assert covers.read_embedded_cover(audio) is not None
+        latest = client.get("/api/activity", headers=headers).json()[0]
+        assert latest["action"] == "write_tags"
+        undone = client.post("/api/activity/undo", json={"activity_id": latest["id"]}, headers=headers)
+        assert undone.status_code == 200 and undone.json()["undone"] is True
+        assert _read_audio_tags(audio)["year"] == 2001
+        assert covers.read_embedded_cover(audio) == ("image/jpeg", old_cover)

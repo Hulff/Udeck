@@ -1413,6 +1413,14 @@ def test_album_download_persists_musicbrainz_ids_and_checks_downloaded_duration(
     monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
     monkeypatch.setattr("udeck_api.jobs.probe_audio", fake_probe)
     monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda _path: None)
+    cover_calls: list[str] = []
+    embedded_covers: list[Path] = []
+    monkeypatch.setattr(
+        "udeck_api.jobs.covers.fetch_musicbrainz_cover",
+        lambda release_id, *, user_agent: cover_calls.append(release_id) or b"\xff\xd8\xfftest",
+    )
+    monkeypatch.setattr("udeck_api.jobs.covers.prepare_cover_jpeg", lambda data, **_kwargs: data)
+    monkeypatch.setattr("udeck_api.jobs.covers.embed_cover_bytes", lambda path, _data: embedded_covers.append(path))
 
     cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", batch_concurrency=1)
     app = create_app(cfg)
@@ -1435,8 +1443,8 @@ def test_album_download_persists_musicbrainz_ids_and_checks_downloaded_duration(
         plan = client.post(
             "/api/albums/plan",
             json={
-                "release_group_id": "release-group-test",
-                "release_id": "release-test",
+                "release_group_id": "12345678-1234-4234-8234-123456789abc",
+                "release_id": "12345678-1234-4234-8234-123456789abd",
                 "title": "Test Release",
                 "artist": "Test Artist",
                 "tracks": tracks,
@@ -1455,12 +1463,16 @@ def test_album_download_persists_musicbrainz_ids_and_checks_downloaded_duration(
 
         jobs = [_wait_for_job_status(client, headers, job_id, {"done"}) for job_id in job_ids]
 
-    assert jobs[0]["musicbrainz_release_group_id"] == "release-group-test"
-    assert jobs[0]["musicbrainz_release_id"] == "release-test"
+    assert jobs[0]["musicbrainz_release_group_id"] == "12345678-1234-4234-8234-123456789abc"
+    assert jobs[0]["musicbrainz_release_id"] == "12345678-1234-4234-8234-123456789abd"
     assert jobs[0]["musicbrainz_recording_id"] == "recording-1"
     assert jobs[0]["musicbrainz_duration_ms"] == 180_000
     assert jobs[0]["musicbrainz_duration_sec"] == 195
     assert jobs[0]["musicbrainz_duration_match"] is True
+    clear_track = app.state.db.get_track(jobs[0]["trackId"])
+    assert clear_track["title"] == "Temporary Track 1"
+    assert clear_track["album"] == "Test Release"
+    assert clear_track["has_cover"] is True
     assert jobs[1]["musicbrainz_recording_id"] == "recording-2"
     assert jobs[1]["musicbrainz_duration_sec"] == 196
     assert jobs[1]["musicbrainz_duration_match"] is False
@@ -1468,6 +1480,10 @@ def test_album_download_persists_musicbrainz_ids_and_checks_downloaded_duration(
         "duração diferente do MusicBrainz" in line
         for line in app.state.jobs.get_job_logs(job_ids[1])
     )
+    mismatch_track = app.state.db.get_track(jobs[1]["trackId"])
+    assert mismatch_track["title"] == "Temporary"
+    assert cover_calls == ["12345678-1234-4234-8234-123456789abd"]
+    assert len(embedded_covers) == 1
 
 
 def test_search_youtube_thumbnail_extraction_and_fetch_remote_cover_bytes(monkeypatch) -> None:

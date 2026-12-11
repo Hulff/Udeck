@@ -43,6 +43,7 @@ import {
   type ChatEventsResponse,
   type ChatFilter,
   type MetadataSuggestField,
+  type MusicBrainzMetadataSuggestion,
   type TrackTagsPatch,
   type ChatListResponse,
   type ChatSession,
@@ -825,6 +826,10 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
       body: JSON.stringify(patch),
     });
     return mapTrackCover(TrackSchema.parse(row), this.baseUrl);
+  }
+
+  async suggestMusicBrainzMetadata(id: string): Promise<MusicBrainzMetadataSuggestion> {
+    return this.call<MusicBrainzMetadataSuggestion>(`/api/tracks/${encodeURIComponent(id)}/musicbrainz-suggestion`);
   }
 
   async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {

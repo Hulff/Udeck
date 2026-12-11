@@ -20,6 +20,7 @@ _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _URL_TOKEN_RE = re.compile(r"(?:^|[\s(\[<\"'])(https?://[^\s<>\"'\)\]]+)", re.IGNORECASE)
 _YT_WATCH_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
 _SQUARE_CROP_SETTING_KEY = "cover_square_crop"
+_MUSICBRAINZ_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 
 
 def _extract_id_from_youtube_url(url: str) -> str | None:
@@ -179,6 +180,60 @@ def _detect_image_mime(data: bytes) -> str:
     if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return "image/webp"
     return "image/jpeg"
+
+
+def fetch_musicbrainz_cover(
+    release_id: str,
+    *,
+    user_agent: str,
+    client: httpx.Client | None = None,
+    timeout: float = 10.0,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> bytes | None:
+    """Fetch CAA front cover with bounded, allowlisted HTTPS redirects and configured UA."""
+    if not isinstance(release_id, str) or not _MUSICBRAINZ_UUID_RE.fullmatch(release_id):
+        return None
+    headers = {"User-Agent": user_agent, "Accept": "image/*"}
+    url = f"https://coverartarchive.org/release/{release_id}/front-500"
+
+    def fetch(active: httpx.Client) -> bytes | None:
+        current = url
+        for _ in range(4):
+            try:
+                with active.stream("GET", current, headers=headers, timeout=timeout) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("location")
+                        if not location:
+                            return None
+                        target = httpx.URL(current).join(location)
+                        host = (target.host or "").lower()
+                        allowed = host == "coverartarchive.org" or host == "archive.org" or bool(re.fullmatch(r"ia[0-9]+\.us\.archive\.org", host))
+                        if target.scheme != "https" or not allowed or target.port not in (None, 443):
+                            return None
+                        current = str(target)
+                        continue
+                    if resp.status_code != 200:
+                        return None
+                    content_type = (resp.headers.get("content-type") or "").split(";", 1)[0].lower()
+                    if content_type and not content_type.startswith("image/"):
+                        return None
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            return None
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                    return data if _looks_like_image(data) else None
+            except (httpx.HTTPError, OSError, TimeoutError, ValueError):
+                return None
+        return None
+
+    if client is not None:
+        return fetch(client)
+    with httpx.Client(follow_redirects=False, timeout=timeout) as local_client:
+        return fetch(local_client)
 
 
 def read_embedded_cover(path: Path) -> tuple[str, bytes] | None:

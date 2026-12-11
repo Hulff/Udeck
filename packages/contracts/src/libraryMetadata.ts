@@ -8,11 +8,22 @@ export const TrackTagsPatchSchema = z.object({
   album: z.string().optional(),
   year: z.number().int().nullable().optional(),
   trackNumber: z.number().int().nullable().optional(),
+  discNumber: z.number().int().nullable().optional(),
   genre: z.string().optional(),
   coverRef: z.string().nullable().optional(),
   labels: z.array(z.string()).optional(),
 });
 export type TrackTagsPatch = z.infer<typeof TrackTagsPatchSchema>;
+
+export type MusicBrainzMetadataSuggestion = {
+  matched: boolean;
+  releaseGroupId?: string;
+  releaseId?: string;
+  recordingId?: string;
+  before?: Record<string, string | number | boolean | null>;
+  after?: Record<string, string | number | boolean | null>;
+  patch?: TrackTagsPatch;
+};
 
 export const BulkEditPlanSchema = z.object({
   trackIds: z.array(z.string().min(1)).min(1),
@@ -38,6 +49,7 @@ export const TrackJsonSchema = {
     albumArtist: { type: "string" },
     album_artist: { type: "string" },
     trackNumber: { type: ["integer", "null"] },
+    discNumber: { type: ["integer", "null"] },
     track_number: { type: ["integer", "null"] },
     disc_number: { type: ["integer", "null"] },
     year: { type: ["integer", "null"] },
@@ -68,6 +80,7 @@ export const TrackTagsPatchJsonSchema = {
     album: { type: "string" },
     year: { type: ["integer", "null"] },
     trackNumber: { type: ["integer", "null"] },
+    discNumber: { type: ["integer", "null"] },
     genre: { type: "string" },
     coverRef: { type: ["string", "null"] },
     labels: { type: "array", items: { type: "string" } },
@@ -153,6 +166,11 @@ export function validateTrackTagsPatch(
       errors.trackNumber = "O número da faixa deve ser um inteiro positivo.";
     }
   }
+  if (patch.discNumber !== undefined && patch.discNumber !== null) {
+    if (!Number.isInteger(patch.discNumber) || patch.discNumber < 1) {
+      errors.discNumber = "O número do disco deve ser um inteiro positivo.";
+    }
+  }
   return { valid: Object.keys(errors).length === 0, errors };
 }
 
@@ -171,6 +189,8 @@ export function applyTrackTagsPatch(
   const nextYear = patch.year !== undefined ? patch.year : track.year ?? null;
   const nextTrackNumber =
     patch.trackNumber !== undefined ? patch.trackNumber : track.trackNumber ?? track.track_number ?? null;
+  const nextDiscNumber =
+    patch.discNumber !== undefined ? patch.discNumber : track.discNumber ?? track.disc_number ?? null;
   const nextGenre = patch.genre !== undefined ? normalizeTagText(patch.genre) : track.genre ?? "";
   const nextCoverRef = patch.coverRef !== undefined ? patch.coverRef : track.coverRef ?? null;
   const nextHasCover = Boolean(track.has_cover || nextCoverRef);
@@ -194,6 +214,8 @@ export function applyTrackTagsPatch(
     year: nextYear,
     track_number: nextTrackNumber,
     trackNumber: nextTrackNumber,
+    disc_number: nextDiscNumber,
+    discNumber: nextDiscNumber,
     genre: nextGenre,
     labels: nextLabels,
     coverRef: nextCoverRef,

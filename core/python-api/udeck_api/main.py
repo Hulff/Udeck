@@ -36,6 +36,7 @@ from rapidfuzz import fuzz
 from sse_starlette.sse import EventSourceResponse
 
 from . import covers
+from .musicbrainz_metadata import find_existing_track_match
 from .albums import (
     AlbumResolverError,
     MusicBrainzClient,
@@ -303,6 +304,7 @@ class TrackTagsPatchRequest(BaseModel):
     album: str | None = None
     year: int | None = None
     trackNumber: int | None = None
+    discNumber: int | None = None
     genre: str | None = None
     coverRef: str | None = None
     labels: list[str] | None = None
@@ -418,6 +420,10 @@ def _extract_track_tag_patch(
                 detail="O número da faixa deve ser um inteiro positivo.",
             )
         tag_kwargs["track_number"] = patch.trackNumber
+    if "discNumber" in fields_set:
+        if patch.discNumber is not None and patch.discNumber < 1:
+            raise HTTPException(status_code=400, detail="O número do disco deve ser um inteiro positivo.")
+        tag_kwargs["disc_number"] = patch.discNumber
     if "genre" in fields_set:
         tag_kwargs["genre"] = _normalize_tag_text(patch.genre or "")
     if "labels" in fields_set:
@@ -2206,26 +2212,82 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             db,
             track_id,
             **tag_kwargs,
+            cover_bytes=jpeg_bytes,
             retention_days=cfg.retention_days,
         )
-
-        if jpeg_bytes is not None:
-            try:
-                covers.embed_cover_bytes(dest_path, jpeg_bytes)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Não foi possível gravar a imagem de capa.",
-                ) from exc
-            file_size = dest_path.stat().st_size if dest_path.is_file() else 0
-            db.update_track_metadata(
-                track_id, has_cover=1, file_size_bytes=file_size
-            )
 
         _schedule_library_updates(background_tasks, [track["path"]], rescan=True)
         updated = db.get_track(track_id)
         assert updated is not None
         return _with_cover_ref(updated)
+
+    @app.get("/api/tracks/{track_id}/musicbrainz-suggestion")
+    def api_musicbrainz_track_suggestion(track_id: str) -> dict[str, Any]:
+        track = db.get_track(track_id)
+        if not track:
+            raise HTTPException(status_code=404, detail="Faixa não encontrada.")
+        try:
+            match = find_existing_track_match(track, albums)
+        except AlbumResolverError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except (OSError, ValueError):
+            match = None
+        if match is None:
+            return {"matched": False}
+
+        cover_ref = None
+        try:
+            raw_cover = covers.fetch_musicbrainz_cover(
+                match["release_id"], user_agent=cfg.musicbrainz_user_agent
+            )
+            if raw_cover:
+                jpeg = covers.prepare_cover_jpeg(
+                    raw_cover, square_crop=covers.get_square_crop_setting(db)
+                )
+                cover_ref = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+        except Exception:
+            cover_ref = None
+
+        old = {
+            "title": track.get("title") or "",
+            "artist": track.get("artist") or "",
+            "albumArtist": track.get("album_artist") or "",
+            "album": track.get("album") or "",
+            "year": track.get("year"),
+            "trackNumber": track.get("track_number"),
+            "discNumber": track.get("disc_number"),
+            "hasCover": bool(track.get("has_cover")),
+        }
+        new = {
+            "title": match["title"],
+            "artist": match["artist"],
+            "albumArtist": match["album_artist"],
+            "album": match["album"],
+            "year": match["year"],
+            "trackNumber": match["track_number"],
+            "discNumber": match["disc_number"],
+            "hasCover": bool(cover_ref) or old["hasCover"],
+        }
+        patch = {
+            "title": match["title"],
+            "artist": match["artist"],
+            "albumArtist": match["album_artist"],
+            "album": match["album"],
+            "year": match["year"],
+            "trackNumber": match["track_number"],
+            "discNumber": match["disc_number"],
+        }
+        if cover_ref:
+            patch["coverRef"] = cover_ref
+        return {
+            "matched": True,
+            "releaseGroupId": match["release_group_id"],
+            "releaseId": match["release_id"],
+            "recordingId": match["recording_id"],
+            "before": old,
+            "after": new,
+            "patch": patch,
+        }
 
     @app.post("/api/tracks/trash/plan")
     def api_plan_trash_tracks(body: TracksTrashPlanRequest) -> dict[str, Any]:

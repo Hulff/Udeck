@@ -25,6 +25,7 @@ from .media import (
 )
 from .rules import detect_is_live
 from .trash import move_tracks_to_trash, write_track_tags
+from .musicbrainz_metadata import is_clear_download_match
 
 DEFAULT_CANDIDATE_TTL_SEC = 30.0 * 60.0
 
@@ -924,6 +925,32 @@ class JobManager:
                         except Exception:
                             pass
 
+                has_catalog_identity = bool(
+                    job.get("musicbrainz_release_group_id")
+                    or job.get("musicbrainz_release_id")
+                    or job.get("musicbrainz_recording_id")
+                )
+                clear_catalog_match = is_clear_download_match(job)
+                if clear_catalog_match and self.album_client is not None:
+                    try:
+                        raw_cover = await asyncio.to_thread(
+                            covers.fetch_musicbrainz_cover,
+                            str(job["musicbrainz_release_id"]),
+                            user_agent=str(getattr(self.album_client, "user_agent", "")),
+                        )
+                        if raw_cover:
+                            cover_jpeg = await asyncio.to_thread(
+                                covers.prepare_cover_jpeg,
+                                raw_cover,
+                                square_crop=covers.get_square_crop_setting(self.db),
+                            )
+                            await asyncio.to_thread(covers.embed_cover_bytes, out_path, cover_jpeg)
+                            has_cover = True
+                    except Exception:
+                        self._append_log(job_id, "AVISO: não foi possível aplicar a capa do MusicBrainz.")
+
+                use_catalog_metadata = not has_catalog_identity or clear_catalog_match
+
                 prev_title = str(prev_track.get("title") or "").strip() if prev_track else ""
                 prev_artist = str(prev_track.get("artist") or "").strip() if prev_track else ""
                 prev_album = str(prev_track.get("album") or "").strip() if prev_track else ""
@@ -944,34 +971,34 @@ class JobManager:
 
                 resolved_artist = (
                     prev_artist
-                    or artist
+                    or (artist if use_catalog_metadata else "")
                     or probed["artist"]
                     or str(info.get("artist") or info.get("channel") or "").removesuffix(" - Topic")
                 )
                 resolved_title = (
                     prev_title
-                    or title
+                    or (title if use_catalog_metadata else "")
                     or probed["title"]
                     or str(info.get("track") or info.get("title") or out_path.stem)
                 )
-                resolved_album = str(job.get("album_title") or prev_album or probed["album"] or "")
-                resolved_album_artist = str(job.get("album_artist") or prev_album_artist or "")
+                resolved_album = str((job.get("album_title") if use_catalog_metadata else None) or prev_album or probed["album"] or "")
+                resolved_album_artist = str((job.get("album_artist") if use_catalog_metadata else None) or prev_album_artist or "")
                 resolved_track_no = (
                     job.get("track_number")
-                    if job.get("track_number") is not None
+                    if use_catalog_metadata and job.get("track_number") is not None
                     else prev_track_no
                 )
                 resolved_disc_no = (
                     job.get("disc_number")
-                    if job.get("disc_number") is not None
+                    if use_catalog_metadata and job.get("disc_number") is not None
                     else prev_disc_no
                 )
                 resolved_year = (
                     job.get("year")
-                    if job.get("year") is not None
+                    if use_catalog_metadata and job.get("year") is not None
                     else prev_year
                 )
-                resolved_genre = str(job.get("genre") or prev_genre or "")
+                resolved_genre = str((job.get("genre") if use_catalog_metadata else None) or prev_genre or "")
                 resolved_labels = prev_labels
 
                 emit_stage("indexing", 98.0, speed=None, eta=None)
@@ -1007,8 +1034,7 @@ class JobManager:
                     return
                 persisted_id = self.db.upsert_track(track)
                 if (
-                    artist
-                    or title
+                    ((artist or title) and use_catalog_metadata)
                     or (prev_track is not None and (resolved_artist or resolved_title))
                     or resolved_album
                     or resolved_album_artist
@@ -1017,7 +1043,7 @@ class JobManager:
                     or resolved_year is not None
                     or resolved_genre
                     or resolved_labels
-                ):
+                ) and (use_catalog_metadata or prev_track is not None):
                     write_track_tags(
                         self.db,
                         persisted_id,

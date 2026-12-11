@@ -16,6 +16,7 @@ import {
   type LibrarySortOrder,
   type LibraryStatusFilter,
   type MetadataSuggestField,
+  type MusicBrainzMetadataSuggestion,
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
@@ -159,6 +160,7 @@ export interface LibraryViewProps {
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
   ) => Promise<LibraryQueryResult>;
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
+  suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
   onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
   onRequestBulkEditPlan: (plan: BulkEditPlan, tracks: Track[]) => void;
   onRequestTrashTracks?: (tracks: Track[]) => void;
@@ -194,6 +196,7 @@ export function LibraryView({
   viewMode = "list",
   queryLibrary,
   suggestMetadata,
+  suggestMusicBrainzMetadata,
   onSaveTrackTags,
   onRequestBulkEditPlan,
   onRequestTrashTracks,
@@ -1471,6 +1474,7 @@ export function LibraryView({
         <TrackTagEditorDrawer
           tracks={editingTracks}
           suggestMetadata={suggestMetadata}
+          suggestMusicBrainzMetadata={suggestMusicBrainzMetadata}
           onClose={() => setEditingTracks(null)}
           onSaveSingle={onSaveTrackTags}
           onRequestBulkConfirm={(plan, targetTracks) => {

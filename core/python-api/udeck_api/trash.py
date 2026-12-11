@@ -1,6 +1,7 @@
 """Safe .trash file operations, metadata edits, 30-day undo, and expiry purge."""
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import time
@@ -8,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .covers import remove_embedded_cover
+from .covers import embed_cover_bytes, read_embedded_cover, remove_embedded_cover
 from .db import _UNSET, Database
 
 THIRTY_DAYS_SEC = 30 * 24 * 60 * 60
@@ -293,6 +294,7 @@ def write_track_tags(
     year: Any = _UNSET,
     genre: Any = _UNSET,
     labels: Any = _UNSET,
+    cover_bytes: bytes | None = None,
     now: int | None = None,
     retention_days: int = 30,
 ) -> dict[str, Any]:
@@ -300,6 +302,8 @@ def write_track_tags(
     track = db.get_track(track_id)
     if not track:
         raise FileNotFoundError(f"Track not found: {track_id}")
+    path = Path(track["path"])
+    prior_cover = read_embedded_cover(path) if cover_bytes is not None else None
     snapshot = _apply_track_tag_update(
         db,
         track,
@@ -313,6 +317,51 @@ def write_track_tags(
         genre=genre,
         labels=labels,
     )
+    if cover_bytes is not None:
+        snapshot["cover"] = {
+            "had_cover": prior_cover is not None,
+            "mime": prior_cover[0] if prior_cover else None,
+            "data": base64.b64encode(prior_cover[1]).decode("ascii") if prior_cover else None,
+        }
+        try:
+            embed_cover_bytes(path, cover_bytes)
+        except Exception:
+            tags = snapshot["tags"]
+            _write_audio_tags(
+                path,
+                artist=tags.get("artist", ""),
+                title=tags.get("title", ""),
+                album=tags.get("album", ""),
+                album_artist=tags.get("album_artist", _UNSET),
+                track_number=tags.get("track_number", _UNSET),
+                disc_number=tags.get("disc_number", _UNSET),
+                year=tags.get("year", _UNSET),
+                genre=tags.get("genre", _UNSET),
+            )
+            if path.is_file():
+                remove_embedded_cover(path)
+                if prior_cover is not None:
+                    embed_cover_bytes(path, prior_cover[1])
+            db.update_track_metadata(
+                track_id,
+                artist=tags.get("artist", ""),
+                title=tags.get("title", ""),
+                album=tags.get("album", ""),
+                album_artist=tags.get("album_artist", ""),
+                track_number=tags.get("track_number"),
+                disc_number=tags.get("disc_number"),
+                year=tags.get("year"),
+                genre=tags.get("genre", ""),
+                labels=tags.get("labels") or [],
+                has_cover=1 if prior_cover else 0,
+                file_size_bytes=path.stat().st_size if path.is_file() else 0,
+            )
+            raise
+        db.update_track_metadata(
+            track_id,
+            has_cover=1,
+            file_size_bytes=path.stat().st_size if path.is_file() else 0,
+        )
 
     ts = int(now if now is not None else time.time())
     entry = {
@@ -418,6 +467,17 @@ def undo_activity(db: Database, activity_id: str | None = None) -> dict[str, Any
             if path.is_file():
                 db_updates["file_size_bytes"] = path.stat().st_size
             db.update_track_metadata(item["track_id"], **db_updates)
+            cover = item.get("cover")
+            if isinstance(cover, dict):
+                if path.is_file():
+                    remove_embedded_cover(path)
+                    if cover.get("had_cover") and cover.get("data"):
+                        embed_cover_bytes(path, base64.b64decode(cover["data"], validate=True))
+                db.update_track_metadata(
+                    item["track_id"],
+                    has_cover=1 if cover.get("had_cover") else 0,
+                    file_size_bytes=path.stat().st_size if path.is_file() else 0,
+                )
     elif action == "embed_covers":
         for item in state.get("tracks", []):
             path = Path(item["path"])

@@ -46,6 +46,7 @@ import {
   type LibraryFilters,
   type LibraryQueryResult,
   type MetadataSuggestField,
+  type MusicBrainzMetadataSuggestion,
   type ModelStatus,
   type MpdConnectionTestResult,
   type MpdSettings,
@@ -86,7 +87,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "startDownload" | "cancelDownload" | "retryDownload" | "retryJob" | "retryFailed" | "skipJob" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
   "undoActivity" | "clearActivity" | "planDuplicatesApply" | "applyDuplicatesPlan" | "getModelStatus" | "startModelDownload" | "cancelModelDownload" | "deleteModel" | "unloadModel" | "updateYtdlp" |
   "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat" | "listChatEvents" | "setChatContext" |
-  "updateTrackTags" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
+  "updateTrackTags" | "suggestMusicBrainzMetadata" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
   resolveReview?: UdeckEngine["resolveReview"];
   getCandidateEmbed?: UdeckEngine["getCandidateEmbed"];
@@ -3143,6 +3144,9 @@ export const mockEngine: PrototypePlaybackEngine = {
       undone: false,
     });
     return { ...updated };
+  },
+  async suggestMusicBrainzMetadata(_id: string): Promise<MusicBrainzMetadataSuggestion> {
+    return { matched: false };
   },
   async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {
     const validation = validateTrackTagsPatch(plan.patch);

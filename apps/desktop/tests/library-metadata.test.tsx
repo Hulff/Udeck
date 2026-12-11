@@ -186,6 +186,33 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     expect(within(pop2).getByLabelText(/Estudo/i)).toBeInTheDocument();
   });
 
+  it("shows a MusicBrainz before/after proposal and writes only after explicit confirmation", async () => {
+    const initial: Track[] = [{
+      id: "mb-track", path: "Music/MB.mp3", title: "Old Title", artist: "Artist",
+      album: "Album", albumArtist: "Artist", year: 2001, trackNumber: 1,
+      duration_sec: 180, bitrate_kbps: 192, codec: "mp3", file_size_bytes: 100,
+      has_cover: false, fingerprint: null, is_live: false, status: "present", created_at: 1,
+    }];
+    const { engine } = makeMetadataTestEngine(initial);
+    const patch = { title: "New Title", artist: "Artist", album: "Album", year: 2020, trackNumber: 2, coverRef: "data:image/jpeg;base64,AA==" };
+    engine.suggestMusicBrainzMetadata = vi.fn(async () => ({
+      matched: true,
+      before: { title: "Old Title", artist: "Artist", album: "Album", year: 2001, trackNumber: 1, hasCover: false },
+      after: { title: "New Title", artist: "Artist", album: "Album", year: 2020, trackNumber: 2, hasCover: true },
+      patch,
+    }));
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Old Title");
+    fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
+    const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
+    expect(await within(drawer).findByText("Old Title → New Title")).toBeInTheDocument();
+    expect(engine.updateTrackTags).not.toHaveBeenCalled();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Confirmar e aplicar" }));
+    await waitFor(() => expect(engine.updateTrackTags).toHaveBeenCalledWith("mb-track", patch));
+  });
+
   it("bulk-edits 6 tracks via diff Plan Card (first 5 + e mais 1) and reverts all 6 with one Undo", async () => {
     const sixTracks: Track[] = Array.from({ length: 6 }, (_, idx) => ({
       id: `bulk-${idx + 1}`,

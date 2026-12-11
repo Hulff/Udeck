@@ -5,6 +5,7 @@ import {
   validateTrackTagsPatch,
   type BulkEditPlan,
   type MetadataSuggestField,
+  type MusicBrainzMetadataSuggestion,
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
@@ -28,6 +29,7 @@ interface TrackTagEditorDrawerProps {
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
   onClose: () => void;
   onSaveSingle: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
+  suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
   onRequestBulkConfirm: (plan: BulkEditPlan, tracks: Track[]) => void;
 }
 
@@ -102,6 +104,7 @@ export function TrackTagEditorDrawer({
   suggestMetadata,
   onClose,
   onSaveSingle,
+  suggestMusicBrainzMetadata,
   onRequestBulkConfirm,
 }: TrackTagEditorDrawerProps) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -156,6 +159,8 @@ export function TrackTagEditorDrawer({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [musicBrainzSuggestion, setMusicBrainzSuggestion] = useState<MusicBrainzMetadataSuggestion | null>(null);
+  const [musicBrainzBusy, setMusicBrainzBusy] = useState(false);
 
   const artistSuggestions = useMetadataSuggestions("artist", artist, suggestMetadata);
   const albumArtistSuggestions = useMetadataSuggestions("artist", albumArtist, suggestMetadata);
@@ -389,6 +394,70 @@ export function TrackTagEditorDrawer({
             </div>
           )}
         </DrawerHeader>
+
+        {!isBulk && suggestMusicBrainzMetadata && (
+          <section className="mx-4 mb-3 rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px] w-full"
+              disabled={musicBrainzBusy || saving}
+              onClick={async () => {
+                setMusicBrainzBusy(true);
+                setMusicBrainzSuggestion(null);
+                setSubmitError(null);
+                try {
+                  setMusicBrainzSuggestion(await suggestMusicBrainzMetadata(single.id));
+                } catch (err) {
+                  setSubmitError(err instanceof Error ? err.message : "Não foi possível consultar o MusicBrainz.");
+                } finally {
+                  setMusicBrainzBusy(false);
+                }
+              }}
+            >
+              {musicBrainzBusy ? "Consultando MusicBrainz…" : "Buscar dados no MusicBrainz"}
+            </Button>
+            {musicBrainzSuggestion && !musicBrainzSuggestion.matched && (
+              <p className="mt-2 text-sm text-text-muted">Não encontrei uma correspondência confiável para esta faixa.</p>
+            )}
+            {musicBrainzSuggestion?.matched && musicBrainzSuggestion.before && musicBrainzSuggestion.after && musicBrainzSuggestion.patch && (
+              <div className="mt-3 space-y-2">
+                <p className="text-sm font-medium text-text">Confira antes de aplicar</p>
+                <div className="space-y-1 text-xs">
+                  {([
+                    ["title", "Título"], ["artist", "Artista"], ["albumArtist", "Artista do álbum"],
+                    ["album", "Álbum"], ["year", "Ano"], ["trackNumber", "Faixa"], ["discNumber", "Disco"],
+                  ] as const).filter(([key]) => musicBrainzSuggestion.before?.[key] !== musicBrainzSuggestion.after?.[key]).map(([key, label]) => (
+                    <p key={key} className="break-words"><span className="font-medium">{label}:</span> {String(musicBrainzSuggestion.before?.[key] ?? "—")} → {String(musicBrainzSuggestion.after?.[key] ?? "—")}</p>
+                  ))}
+                  {musicBrainzSuggestion.patch.coverRef && (
+                    <p><span className="font-medium">Capa:</span> {musicBrainzSuggestion.before.hasCover ? "substituir" : "adicionar"}</p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  className="min-h-[44px] w-full"
+                  disabled={saving || musicBrainzBusy}
+                  onClick={async () => {
+                    setSaving(true);
+                    setSubmitError(null);
+                    try {
+                      await onSaveSingle(single.id, musicBrainzSuggestion.patch!);
+                      onClose();
+                    } catch (err) {
+                      setSubmitError(err instanceof Error ? err.message : "Não foi possível aplicar os dados.");
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  {saving ? "Aplicando…" : "Confirmar e aplicar"}
+                </Button>
+                <p className="text-xs text-text-muted">A alteração pode ser desfeita pelo aviso de confirmação.</p>
+              </div>
+            )}
+          </section>
+        )}
 
         <form
           ref={formRef}
