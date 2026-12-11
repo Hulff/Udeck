@@ -1650,10 +1650,9 @@ def test_substitution_success_moves_original_to_trash_and_undo_restores(
 
     app = create_app(cfg)
     headers = {"Authorization": "Bearer tok"}
-    old_track_id = "old-dreams-1"
-    app.state.db.upsert_track(
+    old_track_id = app.state.db.upsert_track(
         {
-            "id": old_track_id,
+            "id": "old-dreams-1",
             "path": str(old_file),
             "title": "Dreams",
             "artist": "Fleetwood Mac",
@@ -1755,15 +1754,15 @@ def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
                 {
                     "id": "amb1",
                     "title": "Polyphia - Playing God",
-                    "channel": "Polyphia",
+                    "channel": "Polyphia - Topic",
                     "duration_sec": 205,
                     "url": "https://www.youtube.com/watch?v=amb1",
                 },
                 {
                     "id": "amb2",
-                    "title": "Polyphia - Playing God Live",
-                    "channel": "Polyphia",
-                    "duration_sec": 206,
+                    "title": "Polyphia - Playing God",
+                    "channel": "Polyphia - Topic",
+                    "duration_sec": 205,
                     "url": "https://www.youtube.com/watch?v=amb2",
                 },
             ]
@@ -1809,10 +1808,9 @@ def test_substitution_failure_needs_review_and_cancel_keep_original_intact(
 
     app = create_app(cfg)
     headers = {"Authorization": "Bearer tok"}
-    old_track_id = "orig-poly-1"
-    app.state.db.upsert_track(
+    old_track_id = app.state.db.upsert_track(
         {
-            "id": old_track_id,
+            "id": "orig-poly-1",
             "path": str(old_file),
             "title": "Playing God",
             "artist": "Polyphia",
@@ -1984,10 +1982,9 @@ def test_substitution_inherits_all_tags_and_embedded_cover_from_previous_track(
 
     app = create_app(cfg)
     headers = {"Authorization": "Bearer tok"}
-    old_track_id = "old-dreams-tags-1"
-    app.state.db.upsert_track(
+    old_track_id = app.state.db.upsert_track(
         {
-            "id": old_track_id,
+            "id": "old-dreams-tags-1",
             "path": str(old_file),
             "title": "Dreams (Edited)",
             "artist": "Fleetwood Mac",

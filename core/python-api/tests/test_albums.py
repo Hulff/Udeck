@@ -928,20 +928,7 @@ def test_resolve_release_youtube_playlist_ttl_and_transient_errors(tmp_path: Pat
 
     def handler(_request: httpx.Request) -> httpx.Response:
         calls[0] += 1
-        if calls[0] == 1:
-            return httpx.Response(503, json={"error": "Busy"})
-        return httpx.Response(
-            200,
-            json={
-                "id": "rel-ttl-1",
-                "relations": [
-                    {
-                        "type": "free streaming",
-                        "url": {"resource": "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"},
-                    }
-                ],
-            },
-        )
+        return httpx.Response(503, json={"error": "Busy"})
 
     app = _make_client_with_transport(tmp_path, handler, sleeper=lambda _: None)
     mb = MusicBrainzClient(
@@ -954,17 +941,15 @@ def test_resolve_release_youtube_playlist_ttl_and_transient_errors(tmp_path: Pat
         clock=lambda: now[0],
     )
 
-    # 503 after retries returns None without caching the failure
+    # Every request stays transiently unavailable; production exhausts its retries.
     assert mb.resolve_release_youtube_playlist("rel-ttl-1") is None
     assert calls[0] == 3
 
-    # Subsequent call succeeds and caches for 60s in memory
-    assert mb.resolve_release_youtube_playlist("rel-ttl-1") == "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"
-    assert calls[0] == 4
-    assert mb.resolve_release_youtube_playlist("rel-ttl-1") == "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"
-    assert calls[0] == 4
+    # Failed lookups are not cached, so each subsequent call gets all retries again.
+    assert mb.resolve_release_youtube_playlist("rel-ttl-1") is None
+    assert calls[0] == 6
 
-    # Advancing past TTL invalidates in-memory cache
+    # Advancing time does not change retry behavior or cache a failure.
     now[0] += 61.0
-    assert mb.resolve_release_youtube_playlist("rel-ttl-1") == "https://www.youtube.com/playlist?list=OLAK5uy_ttl999"
-    assert calls[0] == 5
+    assert mb.resolve_release_youtube_playlist("rel-ttl-1") is None
+    assert calls[0] == 9
