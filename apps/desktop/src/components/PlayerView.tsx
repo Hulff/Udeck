@@ -283,11 +283,11 @@ export function PlayerView({
       className="player-view mx-auto w-full max-w-[1160px] px-4 py-4 sm:px-6 sm:py-6 lg:px-8"
     >
       <AmbientBackdrop />
-      <div className="player-layout grid grid-cols-1 gap-5 lg:grid-cols-[minmax(360px,430px)_minmax(0,1fr)] lg:items-stretch lg:gap-6">
+      <div className="player-layout grid grid-cols-1 gap-5 lg:grid-cols-[minmax(360px,430px)_minmax(0,1fr)] lg:items-start lg:gap-6">
         {/* Left Column: Now Playing */}
         <div
           data-testid="player-now-playing"
-          className="player-now-playing glass-card relative flex flex-col justify-between gap-4 overflow-hidden p-5 sm:p-7"
+          className="player-now-playing glass-card relative flex flex-col gap-6 overflow-hidden p-5 sm:p-7"
         >
           <span className="player-card-backdrop" aria-hidden="true">
             <CoverImage

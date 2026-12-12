@@ -21,7 +21,7 @@
     grid-template-columns: minmax(360px, 430px) minmax(0, 1fr);
     gap: 24px;
   }
-  .player-now-playing { align-self: stretch; }
+  .player-now-playing { align-self: start; }
 }
 
 @media (max-width: 640px) {
