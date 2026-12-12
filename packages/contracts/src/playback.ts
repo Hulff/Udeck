@@ -19,6 +19,7 @@ export const PlayerStateSchema = z.object({
   durationSec: z.number().min(0).nullable(),
   volume: z.number().min(0).max(100).nullable(),
   repeat: z.boolean(),
+  single: z.boolean().optional(),
   random: z.boolean(),
   consume: z.boolean(),
   queueVersion: z.number().int().min(0),
@@ -39,6 +40,7 @@ export type QueueItem = z.infer<typeof QueueItemSchema>;
 
 export const PlayerOptionsPatchSchema = z.object({
   repeat: z.boolean().optional(),
+  single: z.boolean().optional(),
   random: z.boolean().optional(),
   consume: z.boolean().optional(),
 });

@@ -80,6 +80,7 @@ describe("MPD Playback Contracts & Path Mapping", () => {
       durationSec: 210,
       volume: 80,
       repeat: false,
+      single: false,
       random: true,
       consume: false,
       queueVersion: 3,
@@ -148,6 +149,7 @@ describe("MPD Playback Contracts & Path Mapping", () => {
     expect(queueItem.songId).toBe("42");
 
     expect(PlayerOptionsPatchSchema.parse({ repeat: true })).toEqual({ repeat: true });
+    expect(PlayerOptionsPatchSchema.parse({ repeat: true, single: true })).toEqual({ repeat: true, single: true });
     expect(EnqueueModeSchema.parse("next")).toBe("next");
     expect(EnqueueModeSchema.parse("end")).toBe("end");
   });

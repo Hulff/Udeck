@@ -84,6 +84,7 @@ class MockMpdState:
     elapsed: float = 0.0
     volume: int = 80
     repeat: bool = False
+    single: bool = False
     random: bool = False
     consume: bool = False
     queue_version: int = 1
@@ -283,6 +284,7 @@ class MockMpdServer:
             lines = [
                 f"volume: {st.volume}",
                 f"repeat: {1 if st.repeat else 0}",
+                f"single: {1 if st.single else 0}",
                 f"random: {1 if st.random else 0}",
                 f"consume: {1 if st.consume else 0}",
                 f"playlist: {st.queue_version}",
@@ -402,6 +404,10 @@ class MockMpdServer:
 
         if cmd == "repeat":
             st.repeat = args[0] == "1"
+            return b"OK\n"
+
+        if cmd == "single":
+            st.single = args[0] == "1"
             return b"OK\n"
 
         if cmd == "random":
@@ -617,6 +623,7 @@ def test_async_mpd_client_commands_and_chunked_readpicture(tmp_path: Path) -> No
                 await client.seekcur(42.5)
                 await client.setvol(65)
                 await client.repeat(True)
+                await client.single(True)
                 await client.random(True)
                 await client.consume(True)
                 await client.pause(1)
@@ -625,6 +632,7 @@ def test_async_mpd_client_commands_and_chunked_readpicture(tmp_path: Path) -> No
                 assert float(st["elapsed"]) == pytest.approx(42.5)
                 assert st["volume"] == "65"
                 assert st["repeat"] == "1"
+                assert st["single"] == "1"
                 assert st["random"] == "1"
                 assert st["consume"] == "1"
 
@@ -756,6 +764,10 @@ def test_playback_service_controls_queue_covers_and_idle_notifications(tmp_path:
             assert st["repeat"] is True
             assert st["random"] is False
             assert st["consume"] is True
+
+            st = await service.set_options(repeat=True, single=True)
+            assert st["repeat"] is True
+            assert st["single"] is True
 
             st = await service.next()
             assert st["trackId"] == "t3"

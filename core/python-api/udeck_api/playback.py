@@ -54,6 +54,7 @@ def _default_offline_state(
         "durationSec": None,
         "volume": None,
         "repeat": False,
+        "single": False,
         "random": False,
         "consume": False,
         "queueVersion": 0,
@@ -417,6 +418,7 @@ class PlaybackService:
             "durationSec": duration_sec,
             "volume": _parse_volume(status_map.get("volume")),
             "repeat": status_map.get("repeat") == "1",
+            "single": status_map.get("single", "0") in {"1", "oneshot"},
             "random": status_map.get("random") == "1",
             "consume": status_map.get("consume") == "1",
             "queueVersion": queue_version,
@@ -963,12 +965,15 @@ class PlaybackService:
         self,
         *,
         repeat: bool | None = None,
+        single: bool | None = None,
         random: bool | None = None,
         consume: bool | None = None,
     ) -> dict[str, Any]:
         async def _op(client: AsyncMpdClient) -> dict[str, Any]:
             if repeat is not None:
                 await client.repeat(bool(repeat))
+            if single is not None:
+                await client.single(bool(single))
             if random is not None:
                 await client.random(bool(random))
             if consume is not None:

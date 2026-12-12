@@ -502,6 +502,9 @@ class AsyncMpdClient:
     async def repeat(self, enabled: bool) -> None:
         await self.command("repeat", "1" if enabled else "0")
 
+    async def single(self, enabled: bool) -> None:
+        await self.command("single", "1" if enabled else "0")
+
     async def random(self, enabled: bool) -> None:
         await self.command("random", "1" if enabled else "0")
 
