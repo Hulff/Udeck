@@ -65,6 +65,8 @@ Thumbs.db
 #GSD
 .planning
 .agents
+.codex
+.aws
 
 #Graphify
 graphify-out/

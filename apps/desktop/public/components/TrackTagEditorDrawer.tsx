@@ -1,0 +1,881 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  normalizeLabelsList,
+  normalizeTagText,
+  validateTrackTagsPatch,
+  type BulkEditPlan,
+  type MetadataSuggestField,
+  type MusicBrainzMetadataSuggestion,
+  type Track,
+  type TrackTagsPatch,
+} from "@udeck/contracts";
+import { ArrowRight, Disc3, ImagePlus, Plus, Sparkles, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { TagSuggestionInput } from "@/components/TagSuggestionInput";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+
+interface TrackTagEditorDrawerProps {
+  tracks: Track[];
+  suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
+  onClose: () => void;
+  onSaveSingle: (trackId: string, patch: TrackTagsPatch) => Promise<string | null | void>;
+  onUndoSingle?: (activityId: string) => Promise<void>;
+  suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
+  onRequestBulkConfirm: (plan: BulkEditPlan, tracks: Track[]) => void;
+}
+
+function resolveSharedValue<T>(items: Track[], getter: (t: Track) => T): { mixed: boolean; value: T | undefined } {
+  if (items.length === 0) return { mixed: false, value: undefined };
+  const first = getter(items[0]);
+  const allSame = items.every((t) => getter(t) === first);
+  return allSame ? { mixed: false, value: first } : { mixed: true, value: undefined };
+}
+
+function useMetadataSuggestions(
+  field: MetadataSuggestField,
+  query: string,
+  suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>,
+): string[] {
+  const [baseSuggestions, setBaseSuggestions] = useState<string[]>([]);
+  const [querySuggestions, setQuerySuggestions] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void suggestMetadata(field, "")
+      .then((items) => {
+        if (!cancelled) setBaseSuggestions(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [field, suggestMetadata]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!query.trim()) {
+      setQuerySuggestions([]);
+      return;
+    }
+    void suggestMetadata(field, query)
+      .then((items) => {
+        if (!cancelled) setQuerySuggestions(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [field, query, suggestMetadata]);
+
+  return useMemo(() => {
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const item of [...querySuggestions, ...baseSuggestions]) {
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      merged.push(trimmed);
+    }
+    return merged;
+  }, [baseSuggestions, querySuggestions]);
+}
+
+/** Format track path for display without ever exposing an absolute filesystem path. */
+function formatSafeDisplayPath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, "/").trim();
+  if (!normalized) return "Faixa sem caminho";
+  const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
+  if (!isAbsolute) return normalized;
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] || "Faixa";
+}
+
+const MUSICBRAINZ_COMPARISON_FIELDS = [
+  ["title", "Título"],
+  ["artist", "Artista"],
+  ["albumArtist", "Artista do álbum"],
+  ["album", "Álbum"],
+  ["year", "Ano"],
+  ["trackNumber", "Faixa"],
+  ["discNumber", "Disco"],
+] as const;
+
+function getMusicBrainzFieldChanges(suggestion: MusicBrainzMetadataSuggestion | null) {
+  if (!suggestion?.matched || !suggestion.before || !suggestion.after || !suggestion.patch) return [];
+
+  const changes: Array<{ key: string; label: string; before: unknown; after: unknown }> = MUSICBRAINZ_COMPARISON_FIELDS
+    .filter(([key]) => suggestion.before?.[key] !== suggestion.after?.[key])
+    .map(([key, label]) => ({
+      key,
+      label,
+      before: suggestion.before?.[key],
+      after: suggestion.after?.[key],
+    }));
+
+  if (suggestion.patch.coverRef) {
+    changes.push({
+      key: "coverRef",
+      label: "Capa",
+      before: suggestion.before.hasCover ? "Capa atual" : "Sem capa",
+      after: "Capa do MusicBrainz",
+    });
+  }
+
+  return changes;
+}
+
+function formatMusicBrainzValue(value: unknown): string {
+  return value === null || value === undefined || value === "" ? "—" : String(value);
+}
+
+export function TrackTagEditorDrawer({
+  tracks,
+  suggestMetadata,
+  onClose,
+  onSaveSingle,
+  onUndoSingle,
+  suggestMusicBrainzMetadata,
+  onRequestBulkConfirm,
+}: TrackTagEditorDrawerProps) {
+  const isDesktop = useMediaQuery("(min-width: 768px)");
+  const direction = isDesktop ? "right" : "bottom";
+  const isBulk = tracks.length > 1;
+  const single = tracks[0];
+
+  const baseId = useId();
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  const sharedTitle = useMemo(() => resolveSharedValue(tracks, (t) => t.title), [tracks]);
+  const sharedArtist = useMemo(() => resolveSharedValue(tracks, (t) => t.artist), [tracks]);
+  const sharedAlbumArtist = useMemo(
+    () => resolveSharedValue(tracks, (t) => t.albumArtist ?? t.album_artist ?? ""),
+    [tracks],
+  );
+  const sharedAlbum = useMemo(() => resolveSharedValue(tracks, (t) => t.album), [tracks]);
+  const sharedYear = useMemo(() => resolveSharedValue(tracks, (t) => t.year ?? null), [tracks]);
+  const sharedTrackNum = useMemo(
+    () => resolveSharedValue(tracks, (t) => t.trackNumber ?? t.track_number ?? null),
+    [tracks],
+  );
+  const sharedGenre = useMemo(() => resolveSharedValue(tracks, (t) => t.genre ?? ""), [tracks]);
+
+  const initialTitle = sharedTitle.mixed ? "" : sharedTitle.value ?? "";
+  const initialArtist = sharedArtist.mixed ? "" : sharedArtist.value ?? "";
+  const initialAlbumArtist = sharedAlbumArtist.mixed ? "" : sharedAlbumArtist.value ?? "";
+  const initialAlbum = sharedAlbum.mixed ? "" : sharedAlbum.value ?? "";
+  const initialYearText =
+    sharedYear.mixed || sharedYear.value === null || sharedYear.value === undefined ? "" : String(sharedYear.value);
+  const initialTrackNumText =
+    sharedTrackNum.mixed || sharedTrackNum.value === null || sharedTrackNum.value === undefined
+      ? ""
+      : String(sharedTrackNum.value);
+  const initialGenre = sharedGenre.mixed ? "" : sharedGenre.value ?? "";
+  const initialLabels = useMemo(() => (isBulk ? [] : [...(single?.labels ?? [])]), [isBulk, single]);
+
+  const [title, setTitle] = useState<string>(initialTitle);
+  const [artist, setArtist] = useState<string>(initialArtist);
+  const [albumArtist, setAlbumArtist] = useState<string>(initialAlbumArtist);
+  const [album, setAlbum] = useState<string>(initialAlbum);
+  const [yearText, setYearText] = useState<string>(initialYearText);
+  const [trackNumText, setTrackNumText] = useState<string>(initialTrackNumText);
+  const [genre, setGenre] = useState<string>(initialGenre);
+  const [labels, setLabels] = useState<string[]>(initialLabels);
+  const [addLabels, setAddLabels] = useState<string[]>([]);
+  const [labelDraft, setLabelDraft] = useState<string>("");
+  const [coverRef, setCoverRef] = useState<string | null>(null);
+  const [dirtyFields, setDirtyFields] = useState<Set<string>>(() => new Set());
+  const [errors, setErrors] = useState<Partial<Record<keyof TrackTagsPatch, string>>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [musicBrainzSuggestion, setMusicBrainzSuggestion] = useState<MusicBrainzMetadataSuggestion | null>(null);
+  const [musicBrainzBusy, setMusicBrainzBusy] = useState(false);
+  const [musicBrainzSelected, setMusicBrainzSelected] = useState<Record<string, boolean>>({});
+  const [appliedActivityId, setAppliedActivityId] = useState<string | null>(null);
+  const [appliedChanges, setAppliedChanges] = useState<Array<{ key: string; label: string; before: unknown; after: unknown }>>([]);
+  const [newCoverDimensions, setNewCoverDimensions] = useState<string | null>(null);
+  const musicBrainzChanges = useMemo(() => getMusicBrainzFieldChanges(musicBrainzSuggestion), [musicBrainzSuggestion]);
+  const isEnglish = (navigator.languages?.[0] ?? navigator.language).toLowerCase().startsWith("en");
+  const unchangedCount = Math.max(0, 8 - musicBrainzChanges.length);
+  const selectedCount = musicBrainzChanges.filter(({ key }) => musicBrainzSelected[key]).length;
+
+  const artistSuggestions = useMetadataSuggestions("artist", artist, suggestMetadata);
+  const albumArtistSuggestions = useMetadataSuggestions("artist", albumArtist, suggestMetadata);
+  const albumSuggestions = useMetadataSuggestions("album", album, suggestMetadata);
+  const genreSuggestions = useMetadataSuggestions("genre", genre, suggestMetadata);
+  const labelSuggestions = useMetadataSuggestions("label", labelDraft, suggestMetadata);
+
+  const yearSuggestions = useMemo(() => {
+    const trackYears = tracks
+      .map((t) => t.year)
+      .filter((y): y is number => typeof y === "number" && Number.isInteger(y))
+      .sort((a, b) => b - a)
+      .map((y) => String(y));
+    const currentYear = new Date().getFullYear();
+    const defaults = [
+      String(currentYear),
+      String(currentYear - 1),
+      String(currentYear - 2),
+      String(currentYear - 3),
+      "2020",
+      "2010",
+    ];
+    return Array.from(new Set([...trackYears, ...defaults])).slice(0, 8);
+  }, [tracks]);
+
+  const labelsDirty = isBulk
+    ? addLabels.length > 0
+    : labels.length !== initialLabels.length || labels.some((l, i) => l !== initialLabels[i]);
+
+  const isDirty = useMemo(() => {
+    if (coverRef !== null || labelsDirty) return true;
+    if (isBulk) return dirtyFields.size > 0;
+    return (
+      title !== initialTitle ||
+      artist !== initialArtist ||
+      albumArtist !== initialAlbumArtist ||
+      album !== initialAlbum ||
+      yearText !== initialYearText ||
+      trackNumText !== initialTrackNumText ||
+      genre !== initialGenre
+    );
+  }, [
+    coverRef,
+    labelsDirty,
+    isBulk,
+    dirtyFields,
+    title,
+    initialTitle,
+    artist,
+    initialArtist,
+    albumArtist,
+    initialAlbumArtist,
+    album,
+    initialAlbum,
+    yearText,
+    initialYearText,
+    trackNumText,
+    initialTrackNumText,
+    genre,
+    initialGenre,
+  ]);
+
+  const markDirty = (field: string) => {
+    setConfirmDiscardOpen(false);
+    setDirtyFields((prev) => {
+      if (prev.has(field)) return prev;
+      const next = new Set(prev);
+      next.add(field);
+      return next;
+    });
+  };
+
+  const requestClose = () => {
+    if (saving) return;
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const addLabelValue = (raw: string) => {
+    const clean = normalizeTagText(raw);
+    if (!clean) return;
+    setConfirmDiscardOpen(false);
+    if (isBulk) {
+      setAddLabels((prev) => normalizeLabelsList([...prev, clean]));
+    } else {
+      setLabels((prev) => normalizeLabelsList([...prev, clean]));
+    }
+    setLabelDraft("");
+  };
+
+  const submitForm = async () => {
+    setSubmitError(null);
+
+    const parsedYear = yearText.trim() === "" ? null : Number(yearText.trim());
+    const parsedTrackNum = trackNumText.trim() === "" ? null : Number(trackNumText.trim());
+
+    const localErrors: Partial<Record<keyof TrackTagsPatch, string>> = {};
+    if (yearText.trim() !== "" && (!Number.isInteger(parsedYear) || Number.isNaN(parsedYear))) {
+      localErrors.year = "Ano inválido.";
+    }
+    if (trackNumText.trim() !== "" && (!Number.isInteger(parsedTrackNum) || Number.isNaN(parsedTrackNum))) {
+      localErrors.trackNumber = "Número da faixa inválido.";
+    }
+
+    const patch: TrackTagsPatch = {};
+    if (!isBulk || dirtyFields.has("title")) patch.title = title;
+    if (!isBulk || dirtyFields.has("artist")) patch.artist = artist;
+    if (!isBulk || dirtyFields.has("albumArtist")) patch.albumArtist = albumArtist;
+    if (!isBulk || dirtyFields.has("album")) patch.album = album;
+    if (!isBulk || dirtyFields.has("year")) patch.year = parsedYear;
+    if (!isBulk || dirtyFields.has("trackNumber")) patch.trackNumber = parsedTrackNum;
+    if (!isBulk || dirtyFields.has("genre")) patch.genre = genre;
+    if (coverRef !== null) patch.coverRef = coverRef;
+    if (!isBulk) patch.labels = labels;
+
+    const validation = validateTrackTagsPatch(patch);
+    const mergedErrors = { ...validation.errors, ...localErrors };
+    if (Object.keys(mergedErrors).length > 0) {
+      setErrors(mergedErrors);
+      return;
+    }
+    setErrors({});
+
+    if (isBulk) {
+      onRequestBulkConfirm(
+        {
+          trackIds: tracks.map((t) => t.id),
+          patch,
+          ...(addLabels.length > 0 ? { addLabels } : {}),
+        },
+        tracks,
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSaveSingle(single.id, patch);
+      onClose();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Não foi possível salvar as tags.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const descriptionText = isBulk
+    ? `${tracks.length} faixas selecionadas`
+    : formatSafeDisplayPath(single?.path ?? "");
+
+  return (
+    <Drawer
+      open
+      direction={direction}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) requestClose();
+      }}
+    >
+      <DrawerContent
+        aria-label={isBulk ? `Editar ${tracks.length} faixas` : "Editar tags"}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          titleInputRef.current?.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          const target = event.target;
+          const isComboboxOpen =
+            target instanceof HTMLElement &&
+            target.getAttribute("role") === "combobox" &&
+            target.getAttribute("aria-expanded") === "true";
+          if (isComboboxOpen || formRef.current?.querySelector('[role="listbox"]')) {
+            event.preventDefault();
+          }
+        }}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+            event.preventDefault();
+            if (isDirty && !saving) {
+              void submitForm();
+            }
+          }
+        }}
+      >
+        <DrawerHeader>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <DrawerTitle>Editar tags</DrawerTitle>
+                {isDirty && (
+                  <span className="text-[11px] font-medium text-warning">Alterações não salvas</span>
+                )}
+              </div>
+              <DrawerDescription title={descriptionText}>{descriptionText}</DrawerDescription>
+            </div>
+            <button
+              type="button"
+              className="icon-button inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border-0"
+              aria-label="Fechar editor"
+              onClick={requestClose}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          {confirmDiscardOpen && (
+            <div
+              role="alert"
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warning bg-bg px-3 py-2 text-[12px]"
+            >
+              <span className="text-text">Descartar alterações não salvas?</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-[44px] px-2.5 text-[12px]"
+                  onClick={() => setConfirmDiscardOpen(false)}
+                >
+                  Continuar editando
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="min-h-[44px] px-2.5 text-[12px]"
+                  onClick={onClose}
+                >
+                  Descartar
+                </Button>
+              </div>
+            </div>
+          )}
+        </DrawerHeader>
+
+        {!isBulk && suggestMusicBrainzMetadata && (
+          <section className="mx-4 mb-3 rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
+            <Button
+              type="button"
+              variant="secondary"
+              className="min-h-[44px] w-full"
+              disabled={musicBrainzBusy || saving}
+              onClick={async () => {
+                setMusicBrainzBusy(true);
+                setMusicBrainzSuggestion(null);
+                setAppliedActivityId(null);
+                setNewCoverDimensions(null);
+                setSubmitError(null);
+                try {
+                  const result = await suggestMusicBrainzMetadata(single.id);
+                  setMusicBrainzSuggestion(result);
+                  const changes = getMusicBrainzFieldChanges(result);
+                  setMusicBrainzSelected(Object.fromEntries(changes.map(({ key, before }) => [
+                    key,
+                    key === "coverRef" ? !single?.has_cover : before === null || before === undefined || before === "",
+                  ])));
+                } catch (err) {
+                  setMusicBrainzSuggestion({ matched: false, failure: { reason: "catalog_unavailable" } });
+                  setSubmitError(err instanceof Error ? err.message : "Não foi possível consultar o MusicBrainz.");
+                } finally {
+                  setMusicBrainzBusy(false);
+                }
+              }}
+            >
+              {musicBrainzBusy ? (isEnglish ? "Searching MusicBrainz…" : "Consultando MusicBrainz…") : (isEnglish ? "Search MusicBrainz" : "Buscar dados no MusicBrainz")}
+            </Button>
+            {musicBrainzSuggestion && !musicBrainzSuggestion.matched && (
+              <div className="mt-3 grid gap-3" data-testid="musicbrainz-no-proposal">
+                <div className="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
+                  <p className="m-0 text-sm font-semibold text-text">{isEnglish ? "No changes applied" : "Não apliquei nenhuma alteração"}</p>
+                  <p className="mt-1 mb-0 text-xs text-text-muted">
+                    {musicBrainzSuggestion.failure?.reason === "duration_mismatch"
+                      ? (isEnglish ? `Duration is outside the limit: ${formatMusicBrainzValue((musicBrainzSuggestion.failure.local_duration_ms ?? 0) / 1000)} s vs ${musicBrainzSuggestion.failure.catalog_durations_ms?.map((n) => `${(n / 1000).toFixed(1)} s`).join(", ") || "—"} (limit 15 s).` : `Duração fora do limite: ${((musicBrainzSuggestion.failure.local_duration_ms ?? 0) / 1000).toFixed(1)} s no arquivo e ${musicBrainzSuggestion.failure.catalog_durations_ms?.map((n) => `${(n / 1000).toFixed(1)} s`).join(", ") || "—"} no catálogo (limite 15 s).`)
+                      : musicBrainzSuggestion.failure?.reason === "ambiguous_track"
+                        ? (isEnglish ? "More than one track could match." : "Mais de uma faixa pode corresponder.")
+                        : musicBrainzSuggestion.failure?.reason === "catalog_unavailable"
+                          ? (isEnglish ? "MusicBrainz is temporarily unavailable." : "O catálogo MusicBrainz está indisponível no momento.")
+                          : musicBrainzSuggestion.failure?.reason === "no_track_match"
+                            ? (isEnglish ? "No track with a matching title and artist was found." : "Não encontrei faixa com título e artista correspondentes.")
+                            : musicBrainzSuggestion.failure?.reason === "ambiguous_album"
+                              ? (isEnglish ? "More than one album could match." : "Mais de um álbum parecido pode corresponder.")
+                              : musicBrainzSuggestion.failure?.reason === "incomplete_metadata"
+                                ? (isEnglish ? "The file is missing fields required for a safe search." : "Faltam dados no arquivo para fazer uma busca segura.")
+                            : (isEnglish ? "No album with a sufficiently similar title was found." : "Não encontrei álbum com título suficientemente parecido.")}
+                  </p>
+                </div>
+                <div className="rounded-[10px] border border-border bg-bg p-3 text-xs text-text-muted">
+                  <p className="m-0 font-semibold text-text">{isEnglish ? "What was searched" : "O que foi tentado"}</p>
+                  <p className="mt-1 mb-0">{isEnglish ? "Album" : "Álbum"}: {musicBrainzSuggestion.attempted?.album_searched || single?.album || "—"}</p>
+                  <p className="mt-1 mb-0">{isEnglish ? "Similar tracks found" : "Faixas parecidas encontradas"}: {musicBrainzSuggestion.attempted?.similar_tracks_found ?? musicBrainzSuggestion.failure?.similar_tracks_found ?? 0}</p>
+                </div>
+                <p className="m-0 text-xs text-text-muted">{isEnglish ? "Nothing was saved. You can still edit fields manually." : "Nada foi gravado. Você ainda pode editar os campos à mão."}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button type="button" variant="secondary" className="min-h-[44px]" onClick={() => { setMusicBrainzSuggestion(null); setMusicBrainzSelected({}); }}>
+                    {isEnglish ? "Search again" : "Buscar de novo"}
+                  </Button>
+                  <Button type="button" variant="primary" className="min-h-[44px]" onClick={() => { setMusicBrainzSuggestion(null); titleInputRef.current?.focus(); }}>
+                    {isEnglish ? "Edit manually" : "Editar à mão"}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {appliedActivityId && (
+              <div className="mt-3 grid gap-3" data-testid="musicbrainz-applied">
+                <div className="rounded-[10px] border border-accent/30 bg-accent/10 p-3">
+                  <p className="m-0 text-sm font-semibold text-text">{isEnglish ? `${appliedChanges.length} changes saved` : `${appliedChanges.length} ${appliedChanges.length === 1 ? "alteração gravada" : "alterações gravadas"}`}</p>
+                  <p className="mt-1 mb-0 text-xs text-text-muted">{isEnglish ? "The file name did not change. Undo restores the previous values and cover." : "O nome do arquivo não mudou. Desfazer restaura os valores anteriores e a capa antiga."}</p>
+                </div>
+                <div className="grid gap-1.5">
+                  {appliedChanges.map(({ key, label, before, after }) => (
+                    <div key={key} className="grid gap-1 rounded-[8px] border border-border bg-bg px-2.5 py-2 text-xs">
+                      <span className="font-medium text-text-muted">{label}</span>
+                      <span><span className="text-text-muted line-through">{formatMusicBrainzValue(before)}</span><ArrowRight className="mx-1 inline" size={13} /><strong className="text-accent">{formatMusicBrainzValue(after)}</strong></span>
+                    </div>
+                  ))}
+                  {unchangedCount > 0 && <details className="text-xs text-text-muted"><summary className="cursor-pointer">{isEnglish ? `${unchangedCount} fields were left intact.` : `${unchangedCount} campos ficaram intactos.`}</summary><ul className="mb-0 mt-1 pl-4">{MUSICBRAINZ_COMPARISON_FIELDS.filter(([key]) => !appliedChanges.some((change) => change.key === key)).map(([, label]) => <li key={label}>{label}</li>)}{!appliedChanges.some((change) => change.key === "coverRef") && <li>{isEnglish ? "Cover" : "Capa"}</li>}</ul></details>}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button type="button" variant="secondary" className="min-h-[44px]" disabled={!onUndoSingle} onClick={async () => {
+                    if (!onUndoSingle) return;
+                    setSaving(true);
+                    try { await onUndoSingle(appliedActivityId); setAppliedActivityId(null); setMusicBrainzSuggestion(null); onClose(); }
+                    catch (err) { setSubmitError(err instanceof Error ? err.message : "Não foi possível desfazer a alteração."); }
+                    finally { setSaving(false); }
+                  }}>{isEnglish ? "Undo" : "Desfazer"}</Button>
+                  <Button type="button" variant="primary" className="min-h-[44px]" onClick={onClose}>{isEnglish ? "Done" : "Concluir"}</Button>
+                </div>
+              </div>
+            )}
+            {!appliedActivityId && musicBrainzSuggestion?.matched && musicBrainzSuggestion.before && musicBrainzSuggestion.after && musicBrainzSuggestion.patch && (
+              <div className="mt-3 grid gap-2">
+                <div className="rounded-[10px] border border-accent/30 bg-accent/10 p-3" data-testid="musicbrainz-proposal-headline" aria-live="polite">
+                  <div className="flex items-start gap-2">
+                    <Sparkles size={17} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="m-0 text-sm font-semibold text-text">
+                        {isEnglish ? "Data found in MusicBrainz" : "Dados encontrados no MusicBrainz"}
+                      </p>
+                      <p className="mt-1 mb-0 text-xs leading-relaxed text-text-muted">
+                        {(isEnglish ? "Confidence: " : "Confiança: ")}{musicBrainzSuggestion.confidence === "high" ? (isEnglish ? "high" : "alta") : (isEnglish ? "medium" : "média")}
+                        {` · ${isEnglish ? "Album used" : "Álbum usado"}: ${musicBrainzSuggestion.attempted?.album_used || musicBrainzSuggestion.after.album || "—"}`}
+                        <br />{(isEnglish ? "Title similarity" : "Título semelhante")}: {musicBrainzSuggestion.attempted?.title_similarity ?? "—"}%
+                        {musicBrainzSuggestion.attempted?.local_duration_ms !== undefined && musicBrainzSuggestion.attempted.catalog_duration_ms !== undefined && <><br />{isEnglish ? "Duration difference" : "Diferença de duração"}: {Math.abs(musicBrainzSuggestion.attempted.local_duration_ms - musicBrainzSuggestion.attempted.catalog_duration_ms) / 1000} s ({isEnglish ? "15 s limit" : "limite 15 s"})</>}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {musicBrainzChanges.length > 0 && (
+                  <div className="grid gap-1.5" aria-label="Campos que serão atualizados">
+                    {musicBrainzChanges.map(({ key, label, before, after }) => (
+                      <label key={key} className="flex min-h-[44px] min-w-0 cursor-pointer items-start gap-2 rounded-[8px] border border-border bg-bg px-2.5 py-2 text-xs">
+                        <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-accent" checked={Boolean(musicBrainzSelected[key])} onChange={(event) => setMusicBrainzSelected((current) => ({ ...current, [key]: event.target.checked }))} aria-label={`${isEnglish ? "Apply" : "Aplicar"} ${label}`} />
+                        <span className="grid min-w-0 flex-1 gap-1">
+                        <span className="font-medium text-text-muted">{label}</span>
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 break-words">
+                          <span className="text-text-muted line-through">{formatMusicBrainzValue(before)}</span>
+                          <ArrowRight size={13} className="shrink-0 text-text-muted" aria-hidden="true" />
+                          <strong className="rounded-[5px] border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-semibold text-accent">
+                            {formatMusicBrainzValue(after)}
+                          </strong>
+                          {key === "coverRef" && musicBrainzSuggestion.patch?.coverRef && <>
+                            {single?.coverRef && <img src={single.coverRef} alt={isEnglish ? "Current cover" : "Capa atual"} className="h-10 w-10 rounded object-cover" />}
+                            <ArrowRight size={13} className="shrink-0 text-text-muted" aria-hidden="true" />
+                            <img src={musicBrainzSuggestion.patch.coverRef} alt={isEnglish ? "New MusicBrainz cover" : "Nova capa do MusicBrainz"} className="h-10 w-10 rounded object-cover" onLoad={(event) => setNewCoverDimensions(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight} px`)} />
+                            {newCoverDimensions && <small className="text-text-muted">{newCoverDimensions}</small>}
+                          </>}
+                        </div>
+                        {key === "coverRef" ? (single?.has_cover ? <small className="text-text-muted">{isEnglish ? "replaces current cover" : "substitui a capa atual"}</small> : <small className="text-accent">{isEnglish ? "fills missing cover" : "preenche capa ausente"}</small>) : before === null || before === undefined || before === "" ? <small className="text-accent">{isEnglish ? "fills empty field" : "preenche campo vazio"}</small> : key === "title" ? <small className="text-accent">{isEnglish ? "adjusted" : "ajustado"}</small> : <small className="text-text-muted">{isEnglish ? "replaces your value" : "substitui o que você escreveu"}</small>}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+
+                {unchangedCount > 0 && <details className="rounded-[8px] border border-border px-3 py-2 text-xs text-text-muted">
+                  <summary className="cursor-pointer">{isEnglish ? `${unchangedCount} fields already correct` : `${unchangedCount} campos já estão corretos`}</summary>
+                  <ul className="mb-0 mt-2 grid gap-1 pl-4">{MUSICBRAINZ_COMPARISON_FIELDS.filter(([key]) => musicBrainzSuggestion.before?.[key] === musicBrainzSuggestion.after?.[key]).map(([, label]) => <li key={label}>{label}</li>)}</ul>
+                </details>}
+                <p className="m-0 text-xs text-text-muted">{isEnglish ? "Nothing has been saved yet. The file name will not change." : "Nada foi gravado ainda. O nome do arquivo não muda."}</p>
+
+                <div className="grid grid-cols-2 gap-2">
+                <Button type="button" variant="secondary" className="min-h-[44px]" onClick={() => { setMusicBrainzSuggestion(null); setMusicBrainzSelected({}); }}>
+                  {isEnglish ? "Cancel" : "Cancelar"}
+                </Button>
+                <Button
+                  type="button"
+                  className="min-h-[44px]"
+                  disabled={saving || musicBrainzBusy || selectedCount === 0}
+                  onClick={async () => {
+                    setSaving(true);
+                    setSubmitError(null);
+                    try {
+                      const selectedChanges = musicBrainzChanges.filter(({ key }) => musicBrainzSelected[key]);
+                      const partialPatch = Object.fromEntries(selectedChanges.map(({ key }) => [key, musicBrainzSuggestion.patch![key as keyof TrackTagsPatch]])) as TrackTagsPatch;
+                      const activityId = await onSaveSingle(single.id, partialPatch);
+                      if (!activityId) throw new Error(isEnglish ? "Could not find this action to enable undo." : "Não consegui localizar a ação para habilitar o desfazer.");
+                      setAppliedChanges(selectedChanges);
+                      setAppliedActivityId(activityId);
+                    } catch (err) {
+                      setSubmitError(err instanceof Error ? err.message : "Não foi possível aplicar os dados.");
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  {saving ? (isEnglish ? "Applying…" : "Aplicando…") : (isEnglish ? `Apply ${selectedCount} changes` : `Aplicar ${selectedCount} ${selectedCount === 1 ? "alteração" : "alterações"}`)}
+                </Button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {!appliedActivityId && <form
+          ref={formRef}
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitForm();
+          }}
+        >
+          <div className="flex-1 space-y-5 overflow-y-auto p-4">
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Faixa</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-title`}>Título</Label>
+                <Input
+                  ref={titleInputRef}
+                  id={`${baseId}-title`}
+                  type="text"
+                  value={title}
+                  aria-invalid={Boolean(errors.title)}
+                  placeholder={isBulk && sharedTitle.mixed ? "Vários valores" : "Título da faixa"}
+                  onChange={(e) => {
+                    markDirty("title");
+                    setTitle(e.target.value);
+                  }}
+                />
+                {errors.title && <small className="field-error mt-1 block">{errors.title}</small>}
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-artist`}>Artista</Label>
+                <TagSuggestionInput
+                  id={`${baseId}-artist`}
+                  value={artist}
+                  suggestions={artistSuggestions}
+                  placeholder={isBulk && sharedArtist.mixed ? "Vários valores" : "Nome do artista"}
+                  onChange={(val) => {
+                    markDirty("artist");
+                    setArtist(val);
+                  }}
+                />
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Álbum</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-album-artist`}>Artista do álbum</Label>
+                <TagSuggestionInput
+                  id={`${baseId}-album-artist`}
+                  value={albumArtist}
+                  suggestions={albumArtistSuggestions}
+                  placeholder={isBulk && sharedAlbumArtist.mixed ? "Vários valores" : "Artista principal do álbum"}
+                  onChange={(val) => {
+                    markDirty("albumArtist");
+                    setAlbumArtist(val);
+                  }}
+                />
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-album`}>Álbum</Label>
+                <TagSuggestionInput
+                  id={`${baseId}-album`}
+                  value={album}
+                  suggestions={albumSuggestions}
+                  placeholder={isBulk && sharedAlbum.mixed ? "Vários valores" : "Nome do álbum"}
+                  onChange={(val) => {
+                    markDirty("album");
+                    setAlbum(val);
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label htmlFor={`${baseId}-year`}>Ano</Label>
+                  <TagSuggestionInput
+                    id={`${baseId}-year`}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={yearText}
+                    suggestions={yearSuggestions}
+                    aria-invalid={Boolean(errors.year)}
+                    placeholder={isBulk && sharedYear.mixed ? "Vários valores" : "2024"}
+                    onChange={(val) => {
+                      markDirty("year");
+                      setYearText(val);
+                    }}
+                  />
+                  {errors.year && <small className="field-error mt-1 block">{errors.year}</small>}
+                </div>
+
+                <div>
+                  <Label htmlFor={`${baseId}-track-num`}>Faixa</Label>
+                  <Input
+                    id={`${baseId}-track-num`}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={trackNumText}
+                    aria-invalid={Boolean(errors.trackNumber)}
+                    placeholder={isBulk && sharedTrackNum.mixed ? "Vários valores" : "1"}
+                    onChange={(e) => {
+                      markDirty("trackNumber");
+                      setTrackNumText(e.target.value);
+                    }}
+                  />
+                  {errors.trackNumber && <small className="field-error mt-1 block">{errors.trackNumber}</small>}
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Classificação</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-genre`}>Gênero</Label>
+                <TagSuggestionInput
+                  id={`${baseId}-genre`}
+                  value={genre}
+                  suggestions={genreSuggestions}
+                  placeholder={isBulk && sharedGenre.mixed ? "Vários valores" : "Ex.: Rock, Jazz"}
+                  onChange={(val) => {
+                    markDirty("genre");
+                    setGenre(val);
+                  }}
+                />
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">
+                  Somente biblioteca
+                </h3>
+                <span className="text-[11px] text-text-muted">não altera o arquivo</span>
+              </div>
+
+              <div>
+                <Label htmlFor={`${baseId}-label`}>Etiquetas</Label>
+                <div className="flex gap-2">
+                  <div className="min-w-0 flex-1">
+                    <TagSuggestionInput
+                      id={`${baseId}-label`}
+                      value={labelDraft}
+                      suggestions={labelSuggestions}
+                      placeholder="Nova etiqueta..."
+                      aria-label="Nova etiqueta"
+                      onChange={(val) => {
+                        if (val.includes(",")) {
+                          const parts = val.split(",");
+                          for (const p of parts.slice(0, -1)) addLabelValue(p);
+                          setLabelDraft(parts[parts.length - 1] ?? "");
+                        } else {
+                          setLabelDraft(val);
+                        }
+                      }}
+                      onSelectSuggestion={(val) => addLabelValue(val)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === ",") {
+                          e.preventDefault();
+                          addLabelValue(labelDraft);
+                        }
+                      }}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="h-11 min-h-[44px] shrink-0 px-3"
+                    onClick={() => addLabelValue(labelDraft)}
+                    aria-label="Adicionar etiqueta"
+                  >
+                    <Plus size={16} />
+                  </Button>
+                </div>
+                {(isBulk ? addLabels : labels).length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {(isBulk ? addLabels : labels).map((lbl) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        className="active-filter-chip"
+                        aria-label={`Remover etiqueta ${lbl}`}
+                        onClick={() => {
+                          setConfirmDiscardOpen(false);
+                          if (isBulk) setAddLabels((prev) => prev.filter((x) => x !== lbl));
+                          else setLabels((prev) => prev.filter((x) => x !== lbl));
+                        }}
+                      >
+                        <span>{lbl}</span>
+                        <X size={13} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Capa</h3>
+                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div
+                  className="grid h-24 w-24 shrink-0 place-items-center rounded-[10px] border border-border-strong bg-bg text-text-muted"
+                  aria-label={coverRef || single?.has_cover ? "Capa presente" : "Sem capa"}
+                >
+                  <Disc3 size={28} className={coverRef || single?.has_cover ? "text-accent" : "text-text-muted"} />
+                </div>
+                <div className="grid gap-1.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="inline-flex items-center gap-2"
+                    onClick={() => {
+                      setConfirmDiscardOpen(false);
+                      setCoverRef(`cover://custom-${Date.now()}`);
+                    }}
+                  >
+                    <ImagePlus size={16} />
+                    <span>Substituir capa</span>
+                  </Button>
+                  {coverRef && <span className="text-[11px] text-accent">Pronta para salvar</span>}
+                </div>
+              </div>
+            </section>
+
+            {submitError && <p className="field-error m-0">{submitError}</p>}
+          </div>
+
+          <DrawerFooter>
+            <Button type="button" variant="secondary" onClick={requestClose} disabled={saving}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={!isDirty || saving}>
+              {saving ? "Salvando..." : "Salvar"}
+            </Button>
+          </DrawerFooter>
+        </form>}
+      </DrawerContent>
+    </Drawer>
+  );
+}
