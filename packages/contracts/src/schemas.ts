@@ -317,7 +317,7 @@ export const ModelStatusSchema = z.object({
   required_free_ram_mb: z.number(),
   free_ram_mb: z.number(),
   can_load: z.boolean(),
-  target_ctx: z.literal(768),
+  target_ctx: z.literal(1024),
   download_progress_pct: z.number().nullable(),
   intent_llm_enabled: z.boolean().optional(),
   intent_mode: IntentEngineModeSchema.optional(),
@@ -383,6 +383,15 @@ export const LatestKindClarificationOptionSchema = z.discriminatedUnion("kind", 
 ]);
 export type LatestKindClarificationOption = z.infer<typeof LatestKindClarificationOptionSchema>;
 
+export const IntentExplainedEventSchema = z.object({
+  type: z.literal("intent_explained"),
+  payload: z.object({
+    source: z.enum(["rules", "local_model"]),
+    sentences: z.array(z.string().min(1)).min(1),
+  }).strict(),
+}).strict();
+export type IntentExplainedEvent = z.infer<typeof IntentExplainedEventSchema>;
+
 export const IntentProposalSchema = z.object({
   intent: z.enum(["search_track", "download_tracks", "download_album", "download_latest", "edit_selection", "other"]),
   slots: IntentSlotsSchema,
@@ -394,11 +403,13 @@ export const IntentProposalSchema = z.object({
   clarification_type: z.enum(["latest_kind"]).nullable().optional(),
   clarification_options: z.array(ClarificationOptionSchema).default([]),
   fallback_notice: z.string().nullable().optional(),
+  catalog_artist_match: z.string().nullable().optional(),
   fallback_source: z.enum(["youtube_top3"]).nullable().optional(),
   fallback_candidates: z.array(SearchResultSchema).nullable().optional(),
   reasoning: z.string().nullable().optional(),
   reasoning_duration_ms: z.number().int().nullable().optional(),
   diagnostic_id: z.string().optional(),
+  explanation_event: IntentExplainedEventSchema.optional(),
 }).superRefine((proposal, ctx) => {
   if (proposal.clarification_type !== "latest_kind") return;
   if (proposal.intent !== "download_latest" || proposal.slots.kind != null || !proposal.clarification) {

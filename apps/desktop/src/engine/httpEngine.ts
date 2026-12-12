@@ -527,6 +527,19 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
     return { square_crop: Boolean(res.square_crop) };
   }
 
+  async getMusicBrainzDebugSettings(): Promise<{ enabled: boolean }> {
+    const res = await this.call<{ enabled?: unknown }>("/api/settings/musicbrainz-debug");
+    return { enabled: Boolean(res.enabled) };
+  }
+
+  async saveMusicBrainzDebugSettings(enabled: boolean): Promise<{ enabled: boolean }> {
+    const res = await this.call<{ enabled?: unknown }>("/api/settings/musicbrainz-debug", {
+      method: "POST",
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+    return { enabled: Boolean(res.enabled) };
+  }
+
   async planCoverBackfill(): Promise<PlanCard> {
     return PlanCardSchema.parse(await this.call("/api/tracks/covers/plan", { method: "POST" }));
   }
@@ -625,7 +638,7 @@ export class HttpEngine implements UdeckEngine, PlaybackEngine {
   }
 
   async parseIntent(
-    input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean; artist_context?: string | null },
+    input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean; artist_context?: string | null; language?: "pt" | "en" },
     signal?: AbortSignal,
   ): Promise<IntentProposal> {
     const parsed = IntentProposalSchema.parse(

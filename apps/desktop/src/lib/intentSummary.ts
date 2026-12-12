@@ -1,6 +1,30 @@
 import type { AppIntentSummary } from "@udeck/contracts";
 import type { IntentProposal } from "@udeck/contracts";
 
+export function intentExplanationLanguage(locale: string | null | undefined): "pt" | "en" {
+  return locale?.trim().toLowerCase().split(/[-_]/, 1)[0] === "en" ? "en" : "pt";
+}
+
+export const INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY = "udeck.desktop.intentExplanationLanguage.v1";
+
+export function loadIntentExplanationLanguage(locale: string | null | undefined): "pt" | "en" {
+  try {
+    const saved = window.localStorage.getItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY);
+    if (saved === "pt" || saved === "en") return saved;
+  } catch {
+    // Fall back to the browser locale when local storage is unavailable.
+  }
+  return intentExplanationLanguage(locale);
+}
+
+export function saveIntentExplanationLanguage(language: "pt" | "en"): void {
+  try {
+    window.localStorage.setItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY, language);
+  } catch {
+    // Keep the current session usable when local storage is unavailable.
+  }
+}
+
 export function buildIntentSummaryChips(proposal: IntentProposal): AppIntentSummary["chips"] {
   const slots = proposal.slots;
   return [

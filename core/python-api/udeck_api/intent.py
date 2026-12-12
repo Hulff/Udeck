@@ -61,6 +61,7 @@ class IntentProposal(BaseModel):
     fallback_notice: str | None = None
     fallback_source: Literal["youtube_top3"] | None = None
     fallback_candidates: list[dict[str, Any]] | None = None
+    catalog_artist_match: str | None = None
     reasoning: str | None = None
     reasoning_duration_ms: int | None = None
 
@@ -90,6 +91,81 @@ class IntentProposal(BaseModel):
             ):
                 raise ValueError("latest_kind clarification options must be the exact tracks/albums choices with matching artist/count")
         return self
+
+
+def explain_intent(proposal: IntentProposal, language: str) -> list[str]:
+    """Return one short deterministic narrative based on resolved intent data."""
+    english = language.strip().lower().split("-")[0] == "en"
+    slots = proposal.slots
+    intent_labels = {
+        "search_track": ("Você pediu para buscar uma música", "You asked me to find a track"),
+        "download_tracks": ("Você pediu para baixar músicas", "You asked me to download tracks"),
+        "download_album": ("Você pediu para baixar um álbum", "You asked me to download an album"),
+        "download_latest": ("Você pediu para buscar lançamentos recentes", "You asked me to find recent releases"),
+        "edit_selection": ("Você pediu para editar a seleção", "You asked me to edit the selection"),
+        "other": ("Não identifiquei um tipo de pedido específico", "I could not identify a specific request type"),
+    }
+    joiner = " e " if not english else " and "
+    sentences = [intent_labels[proposal.intent][1 if english else 0] + "."]
+
+    if slots.track and not slots.artist:
+        if proposal.catalog_artist_match:
+            sentences.append(
+                (f'Você escreveu “{slots.track}” sem informar artista; o catálogo também encontrou o artista “{proposal.catalog_artist_match}”. Quer ver os lançamentos dele ou buscar pelo título como escrito?'
+                 if not english else
+                 f'You entered “{slots.track}” without an artist; the catalog also found the artist “{proposal.catalog_artist_match}”. Would you like its releases or a search for the title as written?')
+            )
+        else:
+            sentences.append(
+                (f'Não encontrei um artista separado, então vou buscar só pelo título “{slots.track}”.'
+                 if not english else
+                 f'I did not find a separate artist, so I will search by the title “{slots.track}” only.')
+            )
+    else:
+        understood = []
+        if slots.artist:
+            understood.append(f'{"artista" if not english else "artist"} “{slots.artist}”')
+        if slots.track:
+            understood.append(f'{"música" if not english else "track"} “{slots.track}”')
+        if slots.album:
+            understood.append(f'{"álbum" if not english else "album"} “{slots.album}”')
+        if understood:
+            sentences.append(("Entendi " if not english else "I understood ") + joiner.join(understood) + ".")
+
+    details = []
+    if slots.count is not None:
+        details.append(f'{"quantidade" if not english else "quantity"} {slots.count}')
+    if slots.kind is not None:
+        kind_labels = {
+            "tracks": "músicas" if not english else "tracks",
+            "release": "lançamento" if not english else "release",
+            "albums": "álbuns" if not english else "albums",
+        }
+        details.append(f'{"do tipo" if not english else "of type"} {kind_labels[slots.kind]}')
+    elif proposal.intent == "download_latest" and not proposal.clarification:
+        sentences.append("Ainda preciso saber se você quer músicas ou álbuns." if not english else "I still need to know whether you want tracks or albums.")
+    if slots.include:
+        details.append(f'{"incluindo as faixas" if not english else "including tracks"} {", ".join(map(str, slots.include))}')
+    if slots.exclude:
+        details.append(f'{"excluindo as faixas" if not english else "excluding tracks"} {", ".join(map(str, slots.exclude))}')
+    if slots.range:
+        start, end = slots.range
+        details.append(f'{"da faixa" if not english else "from track"} {start} {"à" if not english else "to"} {end}')
+    if slots.tracks:
+        track_names = ", ".join(f'“{track}”' for track in slots.tracks if track.strip())
+        if track_names:
+            details.append(f'{"as faixas" if not english else "the tracks"} {track_names}')
+    if details:
+        sentences.append(("Você especificou " if not english else "You specified ") + joiner.join(details) + ".")
+    if proposal.clarification and not proposal.catalog_artist_match:
+        question = proposal.clarification.strip()
+        if english:
+            if proposal.intent == "download_latest" and slots.kind is None:
+                question = "Do you want the latest tracks or the latest albums?"
+            elif proposal.catalog_artist_match:
+                question = f'The catalog also found the similar artist “{proposal.catalog_artist_match}”. Would you like to see releases or search the title as written?'
+        sentences.append(("A pergunta é: " if not english else "The question is: ") + question)
+    return [" ".join(sentences[:5])]
 
 
 _FILLER_PREFIX_RE = re.compile(

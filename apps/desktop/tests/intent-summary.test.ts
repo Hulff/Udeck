@@ -1,6 +1,38 @@
 import { describe, expect, it } from "vitest";
 import type { IntentProposal } from "@udeck/contracts";
-import { buildIntentSummaryChips } from "../src/lib/intentSummary";
+import {
+  buildIntentSummaryChips,
+  INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY,
+  intentExplanationLanguage,
+  loadIntentExplanationLanguage,
+  saveIntentExplanationLanguage,
+} from "../src/lib/intentSummary";
+
+describe("intentExplanationLanguage", () => {
+  it.each([
+    ["pt-BR", "pt"],
+    ["pt", "pt"],
+    ["en-US", "en"],
+    ["en_GB", "en"],
+    ["fr-FR", "pt"],
+    ["", "pt"],
+    [undefined, "pt"],
+  ] as const)("maps %s to the supported explanation language", (locale, expected) => {
+    expect(intentExplanationLanguage(locale)).toBe(expected);
+  });
+});
+
+describe("persisted intent explanation language", () => {
+  it("uses the browser locale until an explicit PT/EN choice is saved", () => {
+    window.localStorage.removeItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY);
+    expect(loadIntentExplanationLanguage("en-US")).toBe("en");
+    expect(loadIntentExplanationLanguage("pt-BR")).toBe("pt");
+
+    saveIntentExplanationLanguage("en");
+    expect(loadIntentExplanationLanguage("pt-BR")).toBe("en");
+    expect(window.localStorage.getItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY)).toBe("en");
+  });
+});
 
 const allSlots: IntentProposal["slots"] = {
   artist: "Björk",

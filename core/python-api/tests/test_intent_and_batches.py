@@ -21,6 +21,7 @@ from udeck_api.intent import (  # noqa: E402
     IntentProposal,
     IntentSlots,
     build_hybrid_divergence_clarification,
+    explain_intent,
     is_single_entity_query,
     latest_kind_from_text,
     parse_intent,
@@ -28,6 +29,122 @@ from udeck_api.intent import (  # noqa: E402
 )
 from udeck_api.main import create_app  # noqa: E402
 from udeck_api.media import rank_youtube_candidates  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("intent", "pt", "en"),
+    [
+        ("search_track", "Tipo de pedido: buscar uma música.", "Request type: search for a track."),
+        ("download_tracks", "Tipo de pedido: baixar músicas.", "Request type: download tracks."),
+        ("download_album", "Tipo de pedido: baixar um álbum.", "Request type: download an album."),
+        ("download_latest", "Tipo de pedido: buscar lançamentos recentes.", "Request type: find recent releases."),
+        ("edit_selection", "Tipo de pedido: editar a seleção.", "Request type: edit the selection."),
+        ("other", "Tipo de pedido: pedido não identificado.", "Request type: unrecognized request."),
+    ],
+)
+@pytest.mark.parametrize("language", ["pt", "en"])
+def test_explain_intent_has_one_localized_request_type_per_intent(
+    intent: str, pt: str, en: str, language: str
+) -> None:
+    proposal = IntentProposal(intent=intent, slots=IntentSlots(), source="rules")
+
+    sentences = explain_intent(proposal, language)
+
+    expected = {
+        "search_track": "buscar uma música" if language == "pt" else "find a track",
+        "download_tracks": "baixar músicas" if language == "pt" else "download tracks",
+        "download_album": "baixar um álbum" if language == "pt" else "download an album",
+        "download_latest": "lançamentos recentes" if language == "pt" else "recent releases",
+        "edit_selection": "editar a seleção" if language == "pt" else "edit the selection",
+        "other": "Não identifiquei" if language == "pt" else "I could not identify",
+    }[intent]
+    assert len(sentences) == 1
+    assert expected in sentences[0]
+
+
+def test_explain_intent_omits_null_fields_and_explains_title_only_search() -> None:
+    proposal = IntentProposal(
+        intent="search_track",
+        slots=IntentSlots(track="Flor de Lis"),
+        source="rules",
+    )
+
+    sentences = explain_intent(proposal, "pt-BR")
+
+    assert len(sentences) == 1
+    assert "Não encontrei um artista separado" in sentences[0]
+    assert "Flor de Lis" in sentences[0]
+    assert all("None" not in sentence for sentence in sentences)
+
+
+def test_explain_intent_lists_all_populated_slots_in_portuguese_and_english() -> None:
+    proposal = IntentProposal(
+        intent="download_tracks",
+        slots=IntentSlots(
+            artist="Djavan",
+            track="Flor de Lis",
+            tracks=["Samurai", "Oceano"],
+            album="Luz",
+            count=2,
+            kind="tracks",
+            include=[1, 3],
+            exclude=[2],
+            range=(1, 3),
+        ),
+        source="rules",
+    )
+
+    pt = explain_intent(proposal, "pt")
+    en = explain_intent(proposal, "en")
+
+    assert len(pt) == len(en) == 1
+    for value in ("Djavan", "Flor de Lis", "Luz", "2", "músicas", "1, 3", "2", "1 à 3", "Samurai", "Oceano"):
+        assert value in pt[0]
+    for value in ("Djavan", "Flor de Lis", "Luz", "quantity 2", "tracks", "1, 3", "2", "1 to 3", "Samurai", "Oceano"):
+        assert value in en[0]
+
+
+def test_explain_intent_describes_latest_kind_clarification_in_both_languages() -> None:
+    proposal = IntentProposal(
+        intent="download_latest",
+        slots=IntentSlots(artist="Queen", kind=None, count=5),
+        source="rules",
+        clarification="Você quer as músicas mais recentes ou os álbuns mais recentes?",
+    )
+
+    pt = explain_intent(proposal, "pt")
+    en = explain_intent(proposal, "en")
+
+    assert len(pt) == len(en) == 1
+    assert "Você quer as músicas mais recentes ou os álbuns mais recentes?" in pt[0]
+    assert "Do you want the latest tracks or the latest albums?" in en[0]
+    assert not any("None" in sentence for sentence in pt + en)
+
+
+def test_explain_intent_narrates_title_search_with_real_catalog_artist_match() -> None:
+    proposal = IntentProposal(
+        intent="search_track",
+        slots=IntentSlots(track="jorge vercilio"),
+        source="rules",
+        catalog_artist_match="Jorge Vercillo",
+        clarification="Encontrei o artista parecido “Jorge Vercillo” no catálogo. Você quer ver lançamentos ou buscar música com a grafia original?",
+        clarification_options=[
+            {"id": "artist_latest", "label": "Ver lançamentos", "intent": "download_latest", "artist": "jorge vercilio"},
+            {"id": "search_track", "label": "Buscar música", "intent": "search_track", "query": "jorge vercilio"},
+        ],
+    )
+
+    pt = explain_intent(proposal, "pt-BR")[0]
+    en = explain_intent(proposal, "en")[0]
+
+    assert "jorge vercilio" in pt and "Jorge Vercillo" in pt
+    assert "sem informar artista" in pt and "o artista “Jorge Vercillo”" in pt
+    assert "Quer ver os lançamentos dele ou buscar pelo título como escrito?" in pt
+    assert "jorge vercilio" in en and "Jorge Vercillo" in en
+    assert "without an artist" in en and "the artist “Jorge Vercillo”" in en
+    assert "Would you like its releases or a search for the title as written?" in en
+    assert len(pt.split(". ")) <= 4 and len(en.split(". ")) <= 4
+    assert "sem artista" not in pt
 
 
 def test_intent_rules_positive_negative_and_mode_overrides() -> None:
@@ -874,7 +991,18 @@ def test_intent_parse_three_way_modes_and_llm_safe_fallback(tmp_path: Path, monk
         assert r_quick.status_code == 200
         assert r_quick.json()["source"] == "default"
         assert r_quick.json()["intent"] == "search_track"
+        assert r_quick.json()["explanation_event"]["type"] == "intent_explained"
+        assert r_quick.json()["explanation_event"]["payload"]["source"] == "rules"
+        assert "Você pediu para buscar uma música." in r_quick.json()["explanation_event"]["payload"]["sentences"][0]
         assert llm_calls == []
+
+        r_quick_en = client.post(
+            "/api/intent/parse",
+            json={"text": "Under Pressure Queen", "language": "en"},
+            headers=headers,
+        )
+        assert r_quick_en.status_code == 200
+        assert "You asked me to find a track." in r_quick_en.json()["explanation_event"]["payload"]["sentences"][0]
 
         # 2. hybrid mode: skips LLM on plain track & rule match, invokes LLM on conversational default
         client.post("/api/llm/settings", json={"intent_mode": "hybrid"}, headers=headers)
@@ -895,6 +1023,7 @@ def test_intent_parse_three_way_modes_and_llm_safe_fallback(tmp_path: Path, monk
         assert r_hybrid_conv.status_code == 200
         assert r_hybrid_conv.json()["source"] == "llm"
         assert r_hybrid_conv.json()["intent"] == "download_album"
+        assert r_hybrid_conv.json()["explanation_event"]["payload"]["source"] == "local_model"
         assert len(llm_calls) == 1
 
         # 3. llm mode: calls LLM first even for plain track search; explicit chip mode stays deterministic
@@ -1358,6 +1487,15 @@ def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatc
                 "fuzzy_fallback": False,
                 "cached": False,
             }
+        if query == "jorge vercilio":
+            return {
+                "query": query,
+                "artists": [
+                    {"id": "art-jorge", "name": "Jorge Vercillo", "score": 91, "country": "BR", "begin_year": 1993, "disambiguation": None}
+                ],
+                "fuzzy_fallback": True,
+                "cached": False,
+            }
         if query == "Offline":
             raise RuntimeError("MusicBrainz offline")
         return {"query": query, "artists": [], "fuzzy_fallback": True, "cached": False}
@@ -1373,7 +1511,7 @@ def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatc
         assert r_artist.status_code == 200
         body_artist = r_artist.json()
         assert body_artist["clarification"] == (
-            "Encontrei correspondência de artista para “Djavan”. "
+            "Encontrei o artista “Djavan” no catálogo. "
             "Você quer ver lançamentos ou buscar música com a grafia original?"
         )
         opts = body_artist["clarification_options"]
@@ -1400,6 +1538,16 @@ def test_single_entity_disambiguation_track_vs_artist(tmp_path: Path, monkeypatc
             "kind": None,
             "count": None,
         }
+
+        # 1b. Typo-like title query gets a narrative based on the real catalog match.
+        r_jorge = client.post("/api/intent/parse", json={"text": "jorge vercilio"}, headers=headers)
+        assert r_jorge.status_code == 200
+        body_jorge = r_jorge.json()
+        assert body_jorge["catalog_artist_match"] == "Jorge Vercillo"
+        narrative = body_jorge["explanation_event"]["payload"]["sentences"][0]
+        assert "jorge vercilio" in narrative and "Jorge Vercillo" in narrative
+        assert "sem informar artista" in narrative
+        assert "buscar pelo título como escrito?" in narrative
 
         # 2. Separator query -> does not trigger MusicBrainz probe
         mb_calls.clear()

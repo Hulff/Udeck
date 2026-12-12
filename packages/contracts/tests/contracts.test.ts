@@ -768,7 +768,7 @@ describe("Contracts & Rules Parity Tests", () => {
       required_free_ram_mb: 757,
       free_ram_mb: 4096,
       can_load: true,
-      target_ctx: 768 as const,
+      target_ctx: 1024 as const,
       download_progress_pct: null,
     };
     expect(ModelStatusSchema.parse(base).ram_guard_multiplier).toBe(2.0);
@@ -810,7 +810,7 @@ describe("Contracts & Rules Parity Tests", () => {
       required_free_ram_mb: 757,
       free_ram_mb: 4096,
       can_load: true,
-      target_ctx: 768 as const,
+      target_ctx: 1024 as const,
       download_progress_pct: null,
     };
 
@@ -884,6 +884,27 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(parsed.clarification).toContain("uma música só ou duas");
     expect(parsed.clarification_options).toHaveLength(2);
     expect(parsed.clarification_options[1]?.intent).toBe("download_tracks");
+  });
+
+  it("validates deterministic intent explanation events returned by the API", () => {
+    const parsed = IntentProposalSchema.parse({
+      intent: "search_track",
+      slots: { track: "Flor de Lis", artist: null },
+      source: "rules",
+      explanation_event: {
+        type: "intent_explained",
+        payload: {
+          source: "rules",
+          sentences: ["Tipo de pedido: buscar uma música.", "Música: “Flor de Lis”; busca só pelo título."],
+        },
+      },
+    });
+    expect(parsed.explanation_event?.type).toBe("intent_explained");
+    expect(parsed.explanation_event?.payload.source).toBe("rules");
+    expect(() => IntentProposalSchema.parse({
+      ...parsed,
+      explanation_event: { type: "intent_explained", payload: { source: "guessed", sentences: ["texto"] } },
+    })).toThrow();
   });
 
   it("validates the exact typed latest-kind choices and matching artist/count payload", () => {

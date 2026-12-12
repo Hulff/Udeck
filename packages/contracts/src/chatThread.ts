@@ -3,11 +3,13 @@ import { normalizeText } from "./rules.js";
 import {
   AlbumCandidateSchema,
   ArtistCandidateSchema,
+  IntentExplainedEventSchema,
   IntentModeSchema,
   SearchResultSchema,
   type AlbumCandidate,
   type ArtistCandidate,
   type ClarificationOption,
+  type IntentExplainedEvent,
   type IntentMode,
   type SearchResult,
 } from "./schemas.js";
@@ -79,7 +81,9 @@ export interface AppBatchOutcome {
 export type AppIntentSummaryChipKey = "artist" | "track" | "tracks" | "album" | "kind" | "count" | "exclude";
 export interface AppIntentSummary {
   chips: Array<{ key: AppIntentSummaryChipKey; label: string; value: string }>;
-  steps: Array<{ key: "intent" | "catalog" | "library" | "plan"; label: string; detail?: string }>;
+  steps: Array<{ key: "intent" | "catalog" | "library" | "plan"; label: string; detail?: string; durationMs?: number }>;
+  explanationEvent?: IntentExplainedEvent;
+  durationMs?: number;
 }
 
 export const ChatMessageSourceSchema = z.object({
@@ -158,7 +162,9 @@ export const PersistedChatMessageSchema = z.object({
   reasoningDurationMs: z.number().int().nullable().optional(),
   actionSummary: z.object({
     chips: z.array(z.object({ key: z.enum(["artist", "track", "tracks", "album", "kind", "count", "exclude"]), label: z.string(), value: z.string() }).strict()),
-    steps: z.array(z.object({ key: z.enum(["intent", "catalog", "library", "plan"]), label: z.string(), detail: z.string().optional() }).strict()),
+    steps: z.array(z.object({ key: z.enum(["intent", "catalog", "library", "plan"]), label: z.string(), detail: z.string().optional(), durationMs: z.number().int().nonnegative().optional() }).strict()),
+    explanationEvent: IntentExplainedEventSchema.optional(),
+    durationMs: z.number().int().nonnegative().optional(),
   }).strict().optional(),
   sources: z.array(ChatMessageSourceSchema).optional(),
 });

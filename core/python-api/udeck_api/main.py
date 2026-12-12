@@ -48,6 +48,7 @@ from .db import Database
 from .intent import (
     ClarificationOption,
     build_hybrid_divergence_clarification,
+    explain_intent,
     is_plausible_plain_track_search,
     is_single_entity_query,
     parse_intent,
@@ -213,6 +214,7 @@ class IntentParseRequest(BaseModel):
     mode: Literal["track", "album", "latest"] | None = None
     has_active_plan: bool = False
     artist_context: str | None = None
+    language: Literal["pt", "en"] = "pt"
 
 
 class IntentDiagnosticCorrectionRequest(BaseModel):
@@ -295,6 +297,10 @@ class MpdSettingsPatchRequest(BaseModel):
 
 class CoverSettingsRequest(BaseModel):
     square_crop: bool
+
+
+class MusicBrainzDebugSettingsRequest(BaseModel):
+    enabled: bool
 
 
 class TrackTagsPatchRequest(BaseModel):
@@ -563,7 +569,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         db,
         user_agent=cfg.musicbrainz_user_agent,
         cache_ttl_sec=cfg.musicbrainz_cache_ttl_sec,
-        diagnostic_enabled=cfg.diagnostic_intent_log,
+        diagnostic_enabled=db.get_setting("musicbrainz_debug_enabled", "false") == "true",
         album_fuzzy_threshold=cfg.album_fuzzy_threshold,
         name_suggestion_threshold=cfg.name_suggestion_threshold,
     )
@@ -1232,8 +1238,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                         best_artist = art
                         break
                 if best_artist is not None:
+                    proposal.catalog_artist_match = str(best_artist["name"])
                     proposal.clarification = (
-                        f"Encontrei correspondência de artista para “{stripped_query}”. "
+                        f"Encontrei o artista “{best_artist['name']}” no catálogo. "
                         "Você quer ver lançamentos ou buscar música com a grafia original?"
                     )
                     proposal.clarification_options = [
@@ -1263,6 +1270,13 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 proposal.slots.artist,
             )
         res = proposal.model_dump()
+        res["explanation_event"] = {
+            "type": "intent_explained",
+            "payload": {
+                "source": "local_model" if proposal.source == "llm" else "rules",
+                "sentences": explain_intent(proposal, body.language),
+            },
+        }
         if cfg.diagnostic_intent_log and proposal.source in ("default", "llm"):
             res["diagnostic_id"] = db.insert_intent_diagnostic(
                 raw_text=body.text,
@@ -1696,6 +1710,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     @app.post("/api/settings/covers")
     def api_set_cover_settings(body: CoverSettingsRequest) -> dict[str, bool]:
         return {"square_crop": covers.set_square_crop_setting(db, body.square_crop)}
+
+    @app.get("/api/settings/musicbrainz-debug")
+    def api_get_musicbrainz_debug_settings() -> dict[str, bool]:
+        return {"enabled": albums.diagnostic_enabled}
+
+    @app.post("/api/settings/musicbrainz-debug")
+    def api_set_musicbrainz_debug_settings(body: MusicBrainzDebugSettingsRequest) -> dict[str, bool]:
+        db.set_setting("musicbrainz_debug_enabled", "true" if body.enabled else "false")
+        albums.diagnostic_enabled = body.enabled
+        return {"enabled": albums.diagnostic_enabled}
 
     @app.post("/api/tracks/covers/plan")
     def api_plan_track_covers() -> dict[str, Any]:
@@ -2219,10 +2243,18 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if not track:
             raise HTTPException(status_code=404, detail="Faixa não encontrada.")
         try:
-            match = find_existing_track_match(track, albums)
+            diagnostics: list[tuple[str, int]] = []
+            match = find_existing_track_match(track, albums, diagnostics if albums.diagnostic_enabled else None)
+            if albums.diagnostic_enabled:
+                reason, count = diagnostics[-1] if diagnostics else ("unknown", 0)
+                logger.info("musicbrainz suggestion matched=%s reason=%s count=%d", match is not None, reason, count)
         except AlbumResolverError as exc:
+            if albums.diagnostic_enabled:
+                logger.info("musicbrainz suggestion matched=False reason=catalog_error status=%d", exc.status_code)
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         except (OSError, ValueError):
+            if albums.diagnostic_enabled:
+                logger.info("musicbrainz suggestion matched=False reason=catalog_error")
             match = None
         if match is None:
             return {"matched": False}

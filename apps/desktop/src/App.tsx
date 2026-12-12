@@ -70,7 +70,11 @@ import { mockEngine, type PrototypeEngine, type PrototypePlaybackEngine } from "
 import { HttpEngine } from "./engine/httpEngine";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
 import { ChatMessageList } from "./components/ChatMessageList";
-import { buildIntentSummaryChips } from "./lib/intentSummary";
+import {
+  buildIntentSummaryChips,
+  loadIntentExplanationLanguage,
+  saveIntentExplanationLanguage,
+} from "./lib/intentSummary";
 import { ChatSidebarSection } from "./components/ChatSidebarSection";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
@@ -430,7 +434,12 @@ export function App({
   const [menuOpen, setMenuOpen] = useState(false);
   const [trashSelectedByGroup, setTrashSelectedByGroup] = useState<Record<string, boolean>>({});
   const [preferredFormat, setPreferredFormat] = useState<DownloadFormat>("m4a");
+  const [intentExplanationLocale, setIntentExplanationLocale] = useState<"pt" | "en">(() =>
+    loadIntentExplanationLanguage(navigator.languages?.[0] ?? navigator.language),
+  );
   const [coverSquareCrop, setCoverSquareCrop] = useState(true);
+  const [musicBrainzDebugEnabled, setMusicBrainzDebugEnabled] = useState(false);
+  const [musicBrainzDebugBusy, setMusicBrainzDebugBusy] = useState(false);
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>(initialEngineMode);
   const [connection, setConnection] = useState<ConnectionState>(
@@ -474,6 +483,7 @@ export function App({
   const isComposingRef = useRef(false);
   const doubleSubmitRef = useRef<{ stamp: number; text: string }>({ stamp: 0, text: "" });
   const inFlightControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const actionTimingByRequestRef = useRef<Map<string, number>>(new Map());
   const activeTurnRequestIdRef = useRef<string | null>(null);
   const chatHydratedRef = useRef(false);
   const shouldPersistChatRef = useRef(false);
@@ -573,6 +583,11 @@ export function App({
       void engine
         .getCoverSettings()
         .then((cfg) => setCoverSquareCrop(Boolean(cfg.square_crop)))
+        .catch(() => undefined);
+    }
+    if (engine.getMusicBrainzDebugSettings) {
+      void engine.getMusicBrainzDebugSettings()
+        .then((cfg) => setMusicBrainzDebugEnabled(Boolean(cfg.enabled)))
         .catch(() => undefined);
     }
   }, [engine, engineMode, connection]);
@@ -1202,14 +1217,39 @@ export function App({
     );
   }
 
-  function recordActionStep(appMsgId: string, requestId: string, step: { key: "intent" | "catalog" | "library" | "plan"; label: string; detail?: string }) {
+  function beginActionTiming(appMsgId: string, requestId: string): boolean {
+    if (actionTimingByRequestRef.current.has(requestId)) return false;
+    actionTimingByRequestRef.current.set(requestId, performance.now());
+    updateAppMessageById(appMsgId, (msg) => msg.requestId !== requestId ? msg : {
+      ...msg,
+      loading: true,
+      status: "pending",
+      actionSummary: {
+        chips: msg.actionSummary?.chips ?? [],
+        steps: msg.actionSummary?.steps ?? [],
+        explanationEvent: msg.actionSummary?.explanationEvent,
+        durationMs: undefined,
+      },
+    });
+    return true;
+  }
+
+  function finishActionTiming(appMsgId: string, requestId: string) {
+    const startedAt = actionTimingByRequestRef.current.get(requestId);
+    if (startedAt === undefined) return;
+    actionTimingByRequestRef.current.delete(requestId);
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+    updateAppMessageById(appMsgId, (msg) => msg.requestId !== requestId || !msg.actionSummary ? msg : {
+      ...msg,
+      actionSummary: { ...msg.actionSummary, durationMs },
+    });
+  }
+
+  function recordActionStep(appMsgId: string, requestId: string, step: { key: "intent" | "catalog" | "library" | "plan"; label: string; detail?: string; durationMs: number }) {
     updateAppMessage(appMsgId, requestId, (msg) => {
       const steps = msg.actionSummary?.steps ?? [];
-      const existingIndex = steps.findIndex((current) => current.key === step.key);
-      const nextSteps = existingIndex < 0
-        ? [...steps, step]
-        : steps.map((current, index) => index === existingIndex ? step : current);
-      return { ...msg, actionSummary: { chips: msg.actionSummary?.chips ?? [], steps: nextSteps } };
+      const nextSteps = [...steps, step];
+      return { ...msg, actionSummary: { ...msg.actionSummary, chips: msg.actionSummary?.chips ?? [], steps: nextSteps, durationMs: msg.actionSummary?.durationMs } };
     });
   }
 
@@ -1224,7 +1264,7 @@ export function App({
     inFlightControllersRef.current.set(nextReqId, ctrl);
     activeTurnRequestIdRef.current = nextReqId;
     const intentStep = msg.actionSummary?.steps.find((step) => step.key === "intent");
-    updateAppMessageById(msg.id, (current) => ({ ...current, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined, actionSummary: { chips, steps: intentStep ? [intentStep] : [] } }));
+    updateAppMessageById(msg.id, (current) => ({ ...current, requestId: nextReqId, loading: true, status: "pending", errorMessage: undefined, actionSummary: { ...current.actionSummary, chips, steps: intentStep ? [intentStep] : [] } }));
     void runTrackSearchForMessage(msg.id, nextReqId, query, { signal: ctrl.signal, searchBaseQuery: query }).finally(() => inFlightControllersRef.current.delete(nextReqId));
   }
 
@@ -1980,26 +2020,54 @@ export function App({
       signal?: AbortSignal;
     },
   ) {
+    const ownsTiming = opts?.messageId && opts.requestId
+      ? beginActionTiming(opts.messageId, opts.requestId)
+      : false;
     setBusy(true);
     try {
       const [tracksRes, planRes] = await Promise.all([
-        engine.getAlbumTracks(candidate.id, opts?.releaseId, false, opts?.signal),
-        engine.planAlbum({
-          release_group_id: candidate.id,
-          release_id: opts?.releaseId,
-          title: opts?.albumOverride,
-          artist: opts?.artistOverride,
-          include: opts?.include,
-          exclude: opts?.exclude,
-          range: opts?.range,
-          audio_format: preferredFormat,
-        }),
+        (() => {
+          const startedAt = performance.now();
+          return engine.getAlbumTracks(candidate.id, opts?.releaseId, false, opts?.signal).then((result) => {
+            if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
+              recordActionStep(opts.messageId, opts.requestId, {
+                key: "catalog",
+                label: "Consultei as edições e faixas",
+                detail: `${result.editions.length} ${result.editions.length === 1 ? "edição" : "edições"}`,
+                durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+              });
+            }
+            return result;
+          });
+        })(),
+        (() => {
+          const startedAt = performance.now();
+          return engine.planAlbum({
+            release_group_id: candidate.id,
+            release_id: opts?.releaseId,
+            title: opts?.albumOverride,
+            artist: opts?.artistOverride,
+            include: opts?.include,
+            exclude: opts?.exclude,
+            range: opts?.range,
+            audio_format: preferredFormat,
+          }).then((result) => {
+            if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
+              recordActionStep(opts.messageId, opts.requestId, {
+                key: "plan",
+                label: "Montei um plano",
+                detail: `${result.total_count} ${result.total_count === 1 ? "faixa" : "faixas"}`,
+                durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+              });
+            }
+            return result;
+          });
+        })(),
       ]);
       if (opts?.requestId ? isStaleTurn(opts.requestId, opts.signal) : Boolean(opts?.signal?.aborted)) {
         return;
       }
       if (opts?.messageId && opts?.requestId) {
-        recordActionStep(opts.messageId, opts.requestId, { key: "plan", label: "Montei um plano", detail: `${planRes.total_count} ${planRes.total_count === 1 ? "faixa" : "faixas"}` });
         updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
           ...msg,
           loading: false,
@@ -2038,9 +2106,18 @@ export function App({
       ) {
         return;
       }
+      if (opts?.messageId && opts.requestId) {
+        updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "failed",
+          errorMessage: error instanceof Error ? error.message : "Não foi possível carregar o álbum.",
+        }));
+      }
       reportFailure("Não foi possível carregar o álbum", error, () => void openAlbumPlan(candidate, opts));
     } finally {
       setBusy(false);
+      if (ownsTiming && opts?.messageId && opts.requestId) finishActionTiming(opts.messageId, opts.requestId);
     }
   }
 
@@ -2052,10 +2129,14 @@ export function App({
     proposalSource?: "mode" | "rules" | "llm" | "default",
     turnBinding?: { messageId: string; requestId: string; signal?: AbortSignal },
   ) {
+    const ownsTiming = turnBinding
+      ? beginActionTiming(turnBinding.messageId, turnBinding.requestId)
+      : false;
     const isStale = () =>
       turnBinding ? isStaleTurn(turnBinding.requestId, turnBinding.signal) : false;
     setBusy(true);
     try {
+      const catalogStartedAt = performance.now();
       const latest = await engine.getArtistLatest(artist.id, count, kind, false, false, turnBinding?.signal);
       if (isStale()) return;
       const latestIsAlbums = kind === "albums" || latest.kind === "albums";
@@ -2067,6 +2148,7 @@ export function App({
           detail: `${latestResultCount} ${latestIsAlbums
             ? latestResultCount === 1 ? "álbum" : "álbuns"
             : latestResultCount === 1 ? "faixa" : "faixas"}`,
+          durationMs: Math.max(0, Math.round(performance.now() - catalogStartedAt)),
         });
       }
       if (kind === "albums" || latest.kind === "albums") {
@@ -2094,6 +2176,7 @@ export function App({
         }
         return;
       }
+      const planStartedAt = performance.now();
       const planRes = await engine.planAlbum({
         artist: latest.artist.name,
         title: latest.title,
@@ -2102,7 +2185,12 @@ export function App({
       });
       if (isStale()) return;
       if (turnBinding) {
-        recordActionStep(turnBinding.messageId, turnBinding.requestId, { key: "plan", label: "Montei um plano", detail: `${planRes.total_count} ${planRes.total_count === 1 ? "faixa" : "faixas"}` });
+        recordActionStep(turnBinding.messageId, turnBinding.requestId, {
+          key: "plan",
+          label: "Montei um plano",
+          detail: `${planRes.total_count} ${planRes.total_count === 1 ? "faixa" : "faixas"}`,
+          durationMs: Math.max(0, Math.round(performance.now() - planStartedAt)),
+        });
         updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
           ...msg,
           loading: false,
@@ -2142,6 +2230,14 @@ export function App({
       });
     } catch (error) {
       if (isAbortError(error) || isStale()) return;
+      if (turnBinding) {
+        updateAppMessage(turnBinding.messageId, turnBinding.requestId, (msg) => ({
+          ...msg,
+          loading: false,
+          status: "failed",
+          errorMessage: error instanceof Error ? error.message : "Não foi possível buscar os últimos lançamentos.",
+        }));
+      }
       reportFailure(
         "Não foi possível buscar os últimos lançamentos",
         error,
@@ -2149,6 +2245,7 @@ export function App({
       );
     } finally {
       setBusy(false);
+      if (ownsTiming && turnBinding) finishActionTiming(turnBinding.messageId, turnBinding.requestId);
     }
   }
 
@@ -2159,6 +2256,7 @@ export function App({
     signal?: AbortSignal,
     meta?: { sharedArtist?: string | null; artistInferred?: boolean },
   ) {
+    const ownsTiming = beginActionTiming(appMsgId, requestId);
     if (engineMode === "api" && connectionRef.current !== "connected") {
       if (isStaleTurn(requestId, signal)) return;
       updateAppMessage(appMsgId, requestId, (msg) => ({
@@ -2167,22 +2265,30 @@ export function App({
         status: "failed",
         errorMessage: "Busca indisponível: conecte a API local ou escolha a demonstração em Configurações.",
       }));
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
       return;
     }
 
     if (!engine.planTrackBatch) {
       await runTrackSearchForMessage(appMsgId, requestId, tracks.join(" "), { signal });
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
       return;
     }
 
     setBusy(true);
     try {
+      const planStartedAt = performance.now();
       const planRes = await engine.planTrackBatch({
         queries: tracks,
         audio_format: preferredFormat,
       });
       if (isStaleTurn(requestId, signal)) return;
-      recordActionStep(appMsgId, requestId, { key: "plan", label: "Montei um plano", detail: `${planRes.items.length} ${planRes.items.length === 1 ? "faixa" : "faixas"}` });
+      recordActionStep(appMsgId, requestId, {
+        key: "plan",
+        label: "Montei um plano",
+        detail: `${planRes.items.length} ${planRes.items.length === 1 ? "faixa" : "faixas"}`,
+        durationMs: Math.max(0, Math.round(performance.now() - planStartedAt)),
+      });
 
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
@@ -2245,6 +2351,7 @@ export function App({
       });
     } finally {
       setBusy(false);
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
     }
   }
 
@@ -2303,6 +2410,7 @@ export function App({
     normalizedQuery: string,
     opts?: { refresh?: boolean; signal?: AbortSignal; searchBaseQuery?: string; refinementSuffix?: string },
   ) {
+    const ownsTiming = beginActionTiming(appMsgId, requestId);
     if (engineMode === "api" && connectionRef.current !== "connected") {
       if (isStaleTurn(requestId, opts?.signal)) return;
       updateAppMessage(appMsgId, requestId, (msg) => ({
@@ -2311,6 +2419,7 @@ export function App({
         status: "failed",
         errorMessage: "Busca indisponível: conecte a API local ou escolha a demonstração em Configurações.",
       }));
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
       return;
     }
 
@@ -2320,14 +2429,22 @@ export function App({
         await creatingChatPromiseRef.current;
         if (isStaleTurn(requestId, opts?.signal)) return;
       }
+      const catalogStartedAt = performance.now();
       const found = await engine.search(effectiveQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
       if (isStaleTurn(requestId, opts?.signal)) return;
-      recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de faixas", detail: `${found.length} ${found.length === 1 ? "resultado" : "resultados"}` });
+      recordActionStep(appMsgId, requestId, {
+        key: "catalog",
+        label: "Consultei o catálogo de faixas",
+        detail: `${found.length} ${found.length === 1 ? "resultado" : "resultados"}`,
+        durationMs: Math.max(0, Math.round(performance.now() - catalogStartedAt)),
+      });
+      const libraryStartedAt = performance.now();
       const libraryMatchCount = found.filter((item) => item.similar_in_library).length;
       recordActionStep(appMsgId, requestId, {
         key: "library",
         label: "Comparei com a biblioteca",
         detail: `${libraryMatchCount} ${libraryMatchCount === 1 ? "resultado tem" : "resultados têm"} correspondência parecida`,
+        durationMs: Math.max(0, Math.round(performance.now() - libraryStartedAt)),
       });
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
       const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
@@ -2389,6 +2506,9 @@ export function App({
         });
       });
     }
+    finally {
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
+    }
   }
 
   async function runAlbumFlowForMessage(
@@ -2407,8 +2527,10 @@ export function App({
       signal?: AbortSignal;
     },
   ) {
+    const ownsTiming = beginActionTiming(appMsgId, requestId);
     try {
       const effectiveArtist = artistText?.trim() || undefined;
+      const catalogStartedAt = performance.now();
       const res = await engine.searchAlbums(
         albumText.trim(),
         effectiveArtist,
@@ -2419,7 +2541,12 @@ export function App({
       );
       if (isStaleTurn(requestId, slotOverrides?.signal)) return;
       const catalogMatches = res.candidates.length + (res.other_candidates?.length ?? 0);
-      recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de álbuns", detail: `${catalogMatches} ${catalogMatches === 1 ? "resultado" : "resultados"}` });
+      recordActionStep(appMsgId, requestId, {
+        key: "catalog",
+        label: "Consultei o catálogo de álbuns",
+        detail: `${catalogMatches} ${catalogMatches === 1 ? "resultado" : "resultados"}`,
+        durationMs: Math.max(0, Math.round(performance.now() - catalogStartedAt)),
+      });
       const primary = res.candidates.slice(0, 5);
       const other = res.other_candidates ?? [];
       const cleanAlbum = res.query.album || albumText.trim();
@@ -2428,7 +2555,6 @@ export function App({
       if (primary.length === 1 && other.length === 0 && res.can_auto_pick !== false) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
-          loading: false,
           normalizedQuery: cleanAlbum,
           command: `Buscar álbum “${cleanAlbum}” (1 candidato)`,
           albumCandidates: primary,
@@ -2493,6 +2619,8 @@ export function App({
           : rawDetail,
       }));
       reportFailure("Falha ao buscar álbum", error);
+    } finally {
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
     }
   }
 
@@ -2507,10 +2635,17 @@ export function App({
     proposalSource?: "mode" | "rules" | "llm" | "default",
     signal?: AbortSignal,
   ) {
+    const ownsTiming = beginActionTiming(appMsgId, requestId);
     try {
+      const catalogStartedAt = performance.now();
       const res = await engine.searchArtists(artistText.trim(), false, signal);
       if (isStaleTurn(requestId, signal)) return;
-      recordActionStep(appMsgId, requestId, { key: "catalog", label: "Consultei o catálogo de artistas", detail: `${res.artists.length} ${res.artists.length === 1 ? "artista" : "artistas"}` });
+      recordActionStep(appMsgId, requestId, {
+        key: "catalog",
+        label: "Consultei o catálogo de artistas",
+        detail: `${res.artists.length} ${res.artists.length === 1 ? "artista" : "artistas"}`,
+        durationMs: Math.max(0, Math.round(performance.now() - catalogStartedAt)),
+      });
       const artistSource: AppChatSource = {
         id: "musicbrainz-artist-search",
         provider: "musicbrainz",
@@ -2538,7 +2673,6 @@ export function App({
       if (res.artists.length === 1 && !needsKindChoice && !isFuzzyFallback) {
         updateAppMessage(appMsgId, requestId, (msg) => ({
           ...msg,
-          loading: false,
           normalizedQuery: artistText.trim(),
           command: `${resolvedKind === "albums" ? "Últimos álbuns" : "Últimas músicas"} de “${res.artists[0].name}”`,
           artistCandidates: [],
@@ -2601,10 +2735,34 @@ export function App({
         errorMessage: error instanceof Error ? error.message : "Falha ao buscar artista.",
       }));
       reportFailure("Falha ao buscar artista", error);
+    } finally {
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
     }
   }
 
   async function executeTurnForMessage(
+    appMsgId: string,
+    requestId: string,
+    raw: string,
+    activeMode: IntentMode | null,
+    typedArtist: string,
+    opts?: {
+      refresh?: boolean;
+      signal?: AbortSignal;
+      directTrackSearch?: boolean;
+      searchBaseQuery?: string;
+      refinementSuffix?: string;
+    },
+  ) {
+    const ownsTiming = beginActionTiming(appMsgId, requestId);
+    try {
+      await executeTurnForMessageBody(appMsgId, requestId, raw, activeMode, typedArtist, opts);
+    } finally {
+      if (ownsTiming) finishActionTiming(appMsgId, requestId);
+    }
+  }
+
+  async function executeTurnForMessageBody(
     appMsgId: string,
     requestId: string,
     raw: string,
@@ -2654,12 +2812,14 @@ export function App({
     }
 
     try {
+      const intentStartedAt = performance.now();
       const proposal = await engine.parseIntent(
         {
           text: raw,
           mode: activeMode,
           has_active_plan: false,
           artist_context: chatContextRef.current.artist ?? null,
+          language: intentExplanationLocale,
         },
         opts?.signal,
       );
@@ -2667,8 +2827,13 @@ export function App({
       const chips = buildIntentSummaryChips(proposal);
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
-        actionSummary: { chips, steps: [{ key: "intent", label: `Origem da interpretação: ${proposal.source === "llm" ? "modelo local" : proposal.source === "rules" ? "regras locais" : "modo selecionado"}` }] },
+        actionSummary: { chips, explanationEvent: proposal.explanation_event, steps: msg.actionSummary?.steps ?? [], durationMs: msg.actionSummary?.durationMs },
       }));
+      recordActionStep(appMsgId, requestId, {
+        key: "intent",
+        label: proposal.source === "llm" ? "Interpretei com o modelo local" : proposal.source === "rules" ? "Interpretei com regras locais" : "Interpretei pelo modo selecionado",
+        durationMs: Math.max(0, Math.round(performance.now() - intentStartedAt)),
+      });
       if (proposal.fallback_notice) {
         notify.info({
           id: "intent:llm-fallback",
@@ -2947,6 +3112,7 @@ export function App({
       collapsed: false,
       loading: true,
       summary: "",
+      actionSummary: { chips: [], steps: [] },
     };
 
     // Snapshot open modals before closing unconfirmed modals
@@ -4919,6 +5085,48 @@ export function App({
                         buttonTestIdPrefix="settings-intent-mode"
                         onSelect={(mode) => void handleIntentModeChange(mode)}
                       />
+                    </div>
+                    <div className="settings-card">
+                      <div>
+                        <strong>Idioma das explicações</strong>
+                        <span>Idioma usado nas explicações de intenção do Trace.</span>
+                      </div>
+                      <select
+                        aria-label="Idioma das explicações de intenção"
+                        value={intentExplanationLocale}
+                        onChange={(event) => {
+                          const next = event.target.value as "pt" | "en";
+                          setIntentExplanationLocale(next);
+                          saveIntentExplanationLanguage(next);
+                        }}
+                      >
+                        <option value="pt">Português</option>
+                        <option value="en">English</option>
+                      </select>
+                    </div>
+                    <div className="settings-card">
+                      <div>
+                        <strong>Depuração das buscas MusicBrainz</strong>
+                        <span>Registra no log local as etapas e os motivos de correspondência da busca de metadados.</span>
+                      </div>
+                      <label className="flex min-h-[44px] items-center gap-3">
+                        <span>Ativar logs</span>
+                        <input
+                          type="checkbox"
+                          aria-label="Ativar logs de busca MusicBrainz"
+                          checked={musicBrainzDebugEnabled}
+                          disabled={musicBrainzDebugBusy || !engine.saveMusicBrainzDebugSettings}
+                          onChange={(event) => {
+                            if (!engine.saveMusicBrainzDebugSettings) return;
+                            const next = event.target.checked;
+                            setMusicBrainzDebugBusy(true);
+                            void engine.saveMusicBrainzDebugSettings(next)
+                              .then((saved) => setMusicBrainzDebugEnabled(saved.enabled))
+                              .catch(() => notify.error({ title: "Não foi possível salvar a configuração" }))
+                              .finally(() => setMusicBrainzDebugBusy(false));
+                          }}
+                        />
+                      </label>
                     </div>
                     <div className="settings-card">
                       <div>
