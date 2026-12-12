@@ -852,6 +852,7 @@ def fetch_audio_preview_bytes(
         _ensure_ytdlp_on_path(ytdlp_dir)
     from yt_dlp import YoutubeDL
     from yt_dlp.networking import Request
+    from yt_dlp.utils import download_range_func
 
     collector = _YdlMessageCollector()
     opts: dict[str, Any] = {
@@ -906,20 +907,60 @@ def fetch_audio_preview_bytes(
             str(selected.get("mime_type") or info.get("mime_type") or ""),
         )
 
+        raw_duration = selected.get("duration") or info.get("duration")
+        try:
+            duration_sec = max(0.0, float(raw_duration))
+        except (TypeError, ValueError):
+            duration_sec = 30.0
+        preview_duration = min(30.0, duration_sec) if duration_sec > 0 else 30.0
+        raw_bitrate = selected.get("abr") or selected.get("tbr") or info.get("abr") or info.get("tbr")
+        try:
+            bitrate_kbps = max(16.0, float(raw_bitrate))
+        except (TypeError, ValueError):
+            bitrate_kbps = 128.0
+        estimated_preview_bytes = int(bitrate_kbps * 1000 * preview_duration / 8 * 1.1)
+        read_limit = min(max_bytes, max(16 * 1024, estimated_preview_bytes))
+
         try:
             # Keep the request inside YoutubeDL so its configured cookie jar is reused
             # for CDN hosts that require the same authenticated session.
             req = Request(stream_url, headers=headers)
             with ydl.urlopen(req) as resp:
                 resp_ct = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
-                candidate_bytes = resp.read(max_bytes)
+                response_headers = getattr(resp, "headers", {})
+                try:
+                    content_length = int(response_headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    content_length = 0
+                if duration_sec > 30 and content_length > 0:
+                    time_fraction_limit = int(content_length * 30 / duration_sec * 1.1)
+                    read_limit = min(read_limit, max(1, min(time_fraction_limit, content_length - 1)))
+                candidate_bytes = resp.read(read_limit)
                 if (
                     candidate_bytes
                     and not candidate_bytes.lstrip().startswith(b"#EXTM3U")
                     and "mpegurl" not in resp_ct
                     and not resp_ct.startswith("text/")
                 ):
-                    audio_bytes = candidate_bytes
+                    if shutil.which("ffmpeg"):
+                        clipped = subprocess.run(
+                            [
+                                "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                                "-t", "30", "-vn", "-acodec", "libmp3lame", "-b:a", "128k",
+                                "-f", "mp3", "pipe:1",
+                            ],
+                            input=candidate_bytes,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            timeout=20,
+                            check=False,
+                            **subprocess_kwargs(),
+                        )
+                        if clipped.returncode == 0 and clipped.stdout:
+                            audio_bytes = clipped.stdout[:max_bytes]
+                            content_type = "audio/mpeg"
+                    else:
+                        direct_error = RuntimeError("ffmpeg is required to limit audio previews to 30 seconds")
         except Exception as exc:
             direct_error = exc
 
@@ -933,6 +974,7 @@ def fetch_audio_preview_bytes(
                 "no_warnings": True,
                 "noplaylist": True,
                 "format": "worstaudio/bestaudio/best",
+                "download_ranges": download_range_func(None, [(0, 30)]),
                 "outtmpl": str(tmp_root / "preview.%(ext)s"),
                 "logger": collector,
             }

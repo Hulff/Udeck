@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Pause, Play } from "lucide-react";
+import { formatClock } from "../lib/media";
+import { WakeVolumeSlider } from "./WakeVolumeSlider";
 
 export const YOUTUBE_EMBED_URL_RE =
   /^https:\/\/www\.(youtube-nocookie|youtube)\.com\/embed\/[A-Za-z0-9_-]{11}(\?.*)?$/;
@@ -64,6 +67,10 @@ export function YouTubeEmbedPreview({
     embedUrl: null,
     errorMessage: null,
   });
+  const audioElementRef = useRef<HTMLAudioElement>(null);
+  const [audioProgress, setAudioProgress] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [audioIsPlaying, setAudioIsPlaying] = useState(false);
 
   const getCandidateAudioPreviewRef = useRef(getCandidateAudioPreview);
   getCandidateAudioPreviewRef.current = getCandidateAudioPreview;
@@ -169,10 +176,10 @@ export function YouTubeEmbedPreview({
   return (
     <div
       data-testid="youtube-embed-preview"
-      className={`grid gap-2 w-full ${className}`.trim()}
+      className={`youtube-embed-preview grid gap-2 w-full ${className}`.trim()}
     >
       {mode === "audio" ? (
-        <div className="rounded-[10px] border border-border bg-bg p-3 grid gap-2.5">
+        <div className="youtube-audio-preview-panel rounded-[10px] border border-border bg-bg p-2 grid gap-2">
           {audioState.status === "loading" && (
             <div
               data-testid="candidate-audio-loading"
@@ -182,20 +189,64 @@ export function YouTubeEmbedPreview({
             </div>
           )}
           {audioState.status === "ready" && (
-            <audio
-              data-testid="candidate-audio-preview"
-              controls
-              preload="metadata"
-              src={audioState.blobUrl}
-              className="w-full"
-              onError={() =>
-                setAudioState({
-                  status: "error",
-                  blobUrl: null,
-                  errorMessage: "Não foi possível carregar a prévia de áudio.",
-                })
-              }
-            />
+            <div className="grid min-w-0 gap-1.5">
+              <audio
+                ref={audioElementRef}
+                data-testid="candidate-audio-preview"
+                preload="metadata"
+                src={audioState.blobUrl}
+                className="sr-only"
+                onLoadedMetadata={(event) => setAudioDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
+                onDurationChange={(event) => setAudioDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
+                onTimeUpdate={(event) => setAudioProgress(event.currentTarget.currentTime)}
+                onPlay={() => setAudioIsPlaying(true)}
+                onPause={() => setAudioIsPlaying(false)}
+                onEnded={() => setAudioIsPlaying(false)}
+                onError={() =>
+                  setAudioState({
+                    status: "error",
+                    blobUrl: null,
+                    errorMessage: "Não foi possível carregar a prévia de áudio.",
+                  })
+                }
+              />
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  aria-label={audioIsPlaying ? "Pausar prévia" : "Tocar prévia"}
+                  disabled={audioDuration <= 0}
+                  className="inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border border-border bg-surface text-text hover:border-border-strong disabled:cursor-not-allowed disabled:opacity-45"
+                  onClick={() => {
+                    const audio = audioElementRef.current;
+                    if (!audio) return;
+                    if (audio.paused) void audio.play().catch(() => setAudioIsPlaying(false));
+                    else audio.pause();
+                  }}
+                >
+                  {audioIsPlaying ? <Pause size={18} aria-hidden="true" /> : <Play size={18} aria-hidden="true" />}
+                </button>
+                <span data-testid="candidate-audio-time" className="w-[74px] shrink-0 text-[11px] tabular-nums text-text-muted">
+                  {formatClock(audioProgress)} / {formatClock(audioDuration)}
+                </span>
+                <WakeVolumeSlider
+                  value={audioProgress}
+                  min={0}
+                  max={audioDuration}
+                  step={0.1}
+                  kind="seek"
+                  density="wide"
+                  ariaLabel="Progresso da prévia de áudio"
+                  disabled={audioDuration <= 0}
+                  onChange={(value) => {
+                    if (audioElementRef.current) {
+                      audioElementRef.current.currentTime = value;
+                      setAudioProgress(value);
+                    }
+                  }}
+                  className="flex-1 min-w-0"
+                />
+              </div>
+            </div>
           )}
           {audioState.status === "error" && (
             <div

@@ -26,7 +26,7 @@ from udeck_api.albums import (  # noqa: E402
 )
 from udeck_api import covers  # noqa: E402
 from udeck_api.config import AppConfig  # noqa: E402
-from udeck_api.jobs import derive_download_batch  # noqa: E402
+from udeck_api.jobs import CandidateSourceStore, derive_download_batch  # noqa: E402
 from udeck_api.main import create_app  # noqa: E402
 from udeck_api.trash import _read_audio_tags  # noqa: E402
 
@@ -564,6 +564,138 @@ def test_candidate_store_ttl_expiration_with_fake_clock(tmp_path: Path) -> None:
     assert store.get(cid) is None
 
 
+def test_needs_review_researches_from_saved_context_after_expiry_and_restart(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Expired candidates are re-searched with the saved MusicBrainz duration."""
+    now = [1000.0]
+    search_queries: list[str] = []
+    downloaded: list[str] = []
+    candidate_url = "https://www.youtube.com/watch?v=review12345"
+
+    def fake_search(query: str, limit: int = 5, **_kwargs) -> list[dict]:
+        search_queries.append(query)
+        return [{
+            "id": "review12345",
+            "title": "Artist - Song (Official Audio)",
+            "channel": "Artist - Topic",
+            "duration_sec": 240,
+            "url": candidate_url,
+        }]
+
+    def fake_download(
+        url,
+        music_dir,
+        audio_format="m4a",
+        ytdlp_dir=None,
+        on_progress=None,
+        cancel_event=None,
+        **_kwargs,
+    ):
+        downloaded.append(url)
+        out = music_dir / f"review-{len(downloaded)}.{audio_format}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"temporary audio")
+        return {"title": "Song", "artist": "Artist"}, out
+
+    monkeypatch.setattr("udeck_api.jobs.search_youtube", fake_search)
+    monkeypatch.setattr("udeck_api.jobs.download_audio", fake_download)
+    monkeypatch.setattr(
+        "udeck_api.jobs.probe_audio",
+        lambda path: {
+            "duration_sec": 240,
+            "bitrate_kbps": 160,
+            "codec": "m4a",
+            "file_size_bytes": path.stat().st_size,
+            "title": "Song",
+            "artist": "Artist",
+            "album": "",
+            "has_cover": False,
+        },
+    )
+    monkeypatch.setattr("udeck_api.jobs.fingerprint_audio", lambda _path: None)
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+        batch_concurrency=1,
+    )
+    headers = {"Authorization": "Bearer tok"}
+    app = create_app(cfg)
+    app.state.jobs._candidate_store = CandidateSourceStore(
+        ttl_sec=1800.0, clock=lambda: now[0]
+    )
+
+    with TestClient(app) as client:
+        plan = client.post(
+            "/api/albums/plan",
+            json={
+                "title": "Album",
+                "artist": "Artist",
+                "release_id": "release-1",
+                "tracks": [{
+                    "position": 1,
+                    "track_number": 1,
+                    "disc": 1,
+                    "title": "Song",
+                    "artist": "Artist",
+                    "duration_ms": 180000,
+                }],
+            },
+            headers=headers,
+        )
+        assert plan.status_code == 200
+        confirmed = client.post(
+            "/api/albums/confirm",
+            json={"plan_id": plan.json()["plan_id"], "selected_positions": [1]},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200
+        job_id = confirmed.json()["jobs"][0]["job_id"]
+        first_review = _wait_for_job_status(client, headers, job_id, {"needs_review"})
+        old_candidate_id = first_review["needs_review_candidates"][0]["id"]
+
+        # Opening after the 30-minute TTL marks the stored choices stale.
+        now[0] += 1801.0
+        expired_review = client.get(f"/api/jobs/{job_id}", headers=headers).json()
+        assert expired_review["staleCandidates"] is True
+        expired_retry = client.post(
+            f"/api/jobs/{job_id}/resolve", json={"type": "retry"}, headers=headers
+        )
+        assert expired_retry.status_code == 200
+        refreshed = _wait_for_job_status(client, headers, job_id, {"needs_review"})
+        assert refreshed["reviewReason"] == "duration_mismatch"
+        assert refreshed["needs_review_candidates"]
+        assert refreshed["needs_review_candidates"][0]["id"] != old_candidate_id
+
+    # A fresh app has no in-memory candidates or search context; the saved job must be enough.
+    restarted_app = create_app(cfg)
+    with TestClient(restarted_app) as client:
+        after_restart = client.get(f"/api/jobs/{job_id}", headers=headers).json()
+        assert after_restart["staleCandidates"] is True
+        restart_retry = client.post(
+            f"/api/jobs/{job_id}/resolve", json={"type": "retry"}, headers=headers
+        )
+        assert restart_retry.status_code == 200
+        refreshed_after_restart = _wait_for_job_status(
+            client, headers, job_id, {"needs_review"}
+        )
+        assert refreshed_after_restart["reviewReason"] == "duration_mismatch"
+        assert refreshed_after_restart["needs_review_candidates"]
+        # Each recovery repeats the same three deterministic query variants.
+        assert len(search_queries) == 9
+        assert search_queries[:3] == search_queries[3:6] == search_queries[6:9]
+        assert downloaded == []
+        assert refreshed_after_restart["musicbrainz_duration_ms"] == 180000
+        db_dump = json.dumps(
+            [dict(row) for row in restarted_app.state.db._conn.execute(
+                "SELECT * FROM download_jobs"
+            ).fetchall()]
+        )
+        assert candidate_url not in db_dump
+
+
 def test_nonblocking_review_concurrency_releases_semaphore_and_resolves_independently(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -916,6 +1048,8 @@ def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> Non
 
     captured_ydl_opts: list[dict] = []
     captured_requests = []
+    captured_ffmpeg: list[dict] = []
+    captured_read_sizes: list[int] = []
 
     class FakeRequest:
         def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
@@ -942,15 +1076,23 @@ def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> Non
             return {
                 "url": "https://audio-cdn.example.test/stream",
                 "ext": "m4a",
+                "duration": 180,
+                "abr": 128,
                 "http_headers": {"User-Agent": "TestUA/1.0", "Referer": "https://www.youtube.com/"},
             }
 
     class FakeResponse(io.BytesIO):
+        headers = {"Content-Type": "audio/mp4", "Content-Length": "10000000"}
+
         def __enter__(self) -> "FakeResponse":
             return self
 
         def __exit__(self, *_args) -> None:
             return None
+
+        def read(self, size: int = -1) -> bytes:
+            captured_read_sizes.append(size)
+            return super().read(size)
 
     monkeypatch.setitem(
         sys.modules,
@@ -965,20 +1107,103 @@ def test_fetch_audio_preview_bytes_extracts_and_reads_stream(monkeypatch) -> Non
         "yt_dlp.networking",
         types.SimpleNamespace(Request=FakeRequest),
     )
+    monkeypatch.setitem(
+        sys.modules,
+        "yt_dlp.utils",
+        types.SimpleNamespace(download_range_func=lambda _chapters, ranges: ("ranges", ranges)),
+    )
+    monkeypatch.setattr("udeck_api.media.shutil.which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
+
+    def fake_ffmpeg(args, **kwargs):
+        captured_ffmpeg.append({"args": args, **kwargs})
+        return types.SimpleNamespace(returncode=0, stdout=b"A" * 1_100_000)
+
+    monkeypatch.setattr("udeck_api.media.subprocess.run", fake_ffmpeg)
 
     audio_bytes, content_type = fetch_audio_preview_bytes(
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        max_bytes=10,
+        max_bytes=1_000_000,
         cookies_from_browser="firefox:default",
     )
-    assert audio_bytes == b"0123456789"
-    assert content_type == "audio/mp4"
+    assert len(audio_bytes) == 1_000_000
+    assert audio_bytes.startswith(b"A")
+    assert content_type == "audio/mpeg"
+    assert "-t" in captured_ffmpeg[0]["args"]
+    assert captured_ffmpeg[0]["args"][captured_ffmpeg[0]["args"].index("-t") + 1] == "30"
+    assert captured_read_sizes[0] < 1_000_000
+    assert captured_read_sizes[0] < 10_000_000  # The direct path does not consume a long stream in full.
     assert captured_ydl_opts[0]["skip_download"] is True
     assert captured_ydl_opts[0]["quiet"] is True
     assert captured_ydl_opts[0]["no_warnings"] is True
     assert captured_ydl_opts[0]["cookiesfrombrowser"] == ("firefox", "default")
     assert captured_ydl_opts[0]["socket_timeout"] == 15
     assert captured_requests[0].headers["User-Agent"] == "TestUA/1.0"
+
+
+def test_fetch_audio_preview_fallback_downloads_only_first_30_seconds(monkeypatch) -> None:
+    import io
+    import types
+    from udeck_api.media import fetch_audio_preview_bytes
+
+    captured_opts: list[dict] = []
+
+    class FakeRequest:
+        def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
+            self.url = url
+            self.headers = headers or {}
+
+    class FailingResponse(io.BytesIO):
+        def __enter__(self):
+            raise OSError("direct stream unavailable")
+
+        def __exit__(self, *_args):
+            return None
+
+    class FakeYdl:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+            captured_opts.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def extract_info(self, _url: str, download: bool = False):
+            if download:
+                Path(self.opts["outtmpl"].replace("%(ext)s", "m4a")).write_bytes(b"source-audio")
+            return {
+                "url": "https://audio-cdn.example.test/stream",
+                "ext": "m4a",
+            }
+
+        def urlopen(self, _request):
+            return FailingResponse()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "yt_dlp",
+        types.SimpleNamespace(YoutubeDL=FakeYdl, networking=types.SimpleNamespace(Request=FakeRequest)),
+    )
+    monkeypatch.setitem(sys.modules, "yt_dlp.networking", types.SimpleNamespace(Request=FakeRequest))
+    monkeypatch.setitem(
+        sys.modules,
+        "yt_dlp.utils",
+        types.SimpleNamespace(download_range_func=lambda _chapters, ranges: ("ranges", ranges)),
+    )
+    monkeypatch.setattr("udeck_api.media.shutil.which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
+
+    def fake_ffmpeg(args, **_kwargs):
+        Path(args[-1]).write_bytes(b"clipped-mp3")
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("udeck_api.media.subprocess.run", fake_ffmpeg)
+    audio_bytes, content_type = fetch_audio_preview_bytes("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    assert audio_bytes == b"clipped-mp3"
+    assert content_type == "audio/mpeg"
+    assert captured_opts[1]["download_ranges"] == ("ranges", [(0, 30)])
 
 
 def test_candidate_audio_preview_returns_safe_age_restriction_guidance(tmp_path: Path, monkeypatch) -> None:
