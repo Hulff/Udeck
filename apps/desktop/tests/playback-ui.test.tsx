@@ -38,7 +38,7 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     ]) {
       setViewportWidth(viewportWidth);
       const { unmount } = render(<App initialEngineMode="demo" />);
-      if (viewportWidth < 760) fireEvent.click(screen.getByRole("button", { name: "Abrir menu" }));
+      if (viewportWidth < 760) fireEvent.click(screen.getByRole("button", { name: "Expandir barra lateral" }));
       fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
       await screen.findByText("Dreams");
       fireEvent.click(screen.getAllByRole("button", { name: "Tocar" })[0]);
@@ -319,7 +319,7 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     setViewportWidth(390);
     render(<App initialEngineMode="demo" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Abrir menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expandir barra lateral" }));
     fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
     await screen.findByText("Dreams");
 

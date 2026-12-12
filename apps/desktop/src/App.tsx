@@ -6089,6 +6089,17 @@ export function App({
               };
             });
           }}
+          onSelectMissing={() => {
+            setAlbumPlan((current) =>
+              current
+                ? {
+                    ...current,
+                    selectedPositions: current.plan.tracks.filter((t) => !t.in_library).map((t) => t.position),
+                    manualPositions: {},
+                  }
+                : null,
+            );
+          }}
           onSelectAll={() => {
             setAlbumPlan((current) =>
               current

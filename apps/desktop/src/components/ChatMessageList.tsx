@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
+  ArrowRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Disc3,
   Download,
   ListPlus,
   Music2,
+  Pause,
+  Pin,
   Play,
   RefreshCw,
   Search,
@@ -354,7 +358,7 @@ export function ChatMessageList({
                   key={msg.id}
                   id={`batch-outcome-${outcome.batchId}`}
                   data-testid={`batch-outcome-${outcome.batchId}`}
-                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                  className="glass-card rounded-[20px] p-4 grid gap-3"
                 >
                   <div className="grid gap-1">
                     <span className="text-[11px] tracking-normal text-text-muted">
@@ -608,7 +612,7 @@ export function ChatMessageList({
                 <div
                   key={msg.id}
                   data-testid={`app-turn-${msg.id}`}
-                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-2"
+                  className="glass-card rounded-[20px] p-4 grid gap-2"
                 >
                   <div className="flex items-start gap-2.5">
                     <TriangleAlert size={17} className="text-warning shrink-0 mt-0.5" />
@@ -658,28 +662,30 @@ export function ChatMessageList({
                 <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="assistant-response pt-0 grid gap-3">
                   {msg.command && (
                     <div className="command-row">
-                      <div className="command-toggle">
+                      <div className="command-toggle trace-bar glass-control">
                         <code>&gt;_</code>
                         <span>{msg.command}</span>
                       </div>
                     </div>
                   )}
                   {renderAiElements(msg, onCorrectIntentChip)}
-                  <div className="rounded-[12px] border border-border bg-surface p-4 grid gap-3">
-                    <div>
-                      <h2 className="text-[16px] font-semibold text-text">Qual álbum você quer revisar?</h2>
-                      <p className="text-[12px] text-text-muted mt-0.5">
-                        Lista oficial via MusicBrainz. Nada será baixado antes de confirmar.
-                      </p>
+                  <div className="album-picker glass-card">
+                    <div className="picker-head">
+                      <div>
+                        <h2 className="picker-title">Qual álbum você quer revisar?</h2>
+                        <p className="picker-sub">
+                          Lista oficial via MusicBrainz. Nada será baixado antes de confirmar.
+                        </p>
+                      </div>
                     </div>
                     {artists.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-2" aria-label="Filtrar por artista">
-                        <span className="text-[11px] text-text-muted tracking-normal">Artista:</span>
+                      <div className="artist-bar" aria-label="Filtrar por artista">
+                        <span>Artista:</span>
                         {artists.map((artistName) => (
                           <button
                             key={artistName}
                             type="button"
-                            className="min-h-[44px] px-3 rounded-full border border-border-strong bg-bg text-text text-[12px] hover:border-accent"
+                            className="mini-chip glass-control min-h-[44px]"
                             disabled={!isLatestInteractive || busy}
                             onClick={() => onSelectAlbumArtist(msg, artistName)}
                           >
@@ -688,36 +694,89 @@ export function ChatMessageList({
                         ))}
                       </div>
                     )}
-                    <div className="grid gap-2">
+                    <div>
                       {albums.map((cand) => (
-                        <article
-                          key={cand.id}
-                          className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
-                        >
-                          <div className="min-w-0">
-                            <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
-                            <span className="text-[12px] text-text-muted">
-                              {cand.artist}
-                              {formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} · {cand.primary_type}
-                              {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
-                            </span>
+                        <article key={cand.id} className="album-opt">
+                          <div className="disc-badge" aria-hidden="true">
+                            <Disc3 size={18} />
+                          </div>
+                          <div className="result-info">
+                            <div className="result-title">{cand.title}</div>
+                            <div className="result-meta tabular-nums">
+                              <span>{cand.artist}</span>
+                              {formatCandidateDate(cand) && (
+                                <>
+                                  <span>·</span>
+                                  <span>{formatCandidateDate(cand)}</span>
+                                </>
+                              )}
+                              <span
+                                className={`type-pill ${
+                                  cand.primary_type.toLowerCase() === "album" ? "album" : "single"
+                                }`}
+                              >
+                                {cand.primary_type}
+                                {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
+                              </span>
+                            </div>
                           </div>
                           <button
                             type="button"
-                            className="primary-button shrink-0"
+                            aria-label="Revisar faixas"
+                            className={`${albums.length === 1 ? "btn-solid" : "btn-dl"} min-h-[44px] shrink-0`}
                             disabled={!isLatestInteractive || busy}
                             onClick={() => onSelectAlbumCandidate(msg, cand)}
                           >
-                            Revisar faixas
+                            <span>Revisar faixas</span>
+                            <ArrowRight size={14} aria-hidden="true" />
                           </button>
                         </article>
                       ))}
+                      {others.length > 0 &&
+                        msg.showOtherTypes &&
+                        others.map((cand) => (
+                          <article key={cand.id} className="album-opt">
+                            <div className="disc-badge" aria-hidden="true">
+                              <Disc3 size={18} />
+                            </div>
+                            <div className="result-info">
+                              <div className="result-title">{cand.title}</div>
+                              <div className="result-meta tabular-nums">
+                                <span>{cand.artist}</span>
+                                {formatCandidateDate(cand) && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{formatCandidateDate(cand)}</span>
+                                  </>
+                                )}
+                                <span
+                                  className={`type-pill ${
+                                    cand.primary_type.toLowerCase() === "album" ? "album" : "single"
+                                  }`}
+                                >
+                                  {cand.primary_type}
+                                  {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label="Revisar faixas"
+                              className="btn-dl min-h-[44px] shrink-0"
+                              disabled={!isLatestInteractive || busy}
+                              onClick={() => onSelectAlbumCandidate(msg, cand)}
+                            >
+                              <span>Revisar faixas</span>
+                              <ArrowRight size={14} aria-hidden="true" />
+                            </button>
+                          </article>
+                        ))}
                     </div>
-                    {others.length > 0 && (
-                      <div className="grid gap-2 pt-1">
+                    <div className="picker-foot">
+                      {others.length > 0 ? (
                         <button
                           type="button"
-                          className="secondary-button justify-self-start min-h-[44px]"
+                          className="mini-chip glass-control min-h-[44px]"
                           onClick={() => onToggleOtherAlbumTypes(msg.id)}
                           aria-expanded={Boolean(msg.showOtherTypes)}
                         >
@@ -725,32 +784,11 @@ export function ChatMessageList({
                             ? "Ocultar outros tipos"
                             : `Mostrar outros tipos (${others.length})`}
                         </button>
-                        {msg.showOtherTypes &&
-                          others.map((cand) => (
-                            <article
-                              key={cand.id}
-                              className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-bg p-3"
-                            >
-                              <div className="min-w-0">
-                                <strong className="block text-[14px] text-text truncate">{cand.title}</strong>
-                                <span className="text-[12px] text-text-muted">
-                                  {cand.artist}
-                                  {formatCandidateDate(cand) ? ` · ${formatCandidateDate(cand)}` : ""} · {cand.primary_type}
-                                  {cand.secondary_types.length ? ` (${cand.secondary_types.join(", ")})` : ""}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="secondary-button shrink-0"
-                                disabled={!isLatestInteractive || busy}
-                                onClick={() => onSelectAlbumCandidate(msg, cand)}
-                              >
-                                Revisar faixas
-                              </button>
-                            </article>
-                          ))}
-                      </div>
-                    )}
+                      ) : (
+                        <span />
+                      )}
+                      <span className="text-[11.5px] text-text-muted">Metadados verificados</span>
+                    </div>
                   </div>
                 </div>
               );
@@ -763,7 +801,7 @@ export function ChatMessageList({
                 <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
                   {renderAiElements(msg, onCorrectIntentChip)}
                   <form
-                    className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                    className="glass-card rounded-[20px] p-4 grid gap-3"
                     onSubmit={(e) => {
                       e.preventDefault();
                       onRetryEmptyAlbumSearch(msg, artistDraft);
@@ -802,7 +840,7 @@ export function ChatMessageList({
                 <div
                   key={msg.id}
                   data-testid={`app-turn-${msg.id}`}
-                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                  className="glass-card rounded-[20px] p-4 grid gap-3"
                 >
                   {renderAiElements(msg, onCorrectIntentChip)}
                   <div>
@@ -841,7 +879,7 @@ export function ChatMessageList({
                 <div
                   key={msg.id}
                   data-testid={`app-turn-${msg.id}`}
-                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                  className="glass-card rounded-[20px] p-4 grid gap-3"
                 >
                   {renderAiElements(msg, onCorrectIntentChip)}
                   <div>
@@ -878,7 +916,7 @@ export function ChatMessageList({
                 <div
                   key={msg.id}
                   data-testid={`clarification-card-${msg.id}`}
-                  className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
+                  className="glass-card rounded-[20px] p-4 grid gap-3"
                 >
                   {renderAiElements(msg, onCorrectIntentChip)}
                   <div>
@@ -913,7 +951,7 @@ export function ChatMessageList({
                 <div className="command-row">
                   <button
                     type="button"
-                    className="command-toggle"
+                    className="command-toggle trace-bar glass-control"
                     aria-expanded={isCmdExpanded}
                     onClick={() => onToggleStepCommand?.(msg.id)}
                   >
@@ -935,14 +973,14 @@ export function ChatMessageList({
                 {renderAiElements(msg, onCorrectIntentChip)}
 
                 {shownResults.length === 0 ? (
-                  <div className="rounded-[12px] border border-border bg-surface p-4 mt-3 grid gap-3">
+                  <div className="glass-card rounded-[20px] p-4 mt-3 grid gap-3">
                     <p className="text-[14px] text-text m-0">
                       Não encontrei nada para “{msg.normalizedQuery}”. Confira a grafia ou tente outro termo.
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        className="primary-button min-h-[44px]"
+                        className="btn-solid min-h-[44px]"
                         disabled={!isLatestInteractive || busy}
                         onClick={() => onRetrySearch(msg)}
                       >
@@ -951,7 +989,7 @@ export function ChatMessageList({
                       {(msg.irrelevantResults?.length ?? 0) > 0 && !msg.showAnyway && (
                         <button
                           type="button"
-                          className="secondary-button min-h-[44px]"
+                          className="btn-ghost-sm glass-control min-h-[44px]"
                           disabled={!isLatestInteractive || busy}
                           onClick={() => onShowAnyway(msg)}
                         >
@@ -969,174 +1007,192 @@ export function ChatMessageList({
                           ? "Encontrei estas opções. Escolha a nova versão para substituir a faixa atual."
                           : "Encontrei estas opções. Escolha uma para revisar o plano de download."}
                     </p>
-                    <p className="search-query-label">Busca usada: “{msg.normalizedQuery}”</p>
-                    <div className="result-list">
-                      {shownResults.map((result, index) => {
-                        const previewKey = `search:${msg.id}:${result.id}`;
-                        const isPreviewOpen = activePreviewKey === previewKey;
-                        return (
-                          <div key={result.id} className="grid gap-2">
-                            <article className="result-card">
-                              <div className="cover overflow-hidden">
-                                <CoverImage
-                                  src={result.coverRef}
-                                  alt=""
-                                  className="h-full w-full object-cover"
-                                  fallback={
-                                    <>
-                                      <Music2 size={19} aria-hidden="true" />
-                                      <span>0{index + 1}</span>
-                                    </>
-                                  }
-                                />
-                              </div>
-                              <div className="result-info">
-                                <h3>{result.title}</h3>
-                                <p>
-                                  {result.channel} <span>·</span> {formatDuration(result.duration_sec)}
-                                </p>
-                                {result.similar_in_library && (
-                                  <div className="similar">
-                                    <Search size={13} /> Parecido na biblioteca: {result.similar_track_title}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="result-actions flex items-center gap-2 shrink-0">
-                                {result.channel && onPinArtist && (
-                                  <button
-                                    type="button"
-                                    className="secondary-button min-h-[44px] px-2.5 text-[12px]"
-                                    disabled={!isLatestInteractive || busy}
-                                    onClick={() => onPinArtist(result.channel)}
-                                  >
-                                    Fixar artista
-                                  </button>
-                                )}
+                    <p className="search-query-label">
+                      Passe o mouse na capa para ouvir a prévia · Busca usada: “{msg.normalizedQuery}”
+                    </p>
+                    <div className="results-panel glass-card">
+                      <div className="result-list">
+                        {shownResults.map((result, index) => {
+                          const previewKey = `search:${msg.id}:${result.id}`;
+                          const isPreviewOpen = activePreviewKey === previewKey;
+                          return (
+                            <div key={result.id}>
+                              <article className="result-card track-result">
                                 <button
                                   type="button"
-                                  className="secondary-button min-h-[44px] px-2.5 text-[12px]"
-                                  disabled={!isLatestInteractive || busy}
+                                  className={`thumb-wrap secondary-button min-h-[44px]${isPreviewOpen ? " previewing" : ""}`}
+                                  aria-label={isPreviewOpen ? "Ocultar prévia" : "Prévia"}
                                   aria-expanded={isPreviewOpen}
+                                  title="Ouvir prévia"
+                                  disabled={!isLatestInteractive || busy}
                                   onClick={() => togglePreviewKey(previewKey)}
                                 >
-                                  {isPreviewOpen ? "Ocultar prévia" : "Prévia"}
+                                  <CoverImage
+                                    src={result.coverRef}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                    fallback={
+                                      <>
+                                        <Music2 size={18} aria-hidden="true" />
+                                        <span className="sr-only">0{index + 1}</span>
+                                      </>
+                                    }
+                                  />
+                                  <span className="thumb-play" aria-hidden="true">
+                                    {isPreviewOpen ? <Pause size={16} /> : <Play size={16} />}
+                                  </span>
                                 </button>
-                                <button
-                                  type="button"
-                                  className="download-button min-h-[44px]"
-                                  disabled={!isLatestInteractive || busy}
-                                  onClick={() => {
-                                    setActivePreviewKey(null);
-                                    onDownloadResult(msg, result);
-                                  }}
-                                >
-                                  {replaceTarget ? <RefreshCw size={16} /> : <Download size={16} />}
-                                  {replaceTarget ? "Substituir" : "Baixar"}
-                                </button>
-                              </div>
-                            </article>
-                            {isPreviewOpen && (
-                              <YouTubeEmbedPreview
-                                candidateId={result.candidate_id}
-                                videoId={result.id}
-                                getCandidateAudioPreview={getCandidateAudioPreview}
-                                getCandidateEmbed={getCandidateEmbed}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="search-refinements">
-                      <button
-                        type="button"
-                        className="quick-chip min-h-[44px]"
-                        disabled={!isLatestInteractive || busy}
-                        onClick={() => (onRejectCandidates ? onRejectCandidates(msg, shownResults) : onRetryLive?.(msg))}
-                      >
-                        Nenhum destes · buscar outros
-                      </button>
-                      {REFINEMENT_SEARCH_TAGS.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          className="quick-chip min-h-[44px]"
-                          disabled={!isLatestInteractive || busy}
-                          onClick={() =>
-                            onRejectCandidates ? onRejectCandidates(msg, shownResults, tag) : onRetryLive?.(msg, tag)
-                          }
-                        >
-                          {tag}
-                        </button>
-                      ))}
-                      <form
-                        className="search-refinement-form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const suffix = (refinementDrafts[msg.id] ?? "").trim();
-                          if (!suffix || !isLatestInteractive || busy) return;
-                          if (onRejectCandidates) onRejectCandidates(msg, shownResults, suffix);
-                          else onRetryLive?.(msg, suffix);
-                          setRefinementDrafts((current) => ({ ...current, [msg.id]: "" }));
-                        }}
-                      >
-                        <label className="sr-only" htmlFor={`search-refinement-${msg.id}`}>
-                          Outro refinamento de busca
-                        </label>
-                        <input
-                          id={`search-refinement-${msg.id}`}
-                          className="search-refinement-input"
-                          type="text"
-                          value={refinementDrafts[msg.id] ?? ""}
-                          placeholder="Ex.: acústico"
-                          disabled={!isLatestInteractive || busy}
-                          onChange={(event) =>
-                            setRefinementDrafts((current) => ({ ...current, [msg.id]: event.target.value }))
-                          }
-                        />
-                        <button
-                          type="submit"
-                          className="quick-chip min-h-[44px]"
-                          disabled={!isLatestInteractive || busy || !(refinementDrafts[msg.id] ?? "").trim()}
-                        >
-                          Aplicar refinamento
-                        </button>
-                      </form>
-                      {(() => {
-                        const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
-                        if (msgEvents.length === 0) return null;
-                        const isActOpen = Boolean(expandedActivities[msg.id]);
-                        return (
+                                <div className="result-info">
+                                  <h3 className="result-title">{result.title}</h3>
+                                  <div className="result-meta tabular-nums">
+                                    <span>{result.channel}</span>
+                                    <span>·</span>
+                                    <span>{formatDuration(result.duration_sec)}</span>
+                                    {isPreviewOpen && (
+                                      <span className="text-accent font-medium">· Tocando prévia</span>
+                                    )}
+                                  </div>
+                                  {result.similar_in_library && (
+                                    <div className="similar">
+                                      <Search size={13} /> Parecido na biblioteca: {result.similar_track_title}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="result-actions">
+                                  {result.channel && onPinArtist && (
+                                    <button
+                                      type="button"
+                                      aria-label="Fixar artista"
+                                      title="Fixar artista na busca"
+                                      className="btn-ghost-sm glass-control min-h-[44px]"
+                                      disabled={!isLatestInteractive || busy}
+                                      onClick={() => onPinArtist(result.channel)}
+                                    >
+                                      <Pin size={13} aria-hidden="true" />
+                                      <span>Fixar</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-dl min-h-[44px]"
+                                    disabled={!isLatestInteractive || busy}
+                                    onClick={() => {
+                                      setActivePreviewKey(null);
+                                      onDownloadResult(msg, result);
+                                    }}
+                                  >
+                                    {replaceTarget ? <RefreshCw size={15} /> : <Download size={15} />}
+                                    <span>{replaceTarget ? "Substituir" : "Baixar"}</span>
+                                  </button>
+                                </div>
+                              </article>
+                              {isPreviewOpen && (
+                                <div className="px-4 pb-3">
+                                  <YouTubeEmbedPreview
+                                    candidateId={result.candidate_id}
+                                    videoId={result.id}
+                                    getCandidateAudioPreview={getCandidateAudioPreview}
+                                    getCandidateEmbed={getCandidateEmbed}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="refine-footer">
+                        <div className="chip-strip">
                           <button
                             type="button"
-                            className="command-toggle"
-                            aria-expanded={isActOpen}
-                            onClick={() => setExpandedActivities((c) => ({ ...c, [msg.id]: !isActOpen }))}
+                            className="mini-chip quick-chip glass-control min-h-[44px]"
+                            disabled={!isLatestInteractive || busy}
+                            onClick={() => (onRejectCandidates ? onRejectCandidates(msg, shownResults) : onRetryLive?.(msg))}
                           >
-                            <Clock size={13} />
-                            <span>Ver atividade ({msgEvents.length})</span>
-                            {isActOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            Nenhum destes · buscar outros
                           </button>
-                        );
-                      })()}
-                    </div>
-                    {expandedActivities[msg.id] && (
-                      <ul className="rounded-[10px] border border-border bg-surface p-3 grid gap-1.5 text-[12px] list-none m-0 mt-2">
-                        {chatEvents
-                          .filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id)
-                          .map((ev) => {
-                            const formatted = formatChatEventPtBr(ev);
-                            const time = new Date(ev.ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+                          {REFINEMENT_SEARCH_TAGS.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              className="mini-chip quick-chip glass-control min-h-[44px]"
+                              disabled={!isLatestInteractive || busy}
+                              onClick={() =>
+                                onRejectCandidates ? onRejectCandidates(msg, shownResults, tag) : onRetryLive?.(msg, tag)
+                              }
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                          {(() => {
+                            const msgEvents = chatEvents.filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id);
+                            if (msgEvents.length === 0) return null;
+                            const isActOpen = Boolean(expandedActivities[msg.id]);
                             return (
-                              <li key={ev.id} className="flex items-start gap-2 text-text-muted">
-                                <span className="font-mono text-[11px] shrink-0">{time}</span>
-                                <span className="text-text">{formatted.label}</span>
-                                {formatted.detail && <span className="text-text-muted">— {formatted.detail}</span>}
-                              </li>
+                              <button
+                                type="button"
+                                className="mini-chip glass-control min-h-[44px]"
+                                aria-expanded={isActOpen}
+                                onClick={() => setExpandedActivities((c) => ({ ...c, [msg.id]: !isActOpen }))}
+                              >
+                                <Clock size={13} />
+                                <span>Ver atividade ({msgEvents.length})</span>
+                                {isActOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </button>
                             );
-                          })}
-                      </ul>
-                    )}
+                          })()}
+                        </div>
+                        <form
+                          className="inline-cmd glass-control"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const suffix = (refinementDrafts[msg.id] ?? "").trim();
+                            if (!suffix || !isLatestInteractive || busy) return;
+                            if (onRejectCandidates) onRejectCandidates(msg, shownResults, suffix);
+                            else onRetryLive?.(msg, suffix);
+                            setRefinementDrafts((current) => ({ ...current, [msg.id]: "" }));
+                          }}
+                        >
+                          <label className="sr-only" htmlFor={`search-refinement-${msg.id}`}>
+                            Outro refinamento de busca
+                          </label>
+                          <input
+                            id={`search-refinement-${msg.id}`}
+                            type="text"
+                            value={refinementDrafts[msg.id] ?? ""}
+                            placeholder="Refinar busca (ex.: acústico, live, remaster…)"
+                            disabled={!isLatestInteractive || busy}
+                            onChange={(event) =>
+                              setRefinementDrafts((current) => ({ ...current, [msg.id]: event.target.value }))
+                            }
+                          />
+                          <button
+                            type="submit"
+                            aria-label="Aplicar refinamento"
+                            className={`min-h-[44px]${(refinementDrafts[msg.id] ?? "").trim() ? " ready" : ""}`}
+                            disabled={!isLatestInteractive || busy || !(refinementDrafts[msg.id] ?? "").trim()}
+                          >
+                            Aplicar
+                          </button>
+                        </form>
+                        {expandedActivities[msg.id] && (
+                          <ul className="rounded-[12px] border border-border bg-bg/50 p-3 grid gap-1.5 text-[12px] list-none m-0 mt-2.5">
+                            {chatEvents
+                              .filter((ev) => !ev.refMessageId || ev.refMessageId === msg.id)
+                              .map((ev) => {
+                                const formatted = formatChatEventPtBr(ev);
+                                const time = new Date(ev.ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+                                return (
+                                  <li key={ev.id} className="flex items-start gap-2 text-text-muted">
+                                    <span className="font-mono text-[11px] shrink-0">{time}</span>
+                                    <span className="text-text">{formatted.label}</span>
+                                    {formatted.detail && <span className="text-text-muted">— {formatted.detail}</span>}
+                                  </li>
+                                );
+                              })}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
                   </>
                 )}
               </div>
