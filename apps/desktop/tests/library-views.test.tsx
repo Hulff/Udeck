@@ -503,6 +503,16 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
       ]);
     });
 
+    // Clicking a track inside the album plays it and queues the full album
+    fireEvent.click(within(animalsSection).getByText("Canção 4"));
+    await waitFor(() => {
+      expect(playSpy).toHaveBeenCalledTimes(2);
+      expect(playSpy.mock.calls[1].slice(0, 2)).toEqual([
+        ["alb-6", "alb-5", "alb-4", "alb-3", "alb-2", "alb-1"],
+        2,
+      ]);
+    });
+
     fireEvent.click(within(animalsSection).getByRole("button", { name: "Adicionar à fila" }));
     await waitFor(() => {
       expect(enqueueSpy).toHaveBeenCalled();
@@ -575,8 +585,11 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     expect(grid.style.gridTemplateColumns).toMatch(/^repeat\(2, minmax\(0(px)?, 1fr\)\)$/);
     expect(screen.getByRole("button", { name: /Baixar música/i })).toHaveStyle({ gridColumn: "span 1" });
 
-    // Play button on card starts playback at that track
-    fireEvent.click(screen.getByRole("button", { name: "Tocar Faixa Grade 2" }));
+    // Cover image button starts playback at that track (no floating play overlay)
+    expect(document.querySelector(".library-grid-play-btn")).toBeNull();
+    const coverPlayBtn = screen.getByRole("button", { name: "Tocar Faixa Grade 2" });
+    expect(coverPlayBtn).toHaveClass("library-grid-cover-play-btn");
+    fireEvent.click(coverPlayBtn);
     await waitFor(() => {
       expect(playSpy).toHaveBeenCalled();
       expect(playSpy.mock.calls[0].slice(0, 2)).toEqual([

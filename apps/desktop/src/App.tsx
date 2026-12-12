@@ -1,18 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AudioLines,
   ArrowUp,
+  ArrowUpRight,
   Check,
   Copy,
+  Disc3,
   Download,
   Headphones,
   History,
   Library,
   MessageSquarePlus,
   Music2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
   Trash2,
@@ -21,6 +25,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { UdeckLogo } from "./components/UdeckLogo";
+import { AmbientBackdrop } from "./components/AmbientBackdrop";
+import { useCoverPalette } from "./hooks/useCoverPalette";
+import { useMediaQuery } from "./hooks/useMediaQuery";
 import {
   applyChatContextToQuery,
   deriveDownloadBatch,
@@ -419,6 +427,20 @@ export function App({
   const [resolvingReviewJobIds, setResolvingReviewJobIds] = useState<Set<string>>(() => new Set());
   const [jobActionId, setJobActionId] = useState<string | null>(null);
   const [downloadsDrawerOpen, setDownloadsDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("udeck:sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("udeck:sidebar-collapsed", sidebarCollapsed ? "1" : "0");
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [sidebarCollapsed]);
   const [inputMode, setInputMode] = useState<IntentMode | null>(null);
   const [modePinned, setModePinned] = useState(false);
   const [artistInput, setArtistInput] = useState("");
@@ -1438,6 +1460,13 @@ export function App({
           }
         : {}),
     });
+    return latest && latest.action === "write_tags" && !latest.undone ? latest.id : null;
+  }
+
+  async function handleUndoTrackTags(activityId: string) {
+    await engine.undoActivity(activityId);
+    setLibraryRefreshSignal((n) => n + 1);
+    notify.info({ title: "Edição desfeita", description: "Os valores anteriores e a capa foram restaurados." });
   }
 
   async function confirmPlan() {
@@ -3823,7 +3852,14 @@ export function App({
   async function handleToggleRepeat() {
     if (!playbackEngine) return;
     try {
-      receivePlayerState(await playbackEngine.setOptions({ repeat: !playerState.repeat }));
+      const repeat = Boolean(playerState.repeat);
+      const single = Boolean(playerState.single);
+      const next = !repeat
+        ? { repeat: true, single: false }
+        : !single
+          ? { repeat: true, single: true }
+          : { repeat: false, single: false };
+      receivePlayerState(await playbackEngine.setOptions(next));
     } catch (error) {
       reportFailure("Não foi possível alterar o modo repetir", error);
     }
@@ -4139,6 +4175,8 @@ export function App({
         }
       : null;
 
+  useCoverPalette(currentPlayingTrack?.coverRef ?? null);
+
   useMediaSession({
     enabled: Boolean(playbackEngine) && enableMediaSession,
     status: clock.state,
@@ -4206,37 +4244,55 @@ export function App({
     (playbackAttempted && clock.state === "offline");
   const showNowPlayingBar =
     page !== "player" && Boolean(playbackEngine) && (hasTrackOrQueue || hasActionablePlayerError);
+  const isMobileViewport = useMediaQuery("(max-width: 760px)");
+  const isSidebarCollapsed = isMobileViewport ? !menuOpen : sidebarCollapsed;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+      <AmbientBackdrop fixed />
       <aside
         ref={sidebarRef}
         id="primary-sidebar"
-        className={`sidebar ${menuOpen ? "mobile-open" : ""}`}
+        className={`sidebar${menuOpen ? " mobile-open" : ""}${isSidebarCollapsed ? " collapsed" : ""}`}
         role={menuOpen ? "dialog" : undefined}
         aria-modal={menuOpen || undefined}
         aria-label={menuOpen ? "Menu principal" : undefined}
       >
-        <a
-          className="brand"
-          href="#home"
-          onClick={(e) => {
-            e.preventDefault();
-            void startNewConversation();
-          }}
-        >
-          <span className="brand-mark">
-            <Music2 size={20} />
-          </span>
-          Udeck
-        </a>
-        <div className="prototype-label">
-          <span /> {engineMode === "demo" ? "Demonstração · dados simulados" : "Protótipo · API local"}
+        <div className="sidebar-head">
+          <a
+            className="brand"
+            href="#home"
+            onClick={(e) => {
+              e.preventDefault();
+              void startNewConversation();
+            }}
+          >
+            <UdeckLogo size={23} showWordmark={!isSidebarCollapsed} playing={clock.isPlaying} />
+            <span className="sidebar-beta-tag hide-col">{engineMode === "demo" ? "DEMO" : "BETA"}</span>
+          </a>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            aria-label={isSidebarCollapsed ? "Expandir barra lateral" : "Recolher barra lateral"}
+            title={isSidebarCollapsed ? "Expandir barra lateral" : "Recolher barra lateral"}
+            aria-expanded={!isSidebarCollapsed}
+            onClick={() => {
+              if (isMobileViewport) {
+                setMenuOpen((current) => !current);
+              } else {
+                setSidebarCollapsed((current) => !current);
+              }
+            }}
+          >
+            {!isSidebarCollapsed ? <PanelLeftClose size={17} aria-hidden="true" /> : <PanelLeftOpen size={17} aria-hidden="true" />}
+          </button>
         </div>
         <nav id="primary-navigation" aria-label="Navegação principal">
           <button
             type="button"
-            className="primary-button sidebar-new-chat-btn"
+            className={`primary-button sidebar-new-chat-btn ${page === "chat" && activeChatId === null ? "active" : ""}`}
+            aria-label="Nova conversa"
+            title="Nova conversa"
             aria-current={page === "chat" && activeChatId === null ? "page" : undefined}
             onClick={() => void startNewConversation()}
           >
@@ -4248,6 +4304,8 @@ export function App({
               key={item.id}
               type="button"
               className={`nav-item ${page === item.id ? "active" : ""}`}
+              aria-label={item.label}
+              title={item.label}
               aria-current={page === item.id ? "page" : undefined}
               onClick={() => void navigate(item.id)}
             >
@@ -4268,6 +4326,8 @@ export function App({
               type="button"
               className={`nav-item ${downloadsDrawerOpen ? "active" : ""}`}
               data-testid="sidebar-downloads-item"
+              aria-label="Downloads"
+              title="Downloads"
               onClick={() => {
                 setDownloadsDrawerOpen(true);
                 setMenuOpen(false);
@@ -4297,22 +4357,30 @@ export function App({
           <button
             type="button"
             className={`nav-item ${page === "settings" ? "active" : ""}`}
+            aria-label="Configurações"
+            title="Configurações"
             onClick={() => void navigate("settings")}
           >
             <Settings />
             <span>Configurações</span>
           </button>
           <div className="local-status">
-            <span className="status-dot" />
-            <span className="flex-1">
-              {engineMode === "demo"
-                ? "Dados simulados"
-                : connection === "connected"
-                  ? "API local conectada"
-                  : connection === "connecting"
-                    ? "Conectando à API local"
-                    : "API local desconectada"}
-            </span>
+            <div className="local-status-row">
+              <span className="status-dot" />
+              <span className="flex-1">
+                {engineMode === "demo"
+                  ? "Dados simulados"
+                  : connection === "connected"
+                    ? "API local conectada"
+                    : connection === "connecting"
+                      ? "Conectando à API local"
+                      : "API local desconectada"}
+              </span>
+            </div>
+            <div className="local-status-privacy">
+              <ShieldCheck size={12} aria-hidden="true" />
+              <span>Arquivos ficam no dispositivo</span>
+            </div>
           </div>
           {engineMode === "api" && connection === "disconnected" && (
             <button
@@ -4334,19 +4402,8 @@ export function App({
 
       <main className="main-area">
         <header className="topbar">
-          <button
-            ref={menuButtonRef}
-            type="button"
-            className="icon-button mobile-menu"
-            aria-label="Abrir menu"
-            aria-expanded={menuOpen}
-            aria-controls="primary-sidebar"
-            onClick={() => setMenuOpen(true)}
-          >
-            ☰
-          </button>
-          <span className="mobile-brand">Udeck</span>
-          <span className="topbar-note">
+         
+          <span className="topbar-note ml-auto">
             <ShieldCheck size={15} /> Seus arquivos ficam no dispositivo
           </span>
         </header>
@@ -4381,8 +4438,11 @@ export function App({
                 {messages.length === 0 ? (
                   <div className="conversation">
                     <div className="welcome">
-                      <div className="welcome-icon">
-                        <AudioLines size={27} />
+                      <div className="welcome-icon-wrap">
+                        <span className="welcome-icon-glow" aria-hidden="true" />
+                        <div className="welcome-icon glass-card">
+                          <UdeckLogo size={28} showWordmark={false} playing={clock.isPlaying} />
+                        </div>
                       </div>
                       <p className="eyebrow">Sua música, organizada</p>
                       <h1>O que vamos ouvir?</h1>
@@ -4390,23 +4450,36 @@ export function App({
                         Busque uma música, encontre um álbum completo ou peça as últimas faixas de um artista.
                       </p>
                       <div className="suggestions">
-                        <button type="button" onClick={() => void handleComposerSubmit("Under Pressure Queen")}>
-                          <span>Buscar</span>
+                        <button type="button" className="sug-card glass-card" onClick={() => void handleComposerSubmit("Under Pressure Queen")}>
+                          <span className="sug-top">
+                            <span className="sug-label"><Search size={13} aria-hidden="true" /> Buscar</span>
+                            <ArrowUpRight size={14} className="sug-arrow" aria-hidden="true" />
+                          </span>
                           <small>“Under Pressure Queen”</small>
                         </button>
                         <button
                           type="button"
+                          className="sug-card glass-card"
                           onClick={() => void handleComposerSubmit("baixar álbum Fear of the Dark de Iron Maiden", "album")}
                         >
-                          <span>Álbum</span>
+                          <span className="sug-top">
+                            <span className="sug-label"><Disc3 size={13} aria-hidden="true" /> Álbum</span>
+                            <ArrowUpRight size={14} className="sug-arrow" aria-hidden="true" />
+                          </span>
                           <small>“Álbum Fear of the Dark”</small>
                         </button>
-                        <button type="button" onClick={() => void navigate("library")}>
-                          <span>Biblioteca</span>
+                        <button type="button" className="sug-card glass-card" onClick={() => void navigate("library")}>
+                          <span className="sug-top">
+                            <span className="sug-label"><Library size={13} aria-hidden="true" /> Biblioteca</span>
+                            <ArrowUpRight size={14} className="sug-arrow" aria-hidden="true" />
+                          </span>
                           <small>“O que eu já tenho?”</small>
                         </button>
-                        <button type="button" onClick={() => void navigate("duplicates")}>
-                          <span>Organizar</span>
+                        <button type="button" className="sug-card glass-card" onClick={() => void navigate("duplicates")}>
+                          <span className="sug-top">
+                            <span className="sug-label"><Copy size={13} aria-hidden="true" /> Organizar</span>
+                            <ArrowUpRight size={14} className="sug-arrow" aria-hidden="true" />
+                          </span>
                           <small>“Revisar duplicados”</small>
                         </button>
                       </div>
@@ -4671,9 +4744,9 @@ export function App({
                                 setInputMode(chip.id);
                               }
                             }}
-                            className={`min-h-[44px] px-3.5 rounded-full border text-[13px] font-medium transition-colors ${
+                            className={`composer-chip glass-control min-h-[44px] px-3.5 rounded-full border text-[13px] font-medium transition-colors ${
                               active
-                                ? "border-accent text-accent bg-accent-soft"
+                                ? "is-active border-accent text-accent bg-accent-soft"
                                 : "border-border text-text-muted bg-bg hover:border-border-strong hover:text-text"
                             }`}
                           >
@@ -4816,6 +4889,7 @@ export function App({
                       suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
                       suggestMusicBrainzMetadata={(trackId) => engine.suggestMusicBrainzMetadata(trackId)}
                       onSaveTrackTags={handleSaveTrackTags}
+                      onUndoTrackTags={handleUndoTrackTags}
                       onRequestBulkEditPlan={(bulkPlan, tracks) => setPlan({ type: "bulk_edit", bulkPlan, tracks })}
                       onRequestTrashTracks={(tracks) => void prepareTrashTracksPlan(tracks)}
                       onReplaceTrack={(track) =>
@@ -4985,6 +5059,7 @@ export function App({
                     {archivedThreads.length > 0 && (
                       <div className="history-group mb-6" data-testid="archived-threads-history">
                         <h3>Conversas arquivadas</h3>
+                        <div className="history-group-list">
                         {archivedThreads.map((thread) => {
                           const open = expandedArchivedId === thread.id;
                           return (
@@ -5013,10 +5088,12 @@ export function App({
                             </div>
                           );
                         })}
+                        </div>
                       </div>
                     )}
                     <div className="history-group">
                       <h3>Atividade recente</h3>
+                      <div className="history-group-list">
                       {activity
                         .filter(
                           (entry) =>
@@ -5062,6 +5139,7 @@ export function App({
                             }
                           />
                         ))}
+                      </div>
                     </div>
                   </section>
                 )}

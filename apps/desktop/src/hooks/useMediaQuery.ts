@@ -11,6 +11,8 @@ function readMatch(query: string): boolean {
   }
   const minWidth = /min-width:\s*(\d+)px/.exec(query);
   if (minWidth) return window.innerWidth >= Number(minWidth[1]);
+  const maxWidth = /max-width:\s*(\d+)px/.exec(query);
+  if (maxWidth) return window.innerWidth <= Number(maxWidth[1]);
   return false;
 }
 

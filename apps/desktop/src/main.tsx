@@ -7,6 +7,8 @@ import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
 import { getTauriApiConnection, isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
 import "./styles.css";
+import "./udeck-theme.css";
+import "./player-view.css";
 
 function DevToastsPage() {
   const [openDialog, setOpenDialog] = useState(false);

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
-import { Music2, Play, Plus } from "lucide-react";
+import { Music2, Plus } from "lucide-react";
 import {
   formatMissingTagsTooltip,
   getGridFillerSpan,
@@ -81,14 +81,25 @@ export function LibraryGridView({
               }}
             >
               <div className="library-grid-cover-wrap">
-                <div className="library-grid-cover-inner">
+                <button
+                  type="button"
+                  className="library-grid-cover-inner library-grid-cover-play-btn"
+                  aria-label={`Tocar ${track.title}`}
+                  title={isMissing ? track.title : `Tocar ${track.title}`}
+                  disabled={isMissing || !onPlayTracks}
+                  onClick={() => {
+                    if (isMissing || !onPlayTracks) return;
+                    const idx = playableTrackIds.indexOf(track.id);
+                    onPlayTracks(idx >= 0 ? playableTrackIds : [track.id], idx >= 0 ? idx : 0);
+                  }}
+                >
                   <CoverImage
                     src={track.coverRef}
                     alt=""
                     className="h-full w-full object-cover"
                     fallback={<Music2 size={28} className="text-text-muted" aria-hidden="true" />}
                   />
-                </div>
+                </button>
 
                 <div className="library-grid-top-overlay">
                   <label className="library-grid-check-slot" onClick={(e) => e.stopPropagation()}>
@@ -113,22 +124,6 @@ export function LibraryGridView({
                     </button>
                   )}
                 </div>
-
-                {!isMissing && onPlayTracks && (
-                  <button
-                    type="button"
-                    className="library-grid-play-btn"
-                    aria-label={`Tocar ${track.title}`}
-                    title={`Tocar ${track.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const idx = playableTrackIds.indexOf(track.id);
-                      onPlayTracks(idx >= 0 ? playableTrackIds : [track.id], idx >= 0 ? idx : 0);
-                    }}
-                  >
-                    <Play size={16} fill="currentColor" aria-hidden="true" />
-                  </button>
-                )}
               </div>
 
               <div className="min-w-0 grid gap-0.5 px-0.5">

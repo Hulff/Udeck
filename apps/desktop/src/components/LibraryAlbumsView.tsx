@@ -63,6 +63,15 @@ export function LibraryAlbumsView({
         const hiddenCount = group.tracks.length - 4;
         const durationLabel = formatTotalDuration(group.totalDurationSec);
         const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
+        const playAlbumFromTrack = (trackId: string) => {
+          if (!onPlayTracks) return;
+          const idx = group.playableTrackIds.indexOf(trackId);
+          if (idx >= 0) {
+            onPlayTracks(group.playableTrackIds, idx);
+          } else {
+            onPlayTracks([trackId], 0);
+          }
+        };
         const metaText = group.isNoAlbum
           ? `${countLabel} com título bruto`
           : [
@@ -77,7 +86,7 @@ export function LibraryAlbumsView({
         return (
           <section
             key={group.key}
-            className="bg-surface rounded-[12px] p-4 border border-border grid gap-3"
+            className="library-album-card glass-card rounded-[20px] p-5 grid gap-3"
             aria-label={group.title}
           >
             <div className="flex flex-wrap items-start gap-4">
@@ -159,7 +168,13 @@ export function LibraryAlbumsView({
                   <article
                     key={track.id}
                     tabIndex={0}
-                    className={`library-album-track-row ${isSelected ? "selected" : ""} ${isCurrentTrack ? "playing" : ""}`}
+                    className={`library-album-track-row ${!isMissing && onPlayTracks ? "cursor-pointer" : ""} ${isSelected ? "selected" : ""} ${isCurrentTrack ? "playing" : ""}`}
+                    onClick={(e) => {
+                      if (isMissing) return;
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest("label, input, button, .library-album-row-actions")) return;
+                      playAlbumFromTrack(track.id);
+                    }}
                     onKeyDown={(e) => {
                       if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" && !isMissing) {
@@ -222,8 +237,8 @@ export function LibraryAlbumsView({
                           type="button"
                           className={`library-play-icon-btn ${isCurrentTrack ? "playing" : ""}`}
                           aria-label={`Tocar ${track.title}`}
-                          title="Tocar"
-                          onClick={() => onPlayTracks([track.id], 0)}
+                          title="Tocar álbum a partir desta faixa"
+                          onClick={() => playAlbumFromTrack(track.id)}
                         >
                           <Play size={14} />
                         </button>

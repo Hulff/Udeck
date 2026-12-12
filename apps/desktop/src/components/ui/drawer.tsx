@@ -22,7 +22,7 @@ function DrawerOverlay({ className, ...props }: React.ComponentProps<typeof Draw
   return (
     <DrawerPrimitive.Overlay
       data-slot="drawer-overlay"
-      className={cn("fixed inset-0 z-50 bg-black/60", className)}
+      className={cn("glass-drawer-overlay fixed inset-0 z-50 bg-black/60", className)}
       {...props}
     />
   );
@@ -35,7 +35,7 @@ function DrawerContent({ className, children, ...props }: React.ComponentProps<t
       <DrawerPrimitive.Content
         data-slot="drawer-content"
         className={cn(
-          "group/drawer-content fixed z-50 flex h-auto flex-col bg-surface text-text outline-none",
+          "glass-drawer group/drawer-content fixed z-50 flex h-auto flex-col bg-surface text-text outline-none",
           "data-[vaul-drawer-direction=top]:inset-x-0 data-[vaul-drawer-direction=top]:top-0 data-[vaul-drawer-direction=top]:max-h-[90vh] data-[vaul-drawer-direction=top]:rounded-b-[16px] data-[vaul-drawer-direction=top]:border-b data-[vaul-drawer-direction=top]:border-border-strong",
           "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:max-h-[90vh] data-[vaul-drawer-direction=bottom]:rounded-t-[16px] data-[vaul-drawer-direction=bottom]:border-t data-[vaul-drawer-direction=bottom]:border-border-strong",
           "data-[vaul-drawer-direction=right]:inset-y-0 data-[vaul-drawer-direction=right]:right-0 data-[vaul-drawer-direction=right]:h-full data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:max-w-[420px] data-[vaul-drawer-direction=right]:rounded-l-[16px] data-[vaul-drawer-direction=right]:border-l data-[vaul-drawer-direction=right]:border-border-strong",
@@ -58,7 +58,7 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="drawer-header"
-      className={cn("flex shrink-0 flex-col gap-1 border-b border-border px-4 py-3", className)}
+      className={cn("flex shrink-0 flex-col gap-1 border-b border-white/[0.07] px-4 py-3", className)}
       {...props}
     />
   );
@@ -69,7 +69,7 @@ function DrawerFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="drawer-footer"
       className={cn(
-        "mt-auto flex shrink-0 flex-row items-center justify-end gap-2 border-t border-border p-4 pb-[max(1rem,env(safe-area-inset-bottom))]",
+        "mt-auto flex shrink-0 flex-row items-center justify-end gap-2 border-t border-white/[0.07] p-4 pb-[max(1rem,env(safe-area-inset-bottom))]",
         className,
       )}
       {...props}
