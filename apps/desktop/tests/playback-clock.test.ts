@@ -470,6 +470,7 @@ describe("playbackClock and playback time formatting", () => {
     const bar = screen.getByTestId("now-playing-bar");
     const player = screen.getByTestId("player-view");
 
+
     expect(within(bar).getByTestId("now-playing-elapsed")).toHaveTextContent("1:02:05");
     expect(within(player).getByTestId("player-elapsed")).toHaveTextContent("1:02:05");
 

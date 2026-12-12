@@ -103,9 +103,11 @@ export type PrototypeEngine = Pick<UdeckEngine,
   executeTrashTracks?(planId: string): Promise<ActivityLogEntry>;
   getCoverSettings?(): Promise<{ square_crop: boolean }>;
   saveCoverSettings?(squareCrop: boolean): Promise<{ square_crop: boolean }>;
+  getMusicBrainzDebugSettings?(): Promise<{ enabled: boolean }>;
+  saveMusicBrainzDebugSettings?(enabled: boolean): Promise<{ enabled: boolean }>;
   planCoverBackfill?(): Promise<PlanCard>;
   executeCoverBackfill?(planId: string): Promise<CoverBackfillResult>;
-  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean; artist_context?: string | null }, signal?: AbortSignal): Promise<IntentProposal>;
+  parseIntent(input: { text: string; mode?: IntentMode | null; has_active_plan?: boolean; artist_context?: string | null; language?: "pt" | "en" }, signal?: AbortSignal): Promise<IntentProposal>;
   recordIntentDiagnostic(diagId: string, correctedSlots: Record<string, unknown>): Promise<void>;
   searchAlbums(album: string, artist?: string, refresh?: boolean, includeOtherTypes?: boolean, limit?: number, signal?: AbortSignal): Promise<AlbumSearchResponse>;
   getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean, signal?: AbortSignal): Promise<AlbumTracksResponse>;
@@ -151,7 +153,7 @@ const duplicateGroups: DuplicateGroup[] = [{
     { index: 1, track_id: null, title: "Dreams", artist: "Fleetwood Mac", album: "", duration_sec: 257, bitrate_kbps: 128, codec: "MP3", source_bitrate_kbps: 128, file_size_bytes: 4_200_000, has_cover: false, has_complete_tags: false, fingerprint_match: true, is_live: false },
   ],
   rule_winner_id: "track-dreams", rule_winner_index: 0, suggested_trash_indices: [1],
-  verdict: { keep_index: 0, confidence: 0.9, reason: "Higher bitrate wins.", actions: [{ type: "move_to_trash", target_index: 1, artist: "", title: "" }] },
+  verdict: { keep_index: 0, confidence: 0.9, reason: "A maior taxa de bits vence.", actions: [{ type: "move_to_trash", target_index: 1, artist: "", title: "" }] },
 }];
 const duplicatePaths: Record<string, Record<number, string>> = {
   "mock-dreams-group": {
@@ -166,6 +168,7 @@ const pendingMockCoverPlans = new Map<string, { plan: PlanCard; trackIds: string
 const pendingMockAlbumPlans = new Map<string, AlbumPlanResponse>();
 const pendingMockTrackBatchPlans = new Map<string, TrackBatchPlanResponse>();
 let mockCoverSquareCrop = true;
+let mockMusicBrainzDebugEnabled = false;
 const MOCK_BACKFILL_COVER_URI =
   "data:image/svg+xml," +
   encodeURIComponent(
@@ -554,7 +557,7 @@ let mockModelStatus: ModelStatus = {
   required_free_ram_mb: 757,
   free_ram_mb: 4096,
   can_load: true,
-  target_ctx: 768,
+  target_ctx: 1024,
   download_progress_pct: null,
   intent_llm_enabled: false,
   intent_mode: "quick",
@@ -924,6 +927,7 @@ function createInitialPlayerState(): PlayerState {
     durationSec: 0,
     volume: 78,
     repeat: false,
+    single: false,
     random: false,
     consume: false,
     queueVersion: 0,
@@ -2359,6 +2363,13 @@ export const mockEngine: PrototypePlaybackEngine = {
     mockCoverSquareCrop = Boolean(squareCrop);
     return { square_crop: mockCoverSquareCrop };
   },
+  async getMusicBrainzDebugSettings(): Promise<{ enabled: boolean }> {
+    return { enabled: mockMusicBrainzDebugEnabled };
+  },
+  async saveMusicBrainzDebugSettings(enabled: boolean): Promise<{ enabled: boolean }> {
+    mockMusicBrainzDebugEnabled = enabled;
+    return { enabled };
+  },
   async planCoverBackfill(): Promise<PlanCard> {
     const candidates = library.filter((t) => t.status !== "missing" && !t.has_cover);
     const items = candidates.map((t) => (t.artist ? `${t.artist} - ${t.title}` : t.title));
@@ -2396,6 +2407,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       library[idx] = nextTrack;
       updatedTargets.push(current.artist ? `${current.artist} - ${current.title}` : current.title);
     }
+
     let activityId: string | null = null;
     if (beforeSnapshots.length > 0) {
       activityId = `mock-embed-cover-${Date.now()}-${nextMockEventId++}`;
@@ -3427,6 +3439,7 @@ export const mockEngine: PrototypePlaybackEngine = {
     playerState = {
       ...playerState,
       ...(options.repeat !== undefined ? { repeat: Boolean(options.repeat) } : {}),
+      ...(options.single !== undefined ? { single: Boolean(options.single) } : {}),
       ...(options.random !== undefined ? { random: Boolean(options.random) } : {}),
       ...(options.consume !== undefined ? { consume: Boolean(options.consume) } : {}),
     };

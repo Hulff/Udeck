@@ -70,4 +70,46 @@ describe("audio preview layout", () => {
     expect(css).toContain(".now-playing-controls {\n    grid-column: 1 / -1;\n    grid-row: 2;");
     expect(css).toContain("@media (min-width: 768px) and (max-width: 1099px)");
   });
+
+  it("keeps dock controls accessible with compact expandable wings on large/medium and bottom-row queue on mobile", () => {
+    const css = fs.readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf8");
+    const component = fs.readFileSync(path.resolve(__dirname, "../src/components/NowPlayingBar.tsx"), "utf8");
+    expect(css).toContain("container-type: inline-size;");
+    expect(css).toContain("@container now-playing-dock (min-width: 1120px)");
+    expect(css).toContain("@container now-playing-dock (min-width: 700px) and (max-width: 1119px)");
+    expect(css).toContain("flex-direction: row;");
+    expect(css).toContain("@container now-playing-dock (max-width: 699px)");
+    expect(css).toContain("flex-direction: column;");
+    expect(css).toContain(".now-playing-dock-side--right { order: 2; }");
+    expect(css).toContain(".now-playing-dock-side--left { order: 3; }");
+    expect(css).toContain(".now-playing-actions { width: 100%; justify-content: space-between;");
+    expect(css).toContain(".now-playing-dock.is-open .now-playing-dock-side");
+    expect(css).toContain(".now-playing-dock:has(:focus-visible) .now-playing-dock-side");
+    expect(css).toContain(".now-playing-core-progress");
+    expect(css).toContain("padding-bottom: var(--dock-h, 96px);");
+    expect(css).toContain("transition: width 280ms cubic-bezier(.2,.7,.2,1)");
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(css).toContain(".now-playing-volume-slider::-webkit-slider-runnable-track");
+    expect(css).toContain("width: 80px;");
+    expect(css).toContain("height: 4px;");
+    expect(css).toContain("min-width: 44px;");
+    expect(css).toContain("min-height: 44px;");
+
+    for (const control of ["track", "previous", "play", "next", "duration", "random", "repeat", "mute", "volume", "queue"]) {
+      expect(component).toContain(`data-dock-control="${control}"`);
+    }
+    expect(component).not.toContain('data-dock-control="pin"');
+    expect(component).toContain('dataDockControl="seek"');
+    expect(component).not.toContain("hidden={!isExpanded}");
+    expect(component).not.toContain("Expandir controles do player");
+    const slider = fs.readFileSync(path.resolve(__dirname, "../src/components/WakeVolumeSlider.tsx"), "utf8");
+    expect(slider).toContain("Math.max(8, Math.floor(width / 4))");
+    expect(slider).toContain("Math.floor(index * totalPeaks / barCount)");
+    expect(slider).toContain("Math.max(1.5, barStep - 1.5)");
+
+    const dockRules = css.slice(css.lastIndexOf(".now-playing-dock-container {"));
+    expect(dockRules).not.toContain(".now-playing-dock .now-playing-actions[hidden]");
+    expect(dockRules).not.toContain("[hidden]");
+    expect(dockRules).toContain("@media (max-width: 760px)");
+  });
 });

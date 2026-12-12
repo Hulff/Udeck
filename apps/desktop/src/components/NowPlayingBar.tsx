@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import {
   ListMusic,
   Music2,
   Pause,
   Play,
   Repeat,
+  Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -68,9 +69,16 @@ export function NowPlayingBar({
   onOpenPlayer,
 }: NowPlayingBarProps) {
   const lastNonZeroVolumeRef = useRef<number>(78);
+  const dockRef = useRef<HTMLElement | null>(null);
+  const dockCardRef = useRef<HTMLDivElement | null>(null);
+  const playButtonRef = useRef<HTMLButtonElement | null>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const isInteractingRef = useRef(false);
+  const [isOpen, setIsOpen] = useState(false);
   const clock = usePlaybackClock();
   const seekHandlers = useSeekSlider(clock, onSeek);
-  const { onChange: onSeekChange, ...seekPointerHandlers } = seekHandlers;
+  const { onChange: onSeekChange, onPointerDown: seekOnPointerDown, ...seekPointerHandlers } = seekHandlers;
 
   useEffect(() => {
     playbackClockStore.syncSnapshot(state);
@@ -84,6 +92,141 @@ export function NowPlayingBar({
   const isLibraryOutside = state.errorCode === "LIBRARY_OUTSIDE_MPD";
   const isOfflineError = status === "offline" && hasAttemptedPlayback;
   const shouldRender = hasTrackOrQueue || isLibraryOutside || isOfflineError;
+
+  useEffect(() => {
+    const node = dockRef.current;
+    const root = document.documentElement;
+    if (!node || !hasTrackOrQueue) {
+      root.style.removeProperty("--dock-h");
+      return;
+    }
+
+    const updateHeight = () => {
+      const dockHeight = node.querySelector<HTMLElement>(".now-playing-dock")?.getBoundingClientRect().height ?? 0;
+      root.style.setProperty("--dock-h", `${Math.ceil(dockHeight) + 32}px`);
+    };
+    updateHeight();
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => root.style.removeProperty("--dock-h");
+    }
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(node);
+    const dockCard = node.querySelector<HTMLElement>(".now-playing-dock");
+    if (dockCard) observer.observe(dockCard);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--dock-h");
+    };
+  }, [hasTrackOrQueue, isOpen]);
+
+  useEffect(() => {
+    const clearTimers = () => {
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+
+    const handlePointerUp = () => {
+      window.setTimeout(() => {
+        isInteractingRef.current = false;
+      }, 0);
+    };
+
+    const handlePointerDown = (event: globalThis.PointerEvent) => {
+      if (event.pointerType === "touch" && dockCardRef.current && !dockCardRef.current.contains(event.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && isOpen) {
+        setIsOpen(false);
+        playButtonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("pointerup", handlePointerUp);
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      clearTimers();
+      document.removeEventListener("pointerup", handlePointerUp);
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
+
+  function clearHoverTimers() {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  function scheduleOpen() {
+    clearHoverTimers();
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      setIsOpen(true);
+    }, 80);
+  }
+
+  function scheduleClose() {
+    clearHoverTimers();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      const card = dockCardRef.current;
+      if (isInteractingRef.current) return;
+      if (card && (card.matches(":hover") || card.matches(":has(:focus-visible)"))) return;
+      setIsOpen(false);
+    }, 300);
+  }
+
+  function handleDockPointerEnter(event: PointerEvent<HTMLDivElement>) {
+    if (event.pointerType === "mouse") {
+      scheduleOpen();
+    }
+  }
+
+  function handleDockPointerLeave(event: PointerEvent<HTMLDivElement>) {
+    if (event.pointerType === "mouse") {
+      scheduleClose();
+    }
+  }
+
+  function handleCoreClick(event: MouseEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, input, a")) return;
+    setIsOpen((current) => !current);
+  }
+
+  function handleDockKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === "Tab") {
+      const node = dockRef.current;
+      if (!node) return;
+      const width = node.getBoundingClientRect().width;
+      const order = width >= 700
+        ? ["random", "repeat", "mute", "volume", "queue", "track", "previous", "play", "next", "seek", "duration"]
+        : ["track", "previous", "play", "next", "seek", "duration", "random", "repeat", "mute", "volume", "queue"];
+      const controls = order.map((name) => node.querySelector<HTMLElement>(`[data-dock-control="${name}"]`)).filter((item): item is HTMLElement => Boolean(item && !item.matches(":disabled")));
+      const index = controls.indexOf(document.activeElement as HTMLElement);
+      const next = index + (event.shiftKey ? -1 : 1);
+      if (index >= 0 && next >= 0 && next < controls.length) {
+        event.preventDefault();
+        controls[next]?.focus();
+      }
+    }
+  }
 
   if (!shouldRender) return null;
 
@@ -104,16 +247,20 @@ export function NowPlayingBar({
     duration > 0 ? Math.min(duration, clock.isDragging ? displayedElapsed : Math.floor(displayedElapsed)) : 0;
   const volume = state.volume ?? 0;
   const isMuted = volume <= 0;
-
+  const repeatMode = state.repeat ? (state.single ? "track" : "queue") : "off";
   if (volume > 0) {
     lastNonZeroVolumeRef.current = volume;
   }
 
   return (
     <section
+      ref={dockRef}
       data-testid="now-playing-bar"
       aria-label="Reprodução atual"
-      className="flex-none border-t border-border bg-surface text-text"
+      className={`now-playing-dock-container flex-none text-text ${hasTrackOrQueue
+          ? "now-playing-dock-container--floating"
+          : "border-t border-border bg-surface"
+        }`}
     >
       {(isLibraryOutside || isOfflineError) && (
         <div
@@ -140,167 +287,75 @@ export function NowPlayingBar({
       )}
 
       {hasTrackOrQueue && (
-        <div className="now-playing-bar-content flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 md:flex-nowrap md:px-4">
-          {/* Left: cover + track metadata */}
-          <button
-            type="button"
-            aria-label="Abrir Player"
-            onClick={onOpenPlayer}
-            className="now-playing-track flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-[10px] border-0 bg-transparent px-1.5 py-1 text-left transition-colors hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:max-w-[260px]"
-          >
-            <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-raised text-text-muted">
-              <CoverImage
-                src={currentTrack?.coverRef}
-                alt=""
-                className="h-full w-full object-cover"
-                fallback={<Music2 size={18} aria-hidden="true" />}
-              />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-semibold text-text" title={title}>
-                {title}
-              </span>
-              <span className="block truncate text-[12px] text-text-muted" title={artist}>
-                {artist}
-              </span>
-            </span>
-          </button>
+        <div
+          ref={dockCardRef}
+          className={`now-playing-bar-content now-playing-dock${isOpen ? " is-open" : ""}`}
+          onKeyDown={handleDockKeyDown}
+          onPointerEnter={handleDockPointerEnter}
+          onPointerLeave={handleDockPointerLeave}
+        >
+          <span className="now-playing-dock-backdrop" aria-hidden="true"><CoverImage src={currentTrack?.coverRef} alt="" className="h-full w-full object-cover" fallback={<span />} /></span>
 
-          {/* Center: transport controls + seek bar */}
-          <div className="now-playing-controls order-3 flex w-full min-w-0 flex-col items-center gap-1 md:order-2 md:max-w-[460px] md:flex-1">
-            <div className="now-playing-transport flex items-center justify-center gap-2">
-              <button
-                type="button"
-                aria-label="Anterior"
-                title="Anterior"
-                disabled={queue.length === 0 || status === "offline"}
-                onClick={onPrev}
-                className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border-0 bg-transparent text-text-muted hover:bg-surface-raised hover:text-text disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <SkipBack size={18} />
-              </button>
-              <button
-                type="button"
-                aria-label={isPlaying ? "Pausar" : "Tocar"}
-                title={isPlaying ? "Pausar" : "Tocar"}
-                disabled={queue.length === 0 || status === "offline"}
-                onClick={onTogglePlayPause}
-                className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-full border-0 bg-accent text-on-accent hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {isPlaying ? <Pause size={18} /> : <Play size={18} />}
-              </button>
-              <button
-                type="button"
-                aria-label="Próxima"
-                title="Próxima"
-                disabled={queue.length === 0 || status === "offline"}
-                onClick={onNext}
-                className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border-0 bg-transparent text-text-muted hover:bg-surface-raised hover:text-text disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <SkipForward size={18} />
-              </button>
+          <div className="now-playing-dock-side now-playing-dock-side--left">
+            <div className="now-playing-dock-side-inner now-playing-dock-side-inner--left">
+              <div className="now-playing-actions" aria-label="Ações da faixa">
+                <button type="button" data-dock-control="random" aria-label="Aleatório" title="Aleatório" aria-pressed={state.random} onClick={onToggleRandom} className={`dock-control now-playing-action-button now-playing-action-button--dot ${state.random ? "is-active" : ""}`}><Shuffle size={17} /></button>
+                <button type="button" data-dock-control="repeat" aria-label={`Repetir: ${repeatMode === "off" ? "desativado" : repeatMode === "queue" ? "fila" : "faixa"}`} title={`Repetir ${repeatMode === "off" ? "desativado" : repeatMode === "queue" ? "fila inteira" : "faixa atual"}`} aria-pressed={repeatMode !== "off"} onClick={onToggleRepeat} className={`dock-control now-playing-action-button now-playing-action-button--dot ${repeatMode !== "off" ? "is-active" : ""}`}>{repeatMode === "track" ? <Repeat1 size={17} /> : <Repeat size={17} />}</button>
+                <div className="now-playing-volume">
+                  <button type="button" data-dock-control="mute" aria-label={isMuted ? "Ativar som" : "Silenciar"} title={isMuted ? "Ativar som" : "Silenciar"} aria-pressed={isMuted} onClick={() => onSetVolume(isMuted ? lastNonZeroVolumeRef.current || 78 : 0)} className="dock-control now-playing-mute-button">{isMuted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
+                  <input type="range" data-dock-control="volume" aria-label="Volume" min={0} max={100} value={volume} onPointerDown={() => { isInteractingRef.current = true; }} onChange={(event) => onSetVolume(Number(event.currentTarget.value))} className="now-playing-volume-slider" style={{ "--volume-level": `${volume}%` } as CSSProperties} />
+                </div>
+                <button type="button" data-dock-control="queue" aria-label={`Fila de reprodução (${queue.length})`} title="Fila de reprodução" onClick={onOpenQueue} className="dock-control now-playing-queue-button"><ListMusic size={17} /><span className="now-playing-queue-count">{queue.length}</span></button>
+              </div>
+
             </div>
+          </div>
 
-            <div className="now-playing-seek flex w-full items-center gap-2">
+          <div className="now-playing-dock-core" onClick={handleCoreClick}>
+            <div className="now-playing-core-body">
+              <button type="button" data-dock-control="track" aria-label="Abrir Player" onClick={onOpenPlayer} className="now-playing-track dock-control">
+                <span className="now-playing-cover"><CoverImage src={currentTrack?.coverRef} alt="" className="h-full w-full object-cover" fallback={<Music2 size={18} aria-hidden="true" />} /></span>
+                <span className="now-playing-track-copy"><span className="now-playing-title" title={title}>{title}</span><span className="now-playing-artist" title={artist}>{artist}</span></span>
+              </button>
+              <div className="now-playing-transport" role="group" aria-label="Controles de reprodução">
+                <button type="button" data-dock-control="previous" aria-label="Anterior" title="Anterior" disabled={queue.length === 0 || status === "offline"} onClick={onPrev} className="dock-control now-playing-transport-button text-text-muted hover:text-text"><SkipBack size={18} /></button>
+                <button ref={playButtonRef} type="button" data-dock-control="play" aria-label={isPlaying ? "Pausar" : "Tocar"} title={isPlaying ? "Pausar" : "Tocar"} disabled={queue.length === 0 || status === "offline"} onClick={onTogglePlayPause} className="dock-control now-playing-play-button">{isPlaying ? <Pause size={18} /> : <Play size={18} />}</button>
+                <button type="button" data-dock-control="next" aria-label="Próxima" title="Próxima" disabled={queue.length === 0 || status === "offline"} onClick={onNext} className="dock-control now-playing-transport-button text-text-muted hover:text-text"><SkipForward size={18} /></button>
+              </div>
+            </div>
+            <div className="now-playing-core-progress" aria-hidden="true">
               <span
-                data-testid="now-playing-time"
-                className="inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-text-muted"
-              >
-                <span data-testid="now-playing-elapsed">{formatClock(displayedElapsed)}</span>
-                {showTotal && (
-                  <>
-                    <span aria-hidden="true">/</span>
-                    <button
-                      type="button"
-                      aria-label="Alternar tempo total e restante"
-                      aria-pressed={clock.showRemaining}
-                      onClick={clock.toggleShowRemaining}
-                      className="-my-2.5 min-h-[44px] cursor-pointer rounded-[4px] border-0 bg-transparent px-1 text-[11px] tabular-nums text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                    >
-                      {clock.showRemaining
-                        ? formatRemainingClock(displayedElapsed, duration)
-                        : formatClock(duration)}
-                    </button>
-                  </>
-                )}
-              </span>
-              <WakeVolumeSlider
-                value={sliderValue}
-                ariaLabel="Progresso da faixa"
-                min={0}
-                max={duration > 0 ? duration : 0}
-                step={1}
-                disabled={duration <= 0 || status === "offline"}
-                onRangeChange={onSeekChange}
-                kind="seek"
-                {...seekPointerHandlers}
-                className="w-full min-w-0"
+                className="now-playing-core-progress-fill"
+                style={{ width: `${duration > 0 ? Math.min(100, Math.max(0, (displayedElapsed / duration) * 100)) : 0}%` }}
               />
             </div>
           </div>
 
-          {/* Right: repeat, random, volume, queue */}
-          <div className="now-playing-actions order-2 flex shrink-0 items-center gap-1 md:order-3">
-            <button
-              type="button"
-              aria-label="Repetir"
-              title="Repetir"
-              aria-pressed={state.repeat}
-              onClick={onToggleRepeat}
-              className={`inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border-0 transition-colors ${
-                state.repeat
-                  ? "bg-surface-raised text-accent"
-                  : "bg-transparent text-text-muted hover:bg-surface-raised hover:text-text"
-              }`}
-            >
-              <Repeat size={17} />
-            </button>
-            <button
-              type="button"
-              aria-label="Aleatório"
-              title="Aleatório"
-              aria-pressed={state.random}
-              onClick={onToggleRandom}
-              className={`inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border-0 transition-colors ${
-                state.random
-                  ? "bg-surface-raised text-accent"
-                  : "bg-transparent text-text-muted hover:bg-surface-raised hover:text-text"
-              }`}
-            >
-              <Shuffle size={17} />
-            </button>
+          <div className="now-playing-dock-side now-playing-dock-side--right">
+            <div className="now-playing-dock-side-inner now-playing-dock-side-inner--right">
+              <div className="now-playing-seek" data-dock-area="seek">
+                <span data-dock-control="elapsed" data-testid="now-playing-time" className="now-playing-time now-playing-time--elapsed"><span data-testid="now-playing-elapsed">{formatClock(displayedElapsed)}</span></span>
+                <WakeVolumeSlider
+                  value={sliderValue}
+                  ariaLabel="Progresso da faixa"
+                  min={0}
+                  max={duration > 0 ? duration : 0}
+                  step={1}
+                  disabled={duration <= 0 || status === "offline"}
+                  onRangeChange={onSeekChange}
+                  kind="seek"
+                  dataDockControl="seek"
+                  {...seekPointerHandlers}
+                  onPointerDown={(event) => {
+                    isInteractingRef.current = true;
+                    seekOnPointerDown?.(event);
+                  }}
+                  className="now-playing-seek-slider"
+                />
+                {showTotal && <span className="now-playing-time now-playing-time--duration"><span aria-hidden="true">/</span><button type="button" data-dock-control="duration" aria-label="Alternar tempo total e restante" aria-pressed={clock.showRemaining} onClick={clock.toggleShowRemaining} className="dock-duration-control">{clock.showRemaining ? formatRemainingClock(displayedElapsed, duration) : formatClock(duration)}</button></span>}
+              </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label={isMuted ? "Ativar som" : "Silenciar"}
-                title={isMuted ? "Ativar som" : "Silenciar"}
-                onClick={() => onSetVolume(isMuted ? lastNonZeroVolumeRef.current || 78 : 0)}
-                className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border-0 bg-transparent text-text-muted hover:bg-surface-raised hover:text-text"
-              >
-                {isMuted ? <VolumeX size={17} /> : <Volume2 size={17} />}
-              </button>
-              <WakeVolumeSlider
-                value={volume}
-                ariaLabel="Volume"
-                onChange={onSetVolume}
-                density="compact"
-                className="w-20 shrink-0"
-              />
             </div>
-
-            <button
-              type="button"
-              aria-label={`Fila de reprodução (${queue.length})`}
-              title="Fila de reprodução"
-              onClick={onOpenQueue}
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-border-strong bg-bg px-2.5 text-[12px] font-medium text-text hover:border-accent"
-            >
-              <ListMusic size={17} />
-              <span className="rounded-full bg-surface-raised px-1.5 py-0.5 text-[11px] tabular-nums text-accent">
-                {queue.length}
-              </span>
-            </button>
           </div>
         </div>
       )}

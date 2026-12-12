@@ -1,0 +1,194 @@
+.player-view { position: relative; isolation: isolate; }
+.player-view > :not(.player-ambient-backdrop) { position: relative; z-index: 1; }
+.player-ambient-orb { position: absolute; border-radius: 50%; filter: blur(95px); transition: background 0.85s ease; }
+.player-ambient-orb-top {
+  width: min(56vw, 760px);
+  height: 460px;
+  top: -140px;
+  left: 16%;
+  background: radial-gradient(circle, rgba(var(--ambient-1), 0.22) 0%, rgba(var(--ambient-2), 0.08) 46%, transparent 72%);
+}
+.player-ambient-orb-bottom {
+  width: min(54vw, 720px);
+  height: 300px;
+  bottom: -110px;
+  left: 46%;
+  background: radial-gradient(circle, rgba(var(--ambient-1), 0.26) 0%, rgba(var(--ambient-2), 0.1) 50%, transparent 74%);
+}
+
+@media (min-width: 1024px) {
+  .player-view > .player-layout {
+    grid-template-columns: minmax(360px, 430px) minmax(0, 1fr);
+    gap: 24px;
+  }
+  .player-now-playing { align-self: stretch; }
+}
+
+@media (max-width: 640px) {
+  .player-view > .player-layout { gap: 14px; }
+  .player-now-playing.glass-card, .player-queue.glass-card { padding: 16px; border-radius: 20px; }
+}
+
+@media (max-width: 480px) {
+  .player-queue-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding-block: 5px;
+  }
+  .player-queue-row > button:first-child { width: 100%; min-width: 0; }
+  .player-queue-row [data-row-actions] { width: 100%; justify-content: flex-end; }
+}
+
+.player-now-playing.glass-card {
+  background:
+    radial-gradient(110% 70% at 50% 0%, rgba(var(--ambient-1), 0.24) 0%, rgba(var(--ambient-2), 0.08) 48%, color-mix(in srgb, var(--color-surface) 72%, transparent) 100%),
+    color-mix(in srgb, var(--color-surface) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-text) 8%, transparent);
+  border-radius: 24px;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%), inset 0 1px 0 rgb(255 255 255 / 8%);
+  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(28px);
+  transition: background 0.85s ease;
+}
+
+.player-card-backdrop {
+  position: absolute;
+  inset: -24px;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  opacity: 0.14;
+  filter: blur(48px) saturate(1.35);
+  pointer-events: none;
+}
+
+.player-cover-glow {
+  position: absolute;
+  inset: 14px;
+  border-radius: 24px;
+  background: rgba(var(--ambient-1), 0.52);
+  filter: blur(36px);
+  opacity: 0.62;
+  transform: translateY(10px) scale(0.94);
+  transition: background 0.8s ease;
+  pointer-events: none;
+}
+
+.player-cover-art {
+  box-shadow: 0 20px 44px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 12%);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.player-cover-art:hover { transform: scale(1.015); }
+
+.player-codec-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 6%);
+  border: 1px solid rgb(255 255 255 / 10%);
+  color: color-mix(in srgb, var(--color-text) 74%, transparent);
+}
+
+.player-ctrl-btn { position: relative; }
+.player-ctrl-btn.is-active {
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent) 24%, transparent);
+}
+.player-ctrl-btn.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+.player-play-btn {
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--color-accent) 34%, transparent), inset 0 1px 0 rgb(255 255 255 / 35%);
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+.player-play-btn:hover:not(:disabled) {
+  transform: scale(1.05);
+  box-shadow: 0 14px 32px color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+.player-play-btn:active:not(:disabled) { transform: scale(0.97); }
+
+.player-volume-row {
+  background: rgb(0 0 0 / 22%);
+  border: 1px solid rgb(255 255 255 / 6%);
+}
+
+.player-queue.glass-card {
+  background: color-mix(in srgb, var(--color-surface) 64%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-text) 8%, transparent);
+  border-radius: 24px;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 35%), inset 0 1px 0 rgb(255 255 255 / 6%);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+
+.player-queue-header { border-bottom: 1px solid color-mix(in srgb, var(--color-text) 8%, transparent); }
+
+.player-chip-btn {
+  border-radius: 10px;
+  border: 1px solid rgb(255 255 255 / 8%);
+  background: rgb(255 255 255 / 3.5%);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+.player-chip-btn:hover {
+  color: var(--color-text);
+  border-color: rgb(255 255 255 / 14%);
+  background: rgb(255 255 255 / 7%);
+}
+.player-chip-btn.is-active {
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 36%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+}
+
+.player-queue-section-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.player-queue-section-label::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+}
+
+.player-queue-row.is-played { opacity: 0.46; }
+.player-queue-row.is-played:hover { opacity: 1; }
+
+.player-view .player-queue-row.active.glass-floating {
+  position: relative;
+  background: linear-gradient(90deg, rgba(var(--ambient-1), 0.18) 0%, color-mix(in srgb, var(--color-accent) 7%, transparent) 100%);
+  border-color: rgb(255 255 255 / 9%);
+  -webkit-backdrop-filter: blur(20px) saturate(125%);
+  backdrop-filter: blur(20px) saturate(125%);
+}
+.player-queue-row.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--color-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-ambient-orb,
+  .player-now-playing.glass-card,
+  .player-cover-glow,
+  .player-cover-art,
+  .player-play-btn { transition: none; }
+}

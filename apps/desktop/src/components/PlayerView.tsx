@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   Repeat,
+  Repeat1,
   Settings,
   Shuffle,
   SkipBack,
@@ -22,6 +23,8 @@ import {
 import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
 import { WakeVolumeSlider } from "./WakeVolumeSlider";
+import { AmbientBackdrop } from "./AmbientBackdrop";
+import { useCoverPalette } from "../hooks/useCoverPalette";
 import {
   computeDisplayedElapsed,
   getPlayerSongId,
@@ -82,6 +85,15 @@ export function PlayerView({
   const clock = usePlaybackClock();
   const seekHandlers = useSeekSlider(clock, onSeek);
   const { onChange: onSeekChange, ...seekPointerHandlers } = seekHandlers;
+  const paletteSongId = clock.songId ?? getPlayerSongId(state);
+  const paletteQueueItem =
+    (paletteSongId ? queue.find((item) => getQueueItemSongId(item) === paletteSongId) : undefined) ??
+    (clock.trackId
+      ? queue.find((item) => item.trackId === clock.trackId)
+      : undefined);
+  const paletteTrackId =
+    paletteQueueItem?.trackId ?? clock.trackId ?? state.trackId ?? queue[0]?.trackId ?? null;
+  useCoverPalette(paletteTrackId ? tracksById.get(paletteTrackId)?.coverRef : null);
 
   useEffect(() => {
     playbackClockStore.syncSnapshot(state);
@@ -268,116 +280,156 @@ export function PlayerView({
     <section
       data-testid="player-view"
       aria-label="Player"
-      className="mx-auto w-full max-w-[1120px] px-4 py-4 sm:px-6 sm:py-6 lg:px-8"
+      className="player-view mx-auto w-full max-w-[1160px] px-4 py-4 sm:px-6 sm:py-6 lg:px-8"
     >
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start lg:gap-8">
+      <AmbientBackdrop />
+      <div className="player-layout grid grid-cols-1 gap-5 lg:grid-cols-[minmax(360px,430px)_minmax(0,1fr)] lg:items-stretch lg:gap-6">
         {/* Left Column: Now Playing */}
         <div
           data-testid="player-now-playing"
-          className="flex flex-col items-center gap-4 rounded-[12px] border border-border bg-surface p-4 sm:p-5 lg:items-stretch"
+          className="player-now-playing glass-card relative flex flex-col justify-between gap-4 overflow-hidden p-5 sm:p-7"
         >
-          <div className="flex w-full items-center justify-between">
-            <span className="text-[11px] font-semibold tracking-normal text-text-muted">
-              Tocando agora
-            </span>
-          </div>
+          <span className="player-card-backdrop" aria-hidden="true">
+            <CoverImage
+              src={currentTrackMeta?.coverRef}
+              alt=""
+              className="h-full w-full object-cover"
+              fallback={<span />}
+            />
+          </span>
 
-          <div className="flex w-full flex-col items-center gap-3 sm:flex-row sm:items-center sm:gap-5 lg:flex-col lg:items-center lg:gap-4">
-            <div className="grid h-28 w-28 shrink-0 place-items-center overflow-hidden rounded-[12px] border border-border bg-surface-raised text-text-muted sm:h-36 sm:w-36 lg:h-[280px] lg:w-[280px]">
-              <CoverImage
-                src={currentTrackMeta?.coverRef}
-                alt=""
-                className="h-full w-full object-cover"
-                fallback={<Music2 size={42} aria-hidden="true" />}
-              />
+          <div className="relative z-10 flex w-full flex-col items-center gap-4">
+            <div className="player-cover-stage relative flex w-full justify-center">
+              <span className="player-cover-glow" aria-hidden="true" />
+              <div className="player-cover-art relative grid h-36 w-36 shrink-0 place-items-center overflow-hidden rounded-[18px] bg-surface-raised text-text-muted sm:h-48 sm:w-48 lg:h-[280px] lg:w-[280px]">
+                <CoverImage
+                  src={currentTrackMeta?.coverRef}
+                  alt=""
+                  className="h-full w-full object-cover"
+                  fallback={<Music2 size={44} aria-hidden="true" />}
+                />
+              </div>
             </div>
 
-            <div className="grid w-full min-w-0 gap-1 text-center sm:text-left lg:text-center">
-              <h1 className="m-0 line-clamp-2 text-[18px] font-semibold leading-snug text-text sm:text-[20px]">
+            <div className="player-track-meta grid w-full min-w-0 gap-1 text-center">
+              <h1 className="m-0 line-clamp-2 text-[20px] font-bold leading-tight tracking-[-0.02em] text-text sm:text-[22px]">
                 {title}
               </h1>
-              <p className="m-0 truncate text-[14px] text-text-muted">{artist}</p>
-              {albumYear && (
-                <p className="m-0 truncate text-[12px] text-text-muted">{albumYear}</p>
+              <p className="m-0 truncate text-[14px] font-medium text-text/80">{artist}</p>
+              {(albumYear || currentTrackMeta?.codec) && (
+                <div className="player-track-submeta mt-1 inline-flex flex-wrap items-center justify-center gap-2 text-[12px] text-text-muted">
+                  {albumYear && <span className="truncate">{albumYear}</span>}
+                  {currentTrackMeta?.codec && (
+                    <span className="player-codec-badge">{currentTrackMeta.codec.toUpperCase()}</span>
+                  )}
+                </div>
               )}
             </div>
           </div>
 
-          {/* Seek bar */}
-          <div className="grid w-full gap-1.5">
-            <WakeVolumeSlider
-              value={sliderValue}
-              min={0}
-              max={duration > 0 ? duration : 0}
-              step={1}
-              disabled={duration <= 0}
-              ariaLabel="Progresso da faixa"
-              onRangeChange={onSeekChange}
-              kind="seek"
-              {...seekPointerHandlers}
-              className="wake-seek w-full"
-            />
-            <div className="flex items-center justify-between text-[12px] tabular-nums text-text-muted">
-              <span data-testid="player-elapsed">{formatClock(displayedElapsed)}</span>
-              {showTotal && (
-                <button
-                  type="button"
-                  aria-label="Alternar tempo total e restante"
-                  aria-pressed={clock.showRemaining}
-                  onClick={clock.toggleShowRemaining}
-                  className="-my-2 min-h-[44px] cursor-pointer rounded-[6px] border-0 bg-transparent px-1.5 text-[12px] tabular-nums text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                >
-                  {clock.showRemaining
-                    ? formatRemainingClock(displayedElapsed, duration)
-                    : formatClock(duration)}
-                </button>
-              )}
+          <div className="relative z-10 flex w-full flex-col gap-4">
+            {/* Seek waveform */}
+            <div className="grid w-full gap-1.5">
+              <WakeVolumeSlider
+                value={sliderValue}
+                min={0}
+                max={duration > 0 ? duration : 0}
+                step={1}
+                disabled={duration <= 0}
+                ariaLabel="Progresso da faixa"
+                onRangeChange={onSeekChange}
+                kind="seek"
+                {...seekPointerHandlers}
+                className="wake-seek w-full"
+              />
+              <div className="flex items-center justify-between text-[11.5px] font-medium tabular-nums text-text-muted">
+                <span data-testid="player-elapsed">{formatClock(displayedElapsed)}</span>
+                {showTotal && (
+                  <button
+                    type="button"
+                    aria-label="Alternar tempo total e restante"
+                    aria-pressed={clock.showRemaining}
+                    onClick={clock.toggleShowRemaining}
+                    className="-my-2 min-h-[44px] cursor-pointer rounded-[6px] border-0 bg-transparent px-1.5 text-[11.5px] font-medium tabular-nums text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  >
+                    {clock.showRemaining
+                      ? formatRemainingClock(displayedElapsed, duration)
+                      : formatClock(duration)}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
 
-          {/* Primary transport controls */}
-          <div className="flex items-center justify-center gap-3">
-            <button
-              type="button"
-              aria-label="Anterior"
-              title="Anterior"
-              disabled={controlsDisabled}
-              onClick={onPrev}
-              className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border border-border bg-bg text-text-muted transition-colors hover:border-border-strong hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <SkipBack size={19} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label={isPlaying ? "Pausar" : "Tocar"}
-              title={isPlaying ? "Pausar" : "Tocar"}
-              disabled={controlsDisabled}
-              onClick={onTogglePlayPause}
-              className="inline-grid min-h-[48px] min-w-[48px] place-items-center rounded-full border-0 bg-accent text-on-accent transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {isPlaying ? <Pause size={20} aria-hidden="true" /> : <Play size={20} aria-hidden="true" />}
-            </button>
-            <button
-              type="button"
-              aria-label="Próxima"
-              title="Próxima"
-              disabled={controlsDisabled}
-              onClick={onNext}
-              className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] border border-border bg-bg text-text-muted transition-colors hover:border-border-strong hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <SkipForward size={19} aria-hidden="true" />
-            </button>
-          </div>
+            {/* Unified Transport Controls */}
+            <div className="player-transport flex items-center justify-center gap-3">
+              <button
+                type="button"
+                aria-label="Aleatório"
+                title="Aleatório"
+                aria-pressed={state.random}
+                onClick={onToggleRandom}
+                className={`player-ctrl-btn inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[12px] border border-transparent bg-transparent text-text-muted transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                  state.random ? "is-active" : "hover:bg-surface-raised/60 hover:text-text"
+                }`}
+              >
+                <Shuffle size={18} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Anterior"
+                title="Anterior"
+                disabled={controlsDisabled}
+                onClick={onPrev}
+                className="player-ctrl-btn is-skip inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[12px] border border-transparent bg-transparent text-text transition-all hover:bg-surface-raised/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <SkipBack size={20} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label={isPlaying ? "Pausar" : "Tocar"}
+                title={isPlaying ? "Pausar" : "Tocar"}
+                disabled={controlsDisabled}
+                onClick={onTogglePlayPause}
+                className="player-play-btn inline-grid min-h-[58px] min-w-[58px] place-items-center rounded-full border-0 bg-accent text-on-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {isPlaying ? <Pause size={22} aria-hidden="true" /> : <Play size={22} aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                aria-label="Próxima"
+                title="Próxima"
+                disabled={controlsDisabled}
+                onClick={onNext}
+                className="player-ctrl-btn is-skip inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[12px] border border-transparent bg-transparent text-text transition-all hover:bg-surface-raised/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <SkipForward size={20} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Repetir"
+                title="Repetir"
+                aria-pressed={state.repeat}
+                onClick={onToggleRepeat}
+                className={`player-ctrl-btn inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[12px] border border-transparent bg-transparent text-text-muted transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                  state.repeat ? "is-active" : "hover:bg-surface-raised/60 hover:text-text"
+                }`}
+              >
+                {state.repeat && state.single ? (
+                  <Repeat1 size={18} aria-hidden="true" />
+                ) : (
+                  <Repeat size={18} aria-hidden="true" />
+                )}
+              </button>
+            </div>
 
-          {/* Volume + Mode toggles */}
-          <div className="grid w-full gap-3 border-t border-border pt-3">
-            <div className="flex items-center gap-2">
+            {/* Minimal Recessed Volume Row */}
+            <div className="player-volume-row flex items-center gap-2 rounded-[14px] px-3 py-1.5">
               <button
                 type="button"
                 aria-label={isMuted ? "Ativar som" : "Silenciar"}
                 title={isMuted ? "Ativar som" : "Silenciar"}
                 onClick={() => onVolumeChange(isMuted ? lastNonZeroVolumeRef.current || 78 : 0)}
-                className="inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border-0 bg-transparent text-text-muted transition-colors hover:bg-surface-raised hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                className="inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border-0 bg-transparent text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 {isMuted ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
               </button>
@@ -387,51 +439,9 @@ export function PlayerView({
                 onChange={onVolumeChange}
                 className="w-full min-w-0"
               />
-              <span className="w-9 shrink-0 text-right text-[12px] tabular-nums text-text-muted">
+              <span className="w-9 shrink-0 text-right text-[12px] font-medium tabular-nums text-text-muted">
                 {volume}%
               </span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2" role="group" aria-label="Modos de reprodução">
-              <button
-                type="button"
-                aria-pressed={state.repeat}
-                onClick={onToggleRepeat}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-2 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                  state.repeat
-                    ? "border-accent bg-surface-raised text-accent"
-                    : "border-border bg-bg text-text-muted hover:border-border-strong hover:text-text"
-                }`}
-              >
-                <Repeat size={15} aria-hidden="true" />
-                <span>Repetir</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={state.random}
-                onClick={onToggleRandom}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-2 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                  state.random
-                    ? "border-accent bg-surface-raised text-accent"
-                    : "border-border bg-bg text-text-muted hover:border-border-strong hover:text-text"
-                }`}
-              >
-                <Shuffle size={15} aria-hidden="true" />
-                <span>Aleatório</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={state.consume}
-                onClick={onToggleConsume}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border px-2 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                  state.consume
-                    ? "border-accent bg-surface-raised text-accent"
-                    : "border-border bg-bg text-text-muted hover:border-border-strong hover:text-text"
-                }`}
-              >
-                <Flame size={15} aria-hidden="true" />
-                <span>Consumir</span>
-              </button>
             </div>
           </div>
         </div>
@@ -439,13 +449,24 @@ export function PlayerView({
         {/* Right Column: Queue */}
         <div
           data-testid="player-queue"
-          className="flex max-h-[calc(100vh-140px)] min-w-0 flex-col gap-3 overflow-hidden rounded-[12px] border border-border bg-surface p-4 sm:p-5"
+          className="player-queue glass-card flex max-h-[calc(100vh-120px)] min-w-0 flex-col overflow-hidden"
         >
-          <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-            <h2 className="m-0 text-[15px] font-semibold text-text tabular-nums">{queueSummary}</h2>
-            {queue.length > 0 && (
-              <div className="flex items-center gap-2">
-                {confirmingClear ? (
+          <div className="player-queue-header flex flex-none flex-wrap items-center justify-between gap-2 px-5 pt-5 pb-4">
+            <h2 className="m-0 text-[16px] font-semibold tracking-[-0.015em] text-text tabular-nums">{queueSummary}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-pressed={state.consume}
+                onClick={onToggleConsume}
+                className={`player-chip-btn inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 px-3 text-[12.5px] font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                  state.consume ? "is-active" : ""
+                }`}
+              >
+                <Flame size={14} aria-hidden="true" />
+                <span>Consumir</span>
+              </button>
+              {queue.length > 0 && (
+                confirmingClear ? (
                   <div className="flex items-center gap-2" role="group" aria-label="Confirmar limpeza da fila">
                     <button
                       type="button"
@@ -460,7 +481,7 @@ export function PlayerView({
                     <button
                       type="button"
                       onClick={() => setConfirmingClear(false)}
-                      className="secondary-button min-h-[44px] min-w-[44px] px-3 text-[12px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      className="player-chip-btn min-h-[44px] min-w-[44px] px-3 text-[12px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
                       Cancelar
                     </button>
@@ -469,23 +490,24 @@ export function PlayerView({
                   <button
                     type="button"
                     onClick={() => setConfirmingClear(true)}
-                    className="secondary-button min-h-[44px] min-w-[44px] px-3 text-[12px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    className="player-chip-btn min-h-[44px] min-w-[44px] px-3 text-[12.5px] font-medium transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     Limpar fila
                   </button>
-                )}
-              </div>
-            )}
+                )
+              )}
+            </div>
           </div>
 
           <ul
             aria-label="Fila de reprodução"
-            className="library-scroll-region m-0 flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-y-auto overflow-x-hidden p-0 pr-1"
+            className="library-scroll-region m-0 flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden px-3 py-3"
           >
             {queue.map((item, idx) => {
               const isCurrent = idx === activeIndex;
-              const itemTrack = item.trackId ? tracksById.get(item.trackId) : undefined;
+              const isPlayed = activeIndex >= 0 && idx < activeIndex;
               const showUpNextAfter = isCurrent && idx < queue.length - 1;
+              const itemTrack = item.trackId ? tracksById.get(item.trackId) : undefined;
               const isDragTarget = dragOverIndex === idx;
 
               return (
@@ -553,11 +575,11 @@ export function PlayerView({
                       e.preventDefault();
                       onPlayIndex(item.position);
                     }}
-                    className={`player-queue-row group flex min-h-[56px] w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-[10px] border px-2 py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                    className={`player-queue-row group flex min-h-[56px] w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-[12px] border px-2.5 py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                       isCurrent
-                        ? "active border-border-strong border-l-2 border-l-accent bg-surface-raised"
-                        : "border-border bg-bg hover:border-border-strong hover:bg-surface-raised"
-                    } ${isDragTarget ? "ring-1 ring-accent" : ""}`}
+                        ? "active glass-floating border-border-strong"
+                        : "border-transparent bg-transparent hover:bg-surface-raised/60"
+                    } ${isPlayed ? "is-played" : ""} ${isDragTarget ? "ring-1 ring-accent" : ""}`}
                   >
                     <button
                       type="button"
@@ -586,7 +608,7 @@ export function PlayerView({
                         )}
                       </span>
 
-                      <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[6px] border border-border bg-surface-raised text-text-muted">
+                      <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-raised text-text-muted">
                         <CoverImage
                           src={itemTrack?.coverRef}
                           alt=""
@@ -597,7 +619,7 @@ export function PlayerView({
 
                       <span className="min-w-0 flex-1">
                         <span
-                          className={`block truncate text-[13px] font-medium ${
+                          className={`block truncate text-[13.5px] font-medium ${
                             isCurrent ? "text-accent" : "text-text"
                           }`}
                         >
@@ -652,7 +674,7 @@ export function PlayerView({
                   {showUpNextAfter && (
                     <li
                       role="presentation"
-                      className="px-2 pt-2.5 pb-0.5 text-[11px] font-semibold tracking-normal text-text-muted"
+                      className="player-queue-section-label px-3 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted"
                     >
                       Tocando a seguir
                     </li>

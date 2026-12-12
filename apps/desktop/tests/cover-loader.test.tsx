@@ -215,7 +215,8 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
 
     await waitFor(() => {
       const imgs = document.querySelectorAll('img[src="blob:http://localhost/cover-1"]');
-      expect(imgs.length).toBe(3);
+      // Grid card, album header, dock cover, and the dock's blurred backdrop.
+      expect(imgs.length).toBe(4);
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 

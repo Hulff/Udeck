@@ -4,6 +4,7 @@ interface WakeSliderProps {
   value: number;
   onChange?: (value: number) => void;
   ariaLabel: string;
+  dataDockControl?: string;
   min?: number;
   max?: number;
   step?: number;
@@ -28,7 +29,7 @@ interface WakeSliderProps {
  * Keeping the native input avoids a motion dependency and preserves keyboard
  * and assistive-technology behavior.
  */
-export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, min = 0, max = 100, step = 1, disabled = false, kind = "volume", density = "wide", className = "", onPointerDown, onPointerUp, onMouseDown, onMouseUp, onTouchStart, onTouchEnd, onBlur, onKeyUp }: WakeSliderProps) {
+export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, dataDockControl, min = 0, max = 100, step = 1, disabled = false, kind = "volume", density = "wide", className = "", onPointerDown, onPointerUp, onMouseDown, onMouseUp, onTouchStart, onTouchEnd, onBlur, onKeyUp }: WakeSliderProps) {
   const [wake, setWake] = useState({ strength: 0, direction: 1 });
   const [reducedMotion, setReducedMotion] = useState(() =>
     typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
@@ -37,30 +38,38 @@ export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, min = 0,
   const rootRef = useRef<HTMLDivElement>(null);
   const fallbackBarCount = kind === "seek" ? 36 : density === "compact" ? 16 : 32;
   const [barCount, setBarCount] = useState(fallbackBarCount);
+  const [barStep, setBarStep] = useState(4);
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+    let redrawTimer: number | undefined;
     const updateBarCount = () => {
-      const view = root.ownerDocument.defaultView;
-      const styles = view?.getComputedStyle(root);
-      const cssCount = Number.parseInt(styles?.getPropertyValue("--wake-bar-count") ?? "", 10);
-      const resolved = Number.isFinite(cssCount) && cssCount >= 8 ? cssCount : fallbackBarCount;
-      setBarCount((current) => current === resolved ? current : resolved);
+      const width = root.getBoundingClientRect().width;
+      if (kind === "seek" && width > 0) {
+        const resolved = Math.max(8, Math.floor(width / 4));
+        setBarCount((current) => current === resolved ? current : resolved);
+        setBarStep((current) => Math.abs(current - width / resolved) < 0.01 ? current : width / resolved);
+      } else {
+        const view = root.ownerDocument.defaultView;
+        const styles = view?.getComputedStyle(root);
+        const cssCount = Number.parseInt(styles?.getPropertyValue("--wake-bar-count") ?? "", 10);
+        const resolved = Number.isFinite(cssCount) && cssCount >= 8 ? cssCount : fallbackBarCount;
+        setBarCount((current) => current === resolved ? current : resolved);
+      }
     };
     updateBarCount();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateBarCount);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      updateBarCount();
+      if (redrawTimer !== undefined) window.clearTimeout(redrawTimer);
+      redrawTimer = window.setTimeout(updateBarCount, 300);
+    });
     observer?.observe(root);
-    const view = root.ownerDocument.defaultView;
-    const breakpoints = typeof view?.matchMedia === "function"
-      ? ["(max-width: 559px)", "(min-width: 560px) and (max-width: 899px)", "(min-width: 900px)"].map((query) => view.matchMedia(query))
-      : [];
-    breakpoints.forEach((media) => media.addEventListener?.("change", updateBarCount));
     return () => {
       observer?.disconnect();
-      breakpoints.forEach((media) => media.removeEventListener?.("change", updateBarCount));
+      if (redrawTimer !== undefined) window.clearTimeout(redrawTimer);
     };
-  }, [fallbackBarCount]);
+  }, [fallbackBarCount, kind]);
 
   useEffect(() => {
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -95,26 +104,30 @@ export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, min = 0,
     <div ref={rootRef} data-kind={kind} data-density={density} className={`wake-volume ${className}`}>
       <div className="wake-volume__bars" aria-hidden="true">
         {Array.from({ length: barCount }, (_, index) => {
+          const totalPeaks = 256;
+          const peakIndex = kind === "seek" ? Math.floor(index * totalPeaks / barCount) : index;
+          const peak = Math.min(1, Math.abs(Math.sin((peakIndex + 3) * 0.127) * Math.cos((peakIndex + 13) * 0.037)) * 1.35);
           const position = ((index + 0.5) / barCount) * 100;
           const distance = (normalizedPercent - position) * wake.direction;
           const wakeFactor = !reducedMotion && distance > 0
             ? Math.max(0, 1 - distance / 36) * wake.strength
             : 0;
           const atHandle = Math.abs(normalizedPercent - position) < 3.5;
-          const height = 5 + (atHandle ? 16 : 0) + wakeFactor * 15;
+          const height = 5 + peak * 10 + (atHandle ? 6 : 0) + wakeFactor * 10;
           const filled = position <= normalizedPercent;
 
           return (
             <span
               key={index}
               className={`wake-volume__bar${filled ? " is-filled" : ""}`}
-              style={{ height: `${height}px` }}
+              style={{ height: `${height}px`, ...(kind === "seek" ? { width: `${Math.max(1.5, barStep - 1.5)}px` } : {}) }}
             />
           );
         })}
       </div>
       <input
         className="wake-volume__input"
+        data-dock-control={dataDockControl}
         type="range"
         min={min}
         max={max}

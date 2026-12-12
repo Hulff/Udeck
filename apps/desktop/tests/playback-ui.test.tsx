@@ -29,6 +29,57 @@ afterEach(() => {
 });
 
 describe("Stage 2.3B MPD Playback Desktop UI", () => {
+  it("keeps every dock control visible and tabs through the visual order at wide, medium, and mobile widths", async () => {
+    for (const { viewportWidth, dockWidth } of [
+      { viewportWidth: 1440, dockWidth: 1180 },
+      { viewportWidth: 1100, dockWidth: 840 },
+      { viewportWidth: 800, dockWidth: 540 },
+      { viewportWidth: 420, dockWidth: 420 },
+    ]) {
+      setViewportWidth(viewportWidth);
+      const { unmount } = render(<App initialEngineMode="demo" />);
+      if (viewportWidth < 760) fireEvent.click(screen.getByRole("button", { name: "Abrir menu" }));
+      fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+      await screen.findByText("Dreams");
+      fireEvent.click(screen.getAllByRole("button", { name: "Tocar" })[0]);
+
+      const dock = await screen.findByTestId("now-playing-bar");
+      expect(within(dock).getByRole("button", { name: "Abrir Player" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Anterior" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Pausar" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Próxima" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Fila de reprodução (1)" })).toBeVisible();
+      expect(within(dock).getByRole("slider", { name: "Progresso da faixa" })).toBeVisible();
+      expect(within(dock).getByRole("slider", { name: "Volume" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Aleatório" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Repetir: desativado" })).toBeVisible();
+      expect(within(dock).getByRole("button", { name: "Silenciar" })).toBeVisible();
+      expect(within(dock).queryByRole("button", { name: /Manter aberto/i })).not.toBeInTheDocument();
+
+      const dockSection = screen.getByTestId("now-playing-bar");
+      vi.spyOn(dockSection, "getBoundingClientRect").mockReturnValue({
+        width: dockWidth, height: 72, top: 0, left: 0, right: dockWidth, bottom: 72, x: 0, y: 0, toJSON: () => ({}),
+      } as DOMRect);
+      const horizontalOrder = ["Aleatório", "Repetir: desativado", "Silenciar", "Volume", "Fila de reprodução (1)", "Abrir Player", "Anterior", "Pausar", "Próxima", "Progresso da faixa", "Alternar tempo total e restante"];
+      const mobileOrder = ["Abrir Player", "Anterior", "Pausar", "Próxima", "Progresso da faixa", "Alternar tempo total e restante", "Aleatório", "Repetir: desativado", "Silenciar", "Volume", "Fila de reprodução (1)"];
+      const expected = dockWidth >= 700 ? horizontalOrder : mobileOrder;
+
+      const entry = within(dock).getByRole("button", { name: expected[0] });
+      entry.focus();
+      const focused: Array<string | null> = [document.activeElement?.getAttribute("aria-label") ?? null];
+      for (let index = 0; index < expected.length - 1; index += 1) {
+        fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Tab" });
+        focused.push(document.activeElement?.getAttribute("aria-label") ?? null);
+      }
+      expect(focused).toEqual(expected);
+      fireEvent.click(within(dock).getByRole("button", { name: "Fila de reprodução (1)" }));
+      expect(await screen.findByRole("dialog", { name: "Fila de reprodução" })).toBeVisible();
+      vi.restoreAllMocks();
+      unmount();
+      resetMockPlayback();
+    }
+  });
+
   it("plays and enqueues from LibraryView, controls NowPlayingBar, and manages QueueDrawer", async () => {
     render(<App initialEngineMode="demo" />);
 
@@ -58,6 +109,7 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     await waitFor(() => {
       expect(queueTrigger).toHaveTextContent("2");
     });
+    expect(queueTrigger).toHaveClass("now-playing-queue-button");
 
     // Seek, toggle Repeat & Random, Pause & Resume
     const seekInput = within(bar).getByLabelText("Progresso da faixa");
@@ -67,9 +119,15 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
       expect(within(bar).getByRole("button", { name: "Alternar tempo total e restante" })).toHaveTextContent("4:17");
     });
 
-    const repeatBtn = within(bar).getByRole("button", { name: "Repetir" });
+    const repeatBtn = within(bar).getByRole("button", { name: "Repetir: desativado" });
     fireEvent.click(repeatBtn);
-    await waitFor(() => expect(repeatBtn).toHaveAttribute("aria-pressed", "true"));
+    const repeatQueueBtn = await within(bar).findByRole("button", { name: "Repetir: fila" });
+    expect(repeatQueueBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(repeatQueueBtn);
+    const repeatTrackBtn = await within(bar).findByRole("button", { name: "Repetir: faixa" });
+    expect(repeatTrackBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(repeatTrackBtn);
+    await within(bar).findByRole("button", { name: "Repetir: desativado" });
 
     const randomBtn = within(bar).getByRole("button", { name: "Aleatório" });
     fireEvent.click(randomBtn);
@@ -257,7 +315,7 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     expect(offlineBanner).toHaveTextContent("MPD indisponível");
   });
 
-  it("renders NowPlayingBar and bottom QueueDrawer cleanly on narrow screens (< 768px)", async () => {
+  it("renders all remaining playback actions and keeps volume available on narrow screens", async () => {
     setViewportWidth(390);
     render(<App initialEngineMode="demo" />);
 
@@ -272,7 +330,13 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     expect(mobileVolume).toBeVisible();
     expect(mobileVolume).toHaveAttribute("min", "0");
     expect(mobileVolume).toHaveAttribute("max", "100");
-    expect(mobileVolume.parentElement).toHaveClass("wake-volume");
+    expect(mobileVolume).toHaveClass("now-playing-volume-slider");
+    expect(mobileVolume).toBeVisible();
+    expect(within(bar).queryByRole("button", { name: "Curtir" })).not.toBeInTheDocument();
+    expect(within(bar).queryByRole("button", { name: /Manter aberto/i })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Aleatório" })).toBeVisible();
+    expect(within(bar).getByRole("button", { name: "Anterior" })).toBeVisible();
+    expect(within(bar).getByRole("button", { name: "Próxima" })).toBeVisible();
     expect(within(bar).getByRole("button", { name: "Silenciar" })).toBeVisible();
     expect(within(bar).getByRole("button", { name: /Fila de reprodução/i })).toBeVisible();
 
@@ -547,5 +611,25 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     const statusNote = await within(mpdSection).findByTestId("mpd-managed-status");
     expect(statusNote).toHaveTextContent("Binário mpd não encontrado no sistema");
     expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  it("toggles compact dock expansion on core click and collapses on Escape without a pin button", async () => {
+    render(<App initialEngineMode="demo" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Dreams");
+    fireEvent.click(screen.getAllByRole("button", { name: "Tocar" })[0]);
+
+    const bar = await screen.findByTestId("now-playing-bar");
+    const dock = bar.querySelector(".now-playing-dock") as HTMLElement;
+    const core = bar.querySelector(".now-playing-dock-core") as HTMLElement;
+    expect(dock).not.toHaveClass("is-open");
+    expect(within(bar).queryByRole("button", { name: /Manter aberto/i })).not.toBeInTheDocument();
+
+    fireEvent.click(core);
+    expect(dock).toHaveClass("is-open");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(dock).not.toHaveClass("is-open");
   });
 });
