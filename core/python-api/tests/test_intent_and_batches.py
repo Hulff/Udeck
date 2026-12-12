@@ -1605,7 +1605,7 @@ def test_artist_alias_suggestion_keeps_japanese_name_and_original_search_option(
     assert seen_queries == [original]
     assert body["slots"]["track"] == original
     assert body["clarification"] == (
-        f"Encontrei correspondência de artista para “{original}”. "
+        "Encontrei o artista “BTS” no catálogo. "
         "Você quer ver lançamentos ou buscar música com a grafia original?"
     )
     assert body["clarification_options"][0]["artist"] == original

@@ -84,6 +84,27 @@ def test_name_comparison_folds_only_case_and_accents_and_keeps_original_span() -
     assert original_name_text("방탄소년단 봄날", "BTS") is None
 
 
+def test_find_album_for_track_matches_case_insensitively_in_library_listing(tmp_path: Path, monkeypatch) -> None:
+    def unexpected_request(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("a unique local listing match should not query MusicBrainz")
+
+    app = _make_client_with_transport(tmp_path, unexpected_request)
+    monkeypatch.setattr(
+        app.state.albums.db,
+        "list_tracks",
+        lambda include_missing=False: [{
+            "title": "CAN'T STOP",
+            "artist": "RED HOT CHILI PEPPERS",
+            "album": "By the Way",
+        }],
+    )
+
+    assert app.state.albums.find_album_for_track("can't stop", "Red Hot Chili Peppers") == {
+        "album": "By the Way",
+        "artist": "RED HOT CHILI PEPPERS",
+    }
+
+
 def test_find_album_for_track_matches_musicbrainz_title_alias_without_rewriting_query(tmp_path: Path) -> None:
     queries: list[str] = []
 
@@ -672,6 +693,8 @@ def test_album_search_empty_not_cached_and_errors_never_return_empty_list(tmp_pa
     headers = {"Authorization": "Bearer tok"}
     with TestClient(app) as client:
         caplog.set_level("INFO")
+        enabled = client.post("/api/settings/musicbrainz-debug", json={"enabled": True}, headers=headers)
+        assert enabled.status_code == 200 and enabled.json() == {"enabled": True}
         r1 = client.get("/api/albums/search", params={"album": "Album Inexistente XYZ"}, headers=headers)
         assert r1.status_code == 200
         assert r1.json()["candidates"] == []

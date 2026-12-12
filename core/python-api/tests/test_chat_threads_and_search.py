@@ -107,6 +107,8 @@ def test_chat_thread_persistence_strips_heavy_fields_enforces_limits_and_archive
                     {"key": "unknown", "label": "Ignorar", "value": "no"},
                 ],
                 "steps": [{"key": "catalog", "label": "Consultei o catálogo", "detail": "2 resultados", "url": "https://private.invalid"}],
+                "explanationEvent": {"type": "intent_explained", "payload": {"source": "rules", "sentences": ["Tipo de pedido: buscar uma música.", "<script>texto</script>", 42]}},
+                "durationMs": 123,
                 "reasoning": "Não deve ser persistido",
             },
             # Heavy payload fields that must be stripped on SQLite persistence
@@ -136,6 +138,8 @@ def test_chat_thread_persistence_strips_heavy_fields_enforces_limits_and_archive
     assert m2_saved["actionSummary"] == {
         "chips": [{"key": "artist", "label": "Artista", "value": "<img src=x onerror=alert(1)>"}],
         "steps": [{"key": "catalog", "label": "Consultei o catálogo", "detail": "2 resultados"}],
+        "explanationEvent": {"type": "intent_explained", "payload": {"source": "rules", "sentences": ["Tipo de pedido: buscar uma música.", "<script>texto</script>"]}},
+        "durationMs": 123,
     }
 
     # Archive moves active thread into read-only archived list and clears active

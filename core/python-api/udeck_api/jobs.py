@@ -1134,6 +1134,15 @@ class JobManager:
             meta["artist"] = tr_artist
             meta["title"] = tr_title
 
+        # The in-memory metadata disappears on restart. Album jobs already save
+        # their expected MusicBrainz duration with the job, so use that value
+        # when a stale review is searched again instead of auto-picking without
+        # the duration guard that produced the original review.
+        if meta.get("duration_ms") is None:
+            saved_duration_ms = job.get("musicbrainz_duration_ms")
+            if saved_duration_ms is not None:
+                meta["duration_ms"] = int(saved_duration_ms)
+
         def _requeue_same_job() -> dict[str, Any]:
             job["attempt"] = int(job.get("attempt") or 1) + 1
             job["source_url"] = ""
