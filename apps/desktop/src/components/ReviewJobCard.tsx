@@ -283,7 +283,7 @@ export function ReviewJobCard({
                           )}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="result-actions flex items-center gap-2 shrink-0">
                         <button
                           type="button"
                           className="secondary-button min-h-[44px] px-3 text-[12px]"

@@ -1,36 +1,45 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useRef,
   useState,
-  type ButtonHTMLAttributes,
+  type ComponentProps,
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import { ChevronDown } from "lucide-react";
+import { CheckCircle, LoaderCircle } from "lucide-react";
 import { cn } from "../../lib/cn";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "../ui/trace";
 
 interface ReasoningContextValue {
-  isOpen: boolean;
-  setIsOpen: (open: boolean) => void;
   isStreaming: boolean;
-  durationSeconds: number;
+  durationLabel: string | null;
+  liveDurationMs: number;
+  hasError: boolean;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
 
 function useReasoningContext(): ReasoningContextValue {
-  const ctx = useContext(ReasoningContext);
-  if (!ctx) {
+  const context = useContext(ReasoningContext);
+  if (!context) {
     throw new Error("Reasoning subcomponents must be used within <Reasoning>.");
   }
-  return ctx;
+  return context;
 }
 
 export interface ReasoningProps extends HTMLAttributes<HTMLDivElement> {
   isStreaming?: boolean;
+  hasError?: boolean;
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -39,9 +48,10 @@ export interface ReasoningProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
 }
 
-/** Collapsible AI reasoning container that stays open while streaming and auto-collapses when done. */
+/** Trace-based reasoning panel that opens during processing and closes when done. */
 export function Reasoning({
   isStreaming = false,
+  hasError = false,
   open,
   defaultOpen = false,
   onOpenChange,
@@ -51,130 +61,114 @@ export function Reasoning({
   children,
   ...props
 }: ReasoningProps) {
-  const isControlled = open !== undefined;
-  const [internalOpen, setInternalOpen] = useState<boolean>(isStreaming || defaultOpen);
-  const [measuredSeconds, setMeasuredSeconds] = useState<number>(1);
+  const [userOpen, setUserOpen] = useState<boolean>();
+  const [measuredDurationMs, setMeasuredDurationMs] = useState<number | null>(null);
+  const [liveDurationMs, setLiveDurationMs] = useState(0);
   const streamStartRef = useRef<number | null>(isStreaming ? Date.now() : null);
-  const wasStreamingRef = useRef<boolean>(isStreaming);
-
-  const isOpen = isControlled ? open : internalOpen;
-
-  const setIsOpen = useCallback(
-    (next: boolean) => {
-      if (!isControlled) {
-        setInternalOpen(next);
-      }
-      onOpenChange?.(next);
-    },
-    [isControlled, onOpenChange],
-  );
+  const wasStreamingRef = useRef(isStreaming);
+  const hasStreamedRef = useRef(isStreaming);
 
   useEffect(() => {
     if (isStreaming) {
       if (!wasStreamingRef.current) {
         streamStartRef.current = Date.now();
+        setLiveDurationMs(0);
       }
       wasStreamingRef.current = true;
-      setIsOpen(true);
-      return;
+      hasStreamedRef.current = true;
+      const startedAt = streamStartRef.current ?? Date.now();
+      const timer = window.setInterval(() => setLiveDurationMs(Math.max(0, Date.now() - startedAt)), 100);
+      return () => window.clearInterval(timer);
     }
 
     if (wasStreamingRef.current) {
       wasStreamingRef.current = false;
       if (streamStartRef.current !== null) {
-        const elapsedSec = Math.max(1, Math.round((Date.now() - streamStartRef.current) / 1000));
-        setMeasuredSeconds(elapsedSec);
+        setMeasuredDurationMs(Math.max(0, Math.round(Date.now() - streamStartRef.current)));
         streamStartRef.current = null;
       }
-      setIsOpen(false);
     }
-  }, [isStreaming, setIsOpen]);
+  }, [isStreaming]);
 
-  const durationSeconds =
-    typeof duration === "number" && Number.isFinite(duration)
-      ? Math.max(1, Math.round(duration))
-      : typeof durationMs === "number" && Number.isFinite(durationMs)
-        ? Math.max(1, Math.round(durationMs / 1000))
-        : measuredSeconds;
+  const effectiveOpen = open ?? userOpen ?? (isStreaming || (defaultOpen && !hasStreamedRef.current));
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (open === undefined) setUserOpen(nextOpen);
+    onOpenChange?.(nextOpen);
+  };
+  const resolvedDurationMs =
+    typeof durationMs === "number" && Number.isFinite(durationMs)
+      ? Math.max(0, durationMs)
+      : typeof duration === "number" && Number.isFinite(duration)
+        ? Math.max(0, duration * 1000)
+        : measuredDurationMs;
+  const durationLabel = resolvedDurationMs === null
+    ? null
+    : new Intl.NumberFormat("pt-BR", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      }).format(resolvedDurationMs / 1000);
 
   return (
-    <ReasoningContext.Provider value={{ isOpen, setIsOpen, isStreaming, durationSeconds }}>
-      <div
+    <ReasoningContext.Provider value={{ isStreaming, durationLabel, liveDurationMs, hasError }}>
+      <Trace
         data-testid="ai-reasoning"
-        data-state={isOpen ? "open" : "closed"}
-        className={cn("grid gap-1.5", className)}
+        data-state={effectiveOpen ? "open" : "closed"}
+        className={cn("gap-0", className)}
         {...props}
       >
-        {children}
-      </div>
+        <TraceCollapsible open={effectiveOpen} onOpenChange={handleOpenChange}>
+          {children}
+        </TraceCollapsible>
+      </Trace>
     </ReasoningContext.Provider>
   );
 }
 
-export interface ReasoningTriggerProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  getThinkingMessage?: (isStreaming: boolean, durationSeconds: number) => ReactNode;
-}
+export interface ReasoningTriggerProps extends Omit<ComponentProps<typeof TraceCollapsibleTrigger>, "children"> {}
 
-function defaultThinkingMessage(isStreaming: boolean, durationSeconds: number): string {
-  return isStreaming ? "Pensando..." : `Pensou por ${durationSeconds}s`;
-}
-
-/** Accessible >=44px button toggling the collapsible model reasoning panel. */
-export function ReasoningTrigger({
-  className,
-  children,
-  getThinkingMessage = defaultThinkingMessage,
-  onClick,
-  ...props
-}: ReasoningTriggerProps) {
-  const { isOpen, setIsOpen, isStreaming, durationSeconds } = useReasoningContext();
+export function ReasoningTrigger({ className, ...props }: ReasoningTriggerProps) {
+  const { isStreaming, durationLabel, liveDurationMs, hasError } = useReasoningContext();
+  const runningLabel = `${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(liveDurationMs / 1000)} s`;
 
   return (
-    <button
-      type="button"
-      aria-expanded={isOpen}
+    <TraceCollapsibleTrigger
       data-testid="ai-reasoning-trigger"
-      onClick={(event) => {
-        onClick?.(event);
-        if (!event.defaultPrevented) {
-          setIsOpen(!isOpen);
-        }
-      }}
-      className={cn(
-        "inline-flex items-center gap-1.5 min-h-[44px] px-1 py-2 bg-transparent border-0 text-text-muted hover:text-text text-[13px] font-normal justify-self-start transition-colors",
-        className,
-      )}
+      className={cn("min-h-[44px] w-full px-1 py-2", className)}
       {...props}
     >
-      <span>{children ?? getThinkingMessage(isStreaming, durationSeconds)}</span>
-      <ChevronDown
-        size={14}
-        className={cn("shrink-0 transition-transform", isOpen && "rotate-180")}
-        aria-hidden="true"
-      />
-    </button>
+      <TraceLine status={isStreaming ? "running" : undefined} className="min-h-[28px] w-full gap-1.5">
+        <TraceIcon>
+          {isStreaming
+            ? <LoaderCircle className="animate-spin motion-safe:animate-spin" />
+            : <CheckCircle />}
+        </TraceIcon>
+        <TraceTitle>{isStreaming ? "Pensando…" : "Pensou"}</TraceTitle>
+        <span
+          data-testid="call-chip"
+          data-status={isStreaming ? "running" : hasError ? "failed" : "completed"}
+          aria-live="off"
+          className={`call-chip inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium tabular-nums ${isStreaming ? "border-border-strong bg-surface-raised text-text" : hasError ? "border-warning/50 bg-warning/10 text-warning" : "border-accent/40 bg-accent/10 text-accent"}`}
+        >
+          <span className="call-chip__fill" aria-hidden="true" />
+          <span aria-live="polite" className="sr-only">{isStreaming ? "Ação em andamento" : hasError ? "Ação falhou" : "Ação concluída"}</span>
+          <span aria-hidden="true">{isStreaming ? "Em andamento" : hasError ? "Falhou" : "Concluído"}</span>
+          <span aria-hidden="true">{isStreaming ? runningLabel : durationLabel !== null ? `${durationLabel} s` : null}</span>
+        </span>
+      </TraceLine>
+    </TraceCollapsibleTrigger>
   );
 }
 
-export interface ReasoningContentProps extends HTMLAttributes<HTMLDivElement> {
-  children: ReactNode;
-}
+export interface ReasoningContentProps extends HTMLAttributes<HTMLDivElement> {}
 
-/** Collapsible reasoning body rendered only when expanded. */
 export function ReasoningContent({ className, children, ...props }: ReasoningContentProps) {
-  const { isOpen } = useReasoningContext();
-  if (!isOpen) return null;
-
   return (
-    <div
+    <TraceCollapsibleContent
       data-testid="ai-reasoning-content"
-      className={cn(
-        "ml-1.5 pl-4 py-1 border-l border-border text-[13px] text-text-muted leading-relaxed whitespace-pre-wrap break-words",
-        className,
-      )}
+      className={cn("grid gap-2 pb-2 text-[13px] leading-relaxed text-text-muted", className)}
       {...props}
     >
       {children}
-    </div>
+    </TraceCollapsibleContent>
   );
 }

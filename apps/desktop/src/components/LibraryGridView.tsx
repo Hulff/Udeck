@@ -151,7 +151,7 @@ export function LibraryGridView({
           <button
             type="button"
             className="library-grid-filler-card"
-            style={{ gridColumn: `span ${fillerSpan}` }}
+            style={{ gridColumn: "span 1" }}
             onClick={() => onNavigateNewDownload?.()}
           >
             <Plus size={22} className="text-accent" aria-hidden="true" />

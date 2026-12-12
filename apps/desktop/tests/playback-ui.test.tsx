@@ -268,6 +268,13 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Tocar" })[0]);
     const bar = await screen.findByTestId("now-playing-bar");
     expect(within(bar).getByText("Dreams")).toBeInTheDocument();
+    const mobileVolume = within(bar).getByRole("slider", { name: "Volume" });
+    expect(mobileVolume).toBeVisible();
+    expect(mobileVolume).toHaveAttribute("min", "0");
+    expect(mobileVolume).toHaveAttribute("max", "100");
+    expect(mobileVolume.parentElement).toHaveClass("wake-volume");
+    expect(within(bar).getByRole("button", { name: "Silenciar" })).toBeVisible();
+    expect(within(bar).getByRole("button", { name: /Fila de reprodução/i })).toBeVisible();
 
     fireEvent.click(within(bar).getByRole("button", { name: /Fila de reprodução/i }));
     const drawer = await screen.findByRole("dialog", { name: "Fila de reprodução" });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -32,6 +33,7 @@ import {
 import { CoverImage } from "./CoverImage";
 import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
 import { Source, Sources, SourcesContent, SourcesTrigger } from "./ai-elements/sources";
 
 interface ChatMessageListProps {
@@ -85,6 +87,11 @@ function formatDuration(seconds: number | null) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function formatActionDuration(durationMs: number): string {
+  if (durationMs < 1000) return `${durationMs} ms`;
+  return `${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(durationMs / 1000)} s`;
+}
+
 function formatCandidateDate(cand: AlbumCandidate): string {
   const val = (cand.first_release_date ?? "").trim();
   if (val) {
@@ -106,25 +113,50 @@ function renderAiElements(msg: AppChatMessage, onCorrectIntentChip?: ChatMessage
 
   return (
     <div className="grid gap-2" data-testid={`ai-elements-${msg.id}`}>
-      {summary && <details open className="rounded-[10px] border border-border bg-surface px-3 py-2" data-testid="action-summary">
-        <summary className="cursor-pointer text-[13px] font-semibold text-text">O que o Udeck fez</summary>
-        <div className="grid gap-2 pt-2">
-          {summary.chips.length > 0 && <div className="flex flex-wrap gap-2" aria-label="Entendi">
-            {summary.chips.map((chip) => <div key={chip.key} className="grid gap-1 rounded-[10px] bg-bg border border-border p-2 text-[11px] text-text-muted">
-              <span>{chip.label}: <strong className="font-medium text-text">{chip.value}</strong></span>
-              {onCorrectIntentChip && <form className="flex flex-wrap gap-1" onSubmit={(event) => {
-                event.preventDefault();
-                const input = event.currentTarget.elements.namedItem("value");
-                if (input instanceof HTMLInputElement) onCorrectIntentChip(msg, chip.key, input.value);
-              }}>
-                <input aria-label={`Corrigir ${chip.label}`} name="value" className="min-h-[44px] w-32 rounded border border-border bg-surface px-2 text-text" defaultValue={chip.value} />
-                <button type="submit" className="secondary-button min-h-[44px] px-2">Aplicar</button>
-              </form>}
-            </div>)}
-          </div>}
-          {summary.steps.length > 0 && <ol className="m-0 grid gap-1 pl-5 text-[12px] text-text-muted">{summary.steps.map((step, index) => <li key={`${step.key}-${index}`}>{step.label}{step.detail ? ` · ${step.detail}` : ""}</li>)}</ol>}
-        </div>
-      </details>}
+      {summary && <Reasoning
+        isStreaming={Boolean(msg.loading)}
+        hasError={Boolean(msg.errorMessage || msg.status === "failed")}
+        durationMs={summary.durationMs}
+        data-testid="action-summary"
+      >
+        <ReasoningTrigger />
+        <ReasoningContent>
+          <div className="grid gap-3 pb-2">
+            {summary.explanationEvent && <section className="grid gap-1.5 text-[13px] leading-relaxed" aria-label="Entendi">
+              <span className="text-[11px] text-text-muted">
+                {summary.explanationEvent.payload.source === "local_model" ? "Fonte: modelo local" : "Fonte: regras"}
+              </span>
+              <div className="grid gap-1 text-text">
+                {summary.explanationEvent.payload.sentences.map((sentence, index) => <p key={`${index}-${sentence}`} className="m-0">{sentence}</p>)}
+              </div>
+            </section>}
+            {summary.chips.length > 0 && onCorrectIntentChip && <details className="group">
+              <summary data-testid="intent-summary-edit-toggle" className="flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 text-[12px] text-text-muted hover:text-text [&::-webkit-details-marker]:hidden">
+                Corrigir campos
+                <ChevronDown size={12} aria-hidden="true" className="transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="grid gap-2 py-1">
+                {summary.chips.map((chip) => <form key={chip.key} className="flex flex-wrap items-center gap-1.5" onSubmit={(event) => {
+                  event.preventDefault();
+                  const input = event.currentTarget.elements.namedItem("value");
+                  if (input instanceof HTMLInputElement) onCorrectIntentChip(msg, chip.key, input.value);
+                }}>
+                  <label htmlFor={`intent-${msg.id}-${chip.key}`} className="w-28 text-[11px] text-text-muted">{chip.label}</label>
+                  <input id={`intent-${msg.id}-${chip.key}`} aria-label={`Novo valor para ${chip.label}`} name="value" className="min-h-[44px] w-40 rounded-md border border-border bg-surface px-3 text-[13px] text-text" defaultValue={chip.value} />
+                  <button type="submit" className="secondary-button min-h-[44px] px-3">Aplicar</button>
+                </form>)}
+              </div>
+            </details>}
+            {summary.steps.length > 0 && <ol className="m-0 grid list-none gap-2 p-0 text-[12px] text-text-muted">
+              {summary.steps.map((step, index) => <li key={`${step.key}-${index}`} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-x-2">
+                <CheckCircle2 size={14} aria-hidden="true" className="relative top-0.5 text-text-muted/80" />
+                <span>{step.label}{step.detail ? ` · ${step.detail}` : ""}</span>
+                {step.durationMs != null && <span className="shrink-0 text-[11px] tabular-nums text-text-muted/80">{formatActionDuration(step.durationMs)}</span>}
+              </li>)}
+            </ol>}
+          </div>
+        </ReasoningContent>
+      </Reasoning>}
       {hasSources && (
         <Sources>
           <SourcesTrigger count={sources.length} />
@@ -969,7 +1001,7 @@ export function ChatMessageList({
                                   </div>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
+                              <div className="result-actions flex items-center gap-2 shrink-0">
                                 {result.channel && onPinArtist && (
                                   <button
                                     type="button"

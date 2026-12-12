@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { formatClock, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
+import { WakeVolumeSlider } from "./WakeVolumeSlider";
 import {
   computeDisplayedElapsed,
   getPlayerSongId,
@@ -69,6 +70,7 @@ export function NowPlayingBar({
   const lastNonZeroVolumeRef = useRef<number>(78);
   const clock = usePlaybackClock();
   const seekHandlers = useSeekSlider(clock, onSeek);
+  const { onChange: onSeekChange, ...seekPointerHandlers } = seekHandlers;
 
   useEffect(() => {
     playbackClockStore.syncSnapshot(state);
@@ -138,13 +140,13 @@ export function NowPlayingBar({
       )}
 
       {hasTrackOrQueue && (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 md:flex-nowrap md:px-4">
+        <div className="now-playing-bar-content flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 md:flex-nowrap md:px-4">
           {/* Left: cover + track metadata */}
           <button
             type="button"
             aria-label="Abrir Player"
             onClick={onOpenPlayer}
-            className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-[10px] border-0 bg-transparent px-1.5 py-1 text-left transition-colors hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:max-w-[260px]"
+            className="now-playing-track flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-[10px] border-0 bg-transparent px-1.5 py-1 text-left transition-colors hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:max-w-[260px]"
           >
             <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-raised text-text-muted">
               <CoverImage
@@ -165,8 +167,8 @@ export function NowPlayingBar({
           </button>
 
           {/* Center: transport controls + seek bar */}
-          <div className="order-3 flex w-full min-w-0 flex-col items-center gap-1 md:order-2 md:max-w-[460px] md:flex-1">
-            <div className="flex items-center justify-center gap-2">
+          <div className="now-playing-controls order-3 flex w-full min-w-0 flex-col items-center gap-1 md:order-2 md:max-w-[460px] md:flex-1">
+            <div className="now-playing-transport flex items-center justify-center gap-2">
               <button
                 type="button"
                 aria-label="Anterior"
@@ -199,7 +201,7 @@ export function NowPlayingBar({
               </button>
             </div>
 
-            <div className="flex w-full items-center gap-2">
+            <div className="now-playing-seek flex w-full items-center gap-2">
               <span
                 data-testid="now-playing-time"
                 className="inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-text-muted"
@@ -222,22 +224,23 @@ export function NowPlayingBar({
                   </>
                 )}
               </span>
-              <input
-                type="range"
+              <WakeVolumeSlider
+                value={sliderValue}
+                ariaLabel="Progresso da faixa"
                 min={0}
                 max={duration > 0 ? duration : 0}
                 step={1}
-                value={sliderValue}
                 disabled={duration <= 0 || status === "offline"}
-                aria-label="Progresso da faixa"
-                {...seekHandlers}
-                className="h-2 min-h-[24px] w-full min-w-0 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-45"
+                onRangeChange={onSeekChange}
+                kind="seek"
+                {...seekPointerHandlers}
+                className="w-full min-w-0"
               />
             </div>
           </div>
 
           {/* Right: repeat, random, volume, queue */}
-          <div className="order-2 flex shrink-0 items-center gap-1 md:order-3">
+          <div className="now-playing-actions order-2 flex shrink-0 items-center gap-1 md:order-3">
             <button
               type="button"
               aria-label="Repetir"
@@ -267,7 +270,7 @@ export function NowPlayingBar({
               <Shuffle size={17} />
             </button>
 
-            <div className="hidden items-center gap-1 sm:flex">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 aria-label={isMuted ? "Ativar som" : "Silenciar"}
@@ -277,15 +280,12 @@ export function NowPlayingBar({
               >
                 {isMuted ? <VolumeX size={17} /> : <Volume2 size={17} />}
               </button>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={1}
+              <WakeVolumeSlider
                 value={volume}
-                aria-label="Volume"
-                onChange={(e) => onSetVolume(Number(e.target.value))}
-                className="h-2 min-h-[24px] w-20 cursor-pointer accent-accent"
+                ariaLabel="Volume"
+                onChange={onSetVolume}
+                density="compact"
+                className="w-20 shrink-0"
               />
             </div>
 

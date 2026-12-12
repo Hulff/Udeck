@@ -180,6 +180,11 @@ afterEach(() => {
 });
 
 describe("libraryViews pure helpers", () => {
+  it("uses a localized mock reason for duplicate recommendations", async () => {
+    const groups = await mockEngine.listDuplicates();
+    expect(groups[0]?.verdict?.reason).toBe("A maior taxa de bits vence.");
+  });
+
   it("computes missing tag fields and tooltip", () => {
     const t = makeTrack({
       id: "m1",
@@ -539,7 +544,7 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     await screen.findByText("Faixa Grade 1");
     fireEvent.click(screen.getByRole("button", { name: "Grade" }));
 
-    // 1280px -> 5 columns; 7 items -> filler spans 3
+    // The download action stays one card wide at every grid size.
     const grid = document.querySelector(".library-grid") as HTMLElement;
     expect(grid.style.gridTemplateColumns).toMatch(/^repeat\(5, minmax\(0(px)?, 1fr\)\)$/);
     expect(document.querySelector(".library-grid-cover-wrap")).not.toBeNull();
@@ -547,7 +552,7 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     expect(screen.getByText("7 de 7 faixas")).toBeInTheDocument();
 
     const filler = screen.getByRole("button", { name: /Baixar música/i });
-    expect(filler).toHaveStyle({ gridColumn: "span 3" });
+    expect(filler).toHaveStyle({ gridColumn: "span 1" });
 
     // Resize to 1000px -> 4 columns; 7 items -> filler spans 1
     act(() => {
@@ -556,12 +561,12 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     expect(grid.style.gridTemplateColumns).toMatch(/^repeat\(4, minmax\(0(px)?, 1fr\)\)$/);
     expect(screen.getByRole("button", { name: /Baixar música/i })).toHaveStyle({ gridColumn: "span 1" });
 
-    // Resize to 750px -> 3 columns; 7 items -> filler spans 2
+    // Resize to 750px -> 3 columns; the action remains one card wide.
     act(() => {
       setViewportWidth(750);
     });
     expect(grid.style.gridTemplateColumns).toMatch(/^repeat\(3, minmax\(0(px)?, 1fr\)\)$/);
-    expect(screen.getByRole("button", { name: /Baixar música/i })).toHaveStyle({ gridColumn: "span 2" });
+    expect(screen.getByRole("button", { name: /Baixar música/i })).toHaveStyle({ gridColumn: "span 1" });
 
     // Resize to 500px -> 2 columns; 7 items -> filler spans 1
     act(() => {
@@ -626,7 +631,7 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     });
     expect(screen.getByText("223 de 223 faixas")).toBeInTheDocument();
     // 223 % 5 === 3 -> filler spans 2
-    expect(screen.getByRole("button", { name: /Baixar música/i })).toHaveStyle({ gridColumn: "span 2" });
+    expect(screen.getByRole("button", { name: /Baixar música/i })).toHaveStyle({ gridColumn: "span 1" });
   });
 
   it("Apagar flow: opens Plan Card without deleting first, removes on Confirmar, supports Undo and bulk Apagar", async () => {

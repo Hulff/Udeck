@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
+import { WakeVolumeSlider } from "./WakeVolumeSlider";
 import {
   computeDisplayedElapsed,
   getPlayerSongId,
@@ -80,6 +81,7 @@ export function PlayerView({
   const lastNonZeroVolumeRef = useRef<number>(78);
   const clock = usePlaybackClock();
   const seekHandlers = useSeekSlider(clock, onSeek);
+  const { onChange: onSeekChange, ...seekPointerHandlers } = seekHandlers;
 
   useEffect(() => {
     playbackClockStore.syncSnapshot(state);
@@ -303,16 +305,17 @@ export function PlayerView({
 
           {/* Seek bar */}
           <div className="grid w-full gap-1.5">
-            <input
-              type="range"
+            <WakeVolumeSlider
+              value={sliderValue}
               min={0}
               max={duration > 0 ? duration : 0}
               step={1}
-              value={sliderValue}
               disabled={duration <= 0}
-              aria-label="Progresso da faixa"
-              {...seekHandlers}
-              className="h-2 min-h-[24px] w-full cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-45"
+              ariaLabel="Progresso da faixa"
+              onRangeChange={onSeekChange}
+              kind="seek"
+              {...seekPointerHandlers}
+              className="wake-seek w-full"
             />
             <div className="flex items-center justify-between text-[12px] tabular-nums text-text-muted">
               <span data-testid="player-elapsed">{formatClock(displayedElapsed)}</span>
@@ -378,15 +381,11 @@ export function PlayerView({
               >
                 {isMuted ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
               </button>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={1}
+              <WakeVolumeSlider
                 value={volume}
-                aria-label="Volume"
-                onChange={(e) => onVolumeChange(Number(e.target.value))}
-                className="h-2 min-h-[24px] w-full min-w-0 cursor-pointer accent-accent"
+                ariaLabel="Volume"
+                onChange={onVolumeChange}
+                className="w-full min-w-0"
               />
               <span className="w-9 shrink-0 text-right text-[12px] tabular-nums text-text-muted">
                 {volume}%

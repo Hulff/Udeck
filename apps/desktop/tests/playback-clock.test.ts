@@ -104,6 +104,7 @@ describe("playbackClock and playback time formatting", () => {
     expect(computeDisplayedElapsed(pureSnap, 3250)).toBe(12.25);
 
     const noop = () => {};
+    const setVolumeSpy = vi.fn();
     const state = makePlayerState({ status: "play", elapsedSec: 10, durationSec: 200 });
     const queue = makeQueue();
     const tracksById = makeTracksMap();
@@ -119,7 +120,7 @@ describe("playbackClock and playback time formatting", () => {
           onPrev: noop,
           onNext: noop,
           onSeek: noop,
-          onSetVolume: noop,
+          onSetVolume: setVolumeSpy,
           onToggleRepeat: noop,
           onToggleRandom: noop,
           onOpenQueue: noop,
@@ -134,7 +135,7 @@ describe("playbackClock and playback time formatting", () => {
           onNext: noop,
           onPrev: noop,
           onSeek: noop,
-          onVolumeChange: noop,
+          onVolumeChange: setVolumeSpy,
           onToggleRepeat: noop,
           onToggleRandom: noop,
           onToggleConsume: noop,
@@ -146,6 +147,12 @@ describe("playbackClock and playback time formatting", () => {
         }),
       ),
     );
+
+    const volumeSliders = screen.getAllByRole("slider", { name: "Volume" });
+    expect(volumeSliders).toHaveLength(2);
+    fireEvent.change(volumeSliders[0], { target: { value: "40" } });
+    fireEvent.change(volumeSliders[1], { target: { value: "65" } });
+    expect(setVolumeSpy.mock.calls).toEqual([[40], [65]]);
 
     // Only one shared 500ms interval across both subscribed components
     expect(vi.getTimerCount()).toBe(1);

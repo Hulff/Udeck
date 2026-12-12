@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AlbumTrackItem, DownloadJob, IntentEngineMode, ModelStatus } from "@udeck/contracts";
+import type { AlbumTrackItem, DownloadJob, IntentEngineMode, ModelStatus, SearchResult } from "@udeck/contracts";
 import { App } from "../src/App";
+import { INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY, intentExplanationLanguage } from "../src/lib/intentSummary";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "../src/components/ai-elements/reasoning";
 import { Source, Sources, SourcesContent, SourcesTrigger } from "../src/components/ai-elements/sources";
 import { mockEngine, type PrototypeEngine } from "../src/mockEngine";
@@ -74,7 +75,7 @@ function makeTestEngine(
     required_free_ram_mb: 757,
     free_ram_mb: 4096,
     can_load: true,
-    target_ctx: 768,
+    target_ctx: 1024,
     download_progress_pct: null,
     intent_llm_enabled: false,
     intent_mode: "quick",
@@ -585,6 +586,31 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     await waitFor(() => expect(container.querySelector(".mock-hint")?.textContent).toBe("API local · Quick"));
   });
 
+  it("persists the explicit PT/EN explanation language choice across app reloads", async () => {
+    const { engine } = makeTestEngine([]);
+    const parseIntentSpy = vi.fn(engine.parseIntent.bind(engine));
+    engine.parseIntent = parseIntentSpy;
+    const firstMount = render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+
+    const languageSelect = await screen.findByRole("combobox", { name: "Idioma das explicações de intenção" });
+    expect(languageSelect).toHaveValue(intentExplanationLanguage(navigator.languages?.[0] ?? navigator.language));
+    fireEvent.change(languageSelect, { target: { value: "en" } });
+    expect(window.localStorage.getItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY)).toBe("en");
+    firstMount.unmount();
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+    expect(await screen.findByRole("combobox", { name: "Idioma das explicações de intenção" })).toHaveValue("en");
+    fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
+    const composer = screen.getByLabelText("Mensagem");
+    fireEvent.change(composer, { target: { value: "Adele Hello" } });
+    fireEvent.submit(composer.closest("form")!);
+    await waitFor(() =>
+      expect(parseIntentSpy).toHaveBeenCalledWith(expect.objectContaining({ language: "en" }), expect.anything()),
+    );
+  });
+
   it("keeps Quick pressed and shows a friendly notice when clicking Hybrid or LLM in API mode with model uninstalled", async () => {
     const { engine, setIntentModeSpy } = makeTestEngine([], {
       installed: false,
@@ -972,9 +998,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       );
       expect(getCandidateEmbedSpy).not.toHaveBeenCalled();
       const firstAudio = await screen.findByTestId("candidate-audio-preview");
-      expect(firstAudio).toHaveAttribute("controls");
       expect(firstAudio).toHaveAttribute("preload", "metadata");
       expect(firstAudio).toHaveAttribute("src", "blob:http://localhost/audio-1");
+      expect(screen.getByRole("slider", { name: "Progresso da prévia de áudio" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Tocar prévia" })).toBeInTheDocument();
 
       // Toggle to video mode -> shows iframe and revokes blob URL
       const videoToggleBtn = screen.getByRole("button", { name: "Ver vídeo no YouTube" });
@@ -1069,8 +1096,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
       const planDialog = await screen.findByRole("dialog", { name: "Confirmar download" });
       const audio = await within(planDialog).findByTestId("candidate-audio-preview");
-      expect(audio).toHaveAttribute("controls");
       expect(audio).toHaveAttribute("src", "blob:http://localhost/plan-audio-1");
+      expect(within(planDialog).getByRole("slider", { name: "Progresso da prévia de áudio" })).toBeInTheDocument();
+      expect(within(planDialog).getByRole("button", { name: "Tocar prévia" })).toBeInTheDocument();
 
       // Can switch to YouTube video and back
       fireEvent.click(within(planDialog).getByRole("button", { name: "Ver vídeo no YouTube" }));
@@ -1634,7 +1662,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
   });
 
   it("renders collapsible Reasoning (open while streaming, auto-collapsed when done, manual toggle) and Sources discriminating YouTube vs MusicBrainz", async () => {
-    // 1. Standalone Reasoning lifecycle: streaming -> open ("Pensando..."), done -> auto-collapsed ("Pensou por Xs"), manual toggle
+    // 1. Standalone Reasoning lifecycle: streaming -> open ("Pensando…"), done -> auto-collapsed with measured time, manual toggle
     const { rerender } = render(
       <Reasoning isStreaming={true} durationMs={2400}>
         <ReasoningTrigger />
@@ -1644,9 +1672,14 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     const trigger = screen.getByTestId("ai-reasoning-trigger");
     expect(trigger.className).toContain("min-h-[44px]");
-    expect(trigger).toHaveTextContent("Pensando...");
+    expect(trigger).toHaveTextContent("Pensando…");
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger.querySelector('[data-slot="trace-line"]')).toHaveAttribute("data-status", "running");
+    expect(trigger.querySelector("svg")).toHaveClass("animate-spin");
     expect(screen.getByText("Analisando intenção de álbum sem caminhos locais.")).toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
 
     rerender(
       <Reasoning isStreaming={false} durationMs={2400}>
@@ -1655,8 +1688,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       </Reasoning>,
     );
 
-    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
-    expect(trigger).toHaveTextContent("Pensou por 2s");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(within(trigger).getByText("Pensou")).toBeInTheDocument();
+    expect(within(trigger).getByText("2,4 s")).toBeInTheDocument();
+    expect(trigger.querySelector("svg")).not.toHaveClass("motion-safe:animate-spin");
     expect(screen.queryByText("Analisando intenção de álbum sem caminhos locais.")).not.toBeInTheDocument();
 
     fireEvent.click(trigger);
@@ -1690,6 +1725,26 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(screen.queryByText(/youtube\.com|youtu\.be|watch\?v=/)).not.toBeInTheDocument();
   });
 
+  it("treats defaultOpen as an initial preference and still collapses after a run", () => {
+    const { rerender } = render(
+      <Reasoning isStreaming defaultOpen>
+        <ReasoningTrigger />
+        <ReasoningContent>Evento de teste.</ReasoningContent>
+      </Reasoning>,
+    );
+    const trigger = screen.getByTestId("ai-reasoning-trigger");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    rerender(
+      <Reasoning isStreaming={false} defaultOpen>
+        <ReasoningTrigger />
+        <ReasoningContent>Evento de teste.</ReasoningContent>
+      </Reasoning>,
+    );
+
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("keeps model reasoning hidden and shows discriminated Sources for YouTube search, MusicBrainz album, and fallback cascade", async () => {
     const { engine, searchSpy } = makeTestEngine([]);
     const parseIntentSpy = vi
@@ -1704,6 +1759,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         clarification: null,
         clarification_options: [],
         fallback_notice: null,
+        explanation_event: {
+          type: "intent_explained" as const,
+          payload: { source: "local_model" as const, sentences: ["Você pediu para buscar uma música. Entendi música “Under Pressure”."] },
+        },
         reasoning: "Consulta direta de faixa única para Queen.",
         reasoning_duration_ms: 1800,
       })
@@ -1717,6 +1776,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         clarification: null,
         clarification_options: [],
         fallback_notice: null,
+        explanation_event: {
+          type: "intent_explained" as const,
+          payload: { source: "local_model" as const, sentences: ["Tipo de pedido: baixar um álbum.", "Artista: “Polyphia”.", "Álbum: “BE NOT AFRAID”."] },
+        },
         reasoning: "Pedido explícito de álbum completo.",
         reasoning_duration_ms: 3100,
       })
@@ -1756,18 +1819,27 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.submit(input.closest("form")!);
 
     expect(await screen.findByText("Under Pressure Official Audio")).toBeInTheDocument();
-    expect(screen.queryByTestId("ai-reasoning-trigger")).not.toBeInTheDocument();
     expect(screen.queryByText("Consulta direta de faixa única para Queen.")).not.toBeInTheDocument();
     const firstSummary = screen.getByTestId("action-summary");
-    expect(firstSummary).toHaveAttribute("open");
-    expect(within(firstSummary).getByText("Origem da interpretação: modelo local")).toBeInTheDocument();
-    expect(within(firstSummary).getByText("Under Pressure")).toBeInTheDocument();
+    const firstReasoningTrigger = within(firstSummary).getByTestId("ai-reasoning-trigger");
+    await waitFor(() => {
+      expect(firstReasoningTrigger).toHaveTextContent("Pensou");
+      expect(within(firstSummary).getByTestId("call-chip")).toHaveAttribute("data-status", "completed");
+      expect(firstReasoningTrigger).toHaveAttribute("aria-expanded", "false");
+    });
+    fireEvent.click(firstReasoningTrigger);
+    expect(firstSummary.className).not.toMatch(/border|bg-surface/);
+    expect(within(firstSummary).getByText("Fonte: modelo local")).toBeInTheDocument();
+    expect(within(firstSummary).getByText("Você pediu para buscar uma música. Entendi música “Under Pressure”.")).toBeInTheDocument();
     expect(within(firstSummary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
     expect(within(firstSummary).getByText(/Comparei com a biblioteca/)).toBeInTheDocument();
     expect(within(firstSummary).getByText(/0 resultados têm correspondência parecida/)).toBeInTheDocument();
 
     const intentCallsBeforeCorrection = parseIntentSpy.mock.calls.length;
-    fireEvent.change(within(firstSummary).getByRole("textbox", { name: "Corrigir Faixa" }), {
+    const correctionChip = within(firstSummary).getByTestId("intent-summary-edit-toggle");
+    expect(correctionChip.className).toContain("min-h-[44px]");
+    fireEvent.click(correctionChip);
+    fireEvent.change(within(firstSummary).getByRole("textbox", { name: "Novo valor para Faixa" }), {
       target: { value: "Under Pressure remasterizada" },
     });
     fireEvent.click(within(firstSummary).getByRole("button", { name: "Aplicar" }));
@@ -1786,7 +1858,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     const albumDialog = await screen.findByRole("dialog", { name: "BE NOT AFRAID" });
     const albumSummary = screen.getAllByTestId("action-summary").at(-1)!;
-    expect(within(albumSummary).getByText(/Consultei o catálogo de álbuns/)).toBeInTheDocument();
+    const albumReasoningTrigger = within(albumSummary).getByTestId("ai-reasoning-trigger");
+    await waitFor(() => expect(albumReasoningTrigger).toHaveAttribute("aria-expanded", "false"));
+    fireEvent.click(albumReasoningTrigger);
+    expect(await within(albumSummary).findByText(/Consultei o catálogo de álbuns/)).toBeInTheDocument();
     expect(within(albumSummary).getByText(/Montei um plano/)).toBeInTheDocument();
     fireEvent.click(within(albumDialog).getByText("Cancelar"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -1802,7 +1877,6 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.submit(input.closest("form")!);
 
     expect(await screen.findByText("Música Eletrônica Mix")).toBeInTheDocument();
-    expect(screen.queryByTestId("ai-reasoning-trigger")).not.toBeInTheDocument();
     expect(screen.queryByText("Raciocínio parcial antes do fallback.")).not.toBeInTheDocument();
     const allSourcesTriggers = screen.getAllByTestId("ai-sources-trigger");
     const turn3SourcesTrigger = allSourcesTriggers[allSourcesTriggers.length - 1];
@@ -1840,9 +1914,14 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       clarification: null,
       clarification_options: [],
       fallback_notice: null,
+      explanation_event: {
+        type: "intent_explained",
+        payload: { source: "rules", sentences: ["Você pediu para buscar uma música. Entendi artista “Adele” e música “Hello”."] },
+      },
     });
     engine.parseIntent = parseIntentSpy;
 
+    window.localStorage.setItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY, "en");
     render(<App initialEngineMode="demo" engineOverride={engine} />);
     const quickButton = await screen.findByTestId("intent-mode-quick");
     expect(quickButton).toHaveAttribute("aria-pressed", "true");
@@ -1853,12 +1932,85 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     expect(await screen.findByText("Adele Hello Official Audio")).toBeInTheDocument();
     const summary = screen.getByTestId("action-summary");
-    expect(within(summary).getByText("Origem da interpretação: regras locais")).toBeInTheDocument();
-    expect(within(summary).getByText("Adele")).toBeInTheDocument();
-    expect(within(summary).getByText("Hello")).toBeInTheDocument();
+    const trigger = within(summary).getByTestId("ai-reasoning-trigger");
+    expect(trigger).toHaveTextContent("Pensou");
+    expect(within(summary).getByTestId("call-chip")).toHaveAttribute("data-status", "completed");
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
+    fireEvent.click(trigger);
+    expect(await within(summary).findByText("Interpretei com regras locais")).toBeInTheDocument();
+    expect(within(summary).getByText("Você pediu para buscar uma música. Entendi artista “Adele” e música “Hello”.")).toBeInTheDocument();
     expect(within(summary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
     expect(parseIntentSpy).toHaveBeenCalledTimes(1);
+    expect(parseIntentSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ language: "en" }),
+      expect.anything(),
+    );
     expect(searchSpy).toHaveBeenCalledWith("Adele Hello", 3, expect.anything(), undefined, expect.anything());
+  });
+
+  it("reveals real activity events while processing with the model off, then collapses with measured elapsed time", async () => {
+    const { engine } = makeTestEngine([], {
+      installed: false,
+      intent_llm_enabled: false,
+      intent_mode: "quick",
+    });
+    engine.parseIntent = vi.fn().mockResolvedValue({
+      intent: "search_track",
+      slots: { artist: "Adele", track: "Hello" },
+      source: "rules",
+      mode: null,
+      inferred_slots: [],
+      needs_choice: [],
+      clarification: null,
+      clarification_options: [],
+      fallback_notice: null,
+      explanation_event: {
+        type: "intent_explained",
+        payload: { source: "rules", sentences: ["Você pediu para buscar uma música. Entendi artista “Adele” e música “Hello”."] },
+      },
+    });
+    let resolveSearch!: (rows: SearchResult[]) => void;
+    engine.search = vi.fn(() => new Promise<SearchResult[]>((resolve) => { resolveSearch = resolve; }));
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    const input = screen.getByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Adele Hello" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const summary = await screen.findByTestId("action-summary");
+    const trigger = within(summary).getByTestId("ai-reasoning-trigger");
+    await waitFor(() => expect(trigger).toHaveTextContent("Pensando…"));
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(within(summary).getByText("Interpretei com regras locais")).toBeInTheDocument();
+    expect(within(summary).getByText("Fonte: regras")).toBeInTheDocument();
+    expect(within(summary).getByText("Você pediu para buscar uma música. Entendi artista “Adele” e música “Hello”.")).toBeInTheDocument();
+    expect(within(summary).queryByText(/Consultei o catálogo de faixas/)).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveSearch([{
+        id: "adele-hello",
+        title: "Adele Hello Official Audio",
+        channel: "Adele",
+        duration_sec: 295,
+        url: "https://example.test/adele-hello",
+        thumbnail_url: null,
+        similar_in_library: true,
+        similar_track_title: "Hello",
+      }]);
+    });
+
+    expect(await screen.findByText("Adele Hello Official Audio")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Pensou");
+      expect(within(trigger).getByTestId("call-chip")).toHaveAttribute("data-status", "completed");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    });
+    fireEvent.click(trigger);
+    expect(within(summary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
+    expect(within(summary).getByText(/Comparei com a biblioteca/)).toBeInTheDocument();
+    const steps = within(summary).getAllByRole("listitem");
+    expect(steps.length).toBeGreaterThanOrEqual(3);
+    steps.forEach((step) => expect(step).toHaveTextContent(/\d+ ms|\d+,\d{2} s/));
   });
 
   it("shows only a successful rules intent when the catalog search fails", async () => {
@@ -1873,6 +2025,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       clarification: null,
       clarification_options: [],
       fallback_notice: null,
+      explanation_event: {
+        type: "intent_explained",
+        payload: { source: "rules", sentences: ["Você pediu para buscar uma música. Não encontrei um artista separado, então vou buscar só pelo título “<img src=x onerror=alert(1)>”."] },
+      },
       reasoning: "Esse raciocínio nunca deve aparecer.",
     });
     engine.search = vi.fn().mockRejectedValue(new Error("falha no catálogo"));
@@ -1883,8 +2039,11 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.submit(input.closest("form")!);
 
     const summary = await screen.findByTestId("action-summary");
-    expect(within(summary).getByText("Origem da interpretação: regras locais")).toBeInTheDocument();
-    expect(within(summary).getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
+    const trigger = within(summary).getByTestId("ai-reasoning-trigger");
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
+    fireEvent.click(trigger);
+    expect(within(summary).getByText("Fonte: regras")).toBeInTheDocument();
+    expect(within(summary).getByText("Você pediu para buscar uma música. Não encontrei um artista separado, então vou buscar só pelo título “<img src=x onerror=alert(1)>”.")).toBeInTheDocument();
     expect(summary.querySelector("img")).toBeNull();
     expect(within(summary).queryByText(/Consultei o catálogo/)).not.toBeInTheDocument();
     expect(within(summary).queryByText(/Comparei com a biblioteca/)).not.toBeInTheDocument();
