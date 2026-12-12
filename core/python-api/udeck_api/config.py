@@ -71,10 +71,43 @@ def _default_model_dir() -> Path:
     env_dir = os.environ.get("UDECK_MODEL_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser()
-    bundled_dir = REPO_ROOT / "packages" / "llm-assets" / "model"
-    if (bundled_dir / "udeck-intent-0.6b-Q4_K_M.gguf").is_file():
-        return bundled_dir
+    bundled_model = _bundled_model_file()
+    if bundled_model is not None:
+        return bundled_model.parent
     return Path("~/.cache/udeck/models").expanduser()
+
+
+def _bundled_model_file() -> Path | None:
+    bundled_dir = REPO_ROOT / "packages" / "llm-assets" / "model"
+    for filename in (
+        "udeck-qwen3-0.6b-q8_0.gguf",
+        "udeck-intent-0.6b-Q4_K_M.gguf",
+    ):
+        preferred = bundled_dir / filename
+        if preferred.is_file():
+            return preferred
+    candidates = sorted(bundled_dir.glob("*.gguf")) if bundled_dir.is_dir() else []
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _default_model_filename() -> str:
+    configured = os.environ.get("UDECK_MODEL_FILE", "").strip()
+    if configured:
+        return configured
+    bundled_model = _bundled_model_file()
+    return bundled_model.name if bundled_model else "udeck-intent-0.6b-Q4_K_M.gguf"
+
+
+def _default_model_name() -> str:
+    configured = os.environ.get("UDECK_MODEL_NAME", "").strip()
+    if configured:
+        return configured
+    bundled_model = _bundled_model_file()
+    return (
+        bundled_model.stem.lower()
+        if bundled_model is not None
+        else "udeck-intent-0.6b-q4_k_m"
+    )
 
 
 @dataclass
@@ -101,8 +134,8 @@ class AppConfig:
     llm_port: int = field(default_factory=lambda: _env_int("UDECK_LLM_PORT", 8080))
     llm_assets_dir: Path = field(default_factory=lambda: REPO_ROOT / "packages" / "llm-assets")
     model_dir: Path = field(default_factory=_default_model_dir)
-    model_name: str = field(default_factory=lambda: os.environ.get("UDECK_MODEL_NAME", "udeck-intent-0.6b-q4_k_m"))
-    model_filename: str = field(default_factory=lambda: os.environ.get("UDECK_MODEL_FILE", "udeck-intent-0.6b-Q4_K_M.gguf"))
+    model_name: str = field(default_factory=_default_model_name)
+    model_filename: str = field(default_factory=_default_model_filename)
     model_url: str = field(
         default_factory=lambda: os.environ.get(
             "UDECK_MODEL_URL",

@@ -13,7 +13,7 @@ function makeStatus(overrides: Partial<ModelStatus> = {}): ModelStatus {
     required_free_ram_mb: 757,
     free_ram_mb: 4096,
     can_load: true,
-    target_ctx: 768,
+    target_ctx: 1024,
     download_progress_pct: null,
     intent_llm_enabled: false,
     llama_server_available: true,

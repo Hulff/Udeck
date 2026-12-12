@@ -1020,8 +1020,8 @@ class LlmRuntime:
 
     def _is_finetuned_intent_model(self) -> bool:
         return (
-            "udeck-intent" in self.config.model_name.lower()
-            or "udeck-intent" in self.config.model_filename.lower()
+            self.config.model_name.lower().startswith("udeck-")
+            or self.config.model_filename.lower().startswith("udeck-")
         )
 
     def delete_model(self) -> dict[str, Any]:

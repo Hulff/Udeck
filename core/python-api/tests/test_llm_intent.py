@@ -386,6 +386,29 @@ def test_default_config_autodiscovers_bundled_model_and_protects_delete(tmp_path
     assert after_del["installed"] is True
 
 
+def test_default_config_imports_updated_bundled_q8_model(tmp_path: Path, monkeypatch) -> None:
+    from udeck_api import config as config_module
+
+    monkeypatch.delenv("UDECK_MODEL_DIR", raising=False)
+    monkeypatch.delenv("UDECK_MODEL_NAME", raising=False)
+    monkeypatch.delenv("UDECK_MODEL_FILE", raising=False)
+
+    fake_repo_root = tmp_path / "repo"
+    bundled_model = fake_repo_root / "packages" / "llm-assets" / "model" / "udeck-qwen3-0.6b-q8_0.gguf"
+    bundled_model.parent.mkdir(parents=True)
+    bundled_model.write_bytes(b"fake q8 gguf")
+    monkeypatch.setattr(config_module, "REPO_ROOT", fake_repo_root)
+
+    cfg = AppConfig(
+        token="tok",
+        data_dir=tmp_path / "data",
+        music_dir=tmp_path / "music",
+    )
+    assert cfg.model_path == bundled_model
+    assert cfg.model_name == "udeck-qwen3-0.6b-q8_0"
+    assert llm_runtime.LlmRuntime(cfg)._is_finetuned_intent_model() is True
+
+
 def test_finetuned_model_prompt_format_and_v130_intent_parsing(tmp_path: Path, monkeypatch) -> None:
     model_dir = tmp_path / "models"
     model_dir.mkdir(parents=True, exist_ok=True)
