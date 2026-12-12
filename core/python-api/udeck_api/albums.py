@@ -591,6 +591,8 @@ class MusicBrainzClient:
         if not refresh:
             cached = self.db.get_album_cache(cache_key)
             if cached is not None:
+                if self.diagnostic_enabled:
+                    logger.info("musicbrainz album_search cache_hit=true candidates=%d", len(cached.get("candidates", [])))
                 return {**cached, "cached": True}
 
         diag_queries: list[str] = []
@@ -692,10 +694,8 @@ class MusicBrainzClient:
 
         if self.diagnostic_enabled:
             logger.info(
-                "album_search album=%r artist=%r queries=%s merged=%d candidates=%d other=%d",
-                album_clean,
-                artist_clean or None,
-                diag_queries,
+                "musicbrainz album_search cache_hit=false requests=%d merged=%d candidates=%d other=%d",
+                len(diag_queries),
                 len(merged),
                 len(candidates),
                 len(other_candidates),

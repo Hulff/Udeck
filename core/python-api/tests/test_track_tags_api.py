@@ -482,8 +482,9 @@ def test_labels_suggest_and_reconcile_preservation(tmp_path: Path) -> None:
         assert refreshed["file_size_bytes"] == s1_path.stat().st_size
 
 
-def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(tmp_path: Path, monkeypatch) -> None:
-    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music")
+def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(tmp_path: Path, monkeypatch, caplog) -> None:
+    caplog.set_level("INFO")
+    cfg = AppConfig(token="tok", data_dir=tmp_path / "data", music_dir=tmp_path / "music", diagnostic_intent_log=True)
     app = create_app(cfg)
     audio = _seed_audio_track(
         app, "mb-existing.mp3", "mp3", tid="mb-existing", title="Título antigo",
@@ -517,6 +518,11 @@ def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(
     headers = {"Authorization": "Bearer tok"}
 
     with TestClient(app) as client:
+        headers = {"Authorization": "Bearer tok"}
+        assert client.get("/api/settings/musicbrainz-debug", headers=headers).json() == {"enabled": False}
+        assert client.post("/api/settings/musicbrainz-debug", json={"enabled": True}, headers=headers).json() == {"enabled": True}
+        assert app.state.albums.diagnostic_enabled is True
+        assert app.state.db.get_setting("musicbrainz_debug_enabled") == "true"
         suggestion = client.get("/api/tracks/mb-existing/musicbrainz-suggestion", headers=headers)
         assert suggestion.status_code == 200
         data = suggestion.json()
@@ -526,6 +532,7 @@ def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(
         assert data["after"]["year"] == 2020
         assert data["patch"]["trackNumber"] == 2
         assert "coverRef" in data["patch"]
+        assert "musicbrainz suggestion matched=True reason=matched count=1" in caplog.text
         assert app.state.db.get_track("mb-existing")["year"] == 2001  # preview itself makes no changes
         assert covers.read_embedded_cover(audio) == ("image/jpeg", old_cover)
 
@@ -533,6 +540,9 @@ def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(
         assert applied.status_code == 200
         assert _read_audio_tags(audio)["year"] == 2020
         assert covers.read_embedded_cover(audio) is not None
+        assert client.post("/api/settings/musicbrainz-debug", json={"enabled": False}, headers=headers).json() == {"enabled": False}
+        assert app.state.albums.diagnostic_enabled is False
+        assert app.state.db.get_setting("musicbrainz_debug_enabled") == "false"
         latest = client.get("/api/activity", headers=headers).json()[0]
         assert latest["action"] == "write_tags"
         undone = client.post("/api/activity/undo", json={"activity_id": latest["id"]}, headers=headers)

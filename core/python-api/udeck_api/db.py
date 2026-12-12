@@ -879,8 +879,27 @@ class Database:
                             clean_step = {"key": step["key"], "label": label[:120]}
                             if isinstance(detail, str):
                                 clean_step["detail"] = detail[:160]
+                            step_duration = step.get("durationMs")
+                            if isinstance(step_duration, int) and not isinstance(step_duration, bool) and step_duration >= 0:
+                                clean_step["durationMs"] = step_duration
                             steps.append(clean_step)
-                clean_msg["actionSummary"] = {"chips": chips, "steps": steps}
+                clean_summary: dict[str, Any] = {"chips": chips, "steps": steps}
+                explanation_event = summary.get("explanationEvent")
+                if isinstance(explanation_event, dict) and explanation_event.get("type") == "intent_explained":
+                    payload = explanation_event.get("payload")
+                    if isinstance(payload, dict) and payload.get("source") in {"rules", "local_model"}:
+                        raw_sentences = payload.get("sentences")
+                        if isinstance(raw_sentences, list):
+                            sentences = [item[:500] for item in raw_sentences[:20] if isinstance(item, str) and item.strip()]
+                            if sentences:
+                                clean_summary["explanationEvent"] = {
+                                    "type": "intent_explained",
+                                    "payload": {"source": payload["source"], "sentences": sentences},
+                                }
+                duration_ms = summary.get("durationMs")
+                if isinstance(duration_ms, int) and not isinstance(duration_ms, bool) and duration_ms >= 0:
+                    clean_summary["durationMs"] = duration_ms
+                clean_msg["actionSummary"] = clean_summary
             kept.append(clean_msg)
         if max_messages > 0 and len(kept) > max_messages:
             kept = kept[-max_messages:]

@@ -25,22 +25,29 @@ def is_clear_download_match(job: dict[str, Any]) -> bool:
     )
 
 
-def find_existing_track_match(track: dict[str, Any], album_client: Any) -> dict[str, Any] | None:
+def find_existing_track_match(
+    track: dict[str, Any], album_client: Any, diagnostics: list[tuple[str, int]] | None = None
+) -> dict[str, Any] | None:
     """Resolve an existing file only when a unique release, track, artist and duration agree."""
     album = str(track.get("album") or "").strip()
     artist = str(track.get("album_artist") or track.get("artist") or "").strip()
     title = str(track.get("title") or "").strip()
     duration = int(track.get("duration_sec") or 0)
     if not (album and artist and title and duration > 0):
+        if diagnostics is not None:
+            diagnostics.append(("incomplete_local_metadata", 0))
         return None
 
     result = album_client.search_albums(album, artist=artist, limit=5)
+    candidates_found = len(result.get("candidates", []))
     candidates = [
         c for c in result.get("candidates", [])
         if float(c.get("title_similarity") or 0) >= 98
         and _same_name(c.get("artist"), artist)
     ]
     if len(candidates) != 1:
+        if diagnostics is not None:
+            diagnostics.append(("no_unique_album_match", candidates_found))
         return None
     candidate = candidates[0]
     release = album_client.get_album_tracks(str(candidate.get("id") or ""))
@@ -53,6 +60,8 @@ def find_existing_track_match(track: dict[str, Any], album_client: Any) -> dict[
             continue
         matches.append(item)
     if len(matches) != 1:
+        if diagnostics is not None:
+            diagnostics.append(("no_unique_track_duration_match", len(matches)))
         return None
 
     item = matches[0]
@@ -60,7 +69,11 @@ def find_existing_track_match(track: dict[str, Any], album_client: Any) -> dict[
     release_id = str(release.get("release_id") or "")
     recording_id = str(item.get("recording_id") or "")
     if not (release_group_id and release_id and recording_id):
+        if diagnostics is not None:
+            diagnostics.append(("missing_catalog_identifiers", 1))
         return None
+    if diagnostics is not None:
+        diagnostics.append(("matched", 1))
     return {
         "release_group_id": release_group_id,
         "release_id": release_id,
