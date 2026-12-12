@@ -96,6 +96,11 @@ function makeMetadataTestEngine(initialTracks: Track[]) {
   return { engine, getTracks: () => tracks };
 }
 
+function setPortugueseLocale() {
+  Object.defineProperty(window.navigator, "language", { configurable: true, value: "pt-BR" });
+  Object.defineProperty(window.navigator, "languages", { configurable: true, value: ["pt-BR"] });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   window.history.replaceState({}, "", "/chat");
@@ -187,6 +192,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
   });
 
   it("shows a MusicBrainz before/after proposal and writes only after explicit confirmation", async () => {
+    setPortugueseLocale();
     const initial: Track[] = [{
       id: "mb-track", path: "Music/MB.mp3", title: "Old Title", artist: "Artist",
       album: "Album", albumArtist: "Artist", year: 2001, trackNumber: 1,
@@ -197,6 +203,8 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     const patch = { title: "New Title", artist: "Artist", album: "Album", year: 2020, trackNumber: 2, coverRef: "data:image/jpeg;base64,AA==" };
     engine.suggestMusicBrainzMetadata = vi.fn(async () => ({
       matched: true,
+      confidence: "medium",
+      attempted: { album_searched: "Album", album_used: "Album", title_similarity: 99.2, local_duration_ms: 180000, catalog_duration_ms: 190000, similar_tracks_found: 1 },
       before: { title: "Old Title", artist: "Artist", album: "Album", year: 2001, trackNumber: 1, hasCover: false },
       after: { title: "New Title", artist: "Artist", album: "Album", year: 2020, trackNumber: 2, hasCover: true },
       patch,
@@ -207,10 +215,75 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
     const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
     fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
-    expect(await within(drawer).findByText("Old Title → New Title")).toBeInTheDocument();
+    const proposalHeadline = await within(drawer).findByTestId("musicbrainz-proposal-headline");
+    expect(within(proposalHeadline).getByText("Dados encontrados no MusicBrainz")).toBeInTheDocument();
+    expect(proposalHeadline).toHaveTextContent("Confiança");
+    expect(proposalHeadline).toHaveTextContent("99.2%");
+    expect(proposalHeadline).toHaveTextContent("10 s");
+    expect(within(drawer).getByText("Old Title")).toHaveClass("line-through");
+    expect(within(drawer).getByText("New Title")).toHaveClass("text-accent");
+    const applyTitle = within(drawer).getByRole("checkbox", { name: "Aplicar Título" });
+    expect(applyTitle).not.toBeChecked();
+    const applyCover = within(drawer).getByRole("checkbox", { name: "Aplicar Capa" });
+    expect(applyCover).toBeChecked();
+    fireEvent.click(applyCover);
+    const applyButton = within(drawer).getByRole("button", { name: "Aplicar 0 alterações" });
+    expect(applyButton).toBeDisabled();
     expect(engine.updateTrackTags).not.toHaveBeenCalled();
-    fireEvent.click(within(drawer).getByRole("button", { name: "Confirmar e aplicar" }));
-    await waitFor(() => expect(engine.updateTrackTags).toHaveBeenCalledWith("mb-track", patch));
+    fireEvent.click(applyTitle);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Aplicar 1 alteração" }));
+    await waitFor(() => expect(engine.updateTrackTags).toHaveBeenCalledWith("mb-track", { title: patch.title }));
+    expect(await within(drawer).findByTestId("musicbrainz-applied")).toHaveTextContent("1 alteração gravada");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Desfazer" }));
+    await waitFor(() => expect(engine.undoActivity).toHaveBeenCalledWith("act-1"));
+  });
+
+  it("prechecks empty fields and submits only selected MusicBrainz values", async () => {
+    setPortugueseLocale();
+    const initial: Track[] = [{
+      id: "mb-empty", path: "Music/Empty.mp3", title: "Same title", artist: "", album: "Album",
+      duration_sec: 180, bitrate_kbps: 192, codec: "mp3", file_size_bytes: 100, has_cover: false,
+      fingerprint: null, is_live: false, status: "present", created_at: 1,
+    }];
+    const { engine } = makeMetadataTestEngine(initial);
+    engine.suggestMusicBrainzMetadata = vi.fn(async () => ({
+      matched: true,
+      before: { title: "Same title", artist: "", album: "Album", hasCover: false },
+      after: { title: "Same title", artist: "New Artist", album: "Album", hasCover: false },
+      patch: { title: "Same title", artist: "New Artist", album: "Album" },
+    }));
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Same title");
+    fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
+    const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
+    expect(await within(drawer).findByRole("checkbox", { name: "Aplicar Artista" })).toBeChecked();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Aplicar 1 alteração" }));
+    await waitFor(() => expect(engine.updateTrackTags).toHaveBeenCalledWith("mb-empty", { artist: "New Artist" }));
+  });
+
+  it("shows the API duration-mismatch reason and both durations", async () => {
+    setPortugueseLocale();
+    const initial: Track[] = [{
+      id: "mb-failure", path: "Music/Long.mp3", title: "Track", artist: "Artist", album: "Album",
+      duration_sec: 180, bitrate_kbps: 192, codec: "mp3", file_size_bytes: 100, has_cover: false,
+      fingerprint: null, is_live: false, status: "present", created_at: 1,
+    }];
+    const { engine } = makeMetadataTestEngine(initial);
+    engine.suggestMusicBrainzMetadata = vi.fn(async () => ({
+      matched: false,
+      failure: { reason: "duration_mismatch", local_duration_ms: 180000, catalog_durations_ms: [210000], similar_tracks_found: 1 },
+      attempted: { album_searched: "Album", similar_tracks_found: 1 },
+    }));
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Track");
+    fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
+    const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
+    expect(await within(drawer).findByTestId("musicbrainz-no-proposal")).toHaveTextContent("180.0 s");
+    expect(within(drawer).getByTestId("musicbrainz-no-proposal")).toHaveTextContent("210.0 s");
   });
 
   it("bulk-edits 6 tracks via diff Plan Card (first 5 + e mais 1) and reverts all 6 with one Undo", async () => {

@@ -161,7 +161,8 @@ export interface LibraryViewProps {
   ) => Promise<LibraryQueryResult>;
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
   suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
-  onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
+  onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<string | null | void>;
+  onUndoTrackTags?: (activityId: string) => Promise<void>;
   onRequestBulkEditPlan: (plan: BulkEditPlan, tracks: Track[]) => void;
   onRequestTrashTracks?: (tracks: Track[]) => void;
   onReplaceTrack?: (track: Track) => void;
@@ -198,6 +199,7 @@ export function LibraryView({
   suggestMetadata,
   suggestMusicBrainzMetadata,
   onSaveTrackTags,
+  onUndoTrackTags,
   onRequestBulkEditPlan,
   onRequestTrashTracks,
   onReplaceTrack,
@@ -1477,6 +1479,7 @@ export function LibraryView({
           suggestMusicBrainzMetadata={suggestMusicBrainzMetadata}
           onClose={() => setEditingTracks(null)}
           onSaveSingle={onSaveTrackTags}
+          onUndoSingle={onUndoTrackTags}
           onRequestBulkConfirm={(plan, targetTracks) => {
             setEditingTracks(null);
             onRequestBulkEditPlan(plan, targetTracks);

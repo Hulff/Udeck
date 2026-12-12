@@ -44,7 +44,7 @@ def _make_audio_fixture(path: Path, fmt: str) -> None:
     )
 
 
-def _make_png_data_uri(width: int = 120, height: int = 80) -> str:
+def _make_png_data_uri(width: int = 120, height: int = 80, color: str = "crimson") -> str:
     proc = subprocess.run(
         [
             "ffmpeg",
@@ -52,7 +52,7 @@ def _make_png_data_uri(width: int = 120, height: int = 80) -> str:
             "-f",
             "lavfi",
             "-i",
-            f"color=c=crimson:s={width}x{height}",
+            f"color=c={color}:s={width}x{height}",
             "-frames:v",
             "1",
             "-f",
@@ -513,7 +513,7 @@ def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(
     fake_albums = FakeAlbums()
     monkeypatch.setattr(app.state.albums, "search_albums", fake_albums.search_albums)
     monkeypatch.setattr(app.state.albums, "get_album_tracks", fake_albums.get_album_tracks)
-    new_cover = base64.b64decode(_make_png_data_uri().split(",", 1)[1])
+    new_cover = base64.b64decode(_make_png_data_uri(color="royalblue").split(",", 1)[1])
     monkeypatch.setattr(covers, "fetch_musicbrainz_cover", lambda release_id, *, user_agent: new_cover)
     headers = {"Authorization": "Bearer tok"}
 
@@ -532,6 +532,11 @@ def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(
         assert data["after"]["year"] == 2020
         assert data["patch"]["trackNumber"] == 2
         assert "coverRef" in data["patch"]
+        assert data["confidence"] == "high"
+        assert data["attempted"]["album_used"] == "Álbum"
+        assert data["attempted"]["title_similarity"] == 100
+        assert data["attempted"]["local_duration_ms"] == 1000
+        assert data["attempted"]["catalog_duration_ms"] == 1000
         assert "musicbrainz suggestion matched=True reason=matched count=1" in caplog.text
         assert app.state.db.get_track("mb-existing")["year"] == 2001  # preview itself makes no changes
         assert covers.read_embedded_cover(audio) == ("image/jpeg", old_cover)
@@ -539,7 +544,10 @@ def test_musicbrainz_suggestion_requires_apply_and_undo_restores_tags_and_cover(
         applied = client.patch("/api/tracks/mb-existing/tags", json=data["patch"], headers=headers)
         assert applied.status_code == 200
         assert _read_audio_tags(audio)["year"] == 2020
-        assert covers.read_embedded_cover(audio) is not None
+        replaced_cover = covers.read_embedded_cover(audio)
+        assert replaced_cover is not None
+        assert replaced_cover[1] != old_cover
+        assert app.state.db.get_track("mb-existing")["has_cover"] is True
         assert client.post("/api/settings/musicbrainz-debug", json={"enabled": False}, headers=headers).json() == {"enabled": False}
         assert app.state.albums.diagnostic_enabled is False
         assert app.state.db.get_setting("musicbrainz_debug_enabled") == "false"

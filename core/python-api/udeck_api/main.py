@@ -277,6 +277,7 @@ class PlayerVolumeRequest(BaseModel):
 
 class PlayerOptionsRequest(BaseModel):
     repeat: bool | None = None
+    single: bool | None = None
     random: bool | None = None
     consume: bool | None = None
 
@@ -2244,20 +2245,41 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Faixa não encontrada.")
         try:
             diagnostics: list[tuple[str, int]] = []
-            match = find_existing_track_match(track, albums, diagnostics if albums.diagnostic_enabled else None)
+            details: dict[str, Any] = {}
+            match = find_existing_track_match(
+                track, albums, diagnostics if albums.diagnostic_enabled else None, details
+            )
             if albums.diagnostic_enabled:
                 reason, count = diagnostics[-1] if diagnostics else ("unknown", 0)
                 logger.info("musicbrainz suggestion matched=%s reason=%s count=%d", match is not None, reason, count)
         except AlbumResolverError as exc:
             if albums.diagnostic_enabled:
                 logger.info("musicbrainz suggestion matched=False reason=catalog_error status=%d", exc.status_code)
-            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+            return {
+                "matched": False,
+                "failure": {"reason": "catalog_unavailable", "catalog_status": exc.status_code},
+                "attempted": {"album_searched": str(track.get("album") or "") or None},
+            }
         except (OSError, ValueError):
             if albums.diagnostic_enabled:
                 logger.info("musicbrainz suggestion matched=False reason=catalog_error")
-            match = None
+            return {
+                "matched": False,
+                "failure": {"reason": "catalog_unavailable"},
+                "attempted": {"album_searched": str(track.get("album") or "") or None},
+            }
         if match is None:
-            return {"matched": False}
+            reason = details.get("reason", "no_album_match")
+            failure = {"reason": reason}
+            for key in ("local_duration_ms", "catalog_durations_ms", "similar_tracks_found"):
+                if key in details:
+                    failure[key] = details[key]
+            attempted = {
+                key: details[key]
+                for key in ("album_searched", "album_used", "best_album_similarity", "title_similarity", "similar_tracks_found")
+                if key in details
+            }
+            return {"matched": False, "failure": failure, "attempted": attempted}
 
         cover_ref = None
         try:
@@ -2291,6 +2313,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             "trackNumber": match["track_number"],
             "discNumber": match["disc_number"],
             "hasCover": bool(cover_ref) or old["hasCover"],
+            "coverRef": cover_ref,
         }
         patch = {
             "title": match["title"],
@@ -2308,6 +2331,15 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             "releaseGroupId": match["release_group_id"],
             "releaseId": match["release_id"],
             "recordingId": match["recording_id"],
+            "confidence": "high" if abs(int(match["duration_ms"]) - int(track.get("duration_sec") or 0) * 1000) <= 5_000 else "medium",
+            "attempted": {
+                "album_searched": str(track.get("album") or ""),
+                "album_used": match["album"],
+                "title_similarity": details.get("title_similarity", 0),
+                "local_duration_ms": int(track.get("duration_sec") or 0) * 1000,
+                "catalog_duration_ms": match["duration_ms"],
+                "similar_tracks_found": 1,
+            },
             "before": old,
             "after": new,
             "patch": patch,
@@ -2666,7 +2698,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def player_options(body: PlayerOptionsRequest) -> Any:
         return await _run_player(
             lambda: playback.set_options(
-                repeat=body.repeat, random=body.random, consume=body.consume
+                repeat=body.repeat, single=body.single, random=body.random, consume=body.consume
             )
         )
 

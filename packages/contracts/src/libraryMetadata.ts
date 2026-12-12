@@ -20,6 +20,24 @@ export type MusicBrainzMetadataSuggestion = {
   releaseGroupId?: string;
   releaseId?: string;
   recordingId?: string;
+  confidence?: "high" | "medium";
+  attempted?: {
+    album_searched?: string | null;
+    album_used?: string | null;
+    best_album_similarity?: number;
+    title_similarity?: number;
+    local_duration_ms?: number;
+    catalog_duration_ms?: number;
+    catalog_durations_ms?: number[];
+    similar_tracks_found?: number;
+  };
+  failure?: {
+    reason: "incomplete_metadata" | "no_album_match" | "ambiguous_album" | "no_track_match" | "duration_mismatch" | "ambiguous_track" | "missing_catalog_ids" | "catalog_unavailable";
+    local_duration_ms?: number;
+    catalog_durations_ms?: number[];
+    similar_tracks_found?: number;
+    catalog_status?: number;
+  };
   before?: Record<string, string | number | boolean | null>;
   after?: Record<string, string | number | boolean | null>;
   patch?: TrackTagsPatch;
