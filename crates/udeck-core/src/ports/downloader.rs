@@ -1,0 +1,49 @@
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreResult;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadFormat {
+    M4a,
+    Opus,
+    Mp3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchCandidate {
+    pub candidate_id: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_sec: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadRequest {
+    pub query: String,
+    pub candidate_id: String,
+    pub format: DownloadFormat,
+    pub output_dir: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub job_id: String,
+    pub stage: String,
+    pub percent: Option<f32>,
+    pub output_path: Option<String>,
+}
+
+#[async_trait]
+pub trait Downloader: Send + Sync {
+    async fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchCandidate>>;
+    async fn download(&self, request: DownloadRequest) -> CoreResult<DownloadProgress>;
+    async fn preview_audio(&self, candidate_id: &str) -> CoreResult<Vec<u8>>;
+    async fn update_runtime(&self) -> CoreResult<String>;
+}

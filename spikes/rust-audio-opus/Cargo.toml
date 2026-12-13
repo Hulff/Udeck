@@ -1,0 +1,15 @@
+[package]
+name = "rust-audio-opus"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+rodio = { version = "0.20", default-features = false }
+souvlaki = "0.8"
+symphonia = { version = "0.5", features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm"] }
+
+[build-dependencies]
+pkg-config = "0.3"
+
+[workspace]
