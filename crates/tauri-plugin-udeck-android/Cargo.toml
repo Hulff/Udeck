@@ -3,9 +3,13 @@ name = "tauri-plugin-udeck-android"
 version = "3.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
+links = "tauri-plugin-udeck-android"
 description = "Tauri 2 Android plugin for SAF storage, youtubedl-android, and Media3 playback"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

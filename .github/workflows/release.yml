@@ -56,3 +56,63 @@ jobs:
           releaseName: Udeck ${{ github.ref_name }}
           releaseDraft: false
           prerelease: false
+
+  release-android:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK & SDK 35
+        run: |
+          sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @udeck/desktop build
+      - name: Initialize Tauri Android Project
+        working-directory: apps/desktop
+        run: |
+          npx --yes @tauri-apps/cli@2 android init --ci
+          python3 - <<'PY'
+          from pathlib import Path
+          gen = Path("src-tauri/gen/android")
+          app_gradle = gen / "app/build.gradle.kts"
+          txt = app_gradle.read_text()
+          txt = txt.replace("minSdk = 24", "minSdk = 26")
+          if "useLegacyPackaging" not in txt:
+              txt = txt.replace(
+                  "android {",
+                  "android {\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }",
+                  1,
+              )
+          app_gradle.write_text(txt)
+          for gfile in (gen / "build.gradle.kts", gen / "settings.gradle.kts", gen / "settings.gradle"):
+              if gfile.exists():
+                  gtxt = gfile.read_text()
+                  if "jitpack.io" not in gtxt:
+                      gtxt = gtxt.replace("mavenCentral()", 'mavenCentral()\n        maven { url = uri("https://jitpack.io") }')
+                      gfile.write_text(gtxt)
+          PY
+      - name: Build Android arm64 APK
+        working-directory: apps/desktop
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --debug
+      - name: Upload Android APK to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          test -n "$APK"
+          cp "$APK" "udeck-${{ github.ref_name }}-arm64-v8a.apk"
+          gh release upload "${{ github.ref_name }}" "udeck-${{ github.ref_name }}-arm64-v8a.apk" --clobber
