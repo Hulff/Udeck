@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, type RefObject } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
 import { Music2, Plus } from "lucide-react";
 import {
@@ -12,9 +13,11 @@ export interface LibraryGridViewProps {
   tracks: Track[];
   totalCount: number;
   columns: 5 | 4 | 3 | 2;
-  visibleCount: number;
+  visibleCount?: number;
   selectedIds: string[];
   activeTrackId: string | null;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
+  onNearEnd?: () => void;
   onToggleSelectTrack: (trackId: string) => void;
   onEditTracks: (tracks: Track[]) => void;
   onPlayTracks?: (trackIds: string[], startIndex?: number) => void;
@@ -28,29 +31,69 @@ export function LibraryGridView({
   visibleCount,
   selectedIds,
   activeTrackId,
+  scrollElementRef,
+  onNearEnd,
   onToggleSelectTrack,
   onEditTracks,
   onPlayTracks,
   onNavigateNewDownload,
 }: LibraryGridViewProps) {
-  const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount]);
+  const visibleTracks = useMemo(
+    () => (typeof visibleCount === "number" ? tracks.slice(0, visibleCount) : tracks),
+    [tracks, visibleCount],
+  );
   const playableTrackIds = useMemo(
     () => tracks.filter((t) => t.status !== "missing").map((t) => t.id),
-    [tracks]
+    [tracks],
   );
   const fillerSpan = getGridFillerSpan(visibleTracks.length, columns);
+  const totalSlots = visibleTracks.length + (fillerSpan > 0 ? 1 : 0);
+  const rowCount = Math.ceil(totalSlots / columns);
 
-  return (
-    <div className="grid gap-3 pb-3">
+  const rowVirtualizer = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => scrollElementRef?.current ?? null,
+    estimateSize: () => 260,
+    overscan: 3,
+    initialRect: { width: 1000, height: 800 },
+  });
+
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const lastVirtualRowIndex = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
+
+  useEffect(() => {
+    if (rowCount > 0 && lastVirtualRowIndex >= rowCount - 3) {
+      onNearEnd?.();
+    }
+  }, [lastVirtualRowIndex, rowCount, onNearEnd]);
+
+  const renderGridRow = (rowIndex: number, offsetY?: number) => {
+    const startIdx = rowIndex * columns;
+    const slice = visibleTracks.slice(startIdx, startIdx + columns);
+    const hasFillerInRow = fillerSpan > 0 && rowIndex === rowCount - 1;
+
+    return (
       <div
-        className={`library-grid ${selectedIds.length > 0 ? "library-grid-has-selection" : ""}`}
+        key={`grid-row-${rowIndex}`}
+        data-index={rowIndex}
+        ref={typeof offsetY === "number" ? rowVirtualizer.measureElement : undefined}
         style={{
           display: "grid",
           gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-          gap: "20px 16px",
+          gap: "16px",
+          ...(typeof offsetY === "number"
+            ? {
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                paddingBottom: "20px",
+                transform: `translateY(${offsetY}px)`,
+              }
+            : { marginBottom: "20px" }),
         }}
       >
-        {visibleTracks.map((track) => {
+        {slice.map((track) => {
           const isMissing = track.status === "missing";
           const isSelected = selectedIds.includes(track.id);
           const isCurrentTrack = Boolean(activeTrackId) && activeTrackId === track.id;
@@ -142,7 +185,7 @@ export function LibraryGridView({
           );
         })}
 
-        {fillerSpan > 0 && (
+        {hasFillerInRow && (
           <button
             type="button"
             className="library-grid-filler-card"
@@ -154,6 +197,23 @@ export function LibraryGridView({
             <span className="text-[12px] text-text-muted">Adicionar à biblioteca</span>
           </button>
         )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="grid gap-3 pb-3">
+      <div
+        className={`library-grid ${selectedIds.length > 0 ? "library-grid-has-selection" : ""}`}
+        style={
+          virtualRows.length > 0
+            ? { position: "relative", height: rowVirtualizer.getTotalSize(), width: "100%" }
+            : { display: "block", width: "100%" }
+        }
+      >
+        {virtualRows.length > 0
+          ? virtualRows.map((vRow) => renderGridRow(vRow.index, vRow.start))
+          : Array.from({ length: Math.min(rowCount, 6) }, (_, idx) => renderGridRow(idx))}
       </div>
 
       <div className="library-grid-footer py-2 text-center text-[12px] text-text-muted">

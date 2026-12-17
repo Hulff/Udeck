@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
 import { ListPlus, Music2, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { CoverImage } from "./CoverImage";
@@ -28,6 +29,8 @@ export interface LibraryAlbumsViewProps {
   tracks: Track[];
   selectedIds: string[];
   activeTrackId: string | null;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
+  onNearEnd?: () => void;
   onToggleSelectTrack: (trackId: string) => void;
   onEditTracks: (tracks: Track[]) => void;
   onRequestTrashTracks?: (tracks: Track[]) => void;
@@ -40,6 +43,8 @@ export function LibraryAlbumsView({
   tracks,
   selectedIds,
   activeTrackId,
+  scrollElementRef,
+  onNearEnd,
   onToggleSelectTrack,
   onEditTracks,
   onRequestTrashTracks,
@@ -50,45 +55,76 @@ export function LibraryAlbumsView({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const groups = useMemo(() => groupTracksByAlbum(tracks), [tracks]);
 
+  const albumVirtualizer = useVirtualizer({
+    count: groups.length,
+    getScrollElement: () => scrollElementRef?.current ?? null,
+    estimateSize: (i) => 170 + Math.min(groups[i]?.tracks.length ?? 0, 4) * 52,
+    overscan: 3,
+    initialRect: { width: 1000, height: 800 },
+  });
+
+  const virtualAlbums = albumVirtualizer.getVirtualItems();
+  const lastVirtualAlbumIndex = virtualAlbums.length > 0 ? virtualAlbums[virtualAlbums.length - 1].index : -1;
+
+  useEffect(() => {
+    if (groups.length > 0 && lastVirtualAlbumIndex >= groups.length - 3) {
+      onNearEnd?.();
+    }
+  }, [lastVirtualAlbumIndex, groups.length, onNearEnd]);
+
   const toggleGroupExpanded = (key: string) => {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  return (
-    <div className="library-albums-list">
-      {groups.map((group) => {
-        const isExpanded = Boolean(expandedGroups[group.key]);
-        const hasMore = group.tracks.length > 4;
-        const visibleTracks = hasMore && !isExpanded ? group.tracks.slice(0, 4) : group.tracks;
-        const hiddenCount = group.tracks.length - 4;
-        const durationLabel = formatTotalDuration(group.totalDurationSec);
-        const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
-        const playAlbumFromTrack = (trackId: string) => {
-          if (!onPlayTracks) return;
-          const idx = group.playableTrackIds.indexOf(trackId);
-          if (idx >= 0) {
-            onPlayTracks(group.playableTrackIds, idx);
-          } else {
-            onPlayTracks([trackId], 0);
-          }
-        };
-        const metaText = group.isNoAlbum
-          ? `${countLabel} com título bruto`
-          : [
-              group.artist,
-              group.year ? String(group.year) : "ano ausente",
-              countLabel,
-              durationLabel,
-            ]
-              .filter(Boolean)
-              .join(" · ");
+  const renderAlbumCard = (group: (typeof groups)[number], index: number, offsetY?: number) => {
+    const isExpanded = Boolean(expandedGroups[group.key]);
+    const hasMore = group.tracks.length > 4;
+    const visibleTracks = hasMore && !isExpanded ? group.tracks.slice(0, 4) : group.tracks;
+    const hiddenCount = group.tracks.length - 4;
+    const durationLabel = formatTotalDuration(group.totalDurationSec);
+    const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
+    const playAlbumFromTrack = (trackId: string) => {
+      if (!onPlayTracks) return;
+      const idx = group.playableTrackIds.indexOf(trackId);
+      if (idx >= 0) {
+        onPlayTracks(group.playableTrackIds, idx);
+      } else {
+        onPlayTracks([trackId], 0);
+      }
+    };
+    const metaText = group.isNoAlbum
+      ? `${countLabel} com título bruto`
+      : [
+          group.artist,
+          group.year ? String(group.year) : "ano ausente",
+          countLabel,
+          durationLabel,
+        ]
+          .filter(Boolean)
+          .join(" · ");
 
-        return (
-          <section
-            key={group.key}
-            className="library-album-card glass-card rounded-[20px] p-5 grid gap-3"
-            aria-label={group.title}
-          >
+    return (
+      <div
+        key={group.key}
+        data-index={index}
+        ref={typeof offsetY === "number" ? albumVirtualizer.measureElement : undefined}
+        style={
+          typeof offsetY === "number"
+            ? {
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                paddingBottom: "16px",
+                transform: `translateY(${offsetY}px)`,
+              }
+            : undefined
+        }
+      >
+        <section
+          className="library-album-card glass-card rounded-[20px] p-5 grid gap-3"
+          aria-label={group.title}
+        >
             <div className="flex flex-wrap items-start gap-4">
               <div className="w-[88px] h-[88px] rounded-[8px] bg-surface-raised shrink-0 overflow-hidden grid place-items-center">
                 <CoverImage
@@ -294,9 +330,26 @@ export function LibraryAlbumsView({
                   : `Mostrar mais ${hiddenCount} ${hiddenCount === 1 ? "faixa" : "faixas"}`}
               </button>
             )}
-          </section>
-        );
-      })}
+        </section>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="library-albums-list"
+      style={
+        virtualAlbums.length > 0
+          ? { position: "relative", height: albumVirtualizer.getTotalSize(), width: "100%" }
+          : undefined
+      }
+    >
+      {virtualAlbums.length > 0
+        ? virtualAlbums.map((vRow) => {
+            const group = groups[vRow.index];
+            return group ? renderAlbumCard(group, vRow.index, vRow.start) : null;
+          })
+        : groups.slice(0, 5).map((group, idx) => renderAlbumCard(group, idx))}
     </div>
   );
 }
