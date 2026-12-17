@@ -128,6 +128,7 @@ pub fn run() {
             commands::get_runtime_capabilities,
             commands::library_list,
             commands::library_query,
+            commands::library_track_ids,
             commands::library_scan,
             commands::library_labels,
             commands::library_suggest_metadata,

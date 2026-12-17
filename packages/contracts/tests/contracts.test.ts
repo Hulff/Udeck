@@ -978,4 +978,19 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(RuntimeCapabilitiesSchema.parse(DEFAULT_DESKTOP_CAPABILITIES).folderPicker).toBe("native");
     expect(RuntimeCapabilitiesSchema.parse(DEFAULT_ANDROID_CAPABILITIES).llm).toBe(false);
   });
+
+  it("filterAndSortLibraryTrackIds returns all matching sorted IDs ignoring pagination", async () => {
+    const { filterAndSortLibraryTrackIds } = await import("../src/libraryFilter.js");
+    const tracks = [
+      { id: "a", path: "1.m4a", title: "Zeta", artist: "Art", album: "Alb", duration_sec: 120, bitrate_kbps: 256, codec: "AAC", file_size_bytes: 1000, has_cover: true, fingerprint: null, is_live: false, created_at: "2026-01-01T00:00:00Z" },
+      { id: "b", path: "2.m4a", title: "Alpha", artist: "Art", album: "Alb", duration_sec: 120, bitrate_kbps: 256, codec: "AAC", file_size_bytes: 1000, has_cover: true, fingerprint: null, is_live: false, created_at: "2026-01-02T00:00:00Z" },
+      { id: "c", path: "3.m4a", title: "Other", artist: "Other", album: "Alb", duration_sec: 120, bitrate_kbps: 256, codec: "AAC", file_size_bytes: 1000, has_cover: true, fingerprint: null, is_live: false, created_at: "2026-01-03T00:00:00Z" },
+    ];
+    const ids = filterAndSortLibraryTrackIds(tracks, {
+      artists: ["Art"],
+      sort: "title",
+      order: "asc",
+    });
+    expect(ids).toEqual(["b", "a"]);
+  });
 });

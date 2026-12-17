@@ -4439,6 +4439,14 @@ export function App({
       libraryActionsRef.current.engine.queryLibrary(flt, opts),
     [],
   );
+  const libraryTrackIdsFn = useCallback(
+    (flt?: Parameters<typeof engine.queryLibrary>[0], opts?: { signal?: AbortSignal }) => {
+      const eng = libraryActionsRef.current.engine;
+      if (eng.queryLibraryTrackIds) return eng.queryLibraryTrackIds(flt, opts);
+      return eng.queryLibrary(flt, { limit: 500, signal: opts?.signal }).then((r) => r.items.map((t) => t.id));
+    },
+    [],
+  );
   const librarySuggestMetadataFn = useCallback(
     (field: Parameters<typeof engine.suggestMetadata>[0], q: string) =>
       libraryActionsRef.current.engine.suggestMetadata(field, q),
@@ -5284,6 +5292,7 @@ export function App({
                       onViewModeChange={handleLibraryViewModeChangeMobile}
                       onNavigateOrganizeTags={handleNavigateOrganizeTags}
                       queryLibrary={libraryQueryFn}
+                      queryLibraryTrackIds={libraryTrackIdsFn}
                       suggestMetadata={librarySuggestMetadataFn}
                       suggestMusicBrainzMetadata={librarySuggestMbFn}
                       onSaveTrackTags={librarySaveTagsFn}

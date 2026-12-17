@@ -5,6 +5,7 @@ import {
   cleanTitleNoise,
   DEFAULT_CHAT_TITLE,
   deriveTrackTagsComplete,
+  filterAndSortLibraryTrackIds,
   filterAndSortLibraryTracks,
   filterRejectedCandidates,
   generateChatTitle,
@@ -90,6 +91,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "updateTrackTags" | "suggestMusicBrainzMetadata" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
   getCapabilities?: UdeckEngine["getCapabilities"];
+  queryLibraryTrackIds?: UdeckEngine["queryLibraryTrackIds"];
   getMusicFolder?(): Promise<string | null>;
   pickMusicFolder?(path?: string): Promise<string | null>;
   resolveReview?: UdeckEngine["resolveReview"];
@@ -2305,6 +2307,23 @@ export const mockEngine: PrototypePlaybackEngine = {
       duplicateTrackIds: dupIds,
       cursor: options.cursor,
       limit: options.limit,
+    });
+  },
+  async queryLibraryTrackIds(
+    filters: Partial<LibraryFilters> = {},
+    options: { signal?: AbortSignal } = {}
+  ): Promise<string[]> {
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const dupIds = new Set<string>();
+    for (const grp of duplicateGroups) {
+      for (const copy of grp.copies) {
+        if (copy.track_id) dupIds.add(copy.track_id);
+      }
+    }
+    return filterAndSortLibraryTrackIds(library, filters, {
+      duplicateTrackIds: dupIds,
     });
   },
   async refreshLibrary() {

@@ -57,6 +57,10 @@ export interface UdeckEngine {
     filters?: Partial<LibraryFilters>,
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
   ): Promise<LibraryQueryResult>;
+  queryLibraryTrackIds?(
+    filters?: Partial<LibraryFilters>,
+    options?: { signal?: AbortSignal }
+  ): Promise<string[]>;
   scanLibrary(): Promise<{ scanned: number; added: number; removed: number }>;
   listDuplicates(): Promise<DuplicateGroup[]>;
   planDuplicatesApply(

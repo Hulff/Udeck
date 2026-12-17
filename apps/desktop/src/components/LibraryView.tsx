@@ -172,6 +172,10 @@ export interface LibraryViewProps {
     filters?: Partial<LibraryFilters>,
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
   ) => Promise<LibraryQueryResult>;
+  queryLibraryTrackIds?: (
+    filters?: Partial<LibraryFilters>,
+    options?: { signal?: AbortSignal }
+  ) => Promise<string[]>;
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
   suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
   onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<string | null | void>;
@@ -198,6 +202,7 @@ export function LibraryViewImpl({
   onViewModeChange,
   onNavigateOrganizeTags,
   queryLibrary,
+  queryLibraryTrackIds,
   suggestMetadata,
   suggestMusicBrainzMetadata,
   onSaveTrackTags,
@@ -407,21 +412,51 @@ export function LibraryViewImpl({
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const allFilteredSelected =
-    result.items.length > 0 && result.items.every((t) => selectedIds.includes(t.id));
+    result.filtered_count > 0 && selectedIds.length >= result.filtered_count;
 
   const playableTrackIds = useMemo(
     () => result.items.filter((t) => t.status !== "missing").map((t) => t.id),
     [result.items],
   );
 
-  const toggleSelectAllFiltered = () => {
-    if (allFilteredSelected) {
-      const visibleSet = new Set(result.items.map((t) => t.id));
-      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
-    } else {
-      const merged = new Set([...selectedIds, ...result.items.map((t) => t.id)]);
-      setSelectedIds([...merged]);
+  const canPlayFiltered = result.filtered_count > 0 && filters.status !== "missing" && (Boolean(queryLibraryTrackIds) || playableTrackIds.length > 0);
+
+  const resolvePlayableQueryIds = useCallback(async (): Promise<string[]> => {
+    if (queryLibraryTrackIds) {
+      const playableFilters: Partial<LibraryFilters> =
+        filters.status === "all" ? { ...filters, status: "present" } : filters;
+      const ids = await queryLibraryTrackIds(playableFilters);
+      if (ids.length > 0) return ids;
     }
+    return playableTrackIds;
+  }, [queryLibraryTrackIds, filters, playableTrackIds]);
+
+  const handlePlayAllFiltered = useCallback(async () => {
+    if (!onPlayTracks) return;
+    const ids = await resolvePlayableQueryIds();
+    if (ids.length > 0) onPlayTracks(ids, 0);
+  }, [onPlayTracks, resolvePlayableQueryIds]);
+
+  const handleShuffleAllFiltered = useCallback(async () => {
+    if (!onPlayTracks) return;
+    const ids = await resolvePlayableQueryIds();
+    if (ids.length > 0) onPlayTracks(shuffleIds(ids), 0);
+  }, [onPlayTracks, resolvePlayableQueryIds]);
+
+  const toggleSelectAllFiltered = async () => {
+    if (allFilteredSelected) {
+      setSelectedIds([]);
+      return;
+    }
+    if (queryLibraryTrackIds) {
+      const allIds = await queryLibraryTrackIds(filters);
+      if (allIds.length > 0) {
+        setSelectedIds(allIds);
+        return;
+      }
+    }
+    const merged = new Set([...selectedIds, ...result.items.map((t) => t.id)]);
+    setSelectedIds([...merged]);
   };
 
   const filteredArtistOptions = useMemo(() => {
@@ -1017,12 +1052,12 @@ export function LibraryViewImpl({
                     {totalLabel}
                     {durationLabel ? ` · ${durationLabel}` : ""}
                   </strong>
-                  {onPlayTracks && playableTrackIds.length > 0 && (
+                  {onPlayTracks && canPlayFiltered && (
                     <>
                       <button
                         type="button"
                         className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
-                        onClick={() => onPlayTracks(playableTrackIds, 0)}
+                        onClick={() => void handlePlayAllFiltered()}
                       >
                         <Play size={14} aria-hidden="true" />
                         <span>Tocar todas</span>
@@ -1030,7 +1065,7 @@ export function LibraryViewImpl({
                       <button
                         type="button"
                         className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
-                        onClick={() => onPlayTracks(shuffleIds(playableTrackIds), 0)}
+                        onClick={() => void handleShuffleAllFiltered()}
                       >
                         <Shuffle size={14} aria-hidden="true" />
                         <span>Embaralhar</span>
@@ -1234,12 +1269,12 @@ export function LibraryViewImpl({
                   {anyFilterActive ? `${result.filtered_count} de ${result.total_count}` : result.filtered_count}{" "}
                   {result.filtered_count === 1 ? "faixa" : "faixas"}
                 </strong>
-                {onPlayTracks && playableTrackIds.length > 0 && (
+                {onPlayTracks && canPlayFiltered && (
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
                       className="primary-button inline-flex min-h-[44px] items-center gap-1.5 px-3.5 text-[12.5px]"
-                      onClick={() => onPlayTracks(playableTrackIds, 0)}
+                      onClick={() => void handlePlayAllFiltered()}
                     >
                       <Play size={14} aria-hidden="true" />
                       <span>Tocar todas</span>
@@ -1249,7 +1284,7 @@ export function LibraryViewImpl({
                       className="secondary-button inline-grid min-h-[44px] min-w-[44px] place-items-center"
                       aria-label="Embaralhar"
                       title="Embaralhar"
-                      onClick={() => onPlayTracks(shuffleIds(playableTrackIds), 0)}
+                      onClick={() => void handleShuffleAllFiltered()}
                     >
                       <Shuffle size={16} aria-hidden="true" />
                     </button>

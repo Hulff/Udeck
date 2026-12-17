@@ -321,6 +321,24 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return mapLibraryQueryResult(raw);
     },
 
+    async queryLibraryTrackIds(filters?: Partial<LibraryFilters>) {
+      return tauriInvoke<string[]>("library_track_ids", {
+        params: {
+          q: filters?.q,
+          artists: filters?.artists,
+          albums: filters?.albums,
+          formats: filters?.formats,
+          status: filters?.status,
+          addedFrom: filters?.addedFrom,
+          addedTo: filters?.addedTo,
+          durationMin: filters?.durationMin,
+          durationMax: filters?.durationMax,
+          sort: filters?.sort,
+          order: filters?.order,
+        },
+      });
+    },
+
     async refreshLibrary() {
       await tauriInvoke("library_scan");
       return this.listLibrary();

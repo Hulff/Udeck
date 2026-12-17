@@ -8,7 +8,7 @@ use udeck_core::capabilities::{MprisOverrideMode, RuntimeCapabilities};
 use udeck_core::db::{ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
 use udeck_core::duplicates::{duplicate_verdict, VerdictCopyInput};
 use udeck_core::intent::{parse_intent, IntentProposal};
-use udeck_core::library_query::{query_library_tracks, LibraryQueryParams, LibraryQueryResult};
+use udeck_core::library_query::{query_library_track_ids, query_library_tracks, LibraryQueryParams, LibraryQueryResult};
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
 use udeck_core::ports::{DownloadFormat, DownloadRequest, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
 use udeck_core::rules::normalize_text;
@@ -38,6 +38,15 @@ pub fn library_query(
 ) -> Result<LibraryQueryResult, String> {
     let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
     query_library_tracks(&tracks, &params, &HashSet::new()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn library_track_ids(
+    state: State<'_, CoreState>,
+    params: LibraryQueryParams,
+) -> Result<Vec<String>, String> {
+    let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
+    query_library_track_ids(&tracks, &params, &HashSet::new()).map_err(|e| e.to_string())
 }
 
 fn active_music_dir(state: &CoreState) -> String {

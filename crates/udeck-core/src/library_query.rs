@@ -133,6 +133,26 @@ pub fn query_library_tracks(
     params: &LibraryQueryParams,
     duplicate_track_ids: &HashSet<String>,
 ) -> CoreResult<LibraryQueryResult> {
+    query_library_tracks_inner(all_tracks, params, duplicate_track_ids, false)
+}
+
+/// Returns all track IDs matching `params` in query sort order, ignoring `limit`/`cursor`
+/// and skipping facet aggregation.
+pub fn query_library_track_ids(
+    all_tracks: &[TrackRecord],
+    params: &LibraryQueryParams,
+    duplicate_track_ids: &HashSet<String>,
+) -> CoreResult<Vec<String>> {
+    let res = query_library_tracks_inner(all_tracks, params, duplicate_track_ids, true)?;
+    Ok(res.items.into_iter().map(|t| t.id).collect())
+}
+
+fn query_library_tracks_inner(
+    all_tracks: &[TrackRecord],
+    params: &LibraryQueryParams,
+    duplicate_track_ids: &HashSet<String>,
+    full_ids_only: bool,
+) -> CoreResult<LibraryQueryResult> {
     let clean_q = params.q.as_deref().unwrap_or("").trim();
     if clean_q.chars().count() > 200 {
         return Err(CoreError::Validation(
@@ -324,17 +344,40 @@ pub fn query_library_tracks(
     });
 
     let total = filtered.len();
-    let end = (offset + limit_val).min(total);
-    let items = if offset < total {
+    let items = if full_ids_only {
+        filtered
+    } else if offset < total {
+        let end = (offset + limit_val).min(total);
         filtered[offset..end].to_vec()
     } else {
         Vec::new()
     };
-    let next_cursor = if end < total {
+    let end = if full_ids_only { total } else { (offset + limit_val).min(total) };
+    let next_cursor = if !full_ids_only && end < total {
         Some(end.to_string())
     } else {
         None
     };
+
+    if full_ids_only {
+        return Ok(LibraryQueryResult {
+            items,
+            total,
+            next_cursor: None,
+            facets: LibraryFacets {
+                artists: Vec::new(),
+                albums: Vec::new(),
+                formats: Vec::new(),
+                statuses: StatusFacets {
+                    all: 0,
+                    present: 0,
+                    duplicates: 0,
+                    missing: 0,
+                    incomplete_tags: 0,
+                },
+            },
+        });
+    }
 
     let mut artist_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut album_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -467,5 +510,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("Formato inválido"));
+    }
+
+    #[test]
+    fn query_library_track_ids_returns_all_sorted_ids() {
+        let tracks = vec![
+            sample_track("1", "Playing God", "Polyphia", "m4a", 100),
+            sample_track("2", "Dreams", "Fleetwood Mac", "opus", 200),
+            sample_track("3", "Ego Death", "Polyphia", "mp3", 300),
+        ];
+        let ids = query_library_track_ids(
+            &tracks,
+            &LibraryQueryParams {
+                artists: Some(vec!["Polyphia".into()]),
+                limit: Some(1),
+                cursor: Some("1".into()),
+                sort: Some("title".into()),
+                order: Some("asc".into()),
+                ..Default::default()
+            },
+            &HashSet::new(),
+        )
+        .expect("ids query succeeds");
+        assert_eq!(ids, vec!["3".to_string(), "1".to_string()]);
     }
 }

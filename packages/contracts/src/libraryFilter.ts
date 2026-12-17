@@ -411,3 +411,19 @@ export function filterAndSortLibraryTracks(
     },
   };
 }
+
+/** Returns all track IDs matching `rawFilters` in query sort order, ignoring pagination. */
+export function filterAndSortLibraryTrackIds(
+  allTracks: Track[],
+  rawFilters: Partial<LibraryFilters> = {},
+  options: {
+    duplicateTrackIds?: Set<string>;
+    now?: Date;
+  } = {}
+): string[] {
+  return filterAndSortLibraryTracks(allTracks, rawFilters, {
+    ...options,
+    cursor: null,
+    limit: 0,
+  }).items.map((t) => t.id);
+}
