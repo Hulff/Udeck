@@ -430,12 +430,13 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
 
     unmount();
 
-    // 2. Narrow < 768px -> direction="bottom"
+    // 2. Narrow < 768px -> direction="bottom" via mobile row action sheet
     Object.defineProperty(window, "innerWidth", { value: 500, configurable: true });
     render(<App initialEngineMode="demo" engineOverride={engine} />);
     fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
     await screen.findByText("Light (Edited)");
-    fireEvent.click(screen.getByRole("button", { name: "Editar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ações para Light (Edited)" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Editar tags" }));
     const mobileDrawer = await screen.findByRole("dialog", { name: "Editar tags" });
     expect(mobileDrawer).toHaveAttribute("data-vaul-drawer-direction", "bottom");
   });

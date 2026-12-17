@@ -1660,6 +1660,9 @@ export const mockEngine: PrototypePlaybackEngine = {
         ...results,
         { id: "r4", title: "Under Pressure (Acoustic Studio)", channel: ctx.artist?.trim() || "Archive Acoustic", duration_sec: 236, url: "mock://acoustic", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
         { id: "r5", title: "Under Pressure (Vinyl Rip)", channel: ctx.artist?.trim() || "Vinyl Club", duration_sec: 249, url: "mock://vinyl", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+        { id: "r6", title: "Under Pressure (Radio Edit)", channel: ctx.artist?.trim() || "FM Classics", duration_sec: 221, url: "mock://radio", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+        { id: "r7", title: "Under Pressure (BBC Session)", channel: ctx.artist?.trim() || "Session Archive", duration_sec: 244, url: "mock://bbc", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
+        { id: "r8", title: "Under Pressure (2011 Remaster)", channel: ctx.artist?.trim() || "Remaster Vault", duration_sec: 247, url: "mock://remaster-2011", thumbnail_url: null, similar_in_library: false, similar_track_title: null },
       ];
       rawItems = baseList.map((result) => ({
         ...result,

@@ -25,7 +25,7 @@ describe("Chat event log, marked selections, none_of_these, timeline, and ChatCo
 
     const selectedBox = await screen.findByTestId(/^selected-options-/);
     expect(within(selectedBox).getByText("Escolhida")).toBeInTheDocument();
-    expect(within(selectedBox).getAllByText("Não escolhida")).toHaveLength(2);
+    expect(within(selectedBox).getAllByText("Não escolhida")).toHaveLength(4);
     expect(within(selectedBox).getByText(/Under Pressure \(Remastered\)/)).toBeInTheDocument();
     expect(within(selectedBox).getByText(/Under Pressure \(Live Aid 1985\)/)).toBeInTheDocument();
   });
@@ -48,7 +48,7 @@ describe("Chat event log, marked selections, none_of_these, timeline, and ChatCo
     // Click "Nenhum destes · tentar ao vivo" -> rejected IDs excluded from next search
     fireEvent.click(screen.getByRole("button", { name: /Nenhum destes/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Acoustic Studio/i)).toBeInTheDocument();
+      expect(screen.getByText(/Radio Edit/i)).toBeInTheDocument();
     });
     const resultLists = Array.from(document.querySelectorAll(".result-list"));
     const latestTitles = Array.from(resultLists.at(-1)?.querySelectorAll("h3") ?? []).map((el) => el.textContent);

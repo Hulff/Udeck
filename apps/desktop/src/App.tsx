@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -28,7 +28,7 @@ import {
 import { UdeckLogo } from "./components/UdeckLogo";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { useCoverPalette } from "./hooks/useCoverPalette";
-import { useMediaQuery } from "./hooks/useMediaQuery";
+import { useIsMobile } from "./hooks/useIsMobile";
 import {
   DEFAULT_DESKTOP_CAPABILITIES,
   applyChatContextToQuery,
@@ -42,6 +42,7 @@ import {
   restorePersistedMessages,
   sanitizeMessagesForPersistence,
   stripCommandWords,
+  trackHasCompleteTags,
   type ActivityLogEntry,
   type AlbumCandidate,
   type AppBatchOutcome,
@@ -94,20 +95,25 @@ import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { TagSuggestionInput } from "./components/TagSuggestionInput";
 import { Toaster } from "./components/Toaster";
+import { TrackTagEditorDrawer } from "./components/TrackTagEditorDrawer";
 import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
+import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
+import { MobileFullPlayer } from "./components/mobile/MobileFullPlayer";
+import { MobileHeader, type MobileHeaderAction } from "./components/mobile/MobileHeader";
+import { MobileMiniPlayer } from "./components/mobile/MobileMiniPlayer";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
 import { notify } from "./lib/notify";
 import type { TauriApiConnection } from "./lib/tauriBridge";
-import { getQueueItemSongId, playbackClockStore, usePlaybackClock } from "./lib/playbackClock";
+import { getQueueItemSongId, playbackClockStore, usePlaybackMeta } from "./lib/playbackClock";
 import {
   loadPersistedLibraryView,
   savePersistedLibraryView,
   type LibraryViewMode,
 } from "./lib/libraryViews";
 
-type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings";
+type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings" | "downloads";
 type EngineMode = "demo" | "api";
 type ConnectionState = "connecting" | "connected" | "disconnected";
 type ReplaceTarget = {
@@ -182,6 +188,7 @@ export interface AppProps {
   engineOverride?: PrototypeEngine;
   apiConnection?: TauriApiConnection | null;
   implementedModes?: IntentMode[];
+  initialIntentMode?: IntentEngineMode;
   relevanceThreshold?: number;
   enableMediaSession?: boolean;
 }
@@ -363,10 +370,10 @@ const INTENT_MODE_OPTIONS: Record<
 > = {
   quick: {
     label: "Quick",
-    title: "Quick: somente regras determinísticas e MusicBrainz",
-    settingsSubtitle: "Modo Quick ativo (somente regras e MusicBrainz).",
+    title: "Quick: busca direta das 5 primeiras faixas no YouTube",
+    settingsSubtitle: "Modo Quick ativo (busca direta das 5 primeiras faixas no YouTube).",
     notifyTitle: "Modo Quick ativo",
-    notifyDescription: "Somente regras determinísticas e chips de modo.",
+    notifyDescription: "Busca direta das 5 primeiras faixas no YouTube.",
   },
   hybrid: {
     label: "Hybrid",
@@ -389,11 +396,13 @@ export function App({
   engineOverride,
   apiConnection,
   implementedModes = ["track", "album", "latest"],
+  initialIntentMode = "quick",
   relevanceThreshold = 0.55,
   enableMediaSession = false,
 }: AppProps = {}) {
   const isWideDesktop = useIsWideDesktop();
-  const clock = usePlaybackClock();
+  const isMobileViewport = useIsMobile();
+  const clock = usePlaybackMeta();
   const [page, setPage] = useState<Page>(() => parseLocationState().page);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [recentChats, setRecentChats] = useState<ChatSession[]>([]);
@@ -452,7 +461,7 @@ export function App({
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
   const [llmBusy, setLlmBusy] = useState(false);
   const activeIntentMode: IntentEngineMode =
-    modelStatus?.intent_mode ?? (modelStatus?.intent_llm_enabled ? "hybrid" : "quick");
+    modelStatus?.intent_mode ?? (modelStatus?.intent_llm_enabled ? "hybrid" : initialIntentMode);
   const activeIntentMeta = INTENT_MODE_OPTIONS[activeIntentMode];
   const [filter, setFilter] = useState("Tudo");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -506,7 +515,11 @@ export function App({
   const dialogRef = useRef<HTMLElement>(null);
   const dialogTitleRef = useRef<HTMLHeadingElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
-  const composerInputRef = useRef<HTMLInputElement>(null);
+  const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
+  const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags">("duplicates");
+  const [organizeEditingTracks, setOrganizeEditingTracks] = useState<Track[] | null>(null);
+  const previousMobilePageRef = useRef<MobileNavTab>("chat");
+  const composerInputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const isComposingRef = useRef(false);
   const doubleSubmitRef = useRef<{ stamp: number; text: string }>({ stamp: 0, text: "" });
   const inFlightControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -663,8 +676,28 @@ export function App({
   }, [engine, engineMode, connection, libraryRefreshSignal]);
 
   function receivePlayerState(next: PlayerState) {
-    setPlayerState(next);
     playbackClockStore.applySnapshot(next);
+    setPlayerState((prev) => {
+      const prevSongId = (prev as { songId?: string | null }).songId ?? null;
+      const nextSongId = (next as { songId?: string | null }).songId ?? null;
+      if (
+        prev.status === next.status &&
+        prev.trackId === next.trackId &&
+        prevSongId === nextSongId &&
+        prev.durationSec === next.durationSec &&
+        prev.volume === next.volume &&
+        prev.repeat === next.repeat &&
+        prev.random === next.random &&
+        prev.single === next.single &&
+        prev.consume === next.consume &&
+        prev.queueVersion === next.queueVersion &&
+        prev.errorCode === next.errorCode &&
+        prev.errorMessage === next.errorMessage
+      ) {
+        return prev;
+      }
+      return next;
+    });
   }
 
   useEffect(() => {
@@ -2467,7 +2500,7 @@ export function App({
     appMsgId: string,
     requestId: string,
     normalizedQuery: string,
-    opts?: { refresh?: boolean; signal?: AbortSignal; searchBaseQuery?: string; refinementSuffix?: string },
+    opts?: { refresh?: boolean; signal?: AbortSignal; searchBaseQuery?: string; refinementSuffix?: string; limit?: number },
   ) {
     const ownsTiming = beginActionTiming(appMsgId, requestId);
     if (engineMode === "api" && connectionRef.current !== "connected") {
@@ -2489,7 +2522,7 @@ export function App({
         if (isStaleTurn(requestId, opts?.signal)) return;
       }
       const catalogStartedAt = performance.now();
-      const found = await engine.search(effectiveQuery, 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
+      const found = await engine.search(effectiveQuery, opts?.limit ?? 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
       if (isStaleTurn(requestId, opts?.signal)) return;
       recordActionStep(appMsgId, requestId, {
         key: "catalog",
@@ -2865,6 +2898,18 @@ export function App({
         signal: opts.signal,
         searchBaseQuery: opts.searchBaseQuery,
         refinementSuffix: opts.refinementSuffix,
+      });
+      inFlightControllersRef.current.delete(requestId);
+      return;
+    }
+
+    if (activeIntentMode === "quick" && activeMode !== "album" && activeMode !== "latest") {
+      await runTrackSearchForMessage(appMsgId, requestId, stripped, {
+        refresh: opts?.refresh,
+        signal: opts?.signal,
+        searchBaseQuery: opts?.searchBaseQuery ?? stripped,
+        refinementSuffix: opts?.refinementSuffix,
+        limit: 5,
       });
       inFlightControllersRef.current.delete(requestId);
       return;
@@ -4273,14 +4318,197 @@ export function App({
     playerState.errorCode === "LIBRARY_OUTSIDE_MPD" ||
     (playbackAttempted && clock.state === "offline");
   const showNowPlayingBar =
-    page !== "player" && Boolean(playbackEngine) && (hasTrackOrQueue || hasActionablePlayerError);
-  const isMobileViewport = useMediaQuery("(max-width: 760px)");
+    !isMobileViewport && page !== "player" && Boolean(playbackEngine) && (hasTrackOrQueue || hasActionablePlayerError);
+  const showMobileMiniPlayer =
+    isMobileViewport &&
+    page !== "player" &&
+    !mobileFullPlayerOpen &&
+    Boolean(playbackEngine) &&
+    (hasTrackOrQueue || hasActionablePlayerError);
   const isSidebarCollapsed = isMobileViewport ? !menuOpen : sidebarCollapsed;
 
+  useEffect(() => {
+    if (!isMobileViewport) {
+      setMobileFullPlayerOpen(false);
+      if (page === "downloads") {
+        setPage("chat");
+      }
+    }
+  }, [isMobileViewport, page]);
+
+  useEffect(() => {
+    if (
+      page === "chat" ||
+      page === "library" ||
+      page === "downloads" ||
+      page === "duplicates" ||
+      page === "history"
+    ) {
+      previousMobilePageRef.current = page;
+    }
+  }, [page]);
+
+  const incompleteLibraryTracks = useMemo(
+    () => library.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)),
+    [library],
+  );
+
+  const mobileHeaderTitle =
+    page === "chat"
+      ? "Chat"
+      : page === "library"
+        ? "Biblioteca"
+        : page === "downloads"
+          ? "Downloads"
+          : page === "duplicates"
+            ? "Organizar"
+            : page === "history"
+              ? "Histórico"
+              : page === "settings"
+                ? "Configurações"
+                : "Player";
+
+  const mobileHeaderAction: MobileHeaderAction | null =
+    page === "library"
+      ? {
+          label: "Sincronizar biblioteca",
+          icon: "sync",
+          busy: refreshing,
+          onClick: () => void refreshActivePage("library"),
+        }
+      : page === "chat"
+        ? {
+            label: "Nova conversa",
+            icon: "new-chat",
+            onClick: () => void startNewConversation(),
+          }
+        : null;
+
+  const mobileActiveNavTab: MobileNavTab | null =
+    page === "chat" ||
+    page === "library" ||
+    page === "downloads" ||
+    page === "duplicates" ||
+    page === "history"
+      ? page
+      : null;
+
+  const handleMobileNavigate = useCallback((tab: MobileNavTab) => {
+    if (tab === "downloads") {
+      setPage("downloads");
+      setMenuOpen(false);
+      return;
+    }
+    void navigate(tab);
+  }, []);
+
+  const handleLibraryViewModeChangeMobile = useCallback((next: LibraryViewMode) => {
+    handleLibraryViewModeChange(next);
+  }, []);
+
+  const handleNavigateOrganizeTags = useCallback(() => {
+    setOrganizeSubTab("tags");
+    void navigate("duplicates");
+  }, []);
+
+  const libraryActionsRef = useRef({
+    engine,
+    handleSaveTrackTags,
+    handleUndoTrackTags,
+    prepareTrashTracksPlan,
+    startTrackSubstitution,
+    handleComposerSubmit,
+    prepareCoverBackfillPlan,
+    handlePlayTracks,
+    handleEnqueueTracks,
+  });
+  libraryActionsRef.current = {
+    engine,
+    handleSaveTrackTags,
+    handleUndoTrackTags,
+    prepareTrashTracksPlan,
+    startTrackSubstitution,
+    handleComposerSubmit,
+    prepareCoverBackfillPlan,
+    handlePlayTracks,
+    handleEnqueueTracks,
+  };
+
+  const libraryQueryFn = useCallback(
+    (flt: Parameters<typeof engine.queryLibrary>[0], opts: Parameters<typeof engine.queryLibrary>[1]) =>
+      libraryActionsRef.current.engine.queryLibrary(flt, opts),
+    [],
+  );
+  const librarySuggestMetadataFn = useCallback(
+    (field: Parameters<typeof engine.suggestMetadata>[0], q: string) =>
+      libraryActionsRef.current.engine.suggestMetadata(field, q),
+    [],
+  );
+  const librarySuggestMbFn = useCallback(
+    (trackId: string) => libraryActionsRef.current.engine.suggestMusicBrainzMetadata(trackId),
+    [],
+  );
+  const librarySaveTagsFn = useCallback(
+    (trackId: string, patch: TrackTagsPatch) =>
+      libraryActionsRef.current.handleSaveTrackTags(trackId, patch),
+    [],
+  );
+  const libraryUndoTagsFn = useCallback(
+    (activityId: string) => libraryActionsRef.current.handleUndoTrackTags(activityId),
+    [],
+  );
+  const libraryBulkPlanFn = useCallback((bulkPlan: BulkEditPlan, tracks: Track[]) => {
+    setPlan({ type: "bulk_edit", bulkPlan, tracks });
+  }, []);
+  const libraryTrashTracksFn = useCallback((tracks: Track[]) => {
+    void libraryActionsRef.current.prepareTrashTracksPlan(tracks);
+  }, []);
+  const libraryReplaceTrackFn = useCallback((track: Track) => {
+    libraryActionsRef.current.startTrackSubstitution({
+      trackId: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album || undefined,
+    });
+  }, []);
+  const libraryRedownloadMissingFn = useCallback((track: Track) => {
+    void libraryActionsRef.current.handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track");
+  }, []);
+  const libraryRemoveMissingFn = useCallback((track: Track) => {
+    setPlan({ type: "remove_index", track });
+  }, []);
+  const libraryCoverBackfillFn = useCallback(() => {
+    void libraryActionsRef.current.prepareCoverBackfillPlan();
+  }, []);
+  const libraryPlayTracksFn = useCallback((trackIds: string[], startIndex?: number) => {
+    void libraryActionsRef.current.handlePlayTracks(trackIds, startIndex ?? 0);
+  }, []);
+  const libraryEnqueueTracksFn = useCallback((trackIds: string[], mode: EnqueueMode) => {
+    void libraryActionsRef.current.handleEnqueueTracks(trackIds, mode);
+  }, []);
+
+  const resizeMobileTextarea = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileViewport || page !== "chat") return;
+    const el = composerInputRef.current;
+    if (el && el instanceof HTMLTextAreaElement) {
+      resizeMobileTextarea(el);
+    }
+  }, [draft, isMobileViewport, page, resizeMobileTextarea]);
+
   return (
-    <div className={`app-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-      <AmbientBackdrop fixed />
-      <aside
+    <div
+      className={`app-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}${isMobileViewport ? " is-mobile" : ""}${showMobileMiniPlayer ? " has-mobile-miniplayer" : ""}`}
+    >
+      {!isMobileViewport && (
+        <>
+          <AmbientBackdrop fixed />
+          <aside
         ref={sidebarRef}
         id="primary-sidebar"
         className={`sidebar${menuOpen ? " mobile-open" : ""}${isSidebarCollapsed ? " collapsed" : ""}`}
@@ -4428,15 +4656,27 @@ export function App({
           )}
         </div>
       </aside>
-      {menuOpen && <div className="scrim" aria-hidden="true" onClick={() => setMenuOpen(false)} />}
+          {menuOpen && <div className="scrim" aria-hidden="true" onClick={() => setMenuOpen(false)} />}
+        </>
+      )}
 
       <main className="main-area">
-        <header className="topbar">
-         
-          <span className="topbar-note ml-auto">
-            <ShieldCheck size={15} /> Seus arquivos ficam no dispositivo
-          </span>
-        </header>
+        {isMobileViewport ? (
+          <MobileHeader
+            title={mobileHeaderTitle}
+            showBack={page === "settings"}
+            onBack={() => void navigate(previousMobilePageRef.current)}
+            showSettings={page !== "settings"}
+            onOpenSettings={() => void navigate("settings")}
+            action={mobileHeaderAction}
+          />
+        ) : (
+          <header className="topbar">
+            <span className="topbar-note ml-auto">
+              <ShieldCheck size={15} /> Seus arquivos ficam no dispositivo
+            </span>
+          </header>
+        )}
 
         <div className="workspace-body">
           <div className="workspace-main">
@@ -4714,134 +4954,260 @@ export function App({
                       )}
                     </div>
                   )}
-                  <form
-                    className="composer"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void handleComposerSubmit();
-                    }}
-                  >
-                    <input
-                      ref={composerInputRef}
-                      aria-label="Mensagem"
-                      placeholder={
-                        inputMode === "album"
-                          ? "Nome do álbum (ex: Fear of the Dark)…"
-                          : inputMode === "latest"
-                            ? "Nome do artista (ex: Polyphia)…"
-                            : "Busque uma música, álbum ou novidades de um artista…"
-                      }
-                      value={draft}
-                      onCompositionStart={() => {
-                        isComposingRef.current = true;
-                      }}
-                      onCompositionEnd={() => {
-                        isComposingRef.current = false;
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && (e.nativeEvent.isComposing || isComposingRef.current)) {
+                  {!isMobileViewport ? (
+                    <>
+                      <form
+                        className="composer"
+                        onSubmit={(e) => {
                           e.preventDefault();
-                        }
-                      }}
-                      onChange={(e) => setDraft(e.target.value)}
-                    />
-                    {inputMode === "album" && (
-                      <input
-                        aria-label="Artista (opcional)"
-                        placeholder="Artista (opcional)"
-                        value={artistInput}
-                        onChange={(e) => setArtistInput(e.target.value)}
-                        className="mt-2 border-t border-border pt-2 text-[14px]"
-                      />
-                    )}
-                    <div className="flex items-center gap-2 flex-wrap pt-2" role="group" aria-label="Modo do pedido">
-                      {([
-                        { id: "track", label: "Música" },
-                        { id: "album", label: "Álbum" },
-                        { id: "latest", label: "Últimas" },
-                      ] as const).map((chip) => {
-                        const active = inputMode === chip.id;
-                        return (
+                          void handleComposerSubmit();
+                        }}
+                      >
+                        <input
+                          ref={composerInputRef as React.RefObject<HTMLInputElement>}
+                          aria-label="Mensagem"
+                          placeholder={
+                            inputMode === "album"
+                              ? "Nome do álbum (ex: Fear of the Dark)…"
+                              : inputMode === "latest"
+                                ? "Nome do artista (ex: Polyphia)…"
+                                : "Busque uma música, álbum ou novidades de um artista…"
+                          }
+                          value={draft}
+                          onCompositionStart={() => {
+                            isComposingRef.current = true;
+                          }}
+                          onCompositionEnd={() => {
+                            isComposingRef.current = false;
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && (e.nativeEvent.isComposing || isComposingRef.current)) {
+                              e.preventDefault();
+                            }
+                          }}
+                          onChange={(e) => setDraft(e.target.value)}
+                        />
+                        {inputMode === "album" && (
+                          <input
+                            aria-label="Artista (opcional)"
+                            placeholder="Artista (opcional)"
+                            value={artistInput}
+                            onChange={(e) => setArtistInput(e.target.value)}
+                            className="mt-2 border-t border-border pt-2 text-[14px]"
+                          />
+                        )}
+                        <div className="flex items-center gap-2 flex-wrap pt-2" role="group" aria-label="Modo do pedido">
+                          {([
+                            { id: "track", label: "Música" },
+                            { id: "album", label: "Álbum" },
+                            { id: "latest", label: "Últimas" },
+                          ] as const).map((chip) => {
+                            const active = inputMode === chip.id;
+                            return (
+                              <button
+                                key={chip.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => {
+                                  if (active) {
+                                    setInputMode(null);
+                                    setModePinned(false);
+                                  } else {
+                                    setInputMode(chip.id);
+                                  }
+                                }}
+                                className={`composer-chip glass-control min-h-[44px] px-3.5 rounded-full border text-[13px] font-medium transition-colors ${
+                                  active
+                                    ? "is-active border-accent text-accent bg-accent-soft"
+                                    : "border-border text-text-muted bg-bg hover:border-border-strong hover:text-text"
+                                }`}
+                              >
+                                {chip.label}
+                              </button>
+                            );
+                          })}
+                          {inputMode !== null && (
+                            <button
+                              type="button"
+                              aria-pressed={modePinned}
+                              aria-label={modePinned ? "Desafixar modo" : "Fixar modo"}
+                              title={modePinned ? "Modo fixado para os próximos envios" : "Fixar modo"}
+                              onClick={() => setModePinned((current) => !current)}
+                              className={`min-h-[44px] min-w-[44px] px-2.5 rounded-full border inline-flex items-center justify-center gap-1 text-[12px] ${
+                                modePinned
+                                  ? "border-accent text-accent bg-accent-soft"
+                                  : "border-border text-text-muted bg-bg hover:border-border-strong hover:text-text"
+                              }`}
+                            >
+                              {modePinned ? <Pin size={14} /> : <PinOff size={14} />}
+                              <span>{modePinned ? "Fixado" : "Fixar"}</span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="composer-footer">
+                          <IntentModeSegmentedControl
+                            activeMode={activeIntentMode}
+                            disabled={llmBusy}
+                            groupTestId="intent-mode-toggle"
+                            buttonTestIdPrefix="intent-mode"
+                            onSelect={(mode) => void handleIntentModeChange(mode)}
+                          />
+                          <span className="mock-hint">
+                            {engineMode === "demo"
+                              ? "modo demonstração"
+                              : `API local · ${activeIntentMeta.label}`}
+                          </span>
+                          {!isWideDesktop && hasDownloads && (
+                            <button
+                              type="button"
+                              data-testid="composer-downloads-trigger"
+                              aria-label={`Abrir downloads (${topLevelDownloadCount})`}
+                              className="secondary-button min-h-[44px] px-3 inline-flex items-center gap-2 text-[12px]"
+                              onClick={() => setDownloadsDrawerOpen(true)}
+                            >
+                              <Download size={15} />
+                              <span>{topLevelDownloadCount}</span>
+                              {activeDownloadCount > 0 && <span className="status-dot" aria-label="Em andamento" />}
+                            </button>
+                          )}
                           <button
-                            key={chip.id}
+                            className="send-button"
+                            aria-label="Buscar"
+                            disabled={!draft.trim() || (engineMode === "api" && connection !== "connected")}
+                          >
+                            <ArrowUp size={19} />
+                          </button>
+                        </div>
+                      </form>
+                      <p className="composer-disclaimer">
+                        {engineMode === "demo"
+                          ? "Ações simuladas. Nenhum arquivo será alterado."
+                          : "Downloads e alterações de arquivos só seguem após confirmação."}
+                      </p>
+                    </>
+                  ) : (
+                    <form
+                      className="composer mobile-composer"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleComposerSubmit();
+                      }}
+                    >
+                      <div
+                        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-2"
+                        role="group"
+                        aria-label="Modo do pedido e interpretação"
+                      >
+                        {([
+                          { id: "track", label: "Música" },
+                          { id: "album", label: "Álbum" },
+                          { id: "latest", label: "Últimas" },
+                        ] as const).map((chip) => {
+                          const active = inputMode === chip.id;
+                          return (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => {
+                                if (active) {
+                                  setInputMode(null);
+                                  setModePinned(false);
+                                } else {
+                                  setInputMode(chip.id);
+                                }
+                              }}
+                              className={`composer-chip shrink-0 min-h-[36px] px-3 rounded-full border text-[12.5px] font-medium ${
+                                active
+                                  ? "is-active border-accent text-accent bg-surface-raised"
+                                  : "border-border text-text-muted bg-bg"
+                              }`}
+                            >
+                              {chip.label}
+                            </button>
+                          );
+                        })}
+                        {inputMode !== null && (
+                          <button
                             type="button"
-                            aria-pressed={active}
-                            onClick={() => {
-                              if (active) {
-                                setInputMode(null);
-                                setModePinned(false);
-                              } else {
-                                setInputMode(chip.id);
-                              }
-                            }}
-                            className={`composer-chip glass-control min-h-[44px] px-3.5 rounded-full border text-[13px] font-medium transition-colors ${
-                              active
-                                ? "is-active border-accent text-accent bg-accent-soft"
-                                : "border-border text-text-muted bg-bg hover:border-border-strong hover:text-text"
+                            aria-pressed={modePinned}
+                            aria-label={modePinned ? "Desafixar modo" : "Fixar modo"}
+                            onClick={() => setModePinned((current) => !current)}
+                            className={`shrink-0 min-h-[36px] min-w-[36px] px-2.5 rounded-full border inline-flex items-center justify-center gap-1 text-[12px] ${
+                              modePinned
+                                ? "border-accent text-accent bg-surface-raised"
+                                : "border-border text-text-muted bg-bg"
                             }`}
                           >
-                            {chip.label}
+                            {modePinned ? <Pin size={13} /> : <PinOff size={13} />}
+                            <span>{modePinned ? "Fixado" : "Fixar"}</span>
                           </button>
-                        );
-                      })}
-                      {inputMode !== null && (
-                        <button
-                          type="button"
-                          aria-pressed={modePinned}
-                          aria-label={modePinned ? "Desafixar modo" : "Fixar modo"}
-                          title={modePinned ? "Modo fixado para os próximos envios" : "Fixar modo"}
-                          onClick={() => setModePinned((current) => !current)}
-                          className={`min-h-[44px] min-w-[44px] px-2.5 rounded-full border inline-flex items-center justify-center gap-1 text-[12px] ${
-                            modePinned
-                              ? "border-accent text-accent bg-accent-soft"
-                              : "border-border text-text-muted bg-bg hover:border-border-strong hover:text-text"
-                          }`}
-                        >
-                          {modePinned ? <Pin size={14} /> : <PinOff size={14} />}
-                          <span>{modePinned ? "Fixado" : "Fixar"}</span>
-                        </button>
+                        )}
+                        <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-border-strong" />
+                        <IntentModeSegmentedControl
+                          activeMode={activeIntentMode}
+                          disabled={llmBusy}
+                          groupTestId="intent-mode-toggle"
+                          buttonTestIdPrefix="intent-mode"
+                          onSelect={(mode) => void handleIntentModeChange(mode)}
+                        />
+                      </div>
+
+                      {inputMode === "album" && (
+                        <input
+                          aria-label="Artista (opcional)"
+                          placeholder="Artista (opcional)"
+                          value={artistInput}
+                          onChange={(e) => setArtistInput(e.target.value)}
+                          className="mb-1.5 w-full border-b border-border bg-transparent pb-1.5 text-[14px] text-text outline-none"
+                        />
                       )}
-                    </div>
-                    <div className="composer-footer">
-                      <IntentModeSegmentedControl
-                        activeMode={activeIntentMode}
-                        disabled={llmBusy}
-                        groupTestId="intent-mode-toggle"
-                        buttonTestIdPrefix="intent-mode"
-                        onSelect={(mode) => void handleIntentModeChange(mode)}
-                      />
-                      <span className="mock-hint">
-                        {engineMode === "demo"
-                          ? "modo demonstração"
-                          : `API local · ${activeIntentMeta.label}`}
-                      </span>
-                      {!isWideDesktop && hasDownloads && (
+
+                      <div className="flex items-end gap-2">
+                        <textarea
+                          ref={composerInputRef as React.RefObject<HTMLTextAreaElement>}
+                          rows={1}
+                          aria-label="Mensagem"
+                          placeholder={
+                            inputMode === "album"
+                              ? "Nome do álbum (ex: Fear of the Dark)…"
+                              : inputMode === "latest"
+                                ? "Nome do artista (ex: Polyphia)…"
+                                : "Busque uma música, álbum ou novidades de um artista…"
+                          }
+                          value={draft}
+                          onCompositionStart={() => {
+                            isComposingRef.current = true;
+                          }}
+                          onCompositionEnd={() => {
+                            isComposingRef.current = false;
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && (e.nativeEvent.isComposing || isComposingRef.current)) {
+                              e.preventDefault();
+                              return;
+                            }
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              void handleComposerSubmit();
+                            }
+                          }}
+                          onChange={(e) => {
+                            setDraft(e.target.value);
+                            resizeMobileTextarea(e.currentTarget);
+                          }}
+                        />
                         <button
-                          type="button"
-                          data-testid="composer-downloads-trigger"
-                          aria-label={`Abrir downloads (${topLevelDownloadCount})`}
-                          className="secondary-button min-h-[44px] px-3 inline-flex items-center gap-2 text-[12px]"
-                          onClick={() => setDownloadsDrawerOpen(true)}
+                          type="submit"
+                          className="send-button shrink-0"
+                          aria-label="Buscar"
+                          disabled={!draft.trim() || (engineMode === "api" && connection !== "connected")}
                         >
-                          <Download size={15} />
-                          <span>{topLevelDownloadCount}</span>
-                          {activeDownloadCount > 0 && <span className="status-dot" aria-label="Em andamento" />}
+                          <ArrowUp size={19} />
                         </button>
-                      )}
-                      <button
-                        className="send-button"
-                        aria-label="Buscar"
-                        disabled={!draft.trim() || (engineMode === "api" && connection !== "connected")}
-                      >
-                        <ArrowUp size={19} />
-                      </button>
-                    </div>
-                  </form>
-                  <p className="composer-disclaimer">
-                    {engineMode === "demo"
-                      ? "Ações simuladas. Nenhum arquivo será alterado."
-                      : "Downloads e alterações de arquivos só seguem após confirmação."}
-                  </p>
+                      </div>
+                    </form>
+                  )}
                 </div>
               </section>
             )}
@@ -4915,42 +5281,41 @@ export function App({
                       engineMode={engineMode === "demo" ? "demo" : "local"}
                       refreshSignal={libraryRefreshSignal}
                       viewMode={libraryViewMode}
-                      queryLibrary={(flt, opts) => engine.queryLibrary(flt, opts)}
-                      suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
-                      suggestMusicBrainzMetadata={(trackId) => engine.suggestMusicBrainzMetadata(trackId)}
-                      onSaveTrackTags={handleSaveTrackTags}
-                      onUndoTrackTags={handleUndoTrackTags}
-                      onRequestBulkEditPlan={(bulkPlan, tracks) => setPlan({ type: "bulk_edit", bulkPlan, tracks })}
-                      onRequestTrashTracks={(tracks) => void prepareTrashTracksPlan(tracks)}
-                      onReplaceTrack={(track) =>
-                        startTrackSubstitution({
-                          trackId: track.id,
-                          title: track.title,
-                          artist: track.artist,
-                          album: track.album || undefined,
-                        })
-                      }
-                      onRedownloadMissing={(track) =>
-                        void handleComposerSubmit(`${track.artist} ${track.title}`.trim(), "track")
-                      }
-                      onRequestRemoveMissing={(track) => setPlan({ type: "remove_index", track })}
-                      onRequestCoverBackfill={engine.planCoverBackfill ? () => void prepareCoverBackfillPlan() : undefined}
+                      onViewModeChange={handleLibraryViewModeChangeMobile}
+                      onNavigateOrganizeTags={handleNavigateOrganizeTags}
+                      queryLibrary={libraryQueryFn}
+                      suggestMetadata={librarySuggestMetadataFn}
+                      suggestMusicBrainzMetadata={librarySuggestMbFn}
+                      onSaveTrackTags={librarySaveTagsFn}
+                      onUndoTrackTags={libraryUndoTagsFn}
+                      onRequestBulkEditPlan={libraryBulkPlanFn}
+                      onRequestTrashTracks={libraryTrashTracksFn}
+                      onReplaceTrack={libraryReplaceTrackFn}
+                      onRedownloadMissing={libraryRedownloadMissingFn}
+                      onRequestRemoveMissing={libraryRemoveMissingFn}
+                      onRequestCoverBackfill={engine.planCoverBackfill ? libraryCoverBackfillFn : undefined}
                       coverBackfillBusy={busy}
                       onTracksLoaded={setLibrary}
-                      onPlayTracks={
-                        playbackEngine
-                          ? (trackIds, startIndex) => void handlePlayTracks(trackIds, startIndex ?? 0)
-                          : undefined
-                      }
-                      onEnqueueTracks={
-                        playbackEngine
-                          ? (trackIds, mode) => void handleEnqueueTracks(trackIds, mode)
-                          : undefined
-                      }
+                      onPlayTracks={playbackEngine ? libraryPlayTracksFn : undefined}
+                      onEnqueueTracks={playbackEngine ? libraryEnqueueTracksFn : undefined}
                       onNavigateNewDownload={handleNavigateNewDownload}
                       activeTrackId={activeTrackId}
                       isPlaying={clock.isPlaying}
                     />
+                  </section>
+                )}
+
+                {page === "downloads" && (
+                  <section className="content-page mobile-downloads-page">
+                    {hasDownloads ? (
+                      <DownloadQueuePanel variant="rail" {...downloadPanelProps} />
+                    ) : (
+                      <div className="empty-panel">
+                        <Download />
+                        <h2>Nenhum download</h2>
+                        <p>Seus downloads ativos e concluídos aparecem aqui.</p>
+                      </div>
+                    )}
                   </section>
                 )}
 
@@ -4963,6 +5328,70 @@ export function App({
                       onRefresh={() => void refreshActivePage("duplicates")}
                       refreshing={refreshing}
                     />
+                    {isMobileViewport && (
+                      <div
+                        className="mb-3 grid grid-cols-2 gap-1 rounded-[12px] border border-border bg-surface p-1"
+                        role="tablist"
+                        aria-label="Organizar biblioteca"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={organizeSubTab === "duplicates"}
+                          onClick={() => setOrganizeSubTab("duplicates")}
+                          className={`min-h-[44px] rounded-[8px] text-[13px] font-medium ${
+                            organizeSubTab === "duplicates"
+                              ? "bg-surface-raised text-accent"
+                              : "text-text-muted"
+                          }`}
+                        >
+                          Duplicados ({dupes.length})
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={organizeSubTab === "tags"}
+                          onClick={() => setOrganizeSubTab("tags")}
+                          className={`min-h-[44px] rounded-[8px] text-[13px] font-medium ${
+                            organizeSubTab === "tags"
+                              ? "bg-surface-raised text-accent"
+                              : "text-text-muted"
+                          }`}
+                        >
+                          Tags ({incompleteLibraryTracks.length})
+                        </button>
+                      </div>
+                    )}
+                    {isMobileViewport && organizeSubTab === "tags" ? (
+                      incompleteLibraryTracks.length === 0 ? (
+                        <div className="empty-panel">
+                          <Check />
+                          <h2>Todas as tags estão completas</h2>
+                          <p>Nenhuma faixa com metadados pendentes.</p>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col divide-y divide-border rounded-[12px] border border-border bg-surface">
+                          {incompleteLibraryTracks.map((track) => (
+                            <div key={track.id} className="flex min-h-[56px] items-center justify-between gap-3 px-3 py-2">
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-[14px] font-medium text-text">{track.title}</p>
+                                <p className="truncate text-[12px] text-text-muted">
+                                  {track.artist || "Artista desconhecido"}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                className="secondary-button min-h-[44px] shrink-0 px-3 text-[12px]"
+                                onClick={() => setOrganizeEditingTracks([track])}
+                              >
+                                Editar
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    ) : (
+                      <>
                     {dupes.length === 0 && (
                       <div className="empty-panel">
                         <Copy />
@@ -5051,6 +5480,22 @@ export function App({
                         </div>
                       </div>
                     ))}
+                      </>
+                    )}
+                    {organizeEditingTracks && organizeEditingTracks.length > 0 && (
+                      <TrackTagEditorDrawer
+                        tracks={organizeEditingTracks}
+                        suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
+                        suggestMusicBrainzMetadata={(trackId) => engine.suggestMusicBrainzMetadata(trackId)}
+                        onClose={() => setOrganizeEditingTracks(null)}
+                        onSaveSingle={handleSaveTrackTags}
+                        onUndoSingle={handleUndoTrackTags}
+                        onRequestBulkConfirm={(bulkPlan, targetTracks) => {
+                          setOrganizeEditingTracks(null);
+                          setPlan({ type: "bulk_edit", bulkPlan, tracks: targetTracks });
+                        }}
+                      />
+                    )}
                   </section>
                 )}
 
@@ -5774,7 +6219,7 @@ export function App({
             )}
           </div>
 
-          {isWideDesktop && hasDownloads && (
+          {!isMobileViewport && isWideDesktop && hasDownloads && (
             <aside className="downloads-rail" data-testid="downloads-rail" aria-label="Coluna de downloads">
               <DownloadQueuePanel variant="rail" {...downloadPanelProps} />
             </aside>
@@ -5809,7 +6254,56 @@ export function App({
         )}
       </main>
 
-      {playbackEngine && page !== "player" && (
+      {showMobileMiniPlayer && (
+        <MobileMiniPlayer
+          title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
+          artist={currentPlayingTrack?.artist || "Artista desconhecido"}
+          coverRef={currentPlayingTrack?.coverRef}
+          durationSec={currentPlayingTrack?.durationSec ?? playerState.durationSec}
+          isPlaying={clock.isPlaying}
+          disabled={queue.length === 0 || clock.state === "offline"}
+          onTogglePlayPause={() => void handleTogglePlayPause()}
+          onNext={() => void handleNextTrack()}
+          onExpand={() => setMobileFullPlayerOpen(true)}
+        />
+      )}
+
+      {isMobileViewport && (
+        <MobileBottomNav
+          activeTab={mobileActiveNavTab}
+          onSelect={handleMobileNavigate}
+          activeDownloadCount={activeDownloadCount}
+          organizeCount={dupes.length}
+        />
+      )}
+
+      {isMobileViewport && playbackEngine && (
+        <MobileFullPlayer
+          open={mobileFullPlayerOpen}
+          onClose={() => setMobileFullPlayerOpen(false)}
+          title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
+          artist={currentPlayingTrack?.artist || "Artista desconhecido"}
+          album={matchedLibraryTrack?.album ?? null}
+          coverRef={currentPlayingTrack?.coverRef}
+          durationSec={currentPlayingTrack?.durationSec ?? playerState.durationSec}
+          isPlaying={clock.isPlaying}
+          status={clock.state}
+          random={playerState.random}
+          repeatMode={playerState.repeat ? (playerState.single ? "track" : "queue") : "off"}
+          queue={queue}
+          activeTrackId={activeTrackId}
+          onTogglePlayPause={() => void handleTogglePlayPause()}
+          onPrev={() => void handlePrevTrack()}
+          onNext={() => void handleNextTrack()}
+          onSeek={(sec) => void handleSeekTrack(sec)}
+          onToggleRandom={() => void handleToggleRandom()}
+          onToggleRepeat={() => void handleToggleRepeat()}
+          onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
+          onClearQueue={() => void handleClearQueue()}
+        />
+      )}
+
+      {!isMobileViewport && playbackEngine && page !== "player" && (
         <QueueDrawer
           open={queueDrawerOpen}
           onOpenChange={setQueueDrawerOpen}
@@ -5823,7 +6317,7 @@ export function App({
         />
       )}
 
-      {!isWideDesktop && downloadsDrawerOpen && hasDownloads && (
+      {!isMobileViewport && !isWideDesktop && downloadsDrawerOpen && hasDownloads && (
         <div
           className="downloads-drawer-backdrop"
           role="presentation"

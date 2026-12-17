@@ -10,6 +10,7 @@ import { isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
 import "./styles.css";
 import "./udeck-theme.css";
 import "./player-view.css";
+import "./mobile-ui.css";
 
 function DevToastsPage() {
   const [openDialog, setOpenDialog] = useState(false);

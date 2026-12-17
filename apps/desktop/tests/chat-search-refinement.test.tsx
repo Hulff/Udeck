@@ -55,7 +55,7 @@ describe("chat search context and refinement", () => {
     fireEvent.submit(composer.closest("form")!);
     await waitFor(() => expect(search).toHaveBeenLastCalledWith(
       "Second Song Artist Channel",
-      3,
+      5,
       expect.anything(),
       undefined,
       expect.anything(),
@@ -65,7 +65,7 @@ describe("chat search context and refinement", () => {
     fireEvent.submit(composer.closest("form")!);
     await waitFor(() => expect(search).toHaveBeenLastCalledWith(
       "Artist Channel Third Song",
-      3,
+      5,
       expect.anything(),
       undefined,
       expect.anything(),

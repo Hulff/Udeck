@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   DEFAULT_LIBRARY_FILTERS,
   countActiveLibraryFilterGroups,
@@ -22,6 +23,8 @@ import {
 } from "@udeck/contracts";
 import {
   ArrowUpDown,
+  Check,
+  ChevronDown,
   Disc3,
   Library,
   ListPlus,
@@ -43,10 +46,20 @@ import {
   getMissingTagFields,
   type LibraryViewMode,
 } from "../lib/libraryViews";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { CoverImage } from "./CoverImage";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
+import { MobileTrackRow } from "./mobile/MobileTrackRow";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from "./ui/drawer";
 
 const STORAGE_KEY = "udeck.library.filters.v1";
 
@@ -155,6 +168,8 @@ export interface LibraryViewProps {
   engineMode: "demo" | "local";
   refreshSignal: number;
   viewMode?: LibraryViewMode;
+  onViewModeChange?: (mode: LibraryViewMode) => void;
+  onNavigateOrganizeTags?: () => void;
   queryLibrary: (
     filters?: Partial<LibraryFilters>,
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal }
@@ -191,10 +206,12 @@ const EMPTY_FACETS: LibraryFacets = {
   statuses: STATUS_OPTIONS.map((o) => ({ value: o.value, count: 0 })),
 };
 
-export function LibraryView({
+function LibraryViewImpl({
   engineMode,
   refreshSignal,
   viewMode = "list",
+  onViewModeChange,
+  onNavigateOrganizeTags,
   queryLibrary,
   suggestMetadata,
   suggestMusicBrainzMetadata,
@@ -232,6 +249,9 @@ export function LibraryView({
   const [albumQuery, setAlbumQuery] = useState<string>("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
+  const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
+  const [actionTrack, setActionTrack] = useState<Track | null>(null);
+  const isMobile = useIsMobile();
 
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -240,8 +260,10 @@ export function LibraryView({
   const abortRef = useRef<AbortController | null>(null);
   const queryLibraryRef = useRef(queryLibrary);
   const onTracksLoadedRef = useRef(onTracksLoaded);
+  const isMobileRef = useRef(isMobile);
   queryLibraryRef.current = queryLibrary;
   onTracksLoadedRef.current = onTracksLoaded;
+  isMobileRef.current = isMobile;
 
   const [containerWidth, setContainerWidth] = useState<number>(() => {
     if (typeof window !== "undefined") return window.innerWidth;
@@ -315,7 +337,7 @@ export function LibraryView({
       try {
         const res = await queryLibraryRef.current(activeFilters, {
           cursor,
-          limit: 500,
+          limit: isMobileRef.current ? 2000 : 500,
           signal: controller.signal,
         });
         if (controller.signal.aborted || reqId !== requestIdRef.current) return;
@@ -434,11 +456,28 @@ export function LibraryView({
     }));
   };
 
-  const toggleSelectTrack = (trackId: string) => {
+  const toggleSelectTrack = useCallback((trackId: string) => {
     setSelectedIds((prev) =>
       prev.includes(trackId) ? prev.filter((id) => id !== trackId) : [...prev, trackId]
     );
-  };
+  }, []);
+
+  const handleLongPressSelectTrack = useCallback((trackId: string) => {
+    setSelectedIds((prev) => (prev.includes(trackId) ? prev : [...prev, trackId]));
+  }, []);
+
+  const handlePlaySingleTrack = useCallback(
+    (trackId: string) => {
+      onPlayTracks?.([trackId], 0);
+    },
+    [onPlayTracks],
+  );
+
+  const handleOpenTrackActions = useCallback((track: Track) => {
+    setActionTrack(track);
+  }, []);
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const allFilteredSelected =
     result.items.length > 0 && result.items.every((t) => selectedIds.includes(t.id));
@@ -606,554 +645,749 @@ export function LibraryView({
     return { allSameFormat: false, majorityFormat: bestFmt };
   }, [result.items]);
 
-  return (
-    <div className="library-view">
-      <div className="library-toolbar-wrap">
-        <div className="library-filter-bar">
-          <div className="library-search-field">
-            <input
-              type="search"
-              value={searchDraft}
-              onChange={(e) => setSearchDraft(e.target.value)}
-              placeholder="Buscar título, artista ou álbum"
-              aria-label="Buscar na biblioteca"
-            />
-          </div>
+  const rowVirtualizer = useVirtualizer({
+    count: isMobile && viewMode === "list" ? result.items.length : 0,
+    getScrollElement: () => scrollRegionRef.current,
+    estimateSize: () => 68,
+    overscan: 6,
+    initialRect: { width: 390, height: 800 },
+  });
 
-          <button
-            ref={filterButtonRef}
-            type="button"
-            className={`secondary-button library-filter-trigger ${activeGroupCount > 0 ? "has-active" : ""}`}
-            onClick={() => setPopoverOpen((open) => !open)}
-            aria-expanded={popoverOpen}
-            aria-controls="library-filters-popover"
-          >
-            <SlidersHorizontal size={16} />
-            <span>Filtros</span>
-            {activeGroupCount > 0 && <span className="filter-count-badge">· {activeGroupCount}</span>}
-          </button>
+  const incompleteCount = useMemo(() => {
+    const facetIncomplete = result.facets.statuses.find((s) => s.value === "incomplete_tags")?.count;
+    return typeof facetIncomplete === "number"
+      ? facetIncomplete
+      : result.items.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)).length;
+  }, [result.facets.statuses, result.items]);
 
-          <div className="library-sort-dropdown">
-            <ArrowUpDown size={16} className="sort-dropdown-icon" aria-hidden="true" />
-            <label htmlFor="library-sort-select" className="sr-only">
-              Ordenar biblioteca por
-            </label>
-            <select
-              id="library-sort-select"
-              aria-label="Ordenar por"
-              value={
-                SORT_OPTIONS.find((opt) => opt.sort === filters.sort && opt.order === filters.order)?.value ??
-                "recent:desc"
-              }
-              onChange={(e) => {
-                const match = SORT_OPTIONS.find((opt) => opt.value === e.target.value);
-                if (!match) return;
-                setFilters((prev) => ({
-                  ...prev,
-                  sort: match.sort,
-                  order: match.order,
-                }));
-              }}
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {onRequestCoverBackfill && (
-            <button
-              type="button"
-              className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[13px] shrink-0 whitespace-nowrap"
-              onClick={onRequestCoverBackfill}
-              disabled={coverBackfillBusy}
-            >
-              <Disc3 size={16} aria-hidden="true" />
-              <span>Atualizar capas</span>
-            </button>
-          )}
+  const filterSectionsContent = (
+    <>
+      <section className="filter-section">
+        <span className="filter-section-title">Formato</span>
+        <div className="filter-chip-group">
+          {result.facets.formats.map((opt) => {
+            const fmt = opt.value as LibraryFormat;
+            const selected = filters.formats.includes(fmt);
+            return (
+              <button
+                key={fmt}
+                type="button"
+                className={`filter-chip ${selected ? "selected" : ""}`}
+                aria-pressed={selected}
+                onClick={() => toggleFormat(fmt)}
+              >
+                {FORMAT_LABELS[fmt] ?? fmt} ({opt.count})
+              </button>
+            );
+          })}
         </div>
+      </section>
 
-        {popoverOpen && (
-          <div
-            ref={popoverRef}
-            id="library-filters-popover"
-            className="library-filters-popover"
-            role="dialog"
-            aria-label="Filtros da biblioteca"
-          >
-            <div className="popover-header">
-              <strong>Filtros</strong>
+      <section className="filter-section">
+        <span className="filter-section-title">Estado</span>
+        <div className="filter-chip-group">
+          {STATUS_OPTIONS.map((opt) => {
+            const count = result.facets.statuses.find((s) => s.value === opt.value)?.count ?? 0;
+            const selected = filters.status === opt.value;
+            return (
               <button
+                key={opt.value}
                 type="button"
-                className="icon-button popover-close-btn"
-                aria-label="Fechar filtros"
-                onClick={() => {
-                  setPopoverOpen(false);
-                  filterButtonRef.current?.focus();
-                }}
+                className={`filter-chip ${selected ? "selected" : ""}`}
+                aria-pressed={selected}
+                onClick={() => setFilters((prev) => ({ ...prev, status: opt.value }))}
               >
-                <X size={16} />
+                {opt.label} ({count})
               </button>
-            </div>
+            );
+          })}
+        </div>
+      </section>
 
-            <div className="popover-body">
-              <section className="filter-section">
-                <span className="filter-section-title">Formato</span>
-                <div className="filter-chip-group">
-                  {result.facets.formats.map((opt) => {
-                    const fmt = opt.value as LibraryFormat;
-                    const selected = filters.formats.includes(fmt);
-                    return (
-                      <button
-                        key={fmt}
-                        type="button"
-                        className={`filter-chip ${selected ? "selected" : ""}`}
-                        aria-pressed={selected}
-                        onClick={() => toggleFormat(fmt)}
-                      >
-                        {FORMAT_LABELS[fmt] ?? fmt} ({opt.count})
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Estado</span>
-                <div className="filter-chip-group">
-                  {STATUS_OPTIONS.map((opt) => {
-                    const count = result.facets.statuses.find((s) => s.value === opt.value)?.count ?? 0;
-                    const selected = filters.status === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`filter-chip ${selected ? "selected" : ""}`}
-                        aria-pressed={selected}
-                        onClick={() => setFilters((prev) => ({ ...prev, status: opt.value }))}
-                      >
-                        {opt.label} ({count})
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Adicionadas</span>
-                <div className="filter-chip-group">
-                  {ADDED_OPTIONS.map((opt) => {
-                    const selected = filters.addedPreset === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`filter-chip ${selected ? "selected" : ""}`}
-                        aria-pressed={selected}
-                        onClick={() =>
-                          setFilters((prev) => ({
-                            ...prev,
-                            addedPreset: opt.value,
-                            ...(opt.value === "custom" ? {} : { addedFrom: "", addedTo: "" }),
-                          }))
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                {filters.addedPreset === "custom" && (
-                  <div className="filter-range-row">
-                    <label>
-                      <span>De</span>
-                      <input
-                        type="date"
-                        value={filters.addedFrom}
-                        onChange={(e) => setFilters((prev) => ({ ...prev, addedFrom: e.target.value }))}
-                      />
-                    </label>
-                    <label>
-                      <span>Até</span>
-                      <input
-                        type="date"
-                        value={filters.addedTo}
-                        onChange={(e) => setFilters((prev) => ({ ...prev, addedTo: e.target.value }))}
-                      />
-                    </label>
-                  </div>
-                )}
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Duração (segundos)</span>
-                <div className="filter-range-row">
-                  <label>
-                    <span>Mínimo (s)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      placeholder="0"
-                      value={filters.durationMin ?? ""}
-                      onChange={(e) => {
-                        const val = e.target.value.trim();
-                        setFilters((prev) => ({
-                          ...prev,
-                          durationMin: val === "" ? null : Math.max(0, Number.parseInt(val, 10) || 0),
-                        }));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    <span>Máximo (s)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      placeholder="Sem limite"
-                      value={filters.durationMax ?? ""}
-                      onChange={(e) => {
-                        const val = e.target.value.trim();
-                        setFilters((prev) => ({
-                          ...prev,
-                          durationMax: val === "" ? null : Math.max(0, Number.parseInt(val, 10) || 0),
-                        }));
-                      }}
-                    />
-                  </label>
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Artista</span>
-                <input
-                  type="search"
-                  className="facet-search-input"
-                  value={artistQuery}
-                  onChange={(e) => setArtistQuery(e.target.value)}
-                  placeholder="Filtrar artistas..."
-                  aria-label="Filtrar artistas"
-                />
-                <div className="facet-checkbox-list">
-                  {filteredArtistOptions.length === 0 ? (
-                    <span className="facet-empty">Nenhum artista disponível</span>
-                  ) : (
-                    filteredArtistOptions.map((opt) => (
-                      <label key={opt.value} className="facet-checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={filters.artists.includes(opt.value)}
-                          onChange={() => toggleArtist(opt.value)}
-                        />
-                        <span className="facet-label">{opt.value}</span>
-                        <span className="facet-count">{opt.count}</span>
-                      </label>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Álbum</span>
-                <input
-                  type="search"
-                  className="facet-search-input"
-                  value={albumQuery}
-                  onChange={(e) => setAlbumQuery(e.target.value)}
-                  placeholder="Filtrar álbuns..."
-                  aria-label="Filtrar álbuns"
-                />
-                <div className="facet-checkbox-list">
-                  {filteredAlbumOptions.length === 0 ? (
-                    <span className="facet-empty">Nenhum álbum disponível</span>
-                  ) : (
-                    filteredAlbumOptions.map((opt) => (
-                      <label key={opt.value} className="facet-checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={filters.albums.includes(opt.value)}
-                          onChange={() => toggleAlbum(opt.value)}
-                        />
-                        <span className="facet-label">{opt.value}</span>
-                        <span className="facet-count">{opt.count}</span>
-                      </label>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Gênero</span>
-                <div className="facet-checkbox-list">
-                  {(result.facets.genres ?? []).length === 0 ? (
-                    <span className="facet-empty">Nenhum gênero disponível</span>
-                  ) : (
-                    (result.facets.genres ?? []).map((opt) => (
-                      <label key={opt.value} className="facet-checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={filters.genres.includes(opt.value)}
-                          onChange={() => toggleGenre(opt.value)}
-                        />
-                        <span className="facet-label">{opt.value}</span>
-                        <span className="facet-count">{opt.count}</span>
-                      </label>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Ano</span>
-                <div className="filter-range-row">
-                  <label>
-                    <span>Mínimo</span>
-                    <input
-                      type="number"
-                      min={1900}
-                      placeholder="1900"
-                      aria-label="Ano mínimo"
-                      value={filters.yearMin ?? ""}
-                      onChange={(e) => {
-                        const val = e.target.value.trim();
-                        setFilters((prev) => ({
-                          ...prev,
-                          yearMin: val === "" ? null : Number.parseInt(val, 10) || null,
-                        }));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    <span>Máximo</span>
-                    <input
-                      type="number"
-                      min={1900}
-                      placeholder="Atual"
-                      aria-label="Ano máximo"
-                      value={filters.yearMax ?? ""}
-                      onChange={(e) => {
-                        const val = e.target.value.trim();
-                        setFilters((prev) => ({
-                          ...prev,
-                          yearMax: val === "" ? null : Number.parseInt(val, 10) || null,
-                        }));
-                      }}
-                    />
-                  </label>
-                </div>
-              </section>
-
-              <section className="filter-section">
-                <span className="filter-section-title">Etiquetas</span>
-                <div className="facet-checkbox-list">
-                  {(result.facets.labels ?? []).length === 0 ? (
-                    <span className="facet-empty">Nenhuma etiqueta disponível</span>
-                  ) : (
-                    (result.facets.labels ?? []).map((opt) => (
-                      <label key={opt.value} className="facet-checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={filters.labels.includes(opt.value)}
-                          onChange={() => toggleLabel(opt.value)}
-                        />
-                        <span className="facet-label">{opt.value}</span>
-                        <span className="facet-count">{opt.count}</span>
-                      </label>
-                    ))
-                  )}
-                </div>
-              </section>
-            </div>
-
-            <div className="popover-footer">
+      <section className="filter-section">
+        <span className="filter-section-title">Adicionadas</span>
+        <div className="filter-chip-group">
+          {ADDED_OPTIONS.map((opt) => {
+            const selected = filters.addedPreset === opt.value;
+            return (
               <button
+                key={opt.value}
                 type="button"
-                className="secondary-button"
-                onClick={clearAllFilters}
-                disabled={!anyFilterActive}
+                className={`filter-chip ${selected ? "selected" : ""}`}
+                aria-pressed={selected}
+                onClick={() =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    addedPreset: opt.value,
+                    ...(opt.value === "custom" ? {} : { addedFrom: "", addedTo: "" }),
+                  }))
+                }
               >
-                Limpar filtros
+                {opt.label}
               </button>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={() => {
-                  setPopoverOpen(false);
-                  filterButtonRef.current?.focus();
-                }}
-              >
-                Aplicar
-              </button>
-            </div>
+            );
+          })}
+        </div>
+        {filters.addedPreset === "custom" && (
+          <div className="filter-range-row">
+            <label>
+              <span>De</span>
+              <input
+                type="date"
+                value={filters.addedFrom}
+                onChange={(e) => setFilters((prev) => ({ ...prev, addedFrom: e.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Até</span>
+              <input
+                type="date"
+                value={filters.addedTo}
+                onChange={(e) => setFilters((prev) => ({ ...prev, addedTo: e.target.value }))}
+              />
+            </label>
           </div>
         )}
-      </div>
+      </section>
 
-      {activeChips.length > 0 && (
-        <div className="active-filters-bar" aria-label="Filtros ativos">
-          {activeChips.map((chip) => (
-            <button
-              key={chip.key}
-              type="button"
-              className="active-filter-chip"
-              aria-label={chip.ariaLabel}
-              onClick={chip.onRemove}
-            >
-              <span>{chip.label}</span>
-              <X size={14} aria-hidden="true" />
-            </button>
-          ))}
-          <button type="button" className="secondary-button clear-filters-button" onClick={clearAllFilters}>
-            Limpar filtros
-          </button>
+      <section className="filter-section">
+        <span className="filter-section-title">Duração (segundos)</span>
+        <div className="filter-range-row">
+          <label>
+            <span>Mínimo (s)</span>
+            <input
+              type="number"
+              min={0}
+              placeholder="0"
+              value={filters.durationMin ?? ""}
+              onChange={(e) => {
+                const val = e.target.value.trim();
+                setFilters((prev) => ({
+                  ...prev,
+                  durationMin: val === "" ? null : Math.max(0, Number.parseInt(val, 10) || 0),
+                }));
+              }}
+            />
+          </label>
+          <label>
+            <span>Máximo (s)</span>
+            <input
+              type="number"
+              min={0}
+              placeholder="Sem limite"
+              value={filters.durationMax ?? ""}
+              onChange={(e) => {
+                const val = e.target.value.trim();
+                setFilters((prev) => ({
+                  ...prev,
+                  durationMax: val === "" ? null : Math.max(0, Number.parseInt(val, 10) || 0),
+                }));
+              }}
+            />
+          </label>
         </div>
-      )}
+      </section>
 
-      <div className="library-summary-slot" aria-live="polite" aria-busy={loading}>
-        {selectedIds.length === 0 ? (
-          <div className="library-summary-row">
-            <div className="library-summary-left">
-              <strong>
-                {totalLabel}
-                {durationLabel ? ` · ${durationLabel}` : ""}
-              </strong>
-              {onPlayTracks && playableTrackIds.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
-                    onClick={() => onPlayTracks(playableTrackIds, 0)}
-                  >
-                    <Play size={14} aria-hidden="true" />
-                    <span>Tocar todas</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
-                    onClick={() => onPlayTracks(shuffleIds(playableTrackIds), 0)}
-                  >
-                    <Shuffle size={14} aria-hidden="true" />
-                    <span>Embaralhar</span>
-                  </button>
-                </>
-              )}
-              {filters.status === "incomplete_tags" && result.items.length > 0 && (
+      <section className="filter-section">
+        <span className="filter-section-title">Artista</span>
+        <input
+          type="search"
+          className="facet-search-input"
+          value={artistQuery}
+          onChange={(e) => setArtistQuery(e.target.value)}
+          placeholder="Filtrar artistas..."
+          aria-label="Filtrar artistas"
+        />
+        <div className="facet-checkbox-list">
+          {filteredArtistOptions.length === 0 ? (
+            <span className="facet-empty">Nenhum artista disponível</span>
+          ) : (
+            filteredArtistOptions.map((opt) => (
+              <label key={opt.value} className="facet-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={filters.artists.includes(opt.value)}
+                  onChange={() => toggleArtist(opt.value)}
+                />
+                <span className="facet-label">{opt.value}</span>
+                <span className="facet-count">{opt.count}</span>
+              </label>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="filter-section">
+        <span className="filter-section-title">Álbum</span>
+        <input
+          type="search"
+          className="facet-search-input"
+          value={albumQuery}
+          onChange={(e) => setAlbumQuery(e.target.value)}
+          placeholder="Filtrar álbuns..."
+          aria-label="Filtrar álbuns"
+        />
+        <div className="facet-checkbox-list">
+          {filteredAlbumOptions.length === 0 ? (
+            <span className="facet-empty">Nenhum álbum disponível</span>
+          ) : (
+            filteredAlbumOptions.map((opt) => (
+              <label key={opt.value} className="facet-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={filters.albums.includes(opt.value)}
+                  onChange={() => toggleAlbum(opt.value)}
+                />
+                <span className="facet-label">{opt.value}</span>
+                <span className="facet-count">{opt.count}</span>
+              </label>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="filter-section">
+        <span className="filter-section-title">Gênero</span>
+        <div className="facet-checkbox-list">
+          {(result.facets.genres ?? []).length === 0 ? (
+            <span className="facet-empty">Nenhum gênero disponível</span>
+          ) : (
+            (result.facets.genres ?? []).map((opt) => (
+              <label key={opt.value} className="facet-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={filters.genres.includes(opt.value)}
+                  onChange={() => toggleGenre(opt.value)}
+                />
+                <span className="facet-label">{opt.value}</span>
+                <span className="facet-count">{opt.count}</span>
+              </label>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="filter-section">
+        <span className="filter-section-title">Ano</span>
+        <div className="filter-range-row">
+          <label>
+            <span>Mínimo</span>
+            <input
+              type="number"
+              min={1900}
+              placeholder="1900"
+              aria-label="Ano mínimo"
+              value={filters.yearMin ?? ""}
+              onChange={(e) => {
+                const val = e.target.value.trim();
+                setFilters((prev) => ({
+                  ...prev,
+                  yearMin: val === "" ? null : Number.parseInt(val, 10) || null,
+                }));
+              }}
+            />
+          </label>
+          <label>
+            <span>Máximo</span>
+            <input
+              type="number"
+              min={1900}
+              placeholder="Atual"
+              aria-label="Ano máximo"
+              value={filters.yearMax ?? ""}
+              onChange={(e) => {
+                const val = e.target.value.trim();
+                setFilters((prev) => ({
+                  ...prev,
+                  yearMax: val === "" ? null : Number.parseInt(val, 10) || null,
+                }));
+              }}
+            />
+          </label>
+        </div>
+      </section>
+
+      <section className="filter-section">
+        <span className="filter-section-title">Etiquetas</span>
+        <div className="facet-checkbox-list">
+          {(result.facets.labels ?? []).length === 0 ? (
+            <span className="facet-empty">Nenhuma etiqueta disponível</span>
+          ) : (
+            (result.facets.labels ?? []).map((opt) => (
+              <label key={opt.value} className="facet-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={filters.labels.includes(opt.value)}
+                  onChange={() => toggleLabel(opt.value)}
+                />
+                <span className="facet-label">{opt.value}</span>
+                <span className="facet-count">{opt.count}</span>
+              </label>
+            ))
+          )}
+        </div>
+      </section>
+    </>
+  );
+
+  return (
+    <div className="library-view">
+      {!isMobile ? (
+        <>
+          <div className="library-toolbar-wrap">
+            <div className="library-filter-bar">
+              <div className="library-search-field">
+                <input
+                  type="search"
+                  value={searchDraft}
+                  onChange={(e) => setSearchDraft(e.target.value)}
+                  placeholder="Buscar título, artista ou álbum"
+                  aria-label="Buscar na biblioteca"
+                />
+              </div>
+
+              <button
+                ref={filterButtonRef}
+                type="button"
+                className={`secondary-button library-filter-trigger ${activeGroupCount > 0 ? "has-active" : ""}`}
+                onClick={() => setPopoverOpen((open) => !open)}
+                aria-expanded={popoverOpen}
+                aria-controls="library-filters-popover"
+              >
+                <SlidersHorizontal size={16} />
+                <span>Filtros</span>
+                {activeGroupCount > 0 && <span className="filter-count-badge">· {activeGroupCount}</span>}
+              </button>
+
+              <div className="library-sort-dropdown">
+                <ArrowUpDown size={16} className="sort-dropdown-icon" aria-hidden="true" />
+                <label htmlFor="library-sort-select" className="sr-only">
+                  Ordenar biblioteca por
+                </label>
+                <select
+                  id="library-sort-select"
+                  aria-label="Ordenar por"
+                  value={
+                    SORT_OPTIONS.find((opt) => opt.sort === filters.sort && opt.order === filters.order)?.value ??
+                    "recent:desc"
+                  }
+                  onChange={(e) => {
+                    const match = SORT_OPTIONS.find((opt) => opt.value === e.target.value);
+                    if (!match) return;
+                    setFilters((prev) => ({
+                      ...prev,
+                      sort: match.sort,
+                      order: match.order,
+                    }));
+                  }}
+                >
+                  {SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {onRequestCoverBackfill && (
                 <button
                   type="button"
-                  className="secondary-button min-h-[44px] px-3 text-[12px]"
-                  onClick={() => setEditingTracks(result.items)}
+                  className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[13px] shrink-0 whitespace-nowrap"
+                  onClick={onRequestCoverBackfill}
+                  disabled={coverBackfillBusy}
                 >
-                  Editar faltantes ({result.items.length})
+                  <Disc3 size={16} aria-hidden="true" />
+                  <span>Atualizar capas</span>
                 </button>
               )}
             </div>
-            {(() => {
-              const facetIncomplete = result.facets.statuses.find((s) => s.value === "incomplete_tags")?.count;
-              const incompleteCount =
-                typeof facetIncomplete === "number"
-                  ? facetIncomplete
-                  : result.items.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)).length;
-              if (incompleteCount <= 0) return null;
-              return (
-                <button
-                  type="button"
-                  className="library-amber-outline-btn"
-                  aria-pressed={filters.status === "incomplete_tags"}
-                  onClick={() =>
-                    setFilters((prev) => ({
-                      ...prev,
-                      status: prev.status === "incomplete_tags" ? "all" : "incomplete_tags",
-                    }))
-                  }
-                >
-                  {incompleteCount} com tags incompletas
-                </button>
-              );
-            })()}
+
+            {popoverOpen && (
+              <div
+                ref={popoverRef}
+                id="library-filters-popover"
+                className="library-filters-popover"
+                role="dialog"
+                aria-label="Filtros da biblioteca"
+              >
+                <div className="popover-header">
+                  <strong>Filtros</strong>
+                  <button
+                    type="button"
+                    className="icon-button popover-close-btn"
+                    aria-label="Fechar filtros"
+                    onClick={() => {
+                      setPopoverOpen(false);
+                      filterButtonRef.current?.focus();
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                <div className="popover-body">{filterSectionsContent}</div>
+
+                <div className="popover-footer">
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={clearAllFilters}
+                    disabled={!anyFilterActive}
+                  >
+                    Limpar filtros
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => {
+                      setPopoverOpen(false);
+                      filterButtonRef.current?.focus();
+                    }}
+                  >
+                    Aplicar
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="library-bulk-bar" role="region" aria-label="Ações em lote">
-            <strong className="text-[13px] text-text">{selectedIds.length} selecionadas</strong>
-            {(onPlayTracks || onEnqueueTracks) && (() => {
-              const selectedPlayableIds = result.items
-                .filter((t) => selectedIds.includes(t.id) && t.status !== "missing")
-                .map((t) => t.id);
-              return (
-                <>
-                  {onPlayTracks && (
+
+          {activeChips.length > 0 && (
+            <div className="active-filters-bar" aria-label="Filtros ativos">
+              {activeChips.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  className="active-filter-chip"
+                  aria-label={chip.ariaLabel}
+                  onClick={chip.onRemove}
+                >
+                  <span>{chip.label}</span>
+                  <X size={14} aria-hidden="true" />
+                </button>
+              ))}
+              <button type="button" className="secondary-button clear-filters-button" onClick={clearAllFilters}>
+                Limpar filtros
+              </button>
+            </div>
+          )}
+
+          <div className="library-summary-slot" aria-live="polite" aria-busy={loading}>
+            {selectedIds.length === 0 ? (
+              <div className="library-summary-row">
+                <div className="library-summary-left">
+                  <strong>
+                    {totalLabel}
+                    {durationLabel ? ` · ${durationLabel}` : ""}
+                  </strong>
+                  {onPlayTracks && playableTrackIds.length > 0 && (
                     <>
-                      <span className="text-text-muted hidden sm:inline">·</span>
                       <button
                         type="button"
                         className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
-                        disabled={selectedPlayableIds.length === 0}
-                        onClick={() => onPlayTracks(selectedPlayableIds, 0)}
+                        onClick={() => onPlayTracks(playableTrackIds, 0)}
                       >
                         <Play size={14} aria-hidden="true" />
-                        <span>Tocar</span>
+                        <span>Tocar todas</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                        onClick={() => onPlayTracks(shuffleIds(playableTrackIds), 0)}
+                      >
+                        <Shuffle size={14} aria-hidden="true" />
+                        <span>Embaralhar</span>
                       </button>
                     </>
                   )}
-                  {onEnqueueTracks && (
+                  {filters.status === "incomplete_tags" && result.items.length > 0 && (
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-3 text-[12px]"
+                      onClick={() => setEditingTracks(result.items)}
+                    >
+                      Editar faltantes ({result.items.length})
+                    </button>
+                  )}
+                </div>
+                {incompleteCount > 0 && (
+                  <button
+                    type="button"
+                    className="library-amber-outline-btn"
+                    aria-pressed={filters.status === "incomplete_tags"}
+                    onClick={() =>
+                      setFilters((prev) => ({
+                        ...prev,
+                        status: prev.status === "incomplete_tags" ? "all" : "incomplete_tags",
+                      }))
+                    }
+                  >
+                    {incompleteCount} com tags incompletas
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="library-bulk-bar" role="region" aria-label="Ações em lote">
+                <strong className="text-[13px] text-text">{selectedIds.length} selecionadas</strong>
+                {(onPlayTracks || onEnqueueTracks) && (() => {
+                  const selectedPlayableIds = result.items
+                    .filter((t) => selectedIds.includes(t.id) && t.status !== "missing")
+                    .map((t) => t.id);
+                  return (
+                    <>
+                      {onPlayTracks && (
+                        <>
+                          <span className="text-text-muted hidden sm:inline">·</span>
+                          <button
+                            type="button"
+                            className="primary-button min-h-[44px] inline-flex items-center gap-1.5 px-3.5 text-[12px]"
+                            disabled={selectedPlayableIds.length === 0}
+                            onClick={() => onPlayTracks(selectedPlayableIds, 0)}
+                          >
+                            <Play size={14} aria-hidden="true" />
+                            <span>Tocar</span>
+                          </button>
+                        </>
+                      )}
+                      {onEnqueueTracks && (
+                        <>
+                          <span className="text-text-muted hidden sm:inline">·</span>
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                            disabled={selectedPlayableIds.length === 0}
+                            onClick={() => onEnqueueTracks(selectedPlayableIds, "end")}
+                          >
+                            <ListPlus size={14} aria-hidden="true" />
+                            <span>Adicionar à fila</span>
+                          </button>
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
+                <span className="text-text-muted hidden sm:inline">·</span>
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] px-3 text-[12px]"
+                  onClick={() => {
+                    const chosen = result.items.filter((t) => selectedIds.includes(t.id));
+                    if (chosen.length > 0) setEditingTracks(chosen);
+                  }}
+                >
+                  Editar tags
+                </button>
+                {onRequestTrashTracks && (() => {
+                  const selectedTrashable = result.items.filter(
+                    (t) => selectedIds.includes(t.id) && t.status !== "missing"
+                  );
+                  return (
                     <>
                       <span className="text-text-muted hidden sm:inline">·</span>
                       <button
                         type="button"
                         className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
-                        disabled={selectedPlayableIds.length === 0}
-                        onClick={() => onEnqueueTracks(selectedPlayableIds, "end")}
+                        disabled={selectedTrashable.length === 0}
+                        onClick={() => onRequestTrashTracks(selectedTrashable)}
                       >
-                        <ListPlus size={14} aria-hidden="true" />
-                        <span>Adicionar à fila</span>
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>Apagar</span>
                       </button>
                     </>
-                  )}
-                </>
-              );
-            })()}
-            <span className="text-text-muted hidden sm:inline">·</span>
+                  );
+                })()}
+                <span className="text-text-muted hidden sm:inline">·</span>
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] px-3 text-[12px]"
+                  onClick={() => setSelectedIds([])}
+                >
+                  Limpar seleção
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="mobile-library-top flex shrink-0 flex-col gap-2.5 px-3 pt-2" data-testid="mobile-library-top">
+          <input
+            type="search"
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
+            placeholder="Buscar título, artista ou álbum"
+            aria-label="Buscar na biblioteca"
+            className="h-[44px] w-full rounded-[10px] border border-border bg-surface px-3 text-[14px] text-text placeholder:text-text-muted outline-none focus:border-accent"
+          />
+
+          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap py-0.5">
+            <button
+              ref={filterButtonRef}
+              type="button"
+              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium ${
+                activeGroupCount > 0
+                  ? "border-accent bg-surface-raised text-accent"
+                  : "border-border bg-surface text-text-muted"
+              }`}
+              onClick={() => setPopoverOpen(true)}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              <span>Filtros{activeGroupCount > 0 ? ` (${activeGroupCount})` : ""}</span>
+            </button>
+
             <button
               type="button"
-              className="secondary-button min-h-[44px] px-3 text-[12px]"
-              onClick={() => {
-                const chosen = result.items.filter((t) => selectedIds.includes(t.id));
-                if (chosen.length > 0) setEditingTracks(chosen);
-              }}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted"
+              onClick={() => setSortSheetOpen(true)}
             >
-              Editar tags
+              <ArrowUpDown size={14} aria-hidden="true" />
+              <span>Ordenar</span>
+              <ChevronDown size={14} aria-hidden="true" />
             </button>
-            {onRequestTrashTracks && (() => {
-              const selectedTrashable = result.items.filter(
-                (t) => selectedIds.includes(t.id) && t.status !== "missing"
-              );
+
+            {(
+              [
+                { id: "list", label: "Lista" },
+                { id: "albums", label: "Álbuns" },
+                { id: "grid", label: "Grade" },
+              ] as const
+            ).map((opt) => {
+              const active = viewMode === opt.id;
               return (
-                <>
-                  <span className="text-text-muted hidden sm:inline">·</span>
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onViewModeChange?.(opt.id)}
+                  className={`inline-flex min-h-[36px] shrink-0 items-center rounded-[12px] border px-3 text-[12.5px] font-medium ${
+                    active
+                      ? "border-accent bg-surface-raised text-accent"
+                      : "border-border bg-surface text-text-muted"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+
+            {incompleteCount > 0 && (
+              <button
+                type="button"
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-warning bg-surface px-3 text-[12.5px] font-medium text-warning"
+                onClick={() => {
+                  if (onNavigateOrganizeTags) {
+                    onNavigateOrganizeTags();
+                  } else {
+                    setFilters((prev) => ({
+                      ...prev,
+                      status: prev.status === "incomplete_tags" ? "all" : "incomplete_tags",
+                    }));
+                  }
+                }}
+              >
+                <TriangleAlert size={14} aria-hidden="true" />
+                <span>{incompleteCount} tags</span>
+              </button>
+            )}
+          </div>
+
+          <div aria-live="polite" aria-busy={loading}>
+            {selectedIds.length === 0 ? (
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <strong className="text-[13px] font-medium text-text-muted tabular-nums">
+                  {anyFilterActive ? `${result.filtered_count} de ${result.total_count}` : result.filtered_count}{" "}
+                  {result.filtered_count === 1 ? "faixa" : "faixas"}
+                </strong>
+                {onPlayTracks && playableTrackIds.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      className="primary-button inline-flex min-h-[44px] items-center gap-1.5 px-3.5 text-[12.5px]"
+                      onClick={() => onPlayTracks(playableTrackIds, 0)}
+                    >
+                      <Play size={14} aria-hidden="true" />
+                      <span>Tocar todas</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button inline-grid min-h-[44px] min-w-[44px] place-items-center"
+                      aria-label="Embaralhar"
+                      title="Embaralhar"
+                      onClick={() => onPlayTracks(shuffleIds(playableTrackIds), 0)}
+                    >
+                      <Shuffle size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className="flex items-center justify-between gap-1 rounded-[12px] border border-border bg-surface px-2.5 py-1"
+                role="region"
+                aria-label="Ações em lote"
+              >
+                <strong className="truncate text-[13px] font-semibold text-text tabular-nums">
+                  {selectedIds.length} selecionadas
+                </strong>
+                <div className="flex shrink-0 items-center gap-1">
+                  {onEnqueueTracks && (
+                    <button
+                      type="button"
+                      className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface-raised"
+                      aria-label="Adicionar selecionadas à fila"
+                      title="Adicionar à fila"
+                      onClick={() => {
+                        const ids = result.items
+                          .filter((t) => selectedIdSet.has(t.id) && t.status !== "missing")
+                          .map((t) => t.id);
+                        if (ids.length > 0) onEnqueueTracks(ids, "end");
+                        setSelectedIds([]);
+                      }}
+                    >
+                      <ListPlus size={18} aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
-                    disabled={selectedTrashable.length === 0}
-                    onClick={() => onRequestTrashTracks(selectedTrashable)}
+                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface-raised"
+                    aria-label="Editar tags das selecionadas"
+                    title="Editar tags"
+                    onClick={() => {
+                      const chosen = result.items.filter((t) => selectedIdSet.has(t.id));
+                      if (chosen.length > 0) setEditingTracks(chosen);
+                    }}
                   >
-                    <Trash2 size={14} aria-hidden="true" />
-                    <span>Apagar</span>
+                    <Pencil size={18} aria-hidden="true" />
                   </button>
-                </>
-              );
-            })()}
-            <span className="text-text-muted hidden sm:inline">·</span>
-            <button
-              type="button"
-              className="secondary-button min-h-[44px] px-3 text-[12px]"
-              onClick={() => setSelectedIds([])}
-            >
-              Limpar seleção
-            </button>
+                  {onRequestTrashTracks && (
+                    <button
+                      type="button"
+                      className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-[var(--color-error)] hover:bg-surface-raised"
+                      aria-label="Excluir selecionadas"
+                      title="Excluir"
+                      onClick={() => {
+                        const trashable = result.items.filter(
+                          (t) => selectedIdSet.has(t.id) && t.status !== "missing",
+                        );
+                        if (trashable.length > 0) onRequestTrashTracks(trashable);
+                      }}
+                    >
+                      <Trash2 size={18} aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+                    aria-label="Cancelar seleção"
+                    title="Cancelar"
+                    onClick={() => setSelectedIds([])}
+                  >
+                    <X size={18} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <div
         ref={scrollRegionRef}
@@ -1198,7 +1432,58 @@ export function LibraryView({
           </div>
         )}
 
-        {result.items.length > 0 && viewMode === "list" && (
+        {result.items.length > 0 && viewMode === "list" && isMobile && (
+          <div
+            data-testid="mobile-virtual-list"
+            style={{
+              height: rowVirtualizer.getTotalSize(),
+              position: "relative",
+              width: "100%",
+            }}
+          >
+            {(() => {
+              const virtualItems = rowVirtualizer.getVirtualItems();
+              if (virtualItems.length === 0) {
+                return result.items.slice(0, 15).map((track, idx) => (
+                  <MobileTrackRow
+                    key={track.id}
+                    track={track}
+                    offsetY={idx * 68}
+                    isSelected={selectedIdSet.has(track.id)}
+                    isCurrentTrack={Boolean(activeTrackId) && activeTrackId === track.id}
+                    selectionMode={selectedIds.length > 0}
+                    durationLabel={track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
+                    onPlay={handlePlaySingleTrack}
+                    onToggleSelect={toggleSelectTrack}
+                    onLongPressSelect={handleLongPressSelectTrack}
+                    onOpenActions={handleOpenTrackActions}
+                  />
+                ));
+              }
+              return virtualItems.map((vRow) => {
+                const track = result.items[vRow.index];
+                if (!track) return null;
+                return (
+                  <MobileTrackRow
+                    key={track.id}
+                    track={track}
+                    offsetY={vRow.start}
+                    isSelected={selectedIdSet.has(track.id)}
+                    isCurrentTrack={Boolean(activeTrackId) && activeTrackId === track.id}
+                    selectionMode={selectedIds.length > 0}
+                    durationLabel={track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
+                    onPlay={handlePlaySingleTrack}
+                    onToggleSelect={toggleSelectTrack}
+                    onLongPressSelect={handleLongPressSelectTrack}
+                    onOpenActions={handleOpenTrackActions}
+                  />
+                );
+              });
+            })()}
+          </div>
+        )}
+
+        {result.items.length > 0 && viewMode === "list" && !isMobile && (
           <div className="library-table-wrap">
             <div className="library-col-header">
               <label className="library-check-cell" title="Selecionar todas as filtradas">
@@ -1486,6 +1771,162 @@ export function LibraryView({
           }}
         />
       )}
+
+      {isMobile && (
+        <>
+          <Drawer direction="bottom" open={popoverOpen} onOpenChange={setPopoverOpen}>
+            <DrawerContent>
+              <DrawerHeader>
+                <DrawerTitle>Filtros</DrawerTitle>
+                <DrawerDescription>Refine as faixas exibidas na biblioteca</DrawerDescription>
+              </DrawerHeader>
+              <div className="popover-body max-h-[60vh] overflow-y-auto px-4 py-3">
+                {filterSectionsContent}
+              </div>
+              <DrawerFooter>
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] px-4"
+                  onClick={clearAllFilters}
+                  disabled={!anyFilterActive}
+                >
+                  Limpar filtros
+                </button>
+                <button
+                  type="button"
+                  className="primary-button min-h-[44px] px-4"
+                  onClick={() => setPopoverOpen(false)}
+                >
+                  Aplicar
+                </button>
+              </DrawerFooter>
+            </DrawerContent>
+          </Drawer>
+
+          <Drawer direction="bottom" open={sortSheetOpen} onOpenChange={setSortSheetOpen}>
+            <DrawerContent>
+              <DrawerHeader>
+                <DrawerTitle>Ordenar por</DrawerTitle>
+              </DrawerHeader>
+              <div className="flex flex-col divide-y divide-border px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                {SORT_OPTIONS.map((opt) => {
+                  const active = opt.sort === filters.sort && opt.order === filters.order;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`flex min-h-[48px] w-full items-center justify-between px-3 text-left text-[14px] ${
+                        active ? "font-semibold text-accent" : "text-text"
+                      }`}
+                      onClick={() => {
+                        setFilters((prev) => ({ ...prev, sort: opt.sort, order: opt.order }));
+                        setSortSheetOpen(false);
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check size={16} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </DrawerContent>
+          </Drawer>
+
+          <Drawer
+            direction="bottom"
+            open={Boolean(actionTrack)}
+            onOpenChange={(open) => {
+              if (!open) setActionTrack(null);
+            }}
+          >
+            <DrawerContent>
+              {actionTrack && (
+                <>
+                  <DrawerHeader>
+                    <div className="flex items-center gap-3">
+                      <span className="grid h-[40px] w-[40px] shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-bg">
+                        <CoverImage
+                          src={actionTrack.coverRef}
+                          alt=""
+                          className="h-full w-full object-cover"
+                          fallback={<Music2 size={16} className="text-text-muted" aria-hidden="true" />}
+                        />
+                      </span>
+                      <div className="min-w-0 flex-1 text-left">
+                        <DrawerTitle className="truncate text-[15px]">{actionTrack.title}</DrawerTitle>
+                        <DrawerDescription className="truncate">
+                          {actionTrack.artist || "Artista desconhecido"}
+                        </DrawerDescription>
+                      </div>
+                    </div>
+                  </DrawerHeader>
+                  <div className="flex flex-col py-1 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                    {onEnqueueTracks && actionTrack.status !== "missing" && (
+                      <button
+                        type="button"
+                        className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                        onClick={() => {
+                          onEnqueueTracks([actionTrack.id], "end");
+                          setActionTrack(null);
+                        }}
+                      >
+                        <ListPlus size={18} aria-hidden="true" />
+                        <span>Adicionar à fila</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                      onClick={() => {
+                        const target = actionTrack;
+                        setActionTrack(null);
+                        setEditingTracks([target]);
+                      }}
+                    >
+                      <Pencil size={18} aria-hidden="true" />
+                      <span>Editar tags</span>
+                    </button>
+                    {onReplaceTrack && actionTrack.status !== "missing" && (
+                      <button
+                        type="button"
+                        className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                        onClick={() => {
+                          const target = actionTrack;
+                          setActionTrack(null);
+                          onReplaceTrack(target);
+                        }}
+                      >
+                        <RefreshCw size={18} aria-hidden="true" />
+                        <span>Sincronizar</span>
+                      </button>
+                    )}
+                    {(actionTrack.status === "missing" || onRequestTrashTracks) && (
+                      <button
+                        type="button"
+                        className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-[var(--color-error)] hover:bg-surface-raised"
+                        onClick={() => {
+                          const target = actionTrack;
+                          setActionTrack(null);
+                          if (target.status === "missing") {
+                            onRequestRemoveMissing(target);
+                          } else {
+                            onRequestTrashTracks?.([target]);
+                          }
+                        }}
+                      >
+                        <Trash2 size={18} aria-hidden="true" />
+                        <span>Excluir</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </DrawerContent>
+          </Drawer>
+        </>
+      )}
     </div>
   );
 }
+
+export const LibraryView = memo(LibraryViewImpl);

@@ -142,13 +142,54 @@ function createInitialStoreState(): PlaybackClockStoreState {
 }
 
 let storeState: PlaybackClockStoreState = createInitialStoreState();
+export interface PlaybackMeta {
+  songId: string | null;
+  trackId: string | null;
+  state: PlayerStatus;
+  isPlaying: boolean;
+}
+let metaSnapshot: PlaybackMeta = {
+  songId: storeState.songId,
+  trackId: storeState.trackId,
+  state: storeState.state,
+  isPlaying: storeState.state === "play",
+};
 let lastAppliedState: PlaybackStateInput | null = null;
+let appliedStates = new WeakSet<PlaybackStateInput>();
 let tickerId: ReturnType<typeof setInterval> | null = null;
 const listeners = new Set<() => void>();
+const metaListeners = new Set<() => void>();
+
+function syncMetaSnapshot(): boolean {
+  if (
+    metaSnapshot.songId !== storeState.songId ||
+    metaSnapshot.trackId !== storeState.trackId ||
+    metaSnapshot.state !== storeState.state
+  ) {
+    metaSnapshot = {
+      songId: storeState.songId,
+      trackId: storeState.trackId,
+      state: storeState.state,
+      isPlaying: storeState.state === "play",
+    };
+    return true;
+  }
+  return false;
+}
+
+function getMetaSnapshot(): PlaybackMeta {
+  return metaSnapshot;
+}
 
 function notifyListeners(): void {
+  const metaChanged = syncMetaSnapshot();
   for (const listener of listeners) {
     listener();
+  }
+  if (metaChanged) {
+    for (const listener of metaListeners) {
+      listener();
+    }
   }
 }
 
@@ -187,12 +228,20 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+function subscribeMeta(listener: () => void): () => void {
+  metaListeners.add(listener);
+  return () => {
+    metaListeners.delete(listener);
+  };
+}
+
 function getSnapshot(): PlaybackClockStoreState {
   return storeState;
 }
 
 export function applySnapshot(next: PlaybackStateInput, nowMs = Date.now()): void {
   lastAppliedState = next;
+  appliedStates.add(next);
   if (storeState.isDragging) {
     return;
   }
@@ -224,7 +273,7 @@ export function applySnapshot(next: PlaybackStateInput, nowMs = Date.now()): voi
  * Prevents standalone views from resetting `receivedAt` when mounting mid-track.
  */
 export function syncSnapshot(next: PlaybackStateInput, nowMs = Date.now()): void {
-  if (lastAppliedState === next) return;
+  if (lastAppliedState === next || appliedStates.has(next)) return;
   applySnapshot(next, nowMs);
 }
 
@@ -274,6 +323,7 @@ export function toggleShowRemaining(): void {
 export function resetPlaybackClockStore(): void {
   stopTicker();
   lastAppliedState = null;
+  appliedStates = new WeakSet<PlaybackStateInput>();
   storeState = createInitialStoreState();
   notifyListeners();
 }
@@ -289,6 +339,10 @@ export const playbackClockStore = {
   toggleShowRemaining,
   reset: resetPlaybackClockStore,
 };
+
+export function usePlaybackMeta(): PlaybackMeta {
+  return useSyncExternalStore(subscribeMeta, getMetaSnapshot, getMetaSnapshot);
+}
 
 export function usePlaybackClock(fallbackDurationSec?: number | null): UsePlaybackClockResult {
   const snapshotState = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

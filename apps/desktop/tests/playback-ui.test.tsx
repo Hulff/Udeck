@@ -33,11 +33,10 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
       { viewportWidth: 1440, dockWidth: 1180 },
       { viewportWidth: 1100, dockWidth: 840 },
       { viewportWidth: 800, dockWidth: 540 },
-      { viewportWidth: 420, dockWidth: 420 },
+      { viewportWidth: 768, dockWidth: 508 },
     ]) {
       setViewportWidth(viewportWidth);
       const { unmount } = render(<App initialEngineMode="demo" />);
-      if (viewportWidth < 760) fireEvent.click(screen.getByRole("button", { name: "Expandir barra lateral" }));
       fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
       await screen.findByText("Dreams");
       fireEvent.click(screen.getAllByRole("button", { name: "Tocar" })[0]);
@@ -315,10 +314,9 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
   });
 
   it("renders all remaining playback actions and keeps volume available on narrow screens", async () => {
-    setViewportWidth(390);
+    setViewportWidth(768);
     render(<App initialEngineMode="demo" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Expandir barra lateral" }));
     fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
     await screen.findByText("Dreams");
 
@@ -341,7 +339,7 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
 
     fireEvent.click(within(bar).getByRole("button", { name: /Fila de reprodução/i }));
     const drawer = await screen.findByRole("dialog", { name: "Fila de reprodução" });
-    expect(drawer).toHaveAttribute("data-vaul-drawer-direction", "bottom");
+    expect(drawer).toHaveAttribute("data-vaul-drawer-direction", "right");
   });
 
   it("gracefully guards when custom engineOverride does not implement PlaybackEngine", async () => {

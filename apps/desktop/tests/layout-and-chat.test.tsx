@@ -77,8 +77,8 @@ function makeTestEngine(
     can_load: true,
     target_ctx: 1024,
     download_progress_pct: null,
-    intent_llm_enabled: false,
-    intent_mode: "quick",
+    intent_llm_enabled: true,
+    intent_mode: "hybrid",
     llama_server_available: true,
     server_running: false,
     download_state: "idle",
@@ -494,7 +494,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
   });
 
   it("switches 3-way intent mode (Quick / Hybrid / LLM) in composer footer in demo mode with 44px hit targets and aria-pressed", async () => {
-    const { engine, setIntentModeSpy } = makeTestEngine([]);
+    const { engine, setIntentModeSpy } = makeTestEngine([], {
+      intent_llm_enabled: false,
+      intent_mode: "quick",
+    });
     render(<App initialEngineMode="demo" engineOverride={engine} />);
 
     const group = await screen.findByTestId("intent-mode-toggle");
@@ -556,7 +559,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       expect(btn.className).toContain("min-h-[44px]");
     }
     expect(quickBtn).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Modo Quick ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+    expect(screen.getByText("Modo Quick ativo (busca direta das 5 primeiras faixas no YouTube).")).toBeInTheDocument();
 
     fireEvent.click(hybridBtn);
     await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("hybrid"));
@@ -571,7 +574,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.click(quickBtn);
     await waitFor(() => expect(setIntentModeSpy).toHaveBeenCalledWith("quick"));
     await waitFor(() => expect(quickBtn).toHaveAttribute("aria-pressed", "true"));
-    expect(screen.getByText("Modo Quick ativo (somente regras e MusicBrainz).")).toBeInTheDocument();
+    expect(screen.getByText("Modo Quick ativo (busca direta das 5 primeiras faixas no YouTube).")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
     expect(container.querySelector(".mock-hint")?.textContent).toBe("API local · Quick");
@@ -703,7 +706,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     engine.parseIntent = parseIntentSpy;
     engine.planTrackBatch = planTrackBatchSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "Linkin Park Numb e Encore" } });
@@ -773,7 +776,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       fallback_notice: null,
     }));
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "xtrano" } });
@@ -808,7 +811,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       fallback_notice: null,
     }));
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const input = screen.getByLabelText("Mensagem");
     const original = "봄날 da 宇多田ヒカル";
     fireEvent.change(input, { target: { value: original } });
@@ -823,7 +826,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
     engine.getArtistLatest = getArtistLatestSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.click(screen.getByRole("button", { name: "Últimas" }));
@@ -881,7 +884,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       fallback_notice: null,
     }));
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "latest releases" } });
     fireEvent.submit(input.closest("form")!);
@@ -907,7 +910,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const getArtistLatestSpy = vi.fn(mockEngine.getArtistLatest.bind(mockEngine));
     engine.getArtistLatest = getArtistLatestSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "últimos 2 álbuns do Polyphia" } });
@@ -976,7 +979,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       engine.getCandidateAudioPreview = getCandidateAudioSpy;
       engine.getCandidateEmbed = getCandidateEmbedSpy;
 
-      render(<App initialEngineMode="demo" engineOverride={engine} />);
+      render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
       const input = screen.getByLabelText("Mensagem");
       fireEvent.change(input, { target: { value: "Preview Test" } });
@@ -1085,7 +1088,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         embed_url: "https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0",
       }));
 
-      render(<App initialEngineMode="demo" engineOverride={engine} />);
+      render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
       const input = screen.getByLabelText("Mensagem");
       fireEvent.change(input, { target: { value: "Plan Track" } });
@@ -1163,7 +1166,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       embed_url: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0",
     }));
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "Audio Fail" } });
@@ -1209,7 +1212,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     });
     engine.search = searchSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "First Song" } });
@@ -1309,7 +1312,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     engine.parseIntent = parseIntentSpy;
     engine.search = searchSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     // 1. Trigger an initial failed turn so "Tentar de novo" is available
     const input = screen.getByLabelText("Mensagem");
@@ -1433,7 +1436,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       };
     });
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "últimos 2 álbuns do Polyphia" } });
@@ -1486,7 +1489,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         cached: false,
       });
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     // Case 1: fuzzy_fallback=true with 1 artist must NOT auto-select
     const input = screen.getByLabelText("Mensagem");
@@ -1623,7 +1626,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
         fallback_notice: null,
       });
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     // 1. Choose download_latest (with kind="albums", count=3) from clarification_options
     const input = screen.getByLabelText("Mensagem");
@@ -1811,7 +1814,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
       });
     engine.parseIntent = parseIntentSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const input = screen.getByLabelText("Mensagem");
 
     // Turn 1: YouTube search. Model reasoning is never shown in the chat UI.
@@ -1892,7 +1895,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const { engine, searchSpy } = makeTestEngine([], {
       installed: false,
       intent_llm_enabled: false,
-      intent_mode: "quick",
+      intent_mode: "hybrid",
     });
     const parseIntentSpy = vi.fn().mockResolvedValue({
       intent: "search_track",
@@ -1922,9 +1925,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     engine.parseIntent = parseIntentSpy;
 
     window.localStorage.setItem(INTENT_EXPLANATION_LANGUAGE_STORAGE_KEY, "en");
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
-    const quickButton = await screen.findByTestId("intent-mode-quick");
-    expect(quickButton).toHaveAttribute("aria-pressed", "true");
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
+    const hybridButton = await screen.findByTestId("intent-mode-hybrid");
+    expect(hybridButton).toHaveAttribute("aria-pressed", "true");
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "Adele Hello" } });
@@ -1952,7 +1955,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const { engine } = makeTestEngine([], {
       installed: false,
       intent_llm_enabled: false,
-      intent_mode: "quick",
+      intent_mode: "hybrid",
     });
     engine.parseIntent = vi.fn().mockResolvedValue({
       intent: "search_track",
@@ -1972,7 +1975,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     let resolveSearch!: (rows: SearchResult[]) => void;
     engine.search = vi.fn(() => new Promise<SearchResult[]>((resolve) => { resolveSearch = resolve; }));
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "Adele Hello" } });
     fireEvent.submit(input.closest("form")!);
@@ -2033,7 +2036,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     });
     engine.search = vi.fn().mockRejectedValue(new Error("falha no catálogo"));
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "Faixa inexistente" } });
     fireEvent.submit(input.closest("form")!);
@@ -2084,7 +2087,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const startDownloadSpy = vi.fn(mockEngine.startDownload.bind(mockEngine));
     engine.startDownload = startDownloadSpy;
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const rail = await screen.findByTestId("downloads-rail");
     const doneWithTrackCard = within(rail).getByTestId("download-job-job-done-with-track");
     const doneNoTrackCard = within(rail).getByTestId("download-job-job-done-no-track");
@@ -2129,7 +2132,7 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
   it("replaces tentar ao vivo with buscar outros + refinement tag chips without stacking tags", async () => {
     const { engine, searchSpy } = makeTestEngine([]);
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem");
     fireEvent.change(input, { target: { value: "Under Pressure" } });

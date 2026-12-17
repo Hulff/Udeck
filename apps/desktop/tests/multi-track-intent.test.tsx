@@ -23,7 +23,7 @@ describe("Phase 13: Multi-track intent parsing and selectable batch plan card", 
       startDownload: startDownloadSpy,
     };
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "near death jbomb and mark of the beast" } });
@@ -82,7 +82,7 @@ describe("Phase 13: Multi-track intent parsing and selectable batch plan card", 
       search: searchSpy,
     };
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "guns and roses sweet child o mine" } });
@@ -113,7 +113,7 @@ describe("Phase 13: Multi-track intent parsing and selectable batch plan card", 
       startDownload: startDownloadSpy,
     };
 
-    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
 
     const input = screen.getByLabelText("Mensagem") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "7 minutoz luffy e zoro e sanji" } });
