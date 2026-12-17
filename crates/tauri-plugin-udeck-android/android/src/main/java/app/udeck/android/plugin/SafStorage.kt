@@ -2,6 +2,7 @@ package app.udeck.android.plugin
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Base64
@@ -14,6 +15,16 @@ data class SafAudioEntry(
     val name: String,
     val sizeBytes: Long,
     val modifiedMs: Long?,
+)
+
+data class SafTrackMetadata(
+    val title: String?,
+    val artist: String?,
+    val album: String?,
+    val year: Int?,
+    val durationSec: Long,
+    val bitrateKbps: Long,
+    val hasCover: Boolean,
 )
 
 class SafStorage(private val context: Context) {
@@ -166,5 +177,49 @@ class SafStorage(private val context: Context) {
         }
         source.delete()
         return dest.uri.toString()
+    }
+
+    fun extractMetadata(fileUriString: String): SafTrackMetadata {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(fileUriString))
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.ifEmpty { null }
+            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.ifEmpty { null }
+            val rawYear = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()
+                ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.trim()
+            val year = rawYear?.take(4)?.toIntOrNull()?.takeIf { it in 1000..9999 }
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
+            val hasCover = runCatching { retriever.embeddedPicture != null }.getOrDefault(false)
+            SafTrackMetadata(
+                title = title,
+                artist = artist,
+                album = album,
+                year = year,
+                durationSec = (durationMs / 1000L).coerceAtLeast(0L),
+                bitrateKbps = (bitrateBps / 1000L).coerceAtLeast(0L),
+                hasCover = hasCover,
+            )
+        } catch (err: Exception) {
+            Log.w("UdeckSaf", "Failed to extract metadata for $fileUriString: ${err.message}")
+            SafTrackMetadata(null, null, null, null, 0L, 0L, false)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    fun extractCoverBase64(fileUriString: String): String? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(fileUriString))
+            val bytes = retriever.embeddedPicture ?: return null
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (err: Exception) {
+            Log.w("UdeckSaf", "Failed to extract cover for $fileUriString: ${err.message}")
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 }

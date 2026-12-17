@@ -44,10 +44,17 @@ import { getRuntimeCapabilities, tauriInvoke, tauriListen } from "../lib/tauriBr
 function mapTrackWithCover(raw: Record<string, unknown>): Track {
   const id = String(raw.id ?? "");
   const hasCover = Boolean(raw.has_cover ?? raw.hasCover ?? false);
+  const useLocalhostScheme =
+    typeof navigator !== "undefined" && /Android|Windows/i.test(navigator.userAgent);
+  const coverUrl = id
+    ? useLocalhostScheme
+      ? `http://udeck.localhost/cover/track/${encodeURIComponent(id)}`
+      : `udeck://cover/track/${encodeURIComponent(id)}`
+    : null;
   return {
     ...(raw as unknown as Track),
     has_cover: hasCover,
-    coverRef: hasCover && id ? `udeck://cover/track/${encodeURIComponent(id)}` : null,
+    coverRef: hasCover && coverUrl ? coverUrl : null,
   };
 }
 
@@ -377,11 +384,24 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       const raw = await tauriInvoke<Array<Record<string, unknown>>>("duplicates_list");
       return raw.map((g) => {
         const copies = Array.isArray(g.copies)
-          ? (g.copies as Array<Record<string, unknown>>).map(mapTrackWithCover)
+          ? (g.copies as Array<Record<string, unknown>>).map((c, idx) => ({
+              ...mapTrackWithCover(c),
+              index: Number(c.index ?? idx),
+              track_id: String(c.track_id ?? c.id ?? ""),
+            }))
           : [];
+        const rawVerdict = (g.verdict ?? {}) as Record<string, unknown>;
         return {
           ...g,
+          confidence_tier: g.confidence_tier === "high" ? "high" : "possible",
+          rule_winner_index: Number(g.rule_winner_index ?? 0),
+          signals: Array.isArray(g.signals) ? g.signals.map(String) : [],
           copies,
+          verdict: {
+            keep_index: Number(rawVerdict.keep_index ?? g.rule_winner_index ?? 0),
+            confidence: Number(rawVerdict.confidence ?? 0),
+            reason: String(rawVerdict.reason ?? ""),
+          },
         };
       }) as unknown as DuplicateGroup[];
     },

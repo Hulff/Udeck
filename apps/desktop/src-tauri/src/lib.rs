@@ -34,7 +34,7 @@ pub fn run() {
         .plugin(tauri_plugin_udeck_android::init())
         .register_uri_scheme_protocol("udeck", |ctx, req| {
             if let Some(core_state) = ctx.app_handle().try_state::<state::CoreState>() {
-                protocol::handle_udeck_protocol(&core_state, &req)
+                protocol::handle_udeck_protocol(ctx.app_handle(), &core_state, &req)
             } else {
                 http::Response::builder()
                     .status(http::StatusCode::SERVICE_UNAVAILABLE)

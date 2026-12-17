@@ -1184,8 +1184,14 @@ export function LibraryViewImpl({
         <div className="mobile-library-top flex shrink-0 flex-col gap-2.5 px-3 pt-2" data-testid="mobile-library-top">
           <input
             type="search"
+            enterKeyHint="search"
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.currentTarget.blur();
+              }
+            }}
             placeholder="Buscar título, artista ou álbum"
             aria-label="Buscar na biblioteca"
             className="h-[44px] w-full rounded-[10px] border border-border bg-surface px-3 text-[14px] text-text placeholder:text-text-muted outline-none focus:border-accent"

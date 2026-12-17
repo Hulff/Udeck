@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowUp,
   ArrowUpRight,
+  Bell,
   Check,
+  CircleCheck,
   Copy,
   Disc3,
   Download,
   Headphones,
   History,
+  Info,
   Library,
   MessageSquarePlus,
   Music2,
@@ -103,7 +106,7 @@ import { MobileMiniPlayer } from "./components/mobile/MobileMiniPlayer";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
-import { notify } from "./lib/notify";
+import { notify, type NotificationEntry } from "./lib/notify";
 import type { TauriApiConnection } from "./lib/tauriBridge";
 import { getQueueItemSongId, playbackClockStore, usePlaybackMeta } from "./lib/playbackClock";
 import {
@@ -112,7 +115,7 @@ import {
   type LibraryViewMode,
 } from "./lib/libraryViews";
 
-type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings" | "downloads";
+type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings" | "downloads" | "notifications";
 type EngineMode = "demo" | "api";
 type ConnectionState = "connecting" | "connected" | "disconnected";
 type ReplaceTarget = {
@@ -478,6 +481,12 @@ export function App({
   const [musicFolder, setMusicFolder] = useState("");
   const [musicFolderBusy, setMusicFolderBusy] = useState(false);
   const [batteryOptimizationIgnoring, setBatteryOptimizationIgnoring] = useState<boolean | null>(null);
+  const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
+  useEffect(() => notify.subscribeHistory(setNotifications), []);
+  const unreadNotificationCount = useMemo(
+    () => notifications.reduce((acc, item) => (item.read ? acc : acc + 1), 0),
+    [notifications],
+  );
   const [engineMode, setEngineMode] = useState<EngineMode>(initialEngineMode);
   const [connection, setConnection] = useState<ConnectionState>(
     engineOverride || initialEngineMode === "demo" ? "connected" : "connecting",
@@ -2579,7 +2588,7 @@ export function App({
     appMsgId: string,
     requestId: string,
     normalizedQuery: string,
-    opts?: { refresh?: boolean; signal?: AbortSignal; searchBaseQuery?: string; refinementSuffix?: string; limit?: number },
+    opts?: { refresh?: boolean; signal?: AbortSignal; searchBaseQuery?: string; refinementSuffix?: string; limit?: number; skipRelevanceFilter?: boolean },
   ) {
     const ownsTiming = beginActionTiming(appMsgId, requestId);
     if (engineMode === "api" && connectionRef.current !== "connected") {
@@ -2618,7 +2627,9 @@ export function App({
         durationMs: Math.max(0, Math.round(performance.now() - libraryStartedAt)),
       });
       if (activeChatIdRef.current) void refreshChatEvents(activeChatIdRef.current);
-      const { relevant, irrelevant } = filterRelevantResults(effectiveQuery, found, relevanceThreshold);
+      const { relevant, irrelevant } = opts?.skipRelevanceFilter
+        ? { relevant: found, irrelevant: [] as SearchResult[] }
+        : filterRelevantResults(effectiveQuery, found, relevanceThreshold);
       const realCount = relevant.length;
       const totalFound = found.length;
       const cmd = `Buscar ${realCount} ${realCount === 1 ? "resultado" : "resultados"} para “${effectiveQuery}”`;
@@ -3246,9 +3257,15 @@ export function App({
       refinementSuffix?: string;
     },
   ) {
-    if (isComposingRef.current) return;
+    isComposingRef.current = false;
     const raw = (overrideText ?? draft).trim();
     if (!raw) return;
+    if (isMobileViewport || overrideText === undefined) {
+      if (isMobileViewport) composerInputRef.current?.blur();
+      if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    }
 
     const now = Date.now();
     if (
@@ -4500,7 +4517,9 @@ export function App({
               ? "Histórico"
               : page === "settings"
                 ? "Configurações"
-                : "Player";
+                : page === "notifications"
+                  ? "Notificações"
+                  : "Player";
 
   const mobileHeaderAction: MobileHeaderAction | null =
     page === "library"
@@ -4806,8 +4825,14 @@ export function App({
         {isMobileViewport ? (
           <MobileHeader
             title={mobileHeaderTitle}
-            showBack={page === "settings"}
+            showBack={page === "settings" || page === "notifications"}
             onBack={() => void navigate(previousMobilePageRef.current)}
+            showNotifications={page !== "notifications"}
+            unreadNotifications={unreadNotificationCount}
+            onOpenNotifications={() => {
+              notify.markAllRead();
+              void navigate("notifications");
+            }}
             showSettings={page !== "settings"}
             onOpenSettings={() => void navigate("settings")}
             action={mobileHeaderAction}
@@ -5309,6 +5334,7 @@ export function App({
                         <textarea
                           ref={composerInputRef as React.RefObject<HTMLTextAreaElement>}
                           rows={1}
+                          enterKeyHint="send"
                           aria-label="Mensagem"
                           placeholder={
                             inputMode === "album"
@@ -5325,12 +5351,9 @@ export function App({
                             isComposingRef.current = false;
                           }}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" && (e.nativeEvent.isComposing || isComposingRef.current)) {
-                              e.preventDefault();
-                              return;
-                            }
                             if (e.key === "Enter" && !e.shiftKey) {
                               e.preventDefault();
+                              isComposingRef.current = false;
                               void handleComposerSubmit();
                             }
                           }}
@@ -5547,9 +5570,9 @@ export function App({
                         <div className="duplicate-toolbar">
                           <span>
                             1 grupo · confiança: {group.confidence_tier === "high" ? "alta" : "possível"}
-                            {` (${group.verdict.confidence.toFixed(2)})`}
+                            {` (${(group.verdict?.confidence ?? 0).toFixed(2)})`}
                           </span>
-                          <span className="tier">Sinais: {group.signals.join(" · ")}</span>
+                          <span className="tier">Sinais: {(group.signals ?? []).join(" · ") || "—"}</span>
                         </div>
                         <div className="duplicate-grid">
                           {group.copies.map((copy) => {
@@ -5594,7 +5617,7 @@ export function App({
                           </span>
                           <div>
                             <strong>Vencedora pelas regras determinísticas</strong>
-                            <p>{group.verdict.reason} A sugestão não executa nenhuma ação.</p>
+                            <p>{group.verdict?.reason ?? ""} A sugestão não executa nenhuma ação.</p>
                           </div>
                         </div>
                         <div className="action-checks">
@@ -6387,6 +6410,101 @@ export function App({
                 )}
               </div>
             )}
+
+            {page === "notifications" && (
+              <section className="content-page">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="eyebrow">Alertas</p>
+                    <h2 className="text-[20px] font-semibold text-text">Notificações</h2>
+                  </div>
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[44px] px-3 text-[12px]"
+                      onClick={() => notify.clearHistory()}
+                    >
+                      Limpar tudo
+                    </button>
+                  )}
+                </div>
+
+                {notifications.length === 0 ? (
+                  <div className="empty-panel">
+                    <Bell />
+                    <h2>Nenhuma notificação</h2>
+                    <p>Avisos de download, reprodução e edição de tags aparecem aqui.</p>
+                  </div>
+                ) : (
+                  <div className="grid gap-2.5 pt-2">
+                    {notifications.map((item) => {
+                      const StatusIcon =
+                        item.kind === "error" || item.kind === "warning"
+                          ? TriangleAlert
+                          : item.kind === "info"
+                            ? Info
+                            : CircleCheck;
+                      const iconColor =
+                        item.kind === "error"
+                          ? "text-danger"
+                          : item.kind === "warning"
+                            ? "text-warning"
+                            : "text-accent";
+                      return (
+                        <article
+                          key={`${item.id}-${item.updatedAt}`}
+                          className="flex items-start gap-3 rounded-[12px] border border-border bg-surface p-3 text-text"
+                        >
+                          <span className={`mt-0.5 shrink-0 ${iconColor}`} aria-hidden="true">
+                            <StatusIcon size={18} />
+                          </span>
+                          <div className="min-w-0 flex-1 grid gap-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <strong className="truncate text-[13.5px] font-semibold text-text">
+                                {item.title}
+                              </strong>
+                              <span className="shrink-0 text-[11px] text-text-muted tabular-nums">
+                                {new Date(item.updatedAt).toLocaleTimeString([], {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                            </div>
+                            {item.description && (
+                              <p className="text-[12.5px] text-text-muted break-words">
+                                {item.description}
+                              </p>
+                            )}
+                            {item.onRetry && (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  className="secondary-button min-h-[36px] px-3 text-[12px]"
+                                  onClick={() => {
+                                    void item.onRetry?.();
+                                    notify.removeHistory(item.id);
+                                  }}
+                                >
+                                  {item.retryLabel ?? "Tentar de novo"}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+                            aria-label="Remover notificação"
+                            onClick={() => notify.removeHistory(item.id)}
+                          >
+                            <X size={16} aria-hidden="true" />
+                          </button>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
           </div>
 
           {!isMobileViewport && isWideDesktop && hasDownloads && (
@@ -6501,7 +6619,7 @@ export function App({
         </div>
       )}
 
-      <Toaster />
+      <Toaster hidden={isMobileViewport} />
 
       {plan && (
         <div

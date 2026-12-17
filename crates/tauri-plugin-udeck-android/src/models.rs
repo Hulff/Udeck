@@ -209,3 +209,21 @@ pub struct BatteryOptimizationStatusResponse {
 pub struct OpenBatterySettingsResponse {
     pub opened: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafTrackMetadataResponse {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<i64>,
+    pub duration_sec: i64,
+    pub bitrate_kbps: i64,
+    pub has_cover: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafExtractCoverResponse {
+    pub base64: Option<String>,
+}

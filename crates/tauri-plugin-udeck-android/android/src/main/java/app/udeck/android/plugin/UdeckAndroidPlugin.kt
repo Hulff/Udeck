@@ -118,6 +118,35 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun safReadMetadata(invoke: Invoke) {
+        thread {
+            runCatching {
+                val fileUri = invoke.getArgs().getString("fileUri")
+                val meta = saf.extractMetadata(fileUri)
+                JSObject()
+                    .put("title", meta.title)
+                    .put("artist", meta.artist)
+                    .put("album", meta.album)
+                    .put("year", meta.year)
+                    .put("durationSec", meta.durationSec)
+                    .put("bitrateKbps", meta.bitrateKbps)
+                    .put("hasCover", meta.hasCover)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun safExtractCover(invoke: Invoke) {
+        thread {
+            runCatching {
+                val fileUri = invoke.getArgs().getString("fileUri")
+                val b64 = saf.extractCoverBase64(fileUri)
+                JSObject().put("base64", b64)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
     fun ytdlpSearch(invoke: Invoke) {
         thread {
             runCatching {

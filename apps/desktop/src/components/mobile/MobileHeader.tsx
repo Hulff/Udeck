@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { ArrowLeft, MessageSquarePlus, RefreshCw, Settings } from "lucide-react";
+import { ArrowLeft, Bell, MessageSquarePlus, RefreshCw, Settings } from "lucide-react";
 import { UdeckLogo } from "../UdeckLogo";
 
 export interface MobileHeaderAction {
@@ -13,6 +13,9 @@ export interface MobileHeaderProps {
   title: string;
   showBack?: boolean;
   onBack?: () => void;
+  showNotifications?: boolean;
+  unreadNotifications?: number;
+  onOpenNotifications?: () => void;
   showSettings?: boolean;
   onOpenSettings?: () => void;
   action?: MobileHeaderAction | null;
@@ -22,6 +25,9 @@ export const MobileHeader = memo(function MobileHeader({
   title,
   showBack = false,
   onBack,
+  showNotifications = false,
+  unreadNotifications = 0,
+  onOpenNotifications,
   showSettings = true,
   onOpenSettings,
   action = null,
@@ -63,6 +69,22 @@ export const MobileHeader = memo(function MobileHeader({
               <RefreshCw size={20} className={action.busy ? "animate-spin" : undefined} aria-hidden="true" />
             ) : (
               <MessageSquarePlus size={20} aria-hidden="true" />
+            )}
+          </button>
+        )}
+        {showNotifications && onOpenNotifications && (
+          <button
+            type="button"
+            className="relative inline-grid min-h-[48px] min-w-[48px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+            aria-label="Notificações"
+            title="Notificações"
+            onClick={onOpenNotifications}
+          >
+            <Bell size={20} aria-hidden="true" />
+            {unreadNotifications > 0 && (
+              <span className="absolute right-2 top-2 rounded-full bg-warning px-1 text-[9px] font-bold leading-[14px] text-on-accent tabular-nums">
+                {unreadNotifications > 99 ? "99+" : unreadNotifications}
+              </span>
             )}
           </button>
         )}

@@ -29,23 +29,31 @@ data class YtdlpDownloadResult(
 
 class YtdlpDownloader(private val context: Context) {
     @Volatile
+    private var ytdlpInitialized = false
+    @Volatile
     private var initialized = false
+
+    fun initYoutubeDL() {
+        if (ytdlpInitialized) return
+        YoutubeDL.getInstance().init(context.applicationContext)
+        ytdlpInitialized = true
+    }
 
     fun init() {
         if (initialized) return
-        YoutubeDL.getInstance().init(context.applicationContext)
+        initYoutubeDL()
         FFmpeg.getInstance().init(context.applicationContext)
         initialized = true
     }
 
     fun updateRuntime(): String {
-        init()
+        initYoutubeDL()
         val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext)
         return status?.name ?: "DONE"
     }
 
     fun search(query: String, limit: Int): List<YtdlpCandidate> {
-        init()
+        initYoutubeDL()
         val capped = limit.coerceIn(1, 10)
         val request = YoutubeDLRequest("ytsearch$capped:$query").apply {
             addOption("--flat-playlist")

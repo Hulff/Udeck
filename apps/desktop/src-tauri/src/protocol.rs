@@ -72,7 +72,23 @@ pub fn normalize_udeck_route(uri: &http::Uri) -> String {
     path.to_string()
 }
 
-pub fn handle_udeck_protocol(state: &CoreState, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+fn detect_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+}
+
+pub fn handle_udeck_protocol(
+    app: &tauri::AppHandle,
+    state: &CoreState,
+    req: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
     let route = normalize_udeck_route(req.uri());
     let path = route.as_str();
     let range_hdr = req
@@ -89,7 +105,40 @@ pub fn handle_udeck_protocol(state: &CoreState, req: &Request<Vec<u8>>) -> Respo
                 .unwrap();
         }
         if let Ok(Some(track)) = state.db.get_track(track_id) {
-            if let Ok(Some((bytes, mime))) = read_embedded_cover(Path::new(&track.path)) {
+            if track.path.starts_with("content://") {
+                let cache_path = state
+                    .config
+                    .db_path()
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("covers")
+                    .join(format!("{track_id}.bin"));
+                if let Ok(cached) = std::fs::read(&cache_path) {
+                    if !cached.is_empty() {
+                        return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                    }
+                }
+                #[cfg(target_os = "android")]
+                {
+                    use base64::Engine;
+                    use tauri_plugin_udeck_android::UdeckAndroidExt;
+                    let path_uri = track.path.clone();
+                    let app_h = app.clone();
+                    if let Ok(res) = tauri::async_runtime::block_on(async move {
+                        app_h.udeck_android().saf_extract_cover(path_uri).await
+                    }) {
+                        if let Some(b64) = res.base64 {
+                            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                                if let Some(parent) = cache_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                let _ = std::fs::write(&cache_path, &bytes);
+                                return respond_bytes_with_range(&bytes, detect_image_mime(&bytes), range_hdr);
+                            }
+                        }
+                    }
+                }
+            } else if let Ok(Some((bytes, mime))) = read_embedded_cover(Path::new(&track.path)) {
                 return respond_bytes_with_range(&bytes, &mime, range_hdr);
             }
         }

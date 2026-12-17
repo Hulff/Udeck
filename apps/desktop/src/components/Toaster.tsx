@@ -109,13 +109,13 @@ function ToastCard({ toast }: { toast: ToastItem }) {
   );
 }
 
-export function Toaster() {
+export function Toaster({ hidden = false }: { hidden?: boolean } = {}) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   useEffect(() => notify.subscribe(setToasts), []);
 
   useEffect(() => {
-    if (toasts.length === 0) return;
+    if (hidden || toasts.length === 0) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (document.querySelector('[role="dialog"]')) return;
@@ -124,7 +124,9 @@ export function Toaster() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toasts]);
+  }, [hidden, toasts]);
+
+  if (hidden) return null;
 
   return (
     <div className="toast-region" aria-live="polite" aria-relevant="additions text">

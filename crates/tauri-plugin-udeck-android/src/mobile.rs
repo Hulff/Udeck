@@ -64,6 +64,20 @@ impl<R: Runtime> UdeckAndroid<R> {
         Ok(())
     }
 
+    pub async fn saf_read_metadata(&self, file_uri: String) -> Result<SafTrackMetadataResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safReadMetadata", serde_json::json!({ "fileUri": file_uri }))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn saf_extract_cover(&self, file_uri: String) -> Result<SafExtractCoverResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safExtractCover", serde_json::json!({ "fileUri": file_uri }))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn ytdlp_search(&self, req: YtdlpSearchRequest) -> Result<YtdlpSearchResponse, String> {
         self.0
             .run_mobile_plugin_async("ytdlpSearch", req)

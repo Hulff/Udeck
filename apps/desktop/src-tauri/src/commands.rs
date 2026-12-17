@@ -15,7 +15,7 @@ use udeck_core::library_query::{
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
 use udeck_core::ports::{DownloadFormat, DownloadRequest, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
 use udeck_core::rules::normalize_text;
-use udeck_core::scanner::{reconcile_library, ReconcileStats};
+use udeck_core::scanner::{deterministic_track_id, reconcile_library, ReconcileStats};
 use udeck_core::tags::{write_audio_tags, AudioTagPatch};
 use udeck_core::trash::{move_tracks_to_trash, purge_expired_trash, undo_activity};
 
@@ -93,7 +93,7 @@ pub fn get_music_folder(state: State<'_, CoreState>) -> String {
 }
 
 #[tauri::command]
-pub async fn library_scan(state: State<'_, CoreState>) -> Result<ReconcileStats, String> {
+pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) -> Result<ReconcileStats, String> {
     let root = active_music_dir(&state);
     if root.starts_with("content://") {
         let entries = state
@@ -102,7 +102,22 @@ pub async fn library_scan(state: State<'_, CoreState>) -> Result<ReconcileStats,
             .await
             .map_err(|e| e.to_string())?;
         let mut added = 0usize;
+        let mut restored = 0usize;
+        #[cfg(not(target_os = "android"))]
+        let _ = &app;
         for entry in &entries {
+            let file_size = i64::try_from(entry.size_bytes).unwrap_or(0);
+            let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
+            if let Some(ref ex) = existing {
+                if ex.file_size_bytes == file_size && (ex.duration_sec > 0 || ex.has_cover) {
+                    if ex.status != "present" {
+                        state.db.mark_track_status(&ex.id, "present").map_err(|e| e.to_string())?;
+                        restored += 1;
+                    }
+                    continue;
+                }
+            }
+
             let stem = entry
                 .name
                 .rsplit_once('.')
@@ -113,39 +128,76 @@ pub async fn library_scan(state: State<'_, CoreState>) -> Result<ReconcileStats,
                 .rsplit_once('.')
                 .map(|(_, ext)| ext.to_ascii_lowercase())
                 .unwrap_or_else(|| "m4a".to_string());
-            let (artist, title) = stem
+            let (fallback_artist, fallback_title) = stem
                 .split_once(" - ")
                 .map(|(a, t)| (a.trim().to_string(), t.trim().to_string()))
                 .unwrap_or_else(|| (String::new(), stem.trim().to_string()));
+
+            #[cfg(target_os = "android")]
+            let extracted = {
+                use tauri_plugin_udeck_android::UdeckAndroidExt;
+                app.udeck_android()
+                    .saf_read_metadata(entry.path.clone())
+                    .await
+                    .ok()
+            };
+            #[cfg(not(target_os = "android"))]
+            let extracted: Option<()> = None;
+
+            #[cfg(target_os = "android")]
+            let (title, artist, album, year, duration_sec, bitrate_kbps, has_cover) = match extracted {
+                Some(m) => (
+                    m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title),
+                    m.artist.filter(|s| !s.is_empty()).unwrap_or(fallback_artist),
+                    m.album.unwrap_or_default(),
+                    m.year,
+                    m.duration_sec,
+                    m.bitrate_kbps,
+                    m.has_cover,
+                ),
+                None => (fallback_title, fallback_artist, String::new(), None, 0, 0, false),
+            };
+            #[cfg(not(target_os = "android"))]
+            let (title, artist, album, year, duration_sec, bitrate_kbps, has_cover) =
+                (fallback_title, fallback_artist, String::new(), None, 0, 0, false);
+
             let track = TrackRecord {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: existing
+                    .as_ref()
+                    .map(|t| t.id.clone())
+                    .unwrap_or_else(|| deterministic_track_id(&entry.path)),
                 path: entry.path.clone(),
                 title,
                 artist,
-                album: String::new(),
+                album,
                 album_artist: String::new(),
                 track_number: None,
                 disc_number: None,
-                year: None,
+                year,
                 genre: String::new(),
                 labels: Vec::new(),
-                duration_sec: 0,
-                bitrate_kbps: 0,
+                duration_sec,
+                bitrate_kbps,
                 codec,
-                file_size_bytes: i64::try_from(entry.size_bytes).unwrap_or(0),
-                has_cover: false,
+                file_size_bytes: file_size,
+                has_cover,
                 fingerprint: None,
                 is_live: false,
                 status: "present".to_string(),
-                created_at: chrono::Utc::now().timestamp(),
+                created_at: existing
+                    .as_ref()
+                    .map(|t| t.created_at)
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp()),
             };
             state.db.upsert_track(&track).map_err(|e| e.to_string())?;
-            added += 1;
+            if existing.is_none() {
+                added += 1;
+            }
         }
         return Ok(ReconcileStats {
             scanned: entries.len(),
             added,
-            restored: 0,
+            restored,
             missing: 0,
         });
     }
@@ -172,7 +224,7 @@ pub fn library_suggest_metadata(
 }
 
 #[tauri::command]
-pub fn track_update_tags(
+pub async fn track_update_tags(
     state: State<'_, CoreState>,
     track_id: String,
     patch: Value,
@@ -184,22 +236,76 @@ pub fn track_update_tags(
         .ok_or_else(|| "Faixa não encontrada.".to_string())?;
 
     let str_field = |k: &str| patch.get(k).and_then(Value::as_str).map(str::to_string);
+    let opt_u32_field = |k: &str| -> Option<Option<u32>> {
+        let val = patch.get(k)?;
+        if val.is_null() {
+            Some(None)
+        } else {
+            val.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some)
+        }
+    };
+    let opt_i64_field = |k: &str| -> Option<Option<i64>> {
+        let val = patch.get(k)?;
+        if val.is_null() {
+            Some(None)
+        } else {
+            val.as_i64().map(Some)
+        }
+    };
+    let labels_field = patch.get("labels").and_then(|v| v.as_array()).map(|arr| {
+        arr.iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect::<Vec<String>>()
+    });
+
     let audio_patch = AudioTagPatch {
         title: str_field("title"),
         artist: str_field("artist"),
         album: str_field("album"),
         album_artist: str_field("album_artist"),
+        track_number: opt_u32_field("track_number"),
+        disc_number: opt_u32_field("disc_number"),
+        year: opt_u32_field("year"),
         genre: str_field("genre"),
-        ..Default::default()
     };
-    write_audio_tags(Path::new(&track.path), &audio_patch).map_err(|e| e.to_string())?;
+
+    if track.path.starts_with("content://") {
+        let bytes = state
+            .storage
+            .read_bytes(&track.path)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ext = track.codec.trim().to_ascii_lowercase();
+        let ext = if ext.is_empty() { "m4a" } else { ext.as_str() };
+        let temp_path = std::env::temp_dir().join(format!("udeck_tag_{}.{ext}", uuid::Uuid::new_v4()));
+        std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
+        let write_res = write_audio_tags(&temp_path, &audio_patch);
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err.to_string());
+        }
+        let updated_bytes = std::fs::read(&temp_path);
+        let _ = std::fs::remove_file(&temp_path);
+        let updated_bytes = updated_bytes.map_err(|e| e.to_string())?;
+        state
+            .storage
+            .write_bytes(&track.path, &updated_bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        write_audio_tags(Path::new(&track.path), &audio_patch).map_err(|e| e.to_string())?;
+    }
 
     let db_patch = TrackMetadataPatch {
         title: audio_patch.title,
         artist: audio_patch.artist,
         album: audio_patch.album,
         album_artist: audio_patch.album_artist,
+        track_number: opt_i64_field("track_number"),
+        disc_number: opt_i64_field("disc_number"),
+        year: opt_i64_field("year"),
         genre: audio_patch.genre,
+        labels: labels_field,
         ..Default::default()
     };
     state
@@ -561,7 +667,9 @@ pub async fn llm_set_enabled(
     }
     #[cfg(target_os = "android")]
     {
-        let _ = (state, enabled);
+        if !enabled {
+            return llm_status(state).await;
+        }
         Err("Local LLM is not supported on Android".to_string())
     }
 }
@@ -780,10 +888,40 @@ pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String
             })
             .collect();
         let verdict = duplicate_verdict(&inputs).ok().flatten();
+        let confidence_tier = if verdict.as_ref().map(|v| v.confidence >= 0.8).unwrap_or(false) {
+            "high"
+        } else {
+            "possible"
+        };
+        let rule_winner_index = verdict.as_ref().map(|v| v.keep_index).unwrap_or(0);
+        let mapped_copies: Vec<Value> = copies
+            .iter()
+            .enumerate()
+            .map(|(index, t)| {
+                let mut obj = serde_json::to_value(t).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("index".to_string(), serde_json::json!(index));
+                    map.insert("track_id".to_string(), serde_json::json!(t.id));
+                }
+                obj
+            })
+            .collect();
+        let verdict_val = verdict
+            .and_then(|v| serde_json::to_value(v).ok())
+            .unwrap_or_else(|| {
+                serde_json::json!({
+                    "keep_index": rule_winner_index,
+                    "confidence": 0.5,
+                    "reason": "Mesmo artista e título."
+                })
+            });
         groups.push(serde_json::json!({
             "group_id": key,
-            "copies": copies,
-            "verdict": verdict,
+            "confidence_tier": confidence_tier,
+            "rule_winner_index": rule_winner_index,
+            "signals": ["mesmo artista e título"],
+            "copies": mapped_copies,
+            "verdict": verdict_val,
         }));
     }
     Ok(groups)
