@@ -2,9 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+const readNormalized = (relPath: string) =>
+  fs.readFileSync(path.resolve(__dirname, relPath), "utf8").replace(/\r\n/g, "\n");
+
 describe("audio preview layout", () => {
   it("keeps search intro, query, and result cards visibly separated and preview panel compact", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf8");
+    const css = readNormalized("../src/styles.css");
     const queryRule = css.match(/\.search-query-label\s*\{([^}]+)\}/)?.[1] ?? "";
     const resultRule = css.match(/\.result-list\s*\{([^}]+)\}/)?.[1] ?? "";
     const audioRule = css.match(/\.youtube-audio-preview-panel\s*\{[^}]+\}/g)?.at(-1) ?? "";
@@ -26,7 +29,7 @@ describe("audio preview layout", () => {
   });
 
   it("keeps the grid checkbox and volume slider hit targets at least 44px and disables bar motion when requested", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf8");
+    const css = readNormalized("../src/styles.css");
     const checkboxRule = css.match(/\.library-grid-check-slot\s*\{([^}]+)\}/)?.[1] ?? "";
     const sliderRule = css.match(/\.wake-volume__input\s*\{([^}]+)\}/)?.[1] ?? "";
     const reducedMotion = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\s*\}/g)?.join("\n") ?? "";
@@ -41,7 +44,7 @@ describe("audio preview layout", () => {
   });
 
   it("scales Wake bars to available width with responsive spacing for seek and volume", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf8");
+    const css = readNormalized("../src/styles.css");
     expect(css).toContain('.wake-volume[data-kind="seek"]');
     expect(css).toContain('--wake-bar-count: 36;');
     expect(css).toContain('--wake-bar-count: 72;');
@@ -72,8 +75,8 @@ describe("audio preview layout", () => {
   });
 
   it("keeps dock controls accessible with compact expandable wings on large/medium and bottom-row queue on mobile", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "../src/styles.css"), "utf8");
-    const component = fs.readFileSync(path.resolve(__dirname, "../src/components/NowPlayingBar.tsx"), "utf8");
+    const css = readNormalized("../src/styles.css");
+    const component = readNormalized("../src/components/NowPlayingBar.tsx");
     expect(css).toContain("container-type: inline-size;");
     expect(css).toContain("@container now-playing-dock (min-width: 1120px)");
     expect(css).toContain("@container now-playing-dock (min-width: 700px) and (max-width: 1119px)");
@@ -102,7 +105,7 @@ describe("audio preview layout", () => {
     expect(component).toContain('dataDockControl="seek"');
     expect(component).not.toContain("hidden={!isExpanded}");
     expect(component).not.toContain("Expandir controles do player");
-    const slider = fs.readFileSync(path.resolve(__dirname, "../src/components/WakeVolumeSlider.tsx"), "utf8");
+    const slider = readNormalized("../src/components/WakeVolumeSlider.tsx");
     expect(slider).toContain("Math.max(8, Math.floor(width / 4))");
     expect(slider).toContain("Math.floor(index * totalPeaks / barCount)");
     expect(slider).toContain("Math.max(1.5, barStep - 1.5)");
