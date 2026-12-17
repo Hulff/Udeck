@@ -82,6 +82,15 @@ pub fn run() {
                 });
             }
 
+            #[cfg(target_os = "windows")]
+            {
+                let hwnd = app
+                    .get_webview_window("main")
+                    .and_then(|w| w.hwnd().ok())
+                    .map(|h| h.0 as *mut std::ffi::c_void);
+                core_state.native_player.attach_window_hwnd(hwnd);
+            }
+
             app.manage(core_state);
 
             #[cfg(desktop)]
@@ -104,7 +113,9 @@ pub fn run() {
                 if let Some(icon) = app.default_window_icon() {
                     tray = tray.icon(icon.clone());
                 }
-                tray.build(app)?;
+                if let Err(err) = tray.build(app) {
+                    eprintln!("Udeck tray init skipped: {err}");
+                }
             }
             Ok(())
         })

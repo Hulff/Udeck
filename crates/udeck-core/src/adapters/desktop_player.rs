@@ -219,16 +219,34 @@ pub struct DesktopAudioPlayer {
     events_tx: broadcast::Sender<PlayerState>,
 }
 
+fn create_media_controls(hwnd: Option<*mut std::ffi::c_void>) -> Option<MediaControls> {
+    #[cfg(target_os = "windows")]
+    {
+        let h = hwnd?;
+        MediaControls::new(PlatformConfig {
+            dbus_name: "udeck",
+            display_name: "Udeck",
+            hwnd: Some(h),
+        })
+        .ok()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+        MediaControls::new(PlatformConfig {
+            dbus_name: "udeck",
+            display_name: "Udeck",
+            hwnd: None,
+        })
+        .ok()
+    }
+}
+
 impl DesktopAudioPlayer {
     pub fn new(db: Arc<Database>, enable_mpris: bool) -> Self {
         let (events_tx, _) = broadcast::channel(64);
         let controls = if enable_mpris {
-            MediaControls::new(PlatformConfig {
-                dbus_name: "udeck",
-                display_name: "Udeck",
-                hwnd: None,
-            })
-            .ok()
+            create_media_controls(None)
         } else {
             None
         };
@@ -262,18 +280,22 @@ impl DesktopAudioPlayer {
         self.events_tx.subscribe()
     }
 
+    pub fn attach_window_hwnd(&self, hwnd: Option<*mut std::ffi::c_void>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.mpris_enabled && guard.controls.is_none() {
+                guard.controls = create_media_controls(hwnd);
+                Self::sync_mpris(&mut guard);
+            }
+        }
+    }
+
     pub fn set_mpris_publishing(&self, enabled: bool) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.mpris_enabled = enabled;
             if !enabled {
                 guard.controls = None;
             } else if guard.controls.is_none() {
-                guard.controls = MediaControls::new(PlatformConfig {
-                    dbus_name: "udeck",
-                    display_name: "Udeck",
-                    hwnd: None,
-                })
-                .ok();
+                guard.controls = create_media_controls(None);
             }
             Self::sync_mpris(&mut guard);
         }
