@@ -88,9 +88,13 @@ jobs:
         working-directory: apps/desktop
         run: |
           npx --yes @tauri-apps/cli@2 android init --ci
+          npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
           python3 - <<'PY'
           from pathlib import Path
           gen = Path("src-tauri/gen/android")
+          bg = gen / "app/src/main/res/values/ic_launcher_background.xml"
+          if bg.exists():
+              bg.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#090D0E</color>\n</resources>\n')
           app_gradle = gen / "app/build.gradle.kts"
           txt = app_gradle.read_text()
           txt = txt.replace("minSdk = 24", "minSdk = 26")
