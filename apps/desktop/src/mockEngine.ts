@@ -90,6 +90,8 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "updateTrackTags" | "suggestMusicBrainzMetadata" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
   getCapabilities?: UdeckEngine["getCapabilities"];
+  getMusicFolder?(): Promise<string | null>;
+  pickMusicFolder?(path?: string): Promise<string | null>;
   resolveReview?: UdeckEngine["resolveReview"];
   getCandidateEmbed?: UdeckEngine["getCandidateEmbed"];
   getCandidateAudioPreview?: UdeckEngine["getCandidateAudioPreview"];

@@ -160,6 +160,7 @@ pub fn run() {
             commands::player_set_mpris_override,
             commands::llm_status,
             commands::llm_unload,
+            commands::get_music_folder,
             commands::pick_music_folder,
         ])
         .build(tauri::generate_context!())

@@ -37,14 +37,81 @@ pub fn library_query(
     query_library_tracks(&tracks, &params, &HashSet::new()).map_err(|e| e.to_string())
 }
 
+fn active_music_dir(state: &CoreState) -> String {
+    state
+        .db
+        .get_setting("music_dir")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.config.music_dir.to_string_lossy().to_string())
+}
+
 #[tauri::command]
-pub fn library_scan(state: State<'_, CoreState>) -> Result<ReconcileStats, String> {
-    reconcile_library(
-        &state.db,
-        &state.config.music_dir,
-        &state.config.trash_dir(),
-    )
-    .map_err(|e| e.to_string())
+pub fn get_music_folder(state: State<'_, CoreState>) -> String {
+    active_music_dir(&state)
+}
+
+#[tauri::command]
+pub async fn library_scan(state: State<'_, CoreState>) -> Result<ReconcileStats, String> {
+    let root = active_music_dir(&state);
+    if root.starts_with("content://") {
+        let entries = state
+            .storage
+            .list_audio_files(&root)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut added = 0usize;
+        for entry in &entries {
+            let stem = entry
+                .name
+                .rsplit_once('.')
+                .map(|(s, _)| s)
+                .unwrap_or(&entry.name);
+            let codec = entry
+                .name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .unwrap_or_else(|| "m4a".to_string());
+            let (artist, title) = stem
+                .split_once(" - ")
+                .map(|(a, t)| (a.trim().to_string(), t.trim().to_string()))
+                .unwrap_or_else(|| (String::new(), stem.trim().to_string()));
+            let track = TrackRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                path: entry.path.clone(),
+                title,
+                artist,
+                album: String::new(),
+                album_artist: String::new(),
+                track_number: None,
+                disc_number: None,
+                year: None,
+                genre: String::new(),
+                labels: Vec::new(),
+                duration_sec: 0,
+                bitrate_kbps: 0,
+                codec,
+                file_size_bytes: i64::try_from(entry.size_bytes).unwrap_or(0),
+                has_cover: false,
+                fingerprint: None,
+                is_live: false,
+                status: "present".to_string(),
+                created_at: chrono::Utc::now().timestamp(),
+            };
+            state.db.upsert_track(&track).map_err(|e| e.to_string())?;
+            added += 1;
+        }
+        return Ok(ReconcileStats {
+            scanned: entries.len(),
+            added,
+            restored: 0,
+            missing: 0,
+        });
+    }
+    let root_path = Path::new(&root);
+    let trash_path = root_path.join(".trash");
+    reconcile_library(&state.db, root_path, &trash_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -133,7 +200,7 @@ pub async fn download_start(
         .jobs
         .create_job(&query, fmt_str, chat_id.as_deref())
         .map_err(|e| e.to_string())?;
-    let out_dir = state.config.music_dir.to_string_lossy().into_owned();
+    let out_dir = active_music_dir(&state);
     let res = state
         .downloader
         .download(DownloadRequest {
@@ -395,17 +462,28 @@ pub async fn llm_unload(state: State<'_, CoreState>) -> Result<(), String> {
 pub async fn pick_music_folder(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
+    path: Option<String>,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     {
-        let _ = state;
+        let _ = path;
         use tauri_plugin_udeck_android::UdeckAndroidExt;
         let res = app.udeck_android().saf_pick_folder().await?;
+        if let Some(ref uri) = res.tree_uri {
+            let _ = state.db.set_setting("music_dir", uri);
+        }
         Ok(res.tree_uri)
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Ok(Some(state.config.music_dir.to_string_lossy().to_string()))
+        if let Some(custom) = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            state
+                .db
+                .set_setting("music_dir", &custom)
+                .map_err(|e| e.to_string())?;
+            return Ok(Some(custom));
+        }
+        Ok(Some(active_music_dir(&state)))
     }
 }

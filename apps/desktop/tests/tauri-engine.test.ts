@@ -6,6 +6,7 @@ import {
 } from "@udeck/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTauriEngine } from "../src/engine/tauriEngine";
+import { buildIntentSummaryChips } from "../src/lib/intentSummary";
 import { resolveSafeCoverUrl } from "../src/lib/media";
 
 describe("TauriEngine & udeck:// cover protocol (UI-01..UI-03)", () => {
@@ -154,5 +155,47 @@ describe("TauriEngine & udeck:// cover protocol (UI-01..UI-03)", () => {
 
     const chats = await engine.listChats();
     expect(() => ChatListResponseSchema.parse(chats)).not.toThrow();
+  });
+
+  it("normalizes Rust intent_parse output and music folder commands without undefined.artist errors", async () => {
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "intent_parse") {
+        return {
+          intent: "search_track",
+          slots: {
+            track: "ABC",
+            album: null,
+            artist: "Polyphia",
+            count: null,
+            kind: null,
+            include: null,
+            exclude: null,
+            range: null,
+            tracks: [{ artist: "Polyphia", title: "ABC" }],
+          },
+          clarification: "",
+          clarification_options: [],
+          source: "rules",
+        };
+      }
+      if (cmd === "get_music_folder") return "content://com.android.externalstorage.documents/tree/primary%3AMusic";
+      if (cmd === "pick_music_folder") return args?.path ?? "content://picked";
+      return null;
+    });
+
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: invokeMock,
+    };
+
+    const engine = createTauriEngine();
+    const proposal = await engine.parseIntent({ text: "polyphia abc" });
+    expect(proposal.intent).toBe("search_track");
+    expect(proposal.needs_choice).toEqual([]);
+    expect(proposal.inferred_slots).toEqual([]);
+    expect(proposal.slots.artist).toBe("Polyphia");
+    expect(buildIntentSummaryChips(proposal).some((c) => c.value === "Polyphia")).toBe(true);
+
+    expect(await engine.getMusicFolder?.()).toContain("content://");
+    expect(await engine.pickMusicFolder?.()).toBe("content://picked");
   });
 });

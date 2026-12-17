@@ -26,12 +26,28 @@ export function saveIntentExplanationLanguage(language: "pt" | "en"): void {
 }
 
 export function buildIntentSummaryChips(proposal: IntentProposal): AppIntentSummary["chips"] {
-  const slots = proposal.slots;
+  const slots = proposal?.slots ?? ({} as IntentProposal["slots"]);
+  const trackLabels = Array.isArray(slots.tracks)
+    ? slots.tracks
+        .map((item) =>
+          typeof item === "string"
+            ? item
+            : item && typeof item === "object"
+              ? [
+                  (item as { artist?: string }).artist,
+                  (item as { title?: string }).title,
+                ]
+                  .filter(Boolean)
+                  .join(" - ")
+              : "",
+        )
+        .filter(Boolean)
+    : [];
   return [
     ...(slots.artist?.trim() ? [{ key: "artist" as const, label: "Artista", value: slots.artist }] : []),
     ...(slots.track?.trim() ? [{ key: "track" as const, label: "Faixa", value: slots.track }] : []),
-    ...(!slots.track?.trim() && slots.tracks?.length
-      ? [{ key: "tracks" as const, label: "Faixas", value: slots.tracks.join(", ") }]
+    ...(!slots.track?.trim() && trackLabels.length
+      ? [{ key: "tracks" as const, label: "Faixas", value: trackLabels.join(", ") }]
       : []),
     ...(slots.album?.trim() ? [{ key: "album" as const, label: "Álbum", value: slots.album }] : []),
     ...(slots.kind ? [{

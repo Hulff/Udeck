@@ -165,10 +165,73 @@ function mapModelStatus(raw: Record<string, unknown> | null | undefined): ModelS
   };
 }
 
+function mapIntentProposal(raw: Record<string, unknown> | null | undefined): IntentProposal {
+  const r = raw ?? {};
+  const rawSlots = (r.slots as Record<string, unknown> | undefined) ?? {};
+  const rawTracks = Array.isArray(rawSlots.tracks) ? rawSlots.tracks : null;
+  const tracks = rawTracks
+    ? rawTracks
+        .map((t) => {
+          if (typeof t === "string") return t;
+          if (t && typeof t === "object") {
+            const rec = t as Record<string, unknown>;
+            const artist = typeof rec.artist === "string" ? rec.artist.trim() : "";
+            const title = typeof rec.title === "string" ? rec.title.trim() : "";
+            return [artist, title].filter(Boolean).join(" - ");
+          }
+          return "";
+        })
+        .filter(Boolean)
+    : null;
+
+  const rawIntent = String(r.intent ?? "other");
+  const intent = (
+    rawIntent === "search_tracks" ? "download_tracks" : rawIntent
+  ) as IntentProposal["intent"];
+
+  return {
+    intent,
+    slots: {
+      track: (rawSlots.track ?? null) as string | null,
+      album: (rawSlots.album ?? null) as string | null,
+      artist: (rawSlots.artist ?? null) as string | null,
+      count: (rawSlots.count ?? null) as number | null,
+      kind: (rawSlots.kind ?? null) as IntentProposal["slots"]["kind"],
+      include: (rawSlots.include ?? null) as number[] | null,
+      exclude: (rawSlots.exclude ?? null) as number[] | null,
+      range: (rawSlots.range ?? null) as [number, number] | null,
+      tracks: tracks && tracks.length > 0 ? tracks : null,
+    },
+    needs_choice: Array.isArray(r.needs_choice) ? (r.needs_choice as IntentProposal["needs_choice"]) : [],
+    inferred_slots: Array.isArray(r.inferred_slots) ? (r.inferred_slots as string[]) : [],
+    source: (r.source === "llm" || r.source === "rules" || r.source === "mode" ? r.source : "rules"),
+    clarification: typeof r.clarification === "string" ? r.clarification : null,
+    clarification_type: (r.clarification_type ?? null) as IntentProposal["clarification_type"],
+    clarification_options: Array.isArray(r.clarification_options)
+      ? (r.clarification_options as IntentProposal["clarification_options"])
+      : [],
+    diagnostic_id: typeof r.diagnostic_id === "string" ? r.diagnostic_id : undefined,
+    explanation_event: (r.explanation_event ?? null) as IntentProposal["explanation_event"],
+    fallback_source: (r.fallback_source ?? null) as IntentProposal["fallback_source"],
+    fallback_notice: (r.fallback_notice ?? null) as string | null,
+    fallback_candidates: Array.isArray(r.fallback_candidates)
+      ? (r.fallback_candidates as IntentProposal["fallback_candidates"])
+      : [],
+  };
+}
+
 export function createTauriEngine(): PrototypePlaybackEngine {
   return {
     getCapabilities(): Promise<RuntimeCapabilities> {
       return getRuntimeCapabilities();
+    },
+
+    getMusicFolder(): Promise<string | null> {
+      return tauriInvoke<string>("get_music_folder");
+    },
+
+    pickMusicFolder(path?: string): Promise<string | null> {
+      return tauriInvoke<string | null>("pick_music_folder", { path: path ?? null });
     },
 
     async search(query, limit = 5) {
@@ -192,9 +255,11 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async startDownload(input) {
+      const candidateId =
+        (input as { candidate_id?: string }).candidate_id || input.source_url || input.query;
       return tauriInvoke<DownloadJob>("download_start", {
         query: input.query,
-        candidateId: input.source_url || input.query,
+        candidateId,
         format: input.format ?? "m4a",
         chatId: input.chatId ?? null,
       });
@@ -303,11 +368,12 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async parseIntent(input) {
-      return tauriInvoke<IntentProposal>("intent_parse", {
+      const raw = await tauriInvoke<Record<string, unknown>>("intent_parse", {
         text: input.text,
         mode: input.mode ?? null,
         hasActivePlan: input.has_active_plan ?? false,
       });
+      return mapIntentProposal(raw);
     },
 
     async recordIntentDiagnostic() {},

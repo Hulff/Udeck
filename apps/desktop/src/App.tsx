@@ -465,6 +465,8 @@ export function App({
   const [musicBrainzDebugEnabled, setMusicBrainzDebugEnabled] = useState(false);
   const [musicBrainzDebugBusy, setMusicBrainzDebugBusy] = useState(false);
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
+  const [musicFolder, setMusicFolder] = useState("");
+  const [musicFolderBusy, setMusicFolderBusy] = useState(false);
   const [engineMode, setEngineMode] = useState<EngineMode>(initialEngineMode);
   const [connection, setConnection] = useState<ConnectionState>(
     engineOverride || initialEngineMode === "demo" ? "connected" : "connecting",
@@ -546,6 +548,14 @@ export function App({
         .getCapabilities()
         .then((caps) => {
           if (!cancelled) setCapabilities(caps);
+        })
+        .catch(() => {});
+    }
+    if (typeof engine.getMusicFolder === "function") {
+      void engine
+        .getMusicFolder()
+        .then((folder) => {
+          if (!cancelled && folder) setMusicFolder(folder);
         })
         .catch(() => {});
     }
@@ -1682,6 +1692,9 @@ export function App({
         const job = await engine.startDownload({
           query: plan.result.title,
           source_url: plan.result.url,
+          ...(plan.result.candidate_id || plan.result.id
+            ? { candidate_id: plan.result.candidate_id ?? plan.result.id }
+            : {}),
           title: plan.result.title,
           format: preferredFormat,
           chatId: activeChatIdRef.current,
@@ -5264,6 +5277,54 @@ export function App({
                             Usar API local
                           </button>
                         )}
+                      </div>
+                    </div>
+                    <div className="settings-card">
+                      <div>
+                        <strong>Pasta de músicas</strong>
+                        <span className="break-all">
+                          {musicFolder || (capabilities.folderPicker === "saf" ? "Nenhuma pasta selecionada" : "Pasta padrão do sistema")}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {capabilities.folderPicker === "native" && (
+                          <Input
+                            aria-label="Caminho da pasta de músicas"
+                            value={musicFolder}
+                            onChange={(e) => setMusicFolder(e.target.value)}
+                            placeholder="Caminho da pasta de músicas"
+                            className="min-w-[220px]"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px]"
+                          disabled={musicFolderBusy}
+                          onClick={async () => {
+                            if (typeof engine.pickMusicFolder !== "function") return;
+                            setMusicFolderBusy(true);
+                            try {
+                              const picked = await engine.pickMusicFolder(
+                                capabilities.folderPicker === "native" ? musicFolder : undefined,
+                              );
+                              if (picked) {
+                                setMusicFolder(picked);
+                                setLibrary(await engine.refreshLibrary());
+                                setLibraryRefreshSignal((n) => n + 1);
+                                notify.success({
+                                  title: "Biblioteca atualizada",
+                                  description: "Pasta de músicas escaneada com sucesso.",
+                                });
+                              }
+                            } catch (error: unknown) {
+                              reportFailure("Não foi possível selecionar a pasta de músicas", error);
+                            } finally {
+                              setMusicFolderBusy(false);
+                            }
+                          }}
+                        >
+                          {capabilities.folderPicker === "saf" ? "Selecionar pasta de músicas" : "Salvar e escanear"}
+                        </button>
                       </div>
                     </div>
                     <div className="settings-card">
