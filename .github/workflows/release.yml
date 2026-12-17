@@ -38,6 +38,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Verify Core & Frontend
         shell: bash
+        env:
+          VCPKGRS_DYNAMIC: "0"
+          VCPKGRS_TRIPLET: "x64-windows-static-md"
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
         run: |
           cargo test -p udeck-core
           pnpm test:tokens
@@ -50,6 +54,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VCPKGRS_DYNAMIC: "0"
+          VCPKGRS_TRIPLET: "x64-windows-static-md"
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}

@@ -33,6 +33,7 @@ dbus = "0.9"
 
 [build-dependencies]
 pkg-config = "0.3"
+vcpkg = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
