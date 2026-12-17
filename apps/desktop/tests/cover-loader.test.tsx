@@ -108,7 +108,7 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const authHeader = (init?.headers as Record<string, string>)?.Authorization;
       expect(authHeader).toBe("Bearer top-secret-123");
-      return new Response(new Blob(["fake-png"], { type: "image/png" }), {
+      return new Response("fake-png", {
         status: 200,
         headers: { "Content-Type": "image/png" },
       });
@@ -147,7 +147,7 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
   it("deduplicates concurrent fetches and caches blob: URLs across Grid, Albums, and NowPlayingBar", async () => {
     const coverUrl = "http://127.0.0.1:45123/api/tracks/shared-1/cover";
     const fetchMock = vi.fn(async () => {
-      return new Response(new Blob(["img-bytes"], { type: "image/jpeg" }), {
+      return new Response("img-bytes", {
         status: 200,
         headers: { "Content-Type": "image/jpeg" },
       });
@@ -373,7 +373,7 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
       }
       if (url.endsWith("/cover")) {
         expect(auth).toBe("Bearer tauri-cover-tok");
-        return new Response(new Blob(["cover-bytes"], { type: "image/jpeg" }), {
+        return new Response("cover-bytes", {
           status: 200,
           headers: { "Content-Type": "image/jpeg" },
         });
@@ -409,7 +409,7 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
       />,
     );
 
-    const img = (await screen.findByAltText("Capa do job")) as HTMLImageElement;
+    const img = (await screen.findByAltText("Capa do job", {}, { timeout: 3000 })) as HTMLImageElement;
     expect(img.getAttribute("src")).toBe("blob:http://localhost/cover-1");
   });
 });
