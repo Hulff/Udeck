@@ -25,6 +25,11 @@ fn focus_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = std::env::temp_dir().join("udeck-crash.log");
+        let _ = std::fs::write(&log_path, format!("Udeck panic: {info}\n"));
+    }));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_udeck_android::init())
         .register_uri_scheme_protocol("udeck", |ctx, req| {

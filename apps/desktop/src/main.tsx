@@ -115,15 +115,52 @@ function DevToastsPage() {
 const isDevToastsRoute = import.meta.env.DEV && window.location.pathname === "/dev/toasts";
 const rootElement = document.getElementById("root")!;
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ padding: 32, color: "#E6ECEF", background: "#0B0F12", minHeight: "100vh", fontFamily: "system-ui" }}>
+          <h1 style={{ fontSize: 18, marginBottom: 8 }}>Erro inesperado no Udeck</h1>
+          <pre style={{ whiteSpace: "pre-wrap", opacity: 0.8, marginBottom: 16 }}>
+            {this.state.error.message}
+          </pre>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{ padding: "10px 16px", borderRadius: 8, background: "#2FE0A1", color: "#090D0E", border: 0, cursor: "pointer" }}
+          >
+            Recarregar
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = false) {
   const engineOverride = useTauriEngine ? createTauriEngine() : undefined;
   createRoot(rootElement).render(
     <React.StrictMode>
-      {isDevToastsRoute ? (
-        <DevToastsPage />
-      ) : (
-        <App apiConnection={apiConnection} engineOverride={engineOverride} />
-      )}
+      <AppErrorBoundary>
+        {isDevToastsRoute ? (
+          <DevToastsPage />
+        ) : (
+          <App apiConnection={apiConnection} engineOverride={engineOverride} />
+        )}
+      </AppErrorBoundary>
     </React.StrictMode>,
   );
 }

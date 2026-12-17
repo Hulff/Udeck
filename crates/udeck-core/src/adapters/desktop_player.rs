@@ -219,20 +219,15 @@ pub struct DesktopAudioPlayer {
     events_tx: broadcast::Sender<PlayerState>,
 }
 
-fn create_media_controls(hwnd: Option<*mut std::ffi::c_void>) -> Option<MediaControls> {
+fn create_media_controls(_hwnd: Option<*mut std::ffi::c_void>) -> Option<MediaControls> {
     #[cfg(target_os = "windows")]
     {
-        let h = hwnd?;
-        MediaControls::new(PlatformConfig {
-            dbus_name: "udeck",
-            display_name: "Udeck",
-            hwnd: Some(h),
-        })
-        .ok()
+        // WinRT SMTC (`SystemMediaTransportControls`) is thread-affine to the STA UI thread;
+        // calling it from Tokio worker threads causes COM access violations on Windows.
+        None
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = hwnd;
         MediaControls::new(PlatformConfig {
             dbus_name: "udeck",
             display_name: "Udeck",

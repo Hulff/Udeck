@@ -51,6 +51,120 @@ function mapTrackWithCover(raw: Record<string, unknown>): Track {
   };
 }
 
+function mapPlayerStatus(rawStatus: unknown): PlayerState["status"] {
+  const s = String(rawStatus ?? "stop").toLowerCase();
+  if (s === "playing" || s === "play") return "play";
+  if (s === "paused" || s === "pause") return "pause";
+  if (s === "offline") return "offline";
+  return "stop";
+}
+
+function mapPlayerState(raw: Record<string, unknown> | null | undefined): PlayerState {
+  const r = raw ?? {};
+  const opts = (r.options as Record<string, unknown> | undefined) ?? {};
+  const status = mapPlayerStatus(r.status);
+  return {
+    status,
+    state: status,
+    trackId: (r.trackId ?? r.currentTrackId ?? r.current_track_id ?? null) as string | null,
+    songId: (r.songId ?? r.currentTrackId ?? r.current_track_id ?? null) as string | null,
+    elapsedSec: Number(r.elapsedSec ?? r.elapsed_sec ?? 0),
+    durationSec: (r.durationSec ?? r.duration_sec ?? null) as number | null,
+    volume: (r.volume ?? 78) as number | null,
+    repeat: Boolean(r.repeat ?? opts.repeat ?? false),
+    single: Boolean(r.single ?? opts.single ?? false),
+    random: Boolean(r.random ?? opts.random ?? false),
+    consume: Boolean(r.consume ?? opts.consume ?? false),
+    queueVersion: Number(r.queueVersion ?? r.queue_version ?? 0),
+    errorCode: (r.errorCode ?? null) as string | null,
+    errorMessage: (r.errorMessage ?? null) as string | null,
+  };
+}
+
+function mapQueueItems(raw: unknown): QueueItem[] {
+  const items = Array.isArray(raw) ? raw : [];
+  return items.map((item, idx) => {
+    const rec = (item ?? {}) as Record<string, unknown>;
+    const trackId = (rec.trackId ?? rec.track_id ?? null) as string | null;
+    return {
+      position: Number(rec.position ?? idx),
+      trackId,
+      songId: (rec.songId ?? trackId ?? null) as string | null,
+      title: String(rec.title ?? ""),
+      artist: String(rec.artist ?? ""),
+      durationSec: (rec.durationSec ?? rec.duration_sec ?? null) as number | null,
+    };
+  });
+}
+
+function mapLibraryQueryResult(raw: Record<string, unknown> | null | undefined): LibraryQueryResult {
+  const r = raw ?? {};
+  const rawItems = Array.isArray(r.items) ? (r.items as Array<Record<string, unknown>>) : [];
+  const items = rawItems.map(mapTrackWithCover);
+  const totalCount = Number(r.total_count ?? r.total ?? items.length);
+  const filteredCount = Number(r.filtered_count ?? r.total ?? items.length);
+  const totalDurationSec = Number(
+    r.total_duration_sec ?? items.reduce((acc, t) => acc + (Number(t.duration_sec) || 0), 0),
+  );
+  const rawFacets = (r.facets as Record<string, unknown> | undefined) ?? {};
+  const rawStatuses = rawFacets.statuses;
+  const statuses = Array.isArray(rawStatuses)
+    ? rawStatuses
+    : rawStatuses && typeof rawStatuses === "object"
+      ? [
+          { value: "all", count: Number((rawStatuses as Record<string, unknown>).all ?? 0) },
+          { value: "present", count: Number((rawStatuses as Record<string, unknown>).present ?? 0) },
+          { value: "duplicates", count: Number((rawStatuses as Record<string, unknown>).duplicates ?? 0) },
+          { value: "missing", count: Number((rawStatuses as Record<string, unknown>).missing ?? 0) },
+          {
+            value: "incomplete_tags",
+            count: Number(
+              (rawStatuses as Record<string, unknown>).incompleteTags ??
+                (rawStatuses as Record<string, unknown>).incomplete_tags ??
+                0,
+            ),
+          },
+        ]
+      : [];
+
+  return {
+    items,
+    filtered_count: filteredCount,
+    total_count: totalCount,
+    total_duration_sec: totalDurationSec,
+    next_cursor: (r.next_cursor ?? r.nextCursor ?? null) as string | null,
+    facets: {
+      artists: Array.isArray(rawFacets.artists) ? rawFacets.artists : [],
+      albums: Array.isArray(rawFacets.albums) ? rawFacets.albums : [],
+      genres: Array.isArray(rawFacets.genres) ? rawFacets.genres : [],
+      labels: Array.isArray(rawFacets.labels) ? rawFacets.labels : [],
+      formats: Array.isArray(rawFacets.formats) ? rawFacets.formats : [],
+      statuses,
+    },
+  };
+}
+
+function mapModelStatus(raw: Record<string, unknown> | null | undefined): ModelStatus {
+  const r = raw ?? {};
+  return {
+    installed: Boolean(r.installed ?? r.available ?? false),
+    loaded: Boolean(r.loaded ?? false),
+    model_name: String(r.model_name ?? r.modelName ?? "Qwen3 0.6B"),
+    gguf_size_mb: Number(r.gguf_size_mb ?? 378.3),
+    ram_guard_multiplier: Number(r.ram_guard_multiplier ?? 2.0),
+    required_free_ram_mb: Number(r.required_free_ram_mb ?? 757),
+    free_ram_mb: Number(r.free_ram_mb ?? 0),
+    can_load: Boolean(r.can_load ?? r.available ?? false),
+    target_ctx: 1024 as const,
+    download_progress_pct: (r.download_progress_pct ?? null) as number | null,
+    intent_llm_enabled: Boolean(r.intent_llm_enabled ?? r.enabled ?? false),
+    llama_server_available: Boolean(r.llama_server_available ?? r.available ?? false),
+    server_running: Boolean(r.server_running ?? r.loaded ?? false),
+    download_state: (r.download_state ?? "idle") as ModelStatus["download_state"],
+    download_error: (r.download_error ?? null) as string | null,
+  };
+}
+
 export function createTauriEngine(): PrototypePlaybackEngine {
   return {
     getCapabilities(): Promise<RuntimeCapabilities> {
@@ -139,11 +253,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           cursor: options?.cursor,
         },
       });
-      const rawItems = Array.isArray(raw.items) ? (raw.items as Array<Record<string, unknown>>) : [];
-      return {
-        ...(raw as unknown as LibraryQueryResult),
-        items: rawItems.map(mapTrackWithCover),
-      };
+      return mapLibraryQueryResult(raw);
     },
 
     async refreshLibrary() {
@@ -259,20 +369,24 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async clearActiveThread() {},
 
-    getModelStatus() {
-      return tauriInvoke<ModelStatus>("llm_status");
+    async getModelStatus() {
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      return mapModelStatus(raw);
     },
 
-    startModelDownload() {
-      return tauriInvoke<ModelStatus>("llm_status");
+    async startModelDownload() {
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      return mapModelStatus(raw);
     },
 
-    cancelModelDownload() {
-      return tauriInvoke<ModelStatus>("llm_status");
+    async cancelModelDownload() {
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      return mapModelStatus(raw);
     },
 
-    deleteModel() {
-      return tauriInvoke<ModelStatus>("llm_status");
+    async deleteModel() {
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      return mapModelStatus(raw);
     },
 
     unloadModel() {
@@ -289,16 +403,18 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async listChats(): Promise<ChatListResponse> {
-      return { items: [], next_cursor: null } as unknown as ChatListResponse;
+      return { items: [], nextCursor: null, total: 0 };
     },
 
     async createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession> {
+      const now = new Date().toISOString();
       return {
         id: crypto.randomUUID(),
         title: input?.title ?? input?.firstMessage ?? "Nova conversa",
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      } as unknown as ChatSession;
+        createdAt: now,
+        updatedAt: now,
+        messageCount: 0,
+      };
     },
 
     async getChat(): Promise<ChatDetail | null> {
@@ -348,49 +464,62 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     // --- PlaybackEngine ---
-    getPlayerState() {
-      return tauriInvoke<PlayerState>("player_state");
+    async getPlayerState() {
+      return mapPlayerState(await tauriInvoke<Record<string, unknown>>("player_state"));
     },
 
-    getQueue() {
-      return tauriInvoke<QueueItem[]>("player_queue");
+    async getQueue() {
+      return mapQueueItems(await tauriInvoke<unknown[]>("player_queue"));
     },
 
-    play(trackIds: string[], startIndex = 0) {
-      return tauriInvoke<PlayerState>("player_play", { trackIds, startIndex });
+    async play(trackIds: string[], startIndex = 0) {
+      return mapPlayerState(
+        await tauriInvoke<Record<string, unknown>>("player_play", { trackIds, startIndex }),
+      );
     },
 
     async enqueue(trackIds: string[], _mode: EnqueueMode) {
-      await tauriInvoke<PlayerState>("player_enqueue", { trackIds });
+      await tauriInvoke<Record<string, unknown>>("player_enqueue", { trackIds });
       return this.getQueue();
     },
 
-    pause() {
-      return tauriInvoke<PlayerState>("player_pause");
+    async pause() {
+      return mapPlayerState(await tauriInvoke<Record<string, unknown>>("player_pause"));
     },
 
-    resume() {
-      return tauriInvoke<PlayerState>("player_resume");
+    async resume() {
+      return mapPlayerState(await tauriInvoke<Record<string, unknown>>("player_resume"));
     },
 
-    next() {
-      return tauriInvoke<PlayerState>("player_next");
+    async next() {
+      return mapPlayerState(await tauriInvoke<Record<string, unknown>>("player_next"));
     },
 
-    prev() {
-      return tauriInvoke<PlayerState>("player_prev");
+    async prev() {
+      return mapPlayerState(await tauriInvoke<Record<string, unknown>>("player_prev"));
     },
 
-    seek(positionSec: number) {
-      return tauriInvoke<PlayerState>("player_seek", { seconds: positionSec });
+    async seek(positionSec: number) {
+      return mapPlayerState(
+        await tauriInvoke<Record<string, unknown>>("player_seek", { seconds: positionSec }),
+      );
     },
 
-    setVolume(volume: number) {
-      return tauriInvoke<PlayerState>("player_volume", { volume });
+    async setVolume(volume: number) {
+      return mapPlayerState(await tauriInvoke<Record<string, unknown>>("player_volume", { volume }));
     },
 
-    setOptions(options: PlayerOptionsPatch) {
-      return tauriInvoke<PlayerState>("player_options", { options });
+    async setOptions(options: PlayerOptionsPatch) {
+      return mapPlayerState(
+        await tauriInvoke<Record<string, unknown>>("player_options", {
+          options: {
+            random: Boolean(options.random),
+            repeat: Boolean(options.repeat),
+            single: Boolean(options.single),
+            consume: Boolean(options.consume),
+          },
+        }),
+      );
     },
 
     async moveQueueItem() {
@@ -402,12 +531,14 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async clearQueue() {
-      await tauriInvoke<PlayerState>("player_clear_queue");
+      await tauriInvoke<Record<string, unknown>>("player_clear_queue");
       return [];
     },
 
     subscribePlayer(onState) {
-      return tauriListen<PlayerState>("player:event", onState);
+      return tauriListen<Record<string, unknown>>("player:event", (raw) => {
+        onState(mapPlayerState(raw));
+      });
     },
 
     async getMpdSettings(): Promise<MpdSettings> {

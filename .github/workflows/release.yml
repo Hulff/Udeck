@@ -101,6 +101,12 @@ jobs:
                   1,
               )
           app_gradle.write_text(txt)
+          manifest = gen / "app/src/main/AndroidManifest.xml"
+          if manifest.exists():
+              mtxt = manifest.read_text()
+              if "android:extractNativeLibs" not in mtxt:
+                  mtxt = mtxt.replace("<application", '<application android:extractNativeLibs="true"', 1)
+                  manifest.write_text(mtxt)
           for gfile in (gen / "build.gradle.kts", gen / "settings.gradle.kts", gen / "settings.gradle"):
               if gfile.exists():
                   gtxt = gfile.read_text()
@@ -110,12 +116,22 @@ jobs:
           PY
       - name: Build Android arm64 APK
         working-directory: apps/desktop
-        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --debug
-      - name: Upload Android APK to Release
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
+      - name: Sign, Verify & Upload Android APK to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -path "*arm64*" -name "*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          fi
           test -n "$APK"
-          cp "$APK" "udeck-${{ github.ref_name }}-arm64-v8a.apk"
-          gh release upload "${{ github.ref_name }}" "udeck-${{ github.ref_name }}-arm64-v8a.apk" --clobber
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          KEYSTORE="/tmp/udeck-release.jks"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -alias udeck -keyalg RSA -keysize 2048 -validity 10000 -storepass udeckpass -keypass udeckpass -dname "CN=Udeck,O=Udeck,C=BR"
+          "$BUILD_TOOLS/zipalign" -f -v -p 4 "$APK" /tmp/udeck-aligned.apk
+          OUT_APK="udeck-${{ github.ref_name }}-arm64-v8a.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias udeck --ks-pass pass:udeckpass --key-pass pass:udeckpass --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$OUT_APK" /tmp/udeck-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
+          "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
+          gh release upload "${{ github.ref_name }}" "$OUT_APK" --clobber
