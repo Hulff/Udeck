@@ -4265,6 +4265,10 @@ export function App({
     const cachedTracks = Array.from(trackCache.values());
     const ids: string[] = [];
     for (const job of doneJobs) {
+      if (job.trackId) {
+        ids.push(job.trackId);
+        continue;
+      }
       const match = findLibraryTrackForTitle(job.query, cachedTracks, job.output_path);
       ids.push(match ? match.id : (job.output_path || job.query || job.job_id));
     }
@@ -4330,6 +4334,36 @@ export function App({
       cancelled = true;
     };
   }, [engine, engineMode, connection, queue, dupes, downloadJobs, trackCache, mergeTracksIntoCache]);
+
+  useEffect(() => {
+    if (engineMode === "api" && connection !== "connected") return;
+    const queries = new Set<string>();
+    for (const msg of messages) {
+      if (msg.role !== "app" || msg.status !== "confirmed") continue;
+      if (resolveMessageTrackIds(msg).length > 0) continue;
+      const chosen = msg.chosenCandidateId ? msg.results?.find((r) => r.id === msg.chosenCandidateId) : undefined;
+      const rawQ = (msg.normalizedQuery ?? chosen?.similar_track_title ?? msg.planTitle ?? chosen?.title ?? "").trim();
+      const q = rawQ.split(/\s*[—–-]\s*/)[0].trim() || rawQ;
+      if (q) queries.add(q);
+    }
+    if (queries.size === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      [...queries].map((q) =>
+        engine
+          .queryLibrary({ q }, { limit: 5 })
+          .then((res) => res.items)
+          .catch(() => [] as Track[]),
+      ),
+    ).then((batches) => {
+      if (cancelled) return;
+      const flat = batches.flat();
+      if (flat.length > 0) mergeTracksIntoCache(flat);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, engineMode, connection, messages, trackCache, downloadJobs, mergeTracksIntoCache]);
 
   const matchedQueueEntry =
     (clock.songId ? queue.find((item) => getQueueItemSongId(item) === clock.songId) : undefined) ??

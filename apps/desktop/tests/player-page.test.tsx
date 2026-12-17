@@ -460,6 +460,7 @@ describe("Dedicated Player page (/player)", () => {
     const customEngine: PrototypeEngine = {
       ...mockEngine,
       listLibrary: async () => customLibrary,
+      getTracksByIds: async (ids) => customLibrary.filter((t) => ids.includes(t.id)),
     };
 
     window.history.pushState({}, "", "/player");

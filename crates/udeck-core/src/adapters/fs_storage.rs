@@ -45,6 +45,7 @@ impl Storage for FsStorage {
         }
         let mut entries = Vec::new();
         for entry in WalkDir::new(&root_path)
+            .follow_links(true)
             .into_iter()
             .filter_entry(|e| e.file_name().to_string_lossy() != ".trash")
             .filter_map(Result::ok)

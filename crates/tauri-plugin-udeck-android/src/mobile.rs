@@ -202,7 +202,7 @@ impl<R: Runtime> UdeckAndroid<R> {
     }
 
     pub async fn bridge_event(&self, app: AppHandle<R>, event_name: &'static str) {
-        let channel = Channel::new(move |body| {
+        let channel: Channel<InvokeResponseBody> = Channel::new(move |body| {
             if let InvokeResponseBody::Json(json) = body {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
                     let _ = app.emit(event_name, val);

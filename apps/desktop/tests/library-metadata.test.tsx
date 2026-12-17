@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyTrackTagsPatch,
   deriveTrackTagsComplete,
+  filterAndSortLibraryTrackIds,
   filterAndSortLibraryTracks,
+  trackHasCompleteTags,
   validateTrackTagsPatch,
   type ActivityLogEntry,
   type BulkEditPlan,
@@ -25,6 +27,11 @@ function makeMetadataTestEngine(initialTracks: Track[]) {
     refreshLibrary: async () => tracks,
     queryLibrary: async (filters: Partial<LibraryFilters> = {}, options = {}) =>
       filterAndSortLibraryTracks(tracks, filters, { cursor: options.cursor, limit: options.limit }),
+    queryLibraryTrackIds: async (filters: Partial<LibraryFilters> = {}) =>
+      filterAndSortLibraryTrackIds(tracks, filters),
+    getIncompleteTagsCount: async () =>
+      tracks.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)).length,
+    getTracksByIds: async (ids: string[]) => tracks.filter((t) => ids.includes(t.id)),
     listActivity: async () => [...activities],
     suggestMetadata: async (field: MetadataSuggestField, query: string) => {
       const pool = new Set<string>(field === "genre" ? ["Rock", "Jazz", "Pop"] : []);
@@ -315,7 +322,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
 
     // Select all 6 filtered tracks
     fireEvent.click(screen.getByLabelText("Selecionar todas as filtradas"));
-    expect(screen.getByText("6 selecionadas")).toBeInTheDocument();
+    expect(await screen.findByText("6 selecionadas")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Editar tags" }));
     const drawer = await screen.findByRole("dialog", { name: "Editar tags" });

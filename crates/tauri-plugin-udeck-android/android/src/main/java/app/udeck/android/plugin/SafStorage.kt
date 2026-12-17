@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Base64
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 
@@ -36,34 +37,64 @@ class SafStorage(private val context: Context) {
     }
 
     fun listAudioFiles(rootTreeUri: String): List<SafAudioEntry> {
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(rootTreeUri))
-            ?: error("Invalid SAF tree URI: $rootTreeUri")
-        val exts = setOf("m4a", "opus", "mp3", "flac", "ogg", "wav")
+        val treeUri = Uri.parse(rootTreeUri)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val exts = setOf("m4a", "opus", "mp3", "flac", "ogg", "wav", "alac", "aac")
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
         val results = mutableListOf<SafAudioEntry>()
+        val queue = ArrayDeque<String>()
+        val visited = HashSet<String>()
+        queue.addLast(rootDocId)
 
-        fun walk(dir: DocumentFile) {
-            for (child in dir.listFiles()) {
-                val name = child.name.orEmpty()
-                if (name.startsWith(".")) continue
-                if (child.isDirectory) {
-                    if (name != ".trash") walk(child)
-                    continue
+        while (queue.isNotEmpty()) {
+            val parentDocId = queue.removeFirst()
+            if (!visited.add(parentDocId)) continue
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            runCatching {
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                    while (cursor.moveToNext()) {
+                        val docId = if (idCol >= 0) cursor.getString(idCol) else null
+                        val name = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
+                        if (docId.isNullOrBlank() || name.startsWith(".")) continue
+                        val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (name != ".trash") {
+                                queue.addLast(docId)
+                            }
+                            continue
+                        }
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext in exts) {
+                            val sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                            val modifiedMs = if (modCol >= 0) cursor.getLong(modCol).takeIf { it > 0L } else null
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            results.add(
+                                SafAudioEntry(
+                                    path = docUri.toString(),
+                                    name = name,
+                                    sizeBytes = sizeBytes,
+                                    modifiedMs = modifiedMs,
+                                ),
+                            )
+                        }
+                    }
                 }
-                val ext = name.substringAfterLast('.', "").lowercase()
-                if (ext in exts) {
-                    results.add(
-                        SafAudioEntry(
-                            path = child.uri.toString(),
-                            name = name,
-                            sizeBytes = child.length().coerceAtLeast(0L),
-                            modifiedMs = child.lastModified().takeIf { it > 0L },
-                        ),
-                    )
-                }
+            }.onFailure { err ->
+                Log.w("UdeckSaf", "Failed to list SAF directory $parentDocId: ${err.message}")
             }
         }
-
-        walk(root)
         return results
     }
 

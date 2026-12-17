@@ -44,6 +44,7 @@ pub fn reconcile_library(
     let mut restored = 0usize;
 
     for entry in WalkDir::new(music_dir)
+        .follow_links(true)
         .into_iter()
         .filter_entry(|e| {
             let p = e.path();

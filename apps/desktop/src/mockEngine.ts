@@ -1069,7 +1069,7 @@ function recalculateQueuePositions(): void {
 
 function resolveQueueItem(trackId: string, position: number): MockQueueItem {
   const songId = `mock-song-${nextMockSongId++}`;
-  const track = library.find((t) => t.id === trackId);
+  const track = library.find((t) => t.id === trackId || t.path === trackId);
   if (track) {
     return {
       position,
