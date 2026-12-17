@@ -5,7 +5,6 @@ import { CoverImage } from "../src/components/CoverImage";
 import { LibraryAlbumsView } from "../src/components/LibraryAlbumsView";
 import { LibraryGridView } from "../src/components/LibraryGridView";
 import { NowPlayingBar } from "../src/components/NowPlayingBar";
-import { HttpEngine } from "../src/engine/httpEngine";
 import {
   clearCoverAuthProviders,
   clearCoverCache,
@@ -65,43 +64,6 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
     vi.restoreAllMocks();
-  });
-
-  it("HttpEngine resolves loopback coverRef to http://127.0.0.1:<port>/api/.../cover and registers cover auth", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.startsWith("http://127.0.0.1:45123/api/library?")) {
-        expect((init?.headers as Record<string, string>)?.Authorization).toBe("Bearer tauri-secret-token");
-        return new Response(
-          JSON.stringify({
-            items: [
-              makeTrack({ id: "t1", title: "Faixa Um", has_cover: true, coverRef: "/api/tracks/t1/cover" }),
-              makeTrack({ id: "t2", title: "Faixa Dois", has_cover: true, coverRef: null }),
-            ],
-            filtered_count: 2,
-            total_count: 2,
-            total_duration_sec: 370,
-            next_cursor: null,
-            facets: { artists: [], albums: [], genres: [], labels: [], formats: [], statuses: [] },
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response("Not found", { status: 404 });
-    });
-
-    const engine = new HttpEngine({
-      baseUrl: "http://127.0.0.1:45123",
-      token: "tauri-secret-token",
-      fetch: fetchMock as unknown as typeof fetch,
-    });
-
-    const result = await engine.queryLibrary();
-    expect(result.items[0].coverRef).toBe("http://127.0.0.1:45123/api/tracks/t1/cover");
-    expect(result.items[1].coverRef).toBe("http://127.0.0.1:45123/api/tracks/t2/cover");
-    expect(needsAuthenticatedCoverFetch("http://127.0.0.1:45123/api/tracks/t1/cover")).toBe(true);
-    expect(needsAuthenticatedCoverFetch("/local-api/api/tracks/t1/cover")).toBe(false);
-    expect(needsAuthenticatedCoverFetch("http://127.0.0.1:49999/api/tracks/t1/cover")).toBe(false);
   });
 
   it("fetches loopback cover with Authorization Bearer header, renders blob: URL, and never leaks token to DOM", async () => {
@@ -316,100 +278,5 @@ describe("Authenticated loopback cover art loading (UI-FIX-02)", () => {
     expect(resolveSafeCoverUrl("/api/candidates/cand_abc/cover")).toBe("/local-api/api/candidates/cand_abc/cover");
     expect(resolveSafeCoverUrl("/api/jobs/../secret/cover")).toBeNull();
     expect(resolveSafeCoverUrl("/api/candidates/cand_abc/cover?token=secret")).toBeNull();
-  });
-
-  it("HttpEngine normalizes coverRef in search results, needs_review_candidates, and DownloadJob and CoverImage loads them via Bearer auth", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const auth = (init?.headers as Record<string, string>)?.Authorization;
-      if (url === "http://127.0.0.1:45123/api/search") {
-        expect(auth).toBe("Bearer tauri-cover-tok");
-        return new Response(
-          JSON.stringify([
-            {
-              id: "dQw4w9WgXcQ",
-              candidate_id: "cand_search_1",
-              title: "Search Hit",
-              channel: "Official",
-              duration_sec: 212,
-              url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-              thumbnail_url: null,
-              coverRef: "/api/candidates/cand_search_1/cover",
-              similar_in_library: false,
-              similar_track_title: null,
-            },
-          ]),
-          { status: 200 },
-        );
-      }
-      if (url === "http://127.0.0.1:45123/api/downloads") {
-        expect(auth).toBe("Bearer tauri-cover-tok");
-        return new Response(
-          JSON.stringify({
-            job_id: "job-cov-1",
-            query: "Artist - Track",
-            source_url: "",
-            format: "m4a",
-            status: "needs_review",
-            progress_pct: 0,
-            coverRef: "/api/jobs/job-cov-1/cover",
-            trackId: null,
-            needs_review_candidates: [
-              {
-                id: "cand_rev_1",
-                title: "Candidate One",
-                artist: "Artist",
-                durationSec: 200,
-                similarity: 0.9,
-                coverRef: "/api/candidates/cand_rev_1/cover",
-              },
-            ],
-            output_path: "",
-            error_message: null,
-            created_at: 1760000000,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/cover")) {
-        expect(auth).toBe("Bearer tauri-cover-tok");
-        return new Response("cover-bytes", {
-          status: 200,
-          headers: { "Content-Type": "image/jpeg" },
-        });
-      }
-      return new Response("Not found", { status: 404 });
-    });
-
-    const engine = new HttpEngine({
-      baseUrl: "http://127.0.0.1:45123",
-      token: "tauri-cover-tok",
-      fetch: fetchMock as unknown as typeof fetch,
-    });
-
-    const searchResults = await engine.search("Search Hit", 3);
-    expect(searchResults[0].coverRef).toBe("http://127.0.0.1:45123/api/candidates/cand_search_1/cover");
-    expect(needsAuthenticatedCoverFetch(searchResults[0].coverRef!)).toBe(true);
-
-    const job = await engine.startDownload({
-      query: "Artist - Track",
-      source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    });
-    expect(job.coverRef).toBe("http://127.0.0.1:45123/api/jobs/job-cov-1/cover");
-    expect(job.needs_review_candidates?.[0]).toMatchObject({
-      id: "cand_rev_1",
-      coverRef: "http://127.0.0.1:45123/api/candidates/cand_rev_1/cover",
-    });
-
-    render(
-      <CoverImage
-        src={job.coverRef}
-        alt="Capa do job"
-        fallback={<span data-testid="job-cover-fallback">Sem capa</span>}
-      />,
-    );
-
-    const img = (await screen.findByAltText("Capa do job", {}, { timeout: 3000 })) as HTMLImageElement;
-    expect(img.getAttribute("src")).toBe("blob:http://localhost/cover-1");
   });
 });

@@ -1,8 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DownloadJob } from "@udeck/contracts";
-import { App, defaultHttpEngine } from "../src/App";
-import { HttpEngine } from "../src/engine/httpEngine";
+import { App, defaultTauriEngine } from "../src/App";
 import {
   mockEngine,
   resetMockChatSessions,
@@ -412,8 +411,8 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
     expect(screen.queryByTestId("now-playing-bar")).not.toBeInTheDocument();
   });
 
-  it("implements PlaybackEngine on defaultHttpEngine and HttpEngine for /player/* endpoints", async () => {
-    const methods: Array<keyof typeof defaultHttpEngine> = [
+  it("implements PlaybackEngine on defaultTauriEngine", () => {
+    const methods: Array<keyof typeof defaultTauriEngine> = [
       "getPlayerState",
       "subscribePlayer",
       "play",
@@ -434,88 +433,8 @@ describe("Stage 2.3B MPD Playback Desktop UI", () => {
       "testMpdConnection",
     ];
     for (const method of methods) {
-      expect(typeof defaultHttpEngine[method]).toBe("function");
+      expect(typeof defaultTauriEngine[method]).toBe("function");
     }
-
-    const calls: Array<{ url: string; method: string; body?: string }> = [];
-    const sampleState = {
-      status: "play",
-      trackId: "t1",
-      elapsedSec: 12,
-      durationSec: 200,
-      volume: 80,
-      repeat: false,
-      random: false,
-      consume: false,
-      queueVersion: 1,
-      errorCode: null,
-      errorMessage: null,
-    };
-
-    const fetchMock: typeof fetch = vi.fn(async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString();
-      const method = init?.method ?? "GET";
-      calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
-
-      if (url.endsWith("/player/events")) {
-        const encoder = new TextEncoder();
-        const stream = new ReadableStream({
-          start(controller) {
-            controller.enqueue(encoder.encode(`event: state\ndata: ${JSON.stringify(sampleState)}\n\n`));
-            controller.close();
-          },
-        });
-        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
-      }
-      if (url.endsWith("/player/queue") || url.endsWith("/player/enqueue") || url.includes("/player/queue/")) {
-        return new Response(JSON.stringify([]), { status: 200 });
-      }
-      if (url.endsWith("/player/settings")) {
-        return new Response(
-          JSON.stringify({ socketPath: null, host: "127.0.0.1", port: 6600, hasPassword: false, musicDirectoryConfigured: true }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/player/test")) {
-        return new Response(JSON.stringify({ ok: true, banner: "0.23.15" }), { status: 200 });
-      }
-      return new Response(JSON.stringify(sampleState), { status: 200 });
-    });
-
-    const http = new HttpEngine({ baseUrl: "http://127.0.0.1:8000", token: "tok-123", fetch: fetchMock });
-    expect((await http.play(["t1", "t2"], 1)).trackId).toBe("t1");
-    expect(await http.enqueue(["t3"], "next")).toEqual([]);
-    await http.pause();
-    await http.resume();
-    await http.next();
-    await http.prev();
-    await http.seek(45);
-    await http.setVolume(65);
-    await http.setOptions({ repeat: true });
-    await http.getQueue();
-    await http.moveQueueItem(1, 0);
-    await http.removeQueueItem(0);
-    await http.clearQueue();
-    await http.getMpdSettings();
-    await http.saveMpdSettings({ host: "localhost" });
-    expect((await http.testMpdConnection()).ok).toBe(true);
-
-    const events: string[] = [];
-    const unsubscribe = http.subscribePlayer((s) => events.push(`${s.status}:${s.trackId}`));
-    await waitFor(() => expect(events).toContain("play:t1"));
-    unsubscribe();
-
-    expect(calls).toContainEqual({
-      url: "http://127.0.0.1:8000/player/play",
-      method: "POST",
-      body: JSON.stringify({ trackIds: ["t1", "t2"], startIndex: 1 }),
-    });
-    expect(calls).toContainEqual({
-      url: "http://127.0.0.1:8000/player/queue/0",
-      method: "DELETE",
-      body: undefined,
-    });
-    expect(calls.some((c) => c.url === "http://127.0.0.1:8000/player/events" && c.method === "GET")).toBe(true);
   });
 
   it("shows Tocar todas and always-visible per-row Tocar and cover play in LibraryView", async () => {

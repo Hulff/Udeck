@@ -77,7 +77,7 @@ import {
   type UserChatMessage,
 } from "@udeck/contracts";
 import { mockEngine, type PrototypeEngine, type PrototypePlaybackEngine } from "./mockEngine";
-import { HttpEngine } from "./engine/httpEngine";
+import { createTauriEngine } from "./engine/tauriEngine";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
 import { ChatMessageList } from "./components/ChatMessageList";
 import {
@@ -192,7 +192,7 @@ const MODE_LABELS: Record<IntentMode, string> = {
   latest: "Últimas",
 };
 
-export const defaultHttpEngine = new HttpEngine({ baseUrl: "/local-api" });
+export const defaultTauriEngine = createTauriEngine();
 
 function createDefaultPlayerState(): PlayerState {
   return {
@@ -526,11 +526,7 @@ export function App({
   const lastFocusRefreshRef = useRef<number>(0);
   const warnedCoverJobIdsRef = useRef<Set<string>>(new Set());
 
-  const activeHttpEngine = useMemo(
-    () => (apiConnection ? new HttpEngine(apiConnection) : defaultHttpEngine),
-    [apiConnection],
-  );
-  const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : activeHttpEngine);
+  const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultTauriEngine);
   const getCandidateEmbed = useMemo(
     () => (engine.getCandidateEmbed ? engine.getCandidateEmbed.bind(engine) : undefined),
     [engine],
@@ -1213,10 +1209,13 @@ export function App({
       setStreamState("connected");
       return engineOverride.subscribeDownloads(receiveJob);
     }
-    if (engineMode === "api") return activeHttpEngine.subscribeDownloads(receiveJob, setStreamState);
+    if (engineMode === "api") {
+      setStreamState("connected");
+      return defaultTauriEngine.subscribeDownloads(receiveJob);
+    }
     setStreamState("connected");
     return mockEngine.subscribeDownloads(receiveJob);
-  }, [engineMode, connection, streamRevision, liveEventsEnabled, engineOverride, activeHttpEngine]);
+  }, [engineMode, connection, streamRevision, liveEventsEnabled, engineOverride]);
 
   useEffect(() => {
     if (isWideDesktop || !hasDownloads) setDownloadsDrawerOpen(false);

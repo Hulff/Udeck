@@ -1,34 +1,18 @@
+#[cfg(target_os = "android")]
+mod android_adapters;
 mod commands;
 mod protocol;
-mod sidecar;
 mod state;
 
-use serde::Serialize;
-use tauri::{Emitter, Manager, RunEvent};
+#[cfg(not(target_os = "android"))]
+use tauri::Emitter;
+use tauri::Manager;
 
 #[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ApiConnectionDto {
-    base_url: String,
-    token: String,
-}
-
-#[tauri::command]
-fn get_api_connection(
-    state: tauri::State<'_, sidecar::SidecarGuard>,
-) -> Result<ApiConnectionDto, String> {
-    let conn = state.connection();
-    Ok(ApiConnectionDto {
-        base_url: conn.base_url,
-        token: conn.token,
-    })
-}
 
 #[cfg(desktop)]
 fn focus_main_window(app: &tauri::AppHandle) {
@@ -42,6 +26,7 @@ fn focus_main_window(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_udeck_android::init())
         .register_uri_scheme_protocol("udeck", |ctx, req| {
             if let Some(core_state) = ctx.app_handle().try_state::<state::CoreState>() {
                 protocol::handle_udeck_protocol(&core_state, &req)
@@ -63,7 +48,10 @@ pub fn run() {
                 .unwrap_or_else(|_| data_dir.join("Music"))
                 .join("Udeck");
 
+            #[cfg(not(target_os = "android"))]
             let core_state = state::CoreState::bootstrap(data_dir, music_dir)?;
+            #[cfg(target_os = "android")]
+            let core_state = state::CoreState::bootstrap_android(app.handle().clone(), data_dir, music_dir)?;
 
             #[cfg(not(target_os = "android"))]
             {
@@ -108,9 +96,6 @@ pub fn run() {
                     .on_menu_event(|app_handle, event| match event.id.as_ref() {
                         "show" => focus_main_window(app_handle),
                         "quit" => {
-                            if let Some(guard) = app_handle.try_state::<sidecar::SidecarGuard>() {
-                                guard.shutdown();
-                            }
                             app_handle.exit(0);
                         }
                         _ => {}
@@ -124,7 +109,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_api_connection,
             commands::get_runtime_capabilities,
             commands::library_list,
             commands::library_query,
@@ -160,14 +144,9 @@ pub fn run() {
             commands::player_set_mpris_override,
             commands::llm_status,
             commands::llm_unload,
+            commands::pick_music_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")
-        .run(|app_handle, event| {
-            if let RunEvent::Exit = event {
-                if let Some(guard) = app_handle.try_state::<sidecar::SidecarGuard>() {
-                    guard.shutdown();
-                }
-            }
-        });
+        .run(|_app_handle, _event| {});
 }

@@ -5,7 +5,6 @@ import { App } from "../src/App";
 import { ChatMessageList } from "../src/components/ChatMessageList";
 import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
 import { ReviewJobCard } from "../src/components/ReviewJobCard";
-import { HttpEngine } from "../src/engine/httpEngine";
 import {
   autoResolveMockTrack,
   mockEngine,
@@ -526,35 +525,6 @@ describe("Download review (needs_review) Stage 3", () => {
     expect(lowMatch.matched).toBe(false);
     expect(lowMatch.reviewReason).toBe("no_confident_match");
     assertNoUrlOrVideoIdLeak(lowMatch, "lowMatch");
-  });
-
-  it("calls POST /api/jobs/:id/resolve on HttpEngine.resolveReview", async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          job_id: "job-http-1",
-          query: "Power in the Blood",
-          source_url: "",
-          format: "m4a",
-          status: "queued",
-          progress_pct: 0,
-          output_path: "",
-          error_message: null,
-          created_at: 1760000000,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    const http = new HttpEngine({ baseUrl: "/local-api", fetch: fetchMock as unknown as typeof fetch });
-    const res = await http.resolveReview("job-http-1", { type: "pick", candidateId: "cand_1" });
-    expect(res.status).toBe("queued");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/local-api/api/jobs/job-http-1/resolve",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ type: "pick", candidateId: "cand_1" }),
-      }),
-    );
   });
 
   it("renders ReviewJobCard immediately while batch is running and resolves without clearing or blocking remaining tracks", async () => {

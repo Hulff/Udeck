@@ -11,7 +11,6 @@ import {
   type Track,
 } from "@udeck/contracts";
 import { App } from "../src/App";
-import { HttpEngine } from "../src/engine/httpEngine";
 import { resolveSafeCoverUrl } from "../src/lib/media";
 import {
   mockEngine,
@@ -371,82 +370,5 @@ describe("Cover backfill and square crop settings", () => {
     expect(resolveSafeCoverUrl("/local-api/api/tracks/t1/cover?token=secret")).toBeNull();
     expect(resolveSafeCoverUrl("/api/tracks/t1/cover?token=secret")).toBeNull();
     expect(resolveSafeCoverUrl("/api/tracks/../secret/cover")).toBeNull();
-  });
-
-  it("HttpEngine maps track coverRef to /local-api/api/tracks/:id/cover and calls cover endpoints", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.startsWith("/local-api/api/library?")) {
-        return new Response(
-          JSON.stringify({
-            items: [
-              makeTrack({
-                id: "track-1",
-                title: "Com Capa API",
-                has_cover: true,
-                coverRef: "/api/tracks/track-1/cover",
-              }),
-              makeTrack({
-                id: "track-2",
-                title: "Com Capa Null",
-                has_cover: true,
-                coverRef: null,
-              }),
-            ],
-            filtered_count: 2,
-            total_count: 2,
-            total_duration_sec: 400,
-            next_cursor: null,
-            facets: { artists: [], albums: [], genres: [], labels: [], formats: [], statuses: [] },
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === "/local-api/api/settings/covers" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify({ square_crop: true }), { status: 200 });
-      }
-      if (url === "/local-api/api/settings/covers" && init?.method === "POST") {
-        return new Response(JSON.stringify({ square_crop: false }), { status: 200 });
-      }
-      if (url === "/local-api/api/tracks/covers/plan") {
-        return new Response(
-          JSON.stringify({
-            plan_id: "p-1",
-            kind: "embed_covers",
-            title: "Plano · atualizar capas",
-            items: ["Artista - Faixa"],
-            expires_at: "2026-12-06T10:00:00Z",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url === "/local-api/api/tracks/covers/execute") {
-        return new Response(
-          JSON.stringify({
-            activity_id: "act-1",
-            updated: 1,
-            skipped_no_source: [],
-            failed: [],
-            total: 1,
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response("Not found", { status: 404 });
-    });
-
-    const http = new HttpEngine({ baseUrl: "/local-api", fetch: fetchMock as unknown as typeof fetch });
-
-    const lib = await http.queryLibrary();
-    expect(lib.items[0].coverRef).toBe("/local-api/api/tracks/track-1/cover");
-    expect(lib.items[1].coverRef).toBe("/local-api/api/tracks/track-2/cover");
-
-    expect(await http.getCoverSettings()).toEqual({ square_crop: true });
-    expect(await http.saveCoverSettings(false)).toEqual({ square_crop: false });
-    const plan = await http.planCoverBackfill();
-    expect(plan.kind).toBe("embed_covers");
-    const exec = await http.executeCoverBackfill("p-1");
-    expect(exec.updated).toBe(1);
-    expect(exec.activity_id).toBe("act-1");
   });
 });
