@@ -10,7 +10,7 @@ use udeck_core::duplicates::{duplicate_verdict, VerdictCopyInput};
 use udeck_core::intent::{parse_intent, IntentProposal};
 use udeck_core::library_query::{query_library_tracks, LibraryQueryParams, LibraryQueryResult};
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
-use udeck_core::ports::{DownloadFormat, DownloadRequest, LlmStatus, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
+use udeck_core::ports::{DownloadFormat, DownloadRequest, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
 use udeck_core::rules::normalize_text;
 use udeck_core::scanner::{reconcile_library, ReconcileStats};
 use udeck_core::tags::{write_audio_tags, AudioTagPatch};
@@ -452,8 +452,81 @@ pub fn player_set_mpris_override(
 }
 
 #[tauri::command]
-pub async fn llm_status(state: State<'_, CoreState>) -> Result<LlmStatus, String> {
-    state.llm.status().await.map_err(|e| e.to_string())
+pub async fn llm_status(state: State<'_, CoreState>) -> Result<Value, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(state.desktop_llm.detailed_status())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let st = state.llm.status().await.map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "installed": st.available,
+            "loaded": st.loaded,
+            "model_name": st.model_name,
+            "intent_llm_enabled": st.enabled,
+            "llama_server_available": false,
+            "server_running": false,
+            "download_state": "idle",
+            "download_error": null,
+            "target_ctx": 1024,
+        }))
+    }
+}
+
+#[tauri::command]
+pub async fn llm_download_start(state: State<'_, CoreState>) -> Result<Value, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(state.desktop_llm.start_download())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        Err("Local LLM download is not supported on Android".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn llm_download_cancel(state: State<'_, CoreState>) -> Result<Value, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(state.desktop_llm.cancel_download())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        Err("Local LLM download is not supported on Android".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn llm_delete_model(state: State<'_, CoreState>) -> Result<Value, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        state.desktop_llm.delete_model().map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        Err("Local LLM is not supported on Android".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn llm_set_enabled(
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<Value, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(state.desktop_llm.set_enabled(enabled))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, enabled);
+        Err("Local LLM is not supported on Android".to_string())
+    }
 }
 
 #[tauri::command]

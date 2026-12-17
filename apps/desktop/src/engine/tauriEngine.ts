@@ -465,12 +465,15 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return [];
     },
 
-    async setIntentMode(_mode: IntentEngineMode) {
-      return this.getModelStatus();
+    async setIntentMode(mode: IntentEngineMode) {
+      const enabled = mode !== "quick";
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_set_enabled", { enabled });
+      return mapModelStatus(raw);
     },
 
-    async setLlmIntentEnabled(_enabled: boolean) {
-      return this.getModelStatus();
+    async setLlmIntentEnabled(enabled: boolean) {
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_set_enabled", { enabled });
+      return mapModelStatus(raw);
     },
 
     async getChatState(): Promise<ChatStateResponse> {
@@ -540,17 +543,17 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async startModelDownload() {
-      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_download_start");
       return mapModelStatus(raw);
     },
 
     async cancelModelDownload() {
-      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_download_cancel");
       return mapModelStatus(raw);
     },
 
     async deleteModel() {
-      const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
+      const raw = await tauriInvoke<Record<string, unknown>>("llm_delete_model");
       return mapModelStatus(raw);
     },
 

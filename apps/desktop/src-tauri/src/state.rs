@@ -41,6 +41,8 @@ pub struct CoreState {
     pub mpris_coordinator: Arc<MprisCoordinator>,
     pub downloader: Arc<dyn Downloader>,
     pub llm: Arc<dyn LlmEngine>,
+    #[cfg(not(target_os = "android"))]
+    pub desktop_llm: Arc<DesktopLlamaEngine>,
 }
 
 impl CoreState {
@@ -75,7 +77,7 @@ impl CoreState {
         let player: Arc<dyn Player> = switchable_player.clone();
 
         #[cfg(not(target_os = "android"))]
-        let (bundled_ytdlp, bundled_ffmpeg, js_runtime_arg) = {
+        let (bundled_ytdlp, bundled_ffmpeg, js_runtime_arg, bundled_llama_server) = {
             let exe_dir = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()));
@@ -91,6 +93,7 @@ impl CoreState {
             let ytdlp_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
             let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
             let qjs_name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
+            let llama_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
             let bundled_yt = bin_dir
                 .as_ref()
                 .map(|d| d.join(ytdlp_name))
@@ -104,7 +107,11 @@ impl CoreState {
                 .map(|d| d.join(qjs_name))
                 .filter(|p| p.is_file())
                 .map(|p| format!("quickjs:{}", p.to_string_lossy()));
-            (bundled_yt, bundled_ff, qjs_rt)
+            let bundled_llama = bin_dir
+                .as_ref()
+                .map(|d| d.join(llama_name))
+                .filter(|p| p.is_file());
+            (bundled_yt, bundled_ff, qjs_rt, bundled_llama)
         };
 
         #[cfg(not(target_os = "android"))]
@@ -114,14 +121,19 @@ impl CoreState {
         );
 
         #[cfg(not(target_os = "android"))]
-        let llm: Arc<dyn LlmEngine> = Arc::new(
+        let desktop_llm = Arc::new(
             DesktopLlamaEngine::new(
                 "http://127.0.0.1:8080/v1/chat/completions".to_string(),
-                config.model_dir().join("udeck-qwen3-0.6b-q8_0.gguf"),
+                config
+                    .model_dir()
+                    .join(udeck_core::adapters::desktop_llm::DEFAULT_MODEL_FILENAME),
                 config.llm_intent_enabled,
             )
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| e.to_string())?
+            .with_server_bin(bundled_llama_server),
         );
+        #[cfg(not(target_os = "android"))]
+        let llm: Arc<dyn LlmEngine> = desktop_llm.clone();
 
         // Keep NoopLlmEngine referenced for Android/fallback paths
         let _noop_marker: fn() -> NoopLlmEngine = NoopLlmEngine::default;
@@ -140,6 +152,7 @@ impl CoreState {
             mpris_coordinator,
             downloader,
             llm,
+            desktop_llm,
         })
     }
 
