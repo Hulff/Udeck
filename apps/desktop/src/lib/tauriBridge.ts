@@ -1,3 +1,9 @@
+import {
+  DEFAULT_DESKTOP_CAPABILITIES,
+  RuntimeCapabilitiesSchema,
+  type RuntimeCapabilities,
+} from "@udeck/contracts";
+
 export interface TauriApiConnection {
   baseUrl: string;
   token: string;
@@ -5,6 +11,7 @@ export interface TauriApiConnection {
 
 interface TauriInternalsLike {
   invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  transformCallback?: (callback: (payload: unknown) => void, once?: boolean) => number;
 }
 
 export interface TauriWindowLike {
@@ -17,8 +24,87 @@ function getTauriInvoke(win: TauriWindowLike | undefined): TauriInternalsLike["i
   return typeof invoke === "function" ? invoke : null;
 }
 
-export function isTauriRuntime(win: TauriWindowLike | undefined = typeof window !== "undefined" ? (window as unknown as TauriWindowLike) : undefined): boolean {
+export function isTauriRuntime(
+  win: TauriWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as TauriWindowLike)
+    : undefined,
+): boolean {
   return getTauriInvoke(win) !== null;
+}
+
+export async function tauriInvoke<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+  win: TauriWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as TauriWindowLike)
+    : undefined,
+): Promise<T> {
+  const invoke = getTauriInvoke(win);
+  if (!invoke) {
+    throw new Error(`Tauri runtime unavailable for command: ${cmd}`);
+  }
+  return (await invoke(cmd, args)) as T;
+}
+
+export function tauriListen<T>(
+  event: string,
+  handler: (payload: T) => void,
+  win: TauriWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as TauriWindowLike)
+    : undefined,
+): () => void {
+  const internals = win?.__TAURI_INTERNALS__;
+  if (!internals?.invoke || !internals.transformCallback) {
+    return () => {};
+  }
+  let unlistenId: number | null = null;
+  let disposed = false;
+  const callbackId = internals.transformCallback((raw: unknown) => {
+    const payload =
+      raw && typeof raw === "object" && "payload" in raw
+        ? (raw as { payload: T }).payload
+        : (raw as T);
+    handler(payload);
+  }, false);
+
+  void internals
+    .invoke("plugin:event|listen", {
+      event,
+      target: { kind: "Any" },
+      handler: callbackId,
+    })
+    .then((id) => {
+      if (typeof id === "number") {
+        unlistenId = id;
+        if (disposed) {
+          void internals.invoke?.("plugin:event|unlisten", { event, eventId: id });
+        }
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenId !== null) {
+      void internals.invoke?.("plugin:event|unlisten", { event, eventId: unlistenId });
+    }
+  };
+}
+
+export async function getRuntimeCapabilities(
+  win: TauriWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as TauriWindowLike)
+    : undefined,
+): Promise<RuntimeCapabilities> {
+  if (!isTauriRuntime(win)) {
+    return DEFAULT_DESKTOP_CAPABILITIES;
+  }
+  try {
+    const raw = await tauriInvoke<unknown>("get_runtime_capabilities", undefined, win);
+    return RuntimeCapabilitiesSchema.parse(raw);
+  } catch {
+    return DEFAULT_DESKTOP_CAPABILITIES;
+  }
 }
 
 function isValidLoopbackBaseUrl(rawUrl: string): string | null {
@@ -40,7 +126,9 @@ function isValidLoopbackBaseUrl(rawUrl: string): string | null {
 }
 
 export async function getTauriApiConnection(
-  win: TauriWindowLike | undefined = typeof window !== "undefined" ? (window as unknown as TauriWindowLike) : undefined,
+  win: TauriWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as TauriWindowLike)
+    : undefined,
 ): Promise<TauriApiConnection | null> {
   const invoke = getTauriInvoke(win);
   if (!invoke) return null;
@@ -48,11 +136,12 @@ export async function getTauriApiConnection(
     const raw = await invoke("get_api_connection");
     if (!raw || typeof raw !== "object") return null;
     const record = raw as Record<string, unknown>;
-    const rawBaseUrl = typeof record.baseUrl === "string"
-      ? record.baseUrl
-      : typeof record.base_url === "string"
-        ? record.base_url
-        : "";
+    const rawBaseUrl =
+      typeof record.baseUrl === "string"
+        ? record.baseUrl
+        : typeof record.base_url === "string"
+          ? record.base_url
+          : "";
     const token = typeof record.token === "string" ? record.token.trim() : "";
     const baseUrl = isValidLoopbackBaseUrl(rawBaseUrl);
     if (!baseUrl || !token) return null;

@@ -1,9 +1,10 @@
 [package]
 name = "udeck-desktop"
-version = "2.0.0"
-description = "Udeck native desktop host"
+version = "3.0.0"
+description = "Udeck standalone native host"
 authors = ["Udeck"]
 edition = "2021"
+license = "GPL-3.0-or-later"
 
 [lib]
 name = "udeck_desktop_lib"
@@ -13,6 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+http = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+udeck-core = { path = "../../../crates/udeck-core" }

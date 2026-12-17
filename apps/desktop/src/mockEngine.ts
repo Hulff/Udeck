@@ -89,6 +89,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "listChats" | "createChat" | "getChat" | "renameChat" | "deleteChat" | "listChatEvents" | "setChatContext" |
   "updateTrackTags" | "suggestMusicBrainzMetadata" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
+  getCapabilities?: UdeckEngine["getCapabilities"];
   resolveReview?: UdeckEngine["resolveReview"];
   getCandidateEmbed?: UdeckEngine["getCandidateEmbed"];
   getCandidateAudioPreview?: UdeckEngine["getCandidateAudioPreview"];

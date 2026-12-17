@@ -23,6 +23,12 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) {
     return trimmed;
   }
+  if (/^udeck:\/\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
+    return trimmed;
+  }
+  if (/^http:\/\/udeck\.localhost\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
+    return trimmed;
+  }
   const apiMatch = trimmed.match(SAFE_API_COVER_RE);
   if (apiMatch && apiMatch[1] !== "." && apiMatch[1] !== "..") {
     return `/local-api${trimmed}`;

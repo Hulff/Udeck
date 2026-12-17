@@ -26,8 +26,11 @@ import type {
 } from "./chatSessions.js";
 
 export type { PlaybackEngine } from "./playback.js";
+export type { RuntimeCapabilities } from "./capabilities.js";
+import type { RuntimeCapabilities } from "./capabilities.js";
 
 export interface UdeckEngine {
+  getCapabilities?(): Promise<RuntimeCapabilities>;
   search(query: string, limit?: number): Promise<SearchResult[]>;
   getCandidateEmbed?(candidateId: string, signal?: AbortSignal): Promise<{ embed_url: string }>;
   getCandidateAudioPreview?(candidateId: string, signal?: AbortSignal): Promise<Blob>;

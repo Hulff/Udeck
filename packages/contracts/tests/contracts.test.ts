@@ -971,4 +971,11 @@ describe("Contracts & Rules Parity Tests", () => {
     expect(parsed.fallback_source).toBeNull();
     expect(parsed.fallback_candidates).toBeNull();
   });
+
+  it("validates RuntimeCapabilitiesSchema for desktop and android", async () => {
+    const { RuntimeCapabilitiesSchema, DEFAULT_DESKTOP_CAPABILITIES, DEFAULT_ANDROID_CAPABILITIES } =
+      await import("../src/capabilities.js");
+    expect(RuntimeCapabilitiesSchema.parse(DEFAULT_DESKTOP_CAPABILITIES).folderPicker).toBe("native");
+    expect(RuntimeCapabilitiesSchema.parse(DEFAULT_ANDROID_CAPABILITIES).llm).toBe(false);
+  });
 });

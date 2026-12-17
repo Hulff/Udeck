@@ -30,6 +30,7 @@ import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { useCoverPalette } from "./hooks/useCoverPalette";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import {
+  DEFAULT_DESKTOP_CAPABILITIES,
   applyChatContextToQuery,
   deriveDownloadBatch,
   filterRelevantResults,
@@ -67,6 +68,7 @@ import {
   type PlayerState,
   type QueueItem,
   type ReviewAction,
+  type RuntimeCapabilities,
   type SearchResult,
   type Track,
   type TrackBatchPlanItem,
@@ -476,6 +478,7 @@ export function App({
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
   const [playbackAttempted, setPlaybackAttempted] = useState(false);
+  const [capabilities, setCapabilities] = useState<RuntimeCapabilities>(DEFAULT_DESKTOP_CAPABILITIES);
   const [mpdMode, setMpdMode] = useState<"external" | "managed">("external");
   const [mpdManagedAvailable, setMpdManagedAvailable] = useState(true);
   const [mpdManagedRunning, setMpdManagedRunning] = useState(false);
@@ -539,6 +542,21 @@ export function App({
         : undefined,
     [engine],
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof engine.getCapabilities === "function") {
+      void engine
+        .getCapabilities()
+        .then((caps) => {
+          if (!cancelled) setCapabilities(caps);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [engine]);
 
   useEffect(() => {
     if (plan?.type === "download") {
@@ -5274,6 +5292,7 @@ export function App({
                         )}
                       </div>
                     </div>
+                    {capabilities.llm && (
                     <LlmSettingsSection
                       status={modelStatus}
                       busy={llmBusy || busy}
@@ -5347,6 +5366,7 @@ export function App({
                       }}
                       onToggleEnabled={updateIntentLlmEnabled}
                     />
+                    )}
                     <div className="settings-card">
                       <div>
                         <strong>Limpar conversa</strong>

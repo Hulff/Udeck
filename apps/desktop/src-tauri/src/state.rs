@@ -1,0 +1,130 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use udeck_core::adapters::FsStorage;
+use udeck_core::capabilities::RuntimeCapabilities;
+use udeck_core::config::AppConfig;
+use udeck_core::db::Database;
+use udeck_core::jobs::JobManager;
+use udeck_core::ports::{Downloader, LlmEngine, NoopLlmEngine, Player};
+
+#[cfg(not(target_os = "android"))]
+use udeck_core::adapters::{
+    desktop_llm::DesktopLlamaEngine, desktop_player::DesktopAudioPlayer,
+    desktop_ytdlp::DesktopYtdlpDownloader, switchable_player::SwitchablePlayer,
+};
+
+#[cfg(target_os = "linux")]
+use udeck_core::adapters::mpris_coordinator::{ActivePlayerBackend, MprisCoordinator};
+#[cfg(target_os = "linux")]
+use udeck_core::capabilities::MprisOverrideMode;
+
+pub struct CoreState {
+    pub config: AppConfig,
+    pub capabilities: RuntimeCapabilities,
+    pub db: Arc<Database>,
+    pub storage: Arc<FsStorage>,
+    pub jobs: Arc<JobManager>,
+    pub player: Arc<dyn Player>,
+    #[cfg(not(target_os = "android"))]
+    pub native_player: Arc<DesktopAudioPlayer>,
+    #[cfg(not(target_os = "android"))]
+    pub switchable_player: Arc<SwitchablePlayer>,
+    #[cfg(target_os = "linux")]
+    pub mpris_coordinator: Arc<MprisCoordinator>,
+    pub downloader: Arc<dyn Downloader>,
+    pub llm: Arc<dyn LlmEngine>,
+}
+
+impl CoreState {
+    pub fn bootstrap(data_dir: PathBuf, music_dir: PathBuf) -> Result<Self, String> {
+        let config = AppConfig::new(data_dir, music_dir);
+        config.ensure_dirs().map_err(|e| e.to_string())?;
+        let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
+        let storage = Arc::new(FsStorage);
+        let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
+
+        #[cfg(target_os = "linux")]
+        let capabilities = RuntimeCapabilities::desktop_linux();
+        #[cfg(target_os = "windows")]
+        let capabilities = RuntimeCapabilities::desktop_windows();
+        #[cfg(target_os = "android")]
+        let capabilities = RuntimeCapabilities::android();
+
+        #[cfg(not(target_os = "android"))]
+        let native_player = Arc::new(DesktopAudioPlayer::new(Arc::clone(&db), true));
+
+        #[cfg(not(target_os = "android"))]
+        let switchable_player = Arc::new(SwitchablePlayer::new(native_player.clone()));
+
+        #[cfg(target_os = "linux")]
+        let mpris_coordinator = Arc::new(MprisCoordinator::new(
+            ActivePlayerBackend::Native,
+            MprisOverrideMode::Auto,
+        ));
+
+        #[cfg(not(target_os = "android"))]
+        let player: Arc<dyn Player> = switchable_player.clone();
+
+        #[cfg(not(target_os = "android"))]
+        let (bundled_ytdlp, js_runtime_arg) = {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let bin_dir = exe_dir.map(|d| d.join("resources").join("bin"));
+            let ytdlp_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+            let qjs_name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
+            let bundled_yt = bin_dir
+                .as_ref()
+                .map(|d| d.join(ytdlp_name))
+                .filter(|p| p.is_file());
+            let qjs_rt = bin_dir
+                .as_ref()
+                .map(|d| d.join(qjs_name))
+                .filter(|p| p.is_file())
+                .map(|p| format!("quickjs:{}", p.to_string_lossy()));
+            (bundled_yt, qjs_rt)
+        };
+
+        #[cfg(not(target_os = "android"))]
+        let downloader: Arc<dyn Downloader> = Arc::new(DesktopYtdlpDownloader::new(
+            config.ytdlp_dir(),
+            bundled_ytdlp,
+            js_runtime_arg,
+        ));
+
+        #[cfg(not(target_os = "android"))]
+        let llm: Arc<dyn LlmEngine> = Arc::new(
+            DesktopLlamaEngine::new(
+                "http://127.0.0.1:8080/v1/chat/completions".to_string(),
+                config.model_dir().join("udeck-qwen3-0.6b-q8_0.gguf"),
+                config.llm_intent_enabled,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+
+        #[cfg(target_os = "android")]
+        let llm: Arc<dyn LlmEngine> = Arc::new(NoopLlmEngine);
+
+        // Keep NoopLlmEngine referenced for Android/fallback paths
+        let _noop_marker: fn() -> NoopLlmEngine = NoopLlmEngine::default;
+        let _ = _noop_marker;
+
+        Ok(Self {
+            config,
+            capabilities,
+            db,
+            storage,
+            jobs,
+            player,
+            #[cfg(not(target_os = "android"))]
+            native_player,
+            #[cfg(not(target_os = "android"))]
+            switchable_player,
+            #[cfg(target_os = "linux")]
+            mpris_coordinator,
+            downloader,
+            llm,
+        })
+    }
+}

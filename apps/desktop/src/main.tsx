@@ -5,7 +5,8 @@ import { ShieldCheck, X } from "lucide-react";
 import { App, PageHeading } from "./App";
 import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
-import { getTauriApiConnection, isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
+import { createTauriEngine } from "./engine/tauriEngine";
+import { isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
 import "./styles.css";
 import "./udeck-theme.css";
 import "./player-view.css";
@@ -114,16 +115,21 @@ function DevToastsPage() {
 const isDevToastsRoute = import.meta.env.DEV && window.location.pathname === "/dev/toasts";
 const rootElement = document.getElementById("root")!;
 
-function renderApp(apiConnection?: TauriApiConnection | null) {
+function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = false) {
+  const engineOverride = useTauriEngine ? createTauriEngine() : undefined;
   createRoot(rootElement).render(
-    <React.StrictMode>{isDevToastsRoute ? <DevToastsPage /> : <App apiConnection={apiConnection} />}</React.StrictMode>,
+    <React.StrictMode>
+      {isDevToastsRoute ? (
+        <DevToastsPage />
+      ) : (
+        <App apiConnection={apiConnection} engineOverride={engineOverride} />
+      )}
+    </React.StrictMode>,
   );
 }
 
 if (isTauriRuntime()) {
-  void getTauriApiConnection().then((apiConnection) => {
-    renderApp(apiConnection);
-  });
+  renderApp(null, true);
 } else {
   renderApp();
 }
