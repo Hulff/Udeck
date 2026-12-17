@@ -21,32 +21,19 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: core/python-api/pyproject.toml
       - uses: dtolnay/rust-toolchain@stable
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg libchromaprint-tools libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus-dev pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
-      - name: Python deps
-        run: |
-          python -m venv core/python-api/.venv
-          core/python-api/.venv/bin/pip install --upgrade pip
-          core/python-api/.venv/bin/pip install -e "core/python-api[dev]"
       - name: Gate
         run: |
-          pnpm lint:python
-          pnpm test:all
+          cargo test -p udeck-core
+          cargo test -p udeck-desktop
+          pnpm test:tokens
+          pnpm test:contracts
+          pnpm --filter @udeck/desktop test -- --maxWorkers=2
           pnpm --filter @udeck/desktop build
-          python3 scripts/build-sidecar.py --dry-run
-      - name: Rust tests
-        run: |
-          mkdir -p apps/desktop/src-tauri/binaries
-          touch apps/desktop/src-tauri/binaries/udeck-api-x86_64-unknown-linux-gnu
-          trap 'rm -rf apps/desktop/src-tauri/binaries' EXIT
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+          node scripts/fetch-desktop-bins.mjs --dry-run
 
   gate-windows:
     runs-on: windows-latest
@@ -57,35 +44,21 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: core/python-api/pyproject.toml
       - uses: dtolnay/rust-toolchain@stable
-      - name: System packages
-        run: choco install ffmpeg -y --no-progress
-      - run: pnpm install --frozen-lockfile
-      - name: Python deps
-        shell: bash
+      - name: System packages & libopus
         run: |
-          python -m venv core/python-api/.venv
-          core/python-api/.venv/Scripts/python.exe -m pip install --upgrade pip
-          core/python-api/.venv/Scripts/python.exe -m pip install -e "core/python-api[dev]"
+          choco install ffmpeg -y --no-progress
+          vcpkg install opus:x64-windows-static-md
+      - run: pnpm install --frozen-lockfile
       - name: Gate
         shell: bash
+        env:
+          VCPKGRS_DYNAMIC: "0"
         run: |
-          core/python-api/.venv/Scripts/ruff.exe check core/python-api
-          core/python-api/.venv/Scripts/pytest.exe core/python-api/tests -v
+          cargo test -p udeck-core
+          cargo test -p udeck-desktop
           pnpm test:tokens
           pnpm test:contracts
-          pnpm test:desktop
+          pnpm --filter @udeck/desktop test -- --maxWorkers=2
           pnpm --filter @udeck/desktop build
-          python scripts/build-sidecar.py --dry-run
-      - name: Rust tests
-        shell: bash
-        run: |
-          mkdir -p apps/desktop/src-tauri/binaries
-          touch apps/desktop/src-tauri/binaries/udeck-api-x86_64-pc-windows-msvc.exe
-          trap 'rm -rf apps/desktop/src-tauri/binaries' EXIT
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+          node scripts/fetch-desktop-bins.mjs --dry-run --target x86_64-pc-windows-msvc

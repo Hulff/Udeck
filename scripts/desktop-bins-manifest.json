@@ -1,0 +1,73 @@
+{
+  "version": "3.0.0",
+  "targets": {
+    "x86_64-unknown-linux-gnu": [
+      {
+        "name": "yt-dlp",
+        "filename": "yt-dlp",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
+        "sha256": null,
+        "license": "Unlicense",
+        "executable": true
+      },
+      {
+        "name": "ffmpeg",
+        "filename": "ffmpeg",
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
+        "sha256": null,
+        "license": "GPL-3.0",
+        "executable": true
+      },
+      {
+        "name": "qjs",
+        "filename": "qjs",
+        "url": "https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz",
+        "sha256": null,
+        "license": "MIT",
+        "executable": true
+      },
+      {
+        "name": "llama-server",
+        "filename": "llama-server",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/latest",
+        "sha256": null,
+        "license": "MIT",
+        "executable": true
+      }
+    ],
+    "x86_64-pc-windows-msvc": [
+      {
+        "name": "yt-dlp",
+        "filename": "yt-dlp.exe",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+        "sha256": null,
+        "license": "Unlicense",
+        "executable": true
+      },
+      {
+        "name": "ffmpeg",
+        "filename": "ffmpeg.exe",
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
+        "sha256": null,
+        "license": "GPL-3.0",
+        "executable": true
+      },
+      {
+        "name": "qjs",
+        "filename": "qjs.exe",
+        "url": "https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz",
+        "sha256": null,
+        "license": "MIT",
+        "executable": true
+      },
+      {
+        "name": "llama-server",
+        "filename": "llama-server.exe",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/latest",
+        "sha256": null,
+        "license": "MIT",
+        "executable": true
+      }
+    ]
+  }
+}
