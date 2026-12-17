@@ -90,6 +90,9 @@ mod tests {
         let inside = ensure_within_root(&root, Path::new("Música/Björk - Jóga.m4a"))
             .expect("accented relative path should pass");
         assert!(inside.ends_with("Música/Björk - Jóga.m4a"));
+        let win_style = ensure_within_root(&root, Path::new("Álbuns\\João Gilberto - Café.opus"))
+            .expect("spaced/accented subpath should pass");
+        assert!(win_style.to_string_lossy().contains("Café.opus"));
         assert!(ensure_within_root(&root, Path::new("../etc/passwd")).is_err());
         let _ = fs::remove_dir_all(&root);
     }

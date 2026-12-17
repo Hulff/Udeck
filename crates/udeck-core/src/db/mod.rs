@@ -341,6 +341,141 @@ impl Database {
         Ok(set.into_iter().take(limit).collect())
     }
 
+    // --- Jobs ---
+
+    pub fn save_job(&self, job: &DownloadJobRecord) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            r#"
+            INSERT INTO download_jobs (
+                job_id, query, source_url, format, status, progress_pct, output_path, error_message, created_at,
+                album_batch_id, album_title, album_artist, track_number, disc_number, year,
+                needs_review_candidates_json, review_reason, review_message, existing_track_id,
+                track_id, replace_track_id, chat_id, attempt,
+                musicbrainz_release_group_id, musicbrainz_release_id, musicbrainz_recording_id,
+                musicbrainz_duration_ms, musicbrainz_duration_sec, musicbrainz_duration_match
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19,
+                ?20, ?21, ?22, ?23,
+                ?24, ?25, ?26, ?27, ?28, ?29
+            )
+            ON CONFLICT(job_id) DO UPDATE SET
+                status=excluded.status,
+                progress_pct=excluded.progress_pct,
+                output_path=excluded.output_path,
+                error_message=excluded.error_message,
+                needs_review_candidates_json=excluded.needs_review_candidates_json,
+                review_reason=excluded.review_reason,
+                review_message=excluded.review_message,
+                track_id=excluded.track_id,
+                attempt=excluded.attempt
+            "#,
+            params![
+                job.job_id,
+                job.query,
+                job.source_url,
+                job.format,
+                job.status,
+                job.progress_pct,
+                job.output_path,
+                job.error_message,
+                job.created_at,
+                job.album_batch_id,
+                job.album_title,
+                job.album_artist,
+                job.track_number,
+                job.disc_number,
+                job.year,
+                job.needs_review_candidates_json,
+                job.review_reason,
+                job.review_message,
+                job.existing_track_id,
+                job.track_id,
+                job.replace_track_id,
+                job.chat_id,
+                job.attempt,
+                job.musicbrainz_release_group_id,
+                job.musicbrainz_release_id,
+                job.musicbrainz_recording_id,
+                job.musicbrainz_duration_ms,
+                job.musicbrainz_duration_sec,
+                job.musicbrainz_duration_match.map(i32::from),
+            ],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    fn row_to_job(r: &Row<'_>) -> rusqlite::Result<DownloadJobRecord> {
+        Ok(DownloadJobRecord {
+            job_id: r.get("job_id")?,
+            query: r.get("query")?,
+            source_url: r.get("source_url")?,
+            format: r.get("format")?,
+            status: r.get("status")?,
+            progress_pct: r.get("progress_pct")?,
+            output_path: r.get("output_path")?,
+            error_message: r.get("error_message")?,
+            created_at: r.get("created_at")?,
+            album_batch_id: r.get("album_batch_id")?,
+            album_title: r.get("album_title")?,
+            album_artist: r.get("album_artist")?,
+            track_number: r.get("track_number")?,
+            disc_number: r.get("disc_number")?,
+            year: r.get("year")?,
+            needs_review_candidates_json: r.get("needs_review_candidates_json")?,
+            review_reason: r.get("review_reason")?,
+            review_message: r.get("review_message")?,
+            existing_track_id: r.get("existing_track_id")?,
+            track_id: r.get("track_id")?,
+            replace_track_id: r.get("replace_track_id")?,
+            chat_id: r.get("chat_id")?,
+            attempt: r.get("attempt")?,
+            musicbrainz_release_group_id: r.get("musicbrainz_release_group_id")?,
+            musicbrainz_release_id: r.get("musicbrainz_release_id")?,
+            musicbrainz_recording_id: r.get("musicbrainz_recording_id")?,
+            musicbrainz_duration_ms: r.get("musicbrainz_duration_ms")?,
+            musicbrainz_duration_sec: r.get("musicbrainz_duration_sec")?,
+            musicbrainz_duration_match: r.get::<_, Option<i64>>("musicbrainz_duration_match")?.map(|v| v != 0),
+        })
+    }
+
+    pub fn get_job(&self, job_id: &str) -> CoreResult<Option<DownloadJobRecord>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT * FROM download_jobs WHERE job_id = ?1",
+            params![job_id],
+            Self::row_to_job,
+        )
+        .optional()
+        .map_err(|e| CoreError::Database(e.to_string()))
+    }
+
+    pub fn list_jobs(&self) -> CoreResult<Vec<DownloadJobRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT * FROM download_jobs ORDER BY created_at DESC")
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], Self::row_to_job)
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_job(&self, job_id: &str) -> CoreResult<bool> {
+        let conn = self.lock_conn()?;
+        let count = conn
+            .execute("DELETE FROM download_jobs WHERE job_id = ?1", params![job_id])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(count > 0)
+    }
+
     // --- Settings ---
 
     pub fn get_setting(&self, key: &str) -> CoreResult<Option<String>> {
@@ -503,6 +638,235 @@ impl Database {
                     created_at: r.get(4)?,
                     expires_at: r.get(5)?,
                     undone: r.get::<_, i64>(6)? != 0,
+                })
+            })
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_activity(&self, activity_id: Option<&str>) -> CoreResult<Option<ActivityLogRecord>> {
+        let conn = self.lock_conn()?;
+        let row_mapper = |r: &Row<'_>| {
+            Ok(ActivityLogRecord {
+                id: r.get(0)?,
+                action: r.get(1)?,
+                targets_json: r.get(2)?,
+                before_state_json: r.get(3)?,
+                created_at: r.get(4)?,
+                expires_at: r.get(5)?,
+                undone: r.get::<_, i64>(6)? != 0,
+            })
+        };
+        if let Some(id) = activity_id {
+            conn.query_row(
+                "SELECT id, action, targets_json, before_state_json, created_at, expires_at, undone FROM activity_log WHERE id = ?1",
+                params![id],
+                row_mapper,
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))
+        } else {
+            conn.query_row(
+                "SELECT id, action, targets_json, before_state_json, created_at, expires_at, undone FROM activity_log WHERE undone = 0 ORDER BY created_at DESC LIMIT 1",
+                [],
+                row_mapper,
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))
+        }
+    }
+
+    pub fn mark_activity_undone(&self, activity_id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE activity_log SET undone = 1 WHERE id = ?1",
+            params![activity_id],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn list_expired_trash_entries(&self, now: i64) -> CoreResult<Vec<ActivityLogRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id, action, targets_json, before_state_json, created_at, expires_at, undone FROM activity_log WHERE undone = 0 AND expires_at <= ?1")
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![now], |r| {
+                Ok(ActivityLogRecord {
+                    id: r.get(0)?,
+                    action: r.get(1)?,
+                    targets_json: r.get(2)?,
+                    before_state_json: r.get(3)?,
+                    created_at: r.get(4)?,
+                    expires_at: r.get(5)?,
+                    undone: r.get::<_, i64>(6)? != 0,
+                })
+            })
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_activity(&self, activity_id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM activity_log WHERE id = ?1", params![activity_id])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn clear_activity(&self) -> CoreResult<usize> {
+        let conn = self.lock_conn()?;
+        let deleted = conn
+            .execute("DELETE FROM activity_log", [])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(deleted)
+    }
+
+    // --- Chat Threads & Events ---
+
+    fn row_to_thread(r: &Row<'_>) -> rusqlite::Result<ChatThreadRecord> {
+        Ok(ChatThreadRecord {
+            id: r.get("id")?,
+            title: r.get("title")?,
+            messages_json: r.get("messages_json")?,
+            archived: r.get::<_, i64>("archived")? != 0,
+            created_at: r.get("created_at")?,
+            updated_at: r.get("updated_at")?,
+        })
+    }
+
+    pub fn get_active_thread(&self) -> CoreResult<Option<ChatThreadRecord>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT * FROM chat_threads WHERE archived = 0 ORDER BY updated_at DESC LIMIT 1",
+            [],
+            Self::row_to_thread,
+        )
+        .optional()
+        .map_err(|e| CoreError::Database(e.to_string()))
+    }
+
+    pub fn list_archived_threads(&self, limit: usize) -> CoreResult<Vec<ChatThreadRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT * FROM chat_threads WHERE archived = 1 ORDER BY updated_at DESC LIMIT ?1")
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![limit as i64], Self::row_to_thread)
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_active_thread(&self, id: &str, title: &str, messages_json: &str, now: i64) -> CoreResult<ChatThreadRecord> {
+        let existing_created: Option<i64> = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT created_at FROM chat_threads WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))?
+        };
+        let created_at = existing_created.unwrap_or(now);
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                r#"
+                INSERT INTO chat_threads (id, title, messages_json, archived, created_at, updated_at)
+                VALUES (?1, ?2, ?3, 0, ?4, ?5)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    messages_json=excluded.messages_json,
+                    archived=0,
+                    updated_at=excluded.updated_at
+                "#,
+                params![id, title, messages_json, created_at, now],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        }
+        Ok(ChatThreadRecord {
+            id: id.to_string(),
+            title: title.to_string(),
+            messages_json: messages_json.to_string(),
+            archived: false,
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn archive_active_thread(&self, now: i64) -> CoreResult<Option<ChatThreadRecord>> {
+        let active = self.get_active_thread()?;
+        if let Some(ref t) = active {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE chat_threads SET archived = 1, updated_at = ?1 WHERE id = ?2",
+                params![now, t.id],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        }
+        Ok(active)
+    }
+
+    pub fn clear_active_thread(&self) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM chat_threads WHERE archived = 0", [])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn insert_chat_event(&self, ev: &ChatEventRecord) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            r#"
+            INSERT INTO chat_events (id, chat_id, ts, type, actor, payload_json, ref_message_id, ref_job_id, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "#,
+            params![
+                ev.id,
+                ev.chat_id,
+                ev.ts,
+                ev.event_type,
+                ev.actor,
+                ev.payload_json,
+                ev.ref_message_id,
+                ev.ref_job_id,
+                ev.created_at,
+            ],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn list_chat_events(&self, chat_id: &str, limit: usize) -> CoreResult<Vec<ChatEventRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id, chat_id, ts, type, actor, payload_json, ref_message_id, ref_job_id, created_at FROM chat_events WHERE chat_id = ?1 ORDER BY created_at ASC LIMIT ?2")
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![chat_id, limit as i64], |r| {
+                Ok(ChatEventRecord {
+                    id: r.get(0)?,
+                    chat_id: r.get(1)?,
+                    ts: r.get(2)?,
+                    event_type: r.get(3)?,
+                    actor: r.get(4)?,
+                    payload_json: r.get(5)?,
+                    ref_message_id: r.get(6)?,
+                    ref_job_id: r.get(7)?,
+                    created_at: r.get(8)?,
                 })
             })
             .map_err(|e| CoreError::Database(e.to_string()))?;
