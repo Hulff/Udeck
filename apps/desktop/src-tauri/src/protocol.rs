@@ -58,8 +58,23 @@ fn respond_bytes_with_range(
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+pub fn normalize_udeck_route(uri: &http::Uri) -> String {
+    let path = uri.path().trim_start_matches('/');
+    if let Some(host) = uri.host() {
+        if !host.is_empty() && host != "udeck.localhost" {
+            return if path.is_empty() {
+                host.to_string()
+            } else {
+                format!("{host}/{path}")
+            };
+        }
+    }
+    path.to_string()
+}
+
 pub fn handle_udeck_protocol(state: &CoreState, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let path = req.uri().path().trim_start_matches('/');
+    let route = normalize_udeck_route(req.uri());
+    let path = route.as_str();
     let range_hdr = req
         .headers()
         .get(header::RANGE)
@@ -121,5 +136,17 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=0-99999", 4096), Some((0, 4095)));
         assert_eq!(parse_byte_range("bytes=5000-6000", 4096), None);
         assert_eq!(parse_byte_range("bytes=100-50", 4096), None);
+    }
+
+    #[test]
+    fn normalizes_udeck_scheme_and_localhost_urls() {
+        let webkit_uri: http::Uri = "udeck://cover/track/abc123".parse().unwrap();
+        assert_eq!(normalize_udeck_route(&webkit_uri), "cover/track/abc123");
+
+        let localhost_uri: http::Uri = "http://udeck.localhost/cover/track/abc123".parse().unwrap();
+        assert_eq!(normalize_udeck_route(&localhost_uri), "cover/track/abc123");
+
+        let preview_uri: http::Uri = "udeck://preview/vid_1".parse().unwrap();
+        assert_eq!(normalize_udeck_route(&preview_uri), "preview/vid_1");
     }
 }

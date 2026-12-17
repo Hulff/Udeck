@@ -13,6 +13,7 @@ use crate::ports::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader
 pub struct DesktopYtdlpDownloader {
     ytdlp_dir: PathBuf,
     bundled_ytdlp: Option<PathBuf>,
+    bundled_ffmpeg: Option<PathBuf>,
     js_runtime_arg: Option<String>,
     /// Ephemeral in-memory map: candidate_id -> source_url (NEVER persisted to DB/events/logs).
     ephemeral_urls: Mutex<HashMap<String, String>>,
@@ -27,9 +28,15 @@ impl DesktopYtdlpDownloader {
         Self {
             ytdlp_dir,
             bundled_ytdlp,
+            bundled_ffmpeg: None,
             js_runtime_arg,
             ephemeral_urls: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_ffmpeg(mut self, bundled_ffmpeg: Option<PathBuf>) -> Self {
+        self.bundled_ffmpeg = bundled_ffmpeg;
+        self
     }
 
     pub fn resolve_ytdlp_bin(&self) -> PathBuf {
@@ -63,6 +70,13 @@ impl DesktopYtdlpDownloader {
         if let Some(ref rt) = self.js_runtime_arg {
             if !rt.trim().is_empty() {
                 cmd.args(["--js-runtimes", rt]);
+            }
+        }
+        if let Some(ref ff) = self.bundled_ffmpeg {
+            if ff.is_file() {
+                if let Some(parent) = ff.parent() {
+                    cmd.args(["--ffmpeg-location", &parent.to_string_lossy()]);
+                }
             }
         }
         cmd

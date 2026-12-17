@@ -326,7 +326,9 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return this.listLibrary();
     },
 
-    async deleteDownloadJob(_jobId: string) {},
+    async deleteDownloadJob(jobId: string) {
+      await tauriInvoke<boolean>("download_delete_job", { jobId });
+    },
 
     async clearDownloadLogs() {},
 
@@ -344,15 +346,31 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async listDuplicates(): Promise<DuplicateGroup[]> {
-      return [];
+      const raw = await tauriInvoke<Array<Record<string, unknown>>>("duplicates_list");
+      return raw.map((g) => {
+        const copies = Array.isArray(g.copies)
+          ? (g.copies as Array<Record<string, unknown>>).map(mapTrackWithCover)
+          : [];
+        return {
+          ...g,
+          copies,
+        };
+      }) as unknown as DuplicateGroup[];
     },
 
-    async planDuplicatesApply(_groupId: string, _actions: DuplicateAction[]): Promise<PlanCard> {
-      throw new Error("Duplicate plan command pending");
+    async planDuplicatesApply(groupId: string, actions: DuplicateAction[]): Promise<PlanCard> {
+      const trashIds = actions
+        .filter((a) => a.type === "move_to_trash")
+        .map((a) => (a as { trackId?: string }).trackId)
+        .filter((id): id is string => Boolean(id));
+      return tauriInvoke<PlanCard>("duplicates_plan", {
+        groupId,
+        trashTrackIds: trashIds,
+      });
     },
 
-    async applyDuplicatesPlan(_planId: string): Promise<ActivityLogEntry> {
-      throw new Error("Duplicate apply command pending");
+    async applyDuplicatesPlan(planId: string): Promise<ActivityLogEntry> {
+      return tauriInvoke<ActivityLogEntry>("duplicates_apply", { planId });
     },
 
     listActivity() {
@@ -364,7 +382,8 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async clearActivity() {
-      return { cleared: 0 };
+      const cleared = await tauriInvoke<number>("activity_clear");
+      return { cleared };
     },
 
     async parseIntent(input) {
@@ -378,16 +397,56 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async recordIntentDiagnostic() {},
 
-    async searchAlbums(): Promise<AlbumSearchResponse> {
-      return { candidates: [] } as unknown as AlbumSearchResponse;
+    async searchAlbums(
+      album: string,
+      artist?: string,
+      _refresh?: boolean,
+      _includeOtherTypes?: boolean,
+      limit?: number,
+    ): Promise<AlbumSearchResponse> {
+      const items = await tauriInvoke<Array<Record<string, unknown>>>("albums_search", {
+        album,
+        artist: artist ?? null,
+        limit: limit ?? 8,
+      });
+      return {
+        query: album,
+        candidates: items.map((a) => ({
+          release_group_id: String(a.release_group_id ?? ""),
+          title: String(a.title ?? ""),
+          artist: String(a.artist ?? ""),
+          primary_type: String(a.primary_type ?? "Album"),
+          first_release_date: String(a.first_release_date ?? ""),
+          score: Number(a.score ?? 0),
+        })),
+      } as unknown as AlbumSearchResponse;
     },
 
-    async getAlbumTracks(): Promise<AlbumTracksResponse> {
-      return { tracks: [] } as unknown as AlbumTracksResponse;
+    async getAlbumTracks(releaseGroupId: string): Promise<AlbumTracksResponse> {
+      const items = await tauriInvoke<Array<Record<string, unknown>>>("album_tracks", {
+        releaseGroupId,
+      });
+      return {
+        release_group_id: releaseGroupId,
+        tracks: items.map((t, idx) => ({
+          position: Number(t.position ?? idx + 1),
+          title: String(t.title ?? ""),
+          artist: String(t.artist ?? ""),
+          duration_sec: (t.duration_sec ?? null) as number | null,
+          recording_id: (t.recording_id ?? null) as string | null,
+        })),
+      } as unknown as AlbumTracksResponse;
     },
 
-    async searchArtists(): Promise<ArtistSearchResponse> {
-      return { candidates: [] } as unknown as ArtistSearchResponse;
+    async searchArtists(q: string): Promise<ArtistSearchResponse> {
+      const items = await tauriInvoke<Array<Record<string, unknown>>>("artists_search", {
+        query: q,
+        limit: 5,
+      });
+      return {
+        query: q,
+        candidates: items,
+      } as unknown as ArtistSearchResponse;
     },
 
     async planAlbum(): Promise<AlbumPlanResponse> {
@@ -415,25 +474,65 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async getChatState(): Promise<ChatStateResponse> {
-      return { active: null, archived: [] } as unknown as ChatStateResponse;
+      const raw = await tauriInvoke<{
+        active?: Record<string, unknown> | null;
+        archived?: Array<Record<string, unknown>>;
+      }>("chat_get_state");
+      const mapThread = (t: Record<string, unknown> | null | undefined): ChatThread | null => {
+        if (!t) return null;
+        let messages = [];
+        try {
+          messages = JSON.parse(String(t.messages_json ?? "[]"));
+        } catch {
+          messages = [];
+        }
+        return {
+          id: String(t.id ?? ""),
+          title: String(t.title ?? "Nova conversa"),
+          messages,
+          archived: Boolean(t.archived ?? false),
+          createdAt: new Date(Number(t.created_at ?? 0) * 1000).toISOString(),
+          updatedAt: new Date(Number(t.updated_at ?? 0) * 1000).toISOString(),
+        } as unknown as ChatThread;
+      };
+      return {
+        active: mapThread(raw?.active),
+        archived: (raw?.archived ?? []).map((t) => mapThread(t)).filter(Boolean) as ChatThread[],
+      };
     },
 
     async saveActiveThread(input): Promise<ChatThread> {
-      return {
+      const saved = await tauriInvoke<Record<string, unknown>>("chat_save_active_thread", {
         id: input.id,
         title: input.title,
+        messagesJson: JSON.stringify(input.messages ?? []),
+      });
+      return {
+        id: String(saved.id ?? input.id),
+        title: String(saved.title ?? input.title),
         messages: input.messages,
         archived: false,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        createdAt: new Date(Number(saved.created_at ?? 0) * 1000).toISOString(),
+        updatedAt: new Date(Number(saved.updated_at ?? 0) * 1000).toISOString(),
       } as unknown as ChatThread;
     },
 
     async archiveActiveThread() {
-      return null;
+      const res = await tauriInvoke<Record<string, unknown> | null>("chat_archive_active_thread");
+      if (!res) return null;
+      return {
+        id: String(res.id ?? ""),
+        title: String(res.title ?? "Nova conversa"),
+        messages: [],
+        archived: true,
+        createdAt: new Date(Number(res.created_at ?? 0) * 1000).toISOString(),
+        updatedAt: new Date(Number(res.updated_at ?? 0) * 1000).toISOString(),
+      } as unknown as ChatThread;
     },
 
-    async clearActiveThread() {},
+    async clearActiveThread() {
+      await tauriInvoke<void>("chat_clear_active_thread");
+    },
 
     async getModelStatus() {
       const raw = await tauriInvoke<Record<string, unknown>>("llm_status");
@@ -493,8 +592,16 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async deleteChat(): Promise<void> {},
 
-    async listChatEvents(): Promise<ChatEventsResponse> {
-      return { events: [], next_cursor: null } as unknown as ChatEventsResponse;
+    async listChatEvents(chatId: string): Promise<ChatEventsResponse> {
+      const items = await tauriInvoke<ChatEventsResponse["items"]>("chat_list_events", {
+        chatId,
+        limit: 50,
+      });
+      return {
+        items: items ?? [],
+        nextCursor: null,
+        context: { artist: null, album: null, year: null, preferLive: false },
+      };
     },
 
     async setChatContext(_chatId: string, ctx: ChatContext): Promise<ChatContext> {
@@ -525,8 +632,15 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return tauriInvoke<string[]>("library_suggest_metadata", { field, query });
     },
 
-    async getArtistLatest(): Promise<ArtistLatestResponse> {
-      throw new Error("Artist latest command pending");
+    async getArtistLatest(artistId: string, count?: number): Promise<ArtistLatestResponse> {
+      const items = await tauriInvoke<Array<Record<string, unknown>>>("artist_latest", {
+        artistId,
+        count: count ?? 10,
+      });
+      return {
+        artist_id: artistId,
+        items,
+      } as unknown as ArtistLatestResponse;
     },
 
     // --- PlaybackEngine ---
@@ -588,12 +702,12 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       );
     },
 
-    async moveQueueItem() {
-      return this.getQueue();
+    async moveQueueItem(from: number, to: number) {
+      return mapQueueItems(await tauriInvoke<unknown[]>("player_move_queue_item", { from, to }));
     },
 
-    async removeQueueItem() {
-      return this.getQueue();
+    async removeQueueItem(position: number) {
+      return mapQueueItems(await tauriInvoke<unknown[]>("player_remove_queue_item", { position }));
     },
 
     async clearQueue() {

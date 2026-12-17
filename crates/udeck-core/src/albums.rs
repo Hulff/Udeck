@@ -349,6 +349,145 @@ impl MusicBrainzClient {
             })
             .collect())
     }
+
+    pub async fn get_album_tracks(
+        &self,
+        db: Option<&Database>,
+        release_group_id: &str,
+    ) -> CoreResult<Vec<AlbumTrackItem>> {
+        let rg_id = release_group_id.trim();
+        if rg_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = format!(
+            "{MB_BASE_URL}/release?release-group={rg_id}&inc=recordings+url-rels+artist-credits&limit=5&fmt=json"
+        );
+        let cache_key = format!("mb:rg_tracks:{rg_id}");
+        let json = self.get_json_cached(db, &cache_key, &url).await?;
+        let releases = json
+            .get("releases")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut best_tracks: Vec<AlbumTrackItem> = Vec::new();
+        for rel in releases {
+            let mut tracks: Vec<AlbumTrackItem> = Vec::new();
+            let media = rel
+                .get("media")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for medium in media {
+                let raw_tracks = medium
+                    .get("tracks")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for (idx, tr) in raw_tracks.iter().enumerate() {
+                    let title = tr
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if title.is_empty() {
+                        continue;
+                    }
+                    let pos = tr
+                        .get("position")
+                        .and_then(Value::as_u64)
+                        .map(|p| p as usize)
+                        .unwrap_or(tracks.len() + idx + 1);
+                    let artist = tr
+                        .get("artist-credit")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|first| first.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let duration_sec = tr
+                        .get("length")
+                        .and_then(Value::as_u64)
+                        .map(|ms| (ms / 1000) as i64);
+                    let recording_id = tr
+                        .get("recording")
+                        .and_then(|r| r.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    tracks.push(AlbumTrackItem {
+                        position: pos,
+                        title,
+                        artist,
+                        duration_sec,
+                        recording_id,
+                    });
+                }
+            }
+            if tracks.len() > best_tracks.len() {
+                best_tracks = tracks;
+            }
+        }
+        Ok(best_tracks)
+    }
+
+    pub async fn get_artist_latest(
+        &self,
+        db: Option<&Database>,
+        artist_id: &str,
+        count: usize,
+    ) -> CoreResult<Vec<AlbumCandidate>> {
+        let aid = artist_id.trim();
+        if aid.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = count.clamp(1, 25);
+        let url = format!(
+            "{MB_BASE_URL}/release-group?artist={aid}&type=album|ep&limit={limit}&fmt=json"
+        );
+        let cache_key = format!("mb:artist_latest:{aid}:{limit}");
+        let json = self.get_json_cached(db, &cache_key, &url).await?;
+        let rgs = json
+            .get("release-groups")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut items: Vec<AlbumCandidate> = rgs
+            .into_iter()
+            .filter_map(|rg| {
+                let title = rg.get("title")?.as_str()?.to_string();
+                let artist_credit = rg
+                    .get("artist-credit")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|first| first.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(AlbumCandidate {
+                    release_group_id: rg.get("id")?.as_str()?.to_string(),
+                    score: 100.0,
+                    title,
+                    artist: artist_credit,
+                    primary_type: rg
+                        .get("primary-type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Album")
+                        .to_string(),
+                    first_release_date: rg
+                        .get("first-release-date")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| b.first_release_date.cmp(&a.first_release_date));
+        items.truncate(limit);
+        Ok(items)
+    }
 }
 
 #[cfg(test)]

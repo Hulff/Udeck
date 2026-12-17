@@ -1,14 +1,17 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::Value;
 use tauri::State;
+use udeck_core::albums::{AlbumCandidate, AlbumTrackItem, ArtistCandidate, MusicBrainzClient};
 use udeck_core::capabilities::{MprisOverrideMode, RuntimeCapabilities};
-use udeck_core::db::{ActivityLogRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
+use udeck_core::db::{ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
+use udeck_core::duplicates::{duplicate_verdict, VerdictCopyInput};
 use udeck_core::intent::{parse_intent, IntentProposal};
 use udeck_core::library_query::{query_library_tracks, LibraryQueryParams, LibraryQueryResult};
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
 use udeck_core::ports::{DownloadFormat, DownloadRequest, LlmStatus, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
+use udeck_core::rules::normalize_text;
 use udeck_core::scanner::{reconcile_library, ReconcileStats};
 use udeck_core::tags::{write_audio_tags, AudioTagPatch};
 use udeck_core::trash::{move_tracks_to_trash, purge_expired_trash, undo_activity};
@@ -484,6 +487,259 @@ pub async fn pick_music_folder(
                 .map_err(|e| e.to_string())?;
             return Ok(Some(custom));
         }
-        Ok(Some(active_music_dir(&state)))
+        let picked = rfd::AsyncFileDialog::new()
+            .set_title("Selecionar pasta de músicas")
+            .pick_folder()
+            .await;
+        if let Some(handle) = picked {
+            let dir = handle.path().to_string_lossy().to_string();
+            state
+                .db
+                .set_setting("music_dir", &dir)
+                .map_err(|e| e.to_string())?;
+            return Ok(Some(dir));
+        }
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub fn download_delete_job(state: State<'_, CoreState>, job_id: String) -> Result<bool, String> {
+    state.db.delete_job(&job_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn activity_clear(state: State<'_, CoreState>) -> Result<usize, String> {
+    state.db.clear_activity().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_get_state(state: State<'_, CoreState>) -> Result<Value, String> {
+    let active = state.db.get_active_thread().map_err(|e| e.to_string())?;
+    let archived = state
+        .db
+        .list_archived_threads(20)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "active": active,
+        "archived": archived,
+    }))
+}
+
+#[tauri::command]
+pub fn chat_save_active_thread(
+    state: State<'_, CoreState>,
+    id: String,
+    title: String,
+    messages_json: String,
+) -> Result<ChatThreadRecord, String> {
+    let now = chrono::Utc::now().timestamp();
+    state
+        .db
+        .save_active_thread(&id, &title, &messages_json, now)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_archive_active_thread(
+    state: State<'_, CoreState>,
+) -> Result<Option<ChatThreadRecord>, String> {
+    let now = chrono::Utc::now().timestamp();
+    state
+        .db
+        .archive_active_thread(now)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_clear_active_thread(state: State<'_, CoreState>) -> Result<(), String> {
+    state.db.clear_active_thread().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_list_events(
+    state: State<'_, CoreState>,
+    chat_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<ChatEventRecord>, String> {
+    state
+        .db
+        .list_chat_events(&chat_id, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn albums_search(
+    state: State<'_, CoreState>,
+    album: String,
+    artist: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<AlbumCandidate>, String> {
+    let client = MusicBrainzClient::new(
+        state.config.musicbrainz_user_agent.clone(),
+        state.config.musicbrainz_cache_ttl_sec,
+    )
+    .map_err(|e| e.to_string())?;
+    client
+        .search_albums(Some(&state.db), &album, artist.as_deref(), limit.unwrap_or(8))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn artists_search(
+    state: State<'_, CoreState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ArtistCandidate>, String> {
+    let client = MusicBrainzClient::new(
+        state.config.musicbrainz_user_agent.clone(),
+        state.config.musicbrainz_cache_ttl_sec,
+    )
+    .map_err(|e| e.to_string())?;
+    client
+        .search_artists(Some(&state.db), &query, limit.unwrap_or(5))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn album_tracks(
+    state: State<'_, CoreState>,
+    release_group_id: String,
+) -> Result<Vec<AlbumTrackItem>, String> {
+    let client = MusicBrainzClient::new(
+        state.config.musicbrainz_user_agent.clone(),
+        state.config.musicbrainz_cache_ttl_sec,
+    )
+    .map_err(|e| e.to_string())?;
+    client
+        .get_album_tracks(Some(&state.db), &release_group_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn artist_latest(
+    state: State<'_, CoreState>,
+    artist_id: String,
+    count: Option<usize>,
+) -> Result<Vec<AlbumCandidate>, String> {
+    let client = MusicBrainzClient::new(
+        state.config.musicbrainz_user_agent.clone(),
+        state.config.musicbrainz_cache_ttl_sec,
+    )
+    .map_err(|e| e.to_string())?;
+    client
+        .get_artist_latest(Some(&state.db), &artist_id, count.unwrap_or(10))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String> {
+    let tracks = state.db.list_tracks("", false).map_err(|e| e.to_string())?;
+    let mut grouped: BTreeMap<String, Vec<TrackRecord>> = BTreeMap::new();
+    for tr in tracks {
+        let a = normalize_text(&tr.artist);
+        let t = normalize_text(&tr.title);
+        if !a.is_empty() && !t.is_empty() {
+            let key = format!("{a}::{t}");
+            grouped.entry(key).or_default().push(tr);
+        }
+    }
+
+    let mut groups = Vec::new();
+    for (key, copies) in grouped {
+        if copies.len() < 2 {
+            continue;
+        }
+        let inputs: Vec<VerdictCopyInput> = copies
+            .iter()
+            .enumerate()
+            .map(|(index, t)| VerdictCopyInput {
+                index,
+                codec: t.codec.to_ascii_lowercase(),
+                kbps: t.bitrate_kbps as f64,
+                src_kbps: None,
+                live: t.is_live,
+                tags: !t.artist.trim().is_empty() && !t.title.trim().is_empty(),
+                cover: t.has_cover,
+                mb: None,
+                file_size_bytes: Some(t.file_size_bytes),
+            })
+            .collect();
+        let verdict = duplicate_verdict(&inputs).ok().flatten();
+        groups.push(serde_json::json!({
+            "group_id": key,
+            "copies": copies,
+            "verdict": verdict,
+        }));
+    }
+    Ok(groups)
+}
+
+#[tauri::command]
+pub fn duplicates_plan(
+    state: State<'_, CoreState>,
+    group_id: String,
+    trash_track_ids: Vec<String>,
+) -> Result<PlanCard, String> {
+    create_plan(
+        &state.db,
+        "trash",
+        &format!("Limpar duplicadas ({group_id})"),
+        trash_track_ids.clone(),
+        &serde_json::json!({ "track_ids": trash_track_ids }),
+        900,
+        None,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn duplicates_apply(
+    state: State<'_, CoreState>,
+    plan_id: String,
+) -> Result<ActivityLogRecord, String> {
+    trash_execute(state, plan_id).await
+}
+
+#[tauri::command]
+pub async fn player_move_queue_item(
+    state: State<'_, CoreState>,
+    from: usize,
+    to: usize,
+) -> Result<Vec<QueueItem>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        state
+            .native_player
+            .move_queue_item(from, to)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (from, to);
+        state.player.queue().await.map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn player_remove_queue_item(
+    state: State<'_, CoreState>,
+    position: usize,
+) -> Result<Vec<QueueItem>, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        state
+            .native_player
+            .remove_queue_item(position)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = position;
+        state.player.queue().await.map_err(|e| e.to_string())
     }
 }

@@ -5287,15 +5287,6 @@ export function App({
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {capabilities.folderPicker === "native" && (
-                          <Input
-                            aria-label="Caminho da pasta de músicas"
-                            value={musicFolder}
-                            onChange={(e) => setMusicFolder(e.target.value)}
-                            placeholder="Caminho da pasta de músicas"
-                            className="min-w-[220px]"
-                          />
-                        )}
                         <button
                           type="button"
                           className="secondary-button min-h-[44px]"
@@ -5304,9 +5295,7 @@ export function App({
                             if (typeof engine.pickMusicFolder !== "function") return;
                             setMusicFolderBusy(true);
                             try {
-                              const picked = await engine.pickMusicFolder(
-                                capabilities.folderPicker === "native" ? musicFolder : undefined,
-                              );
+                              const picked = await engine.pickMusicFolder();
                               if (picked) {
                                 setMusicFolder(picked);
                                 setLibrary(await engine.refreshLibrary());
@@ -5323,7 +5312,29 @@ export function App({
                             }
                           }}
                         >
-                          {capabilities.folderPicker === "saf" ? "Selecionar pasta de músicas" : "Salvar e escanear"}
+                          Selecionar pasta de músicas
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px]"
+                          disabled={musicFolderBusy}
+                          onClick={async () => {
+                            setMusicFolderBusy(true);
+                            try {
+                              setLibrary(await engine.refreshLibrary());
+                              setLibraryRefreshSignal((n) => n + 1);
+                              notify.success({
+                                title: "Biblioteca atualizada",
+                                description: "Pasta de músicas escaneada com sucesso.",
+                              });
+                            } catch (error: unknown) {
+                              reportFailure("Não foi possível escanear a pasta de músicas", error);
+                            } finally {
+                              setMusicFolderBusy(false);
+                            }
+                          }}
+                        >
+                          Escanear agora
                         </button>
                       </div>
                     </div>

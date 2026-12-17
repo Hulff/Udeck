@@ -75,31 +75,43 @@ impl CoreState {
         let player: Arc<dyn Player> = switchable_player.clone();
 
         #[cfg(not(target_os = "android"))]
-        let (bundled_ytdlp, js_runtime_arg) = {
+        let (bundled_ytdlp, bundled_ffmpeg, js_runtime_arg) = {
             let exe_dir = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-            let bin_dir = exe_dir.map(|d| d.join("resources").join("bin"));
+            let bin_dir = exe_dir.as_ref().and_then(|d| {
+                let res = d.join("resources").join("bin");
+                if res.is_dir() {
+                    Some(res)
+                } else {
+                    let local = d.join("bin");
+                    local.is_dir().then_some(local)
+                }
+            });
             let ytdlp_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+            let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
             let qjs_name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
             let bundled_yt = bin_dir
                 .as_ref()
                 .map(|d| d.join(ytdlp_name))
+                .filter(|p| p.is_file());
+            let bundled_ff = bin_dir
+                .as_ref()
+                .map(|d| d.join(ffmpeg_name))
                 .filter(|p| p.is_file());
             let qjs_rt = bin_dir
                 .as_ref()
                 .map(|d| d.join(qjs_name))
                 .filter(|p| p.is_file())
                 .map(|p| format!("quickjs:{}", p.to_string_lossy()));
-            (bundled_yt, qjs_rt)
+            (bundled_yt, bundled_ff, qjs_rt)
         };
 
         #[cfg(not(target_os = "android"))]
-        let downloader: Arc<dyn Downloader> = Arc::new(DesktopYtdlpDownloader::new(
-            config.ytdlp_dir(),
-            bundled_ytdlp,
-            js_runtime_arg,
-        ));
+        let downloader: Arc<dyn Downloader> = Arc::new(
+            DesktopYtdlpDownloader::new(config.ytdlp_dir(), bundled_ytdlp, js_runtime_arg)
+                .with_ffmpeg(bundled_ffmpeg),
+        );
 
         #[cfg(not(target_os = "android"))]
         let llm: Arc<dyn LlmEngine> = Arc::new(

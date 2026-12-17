@@ -162,6 +162,22 @@ pub fn run() {
             commands::llm_unload,
             commands::get_music_folder,
             commands::pick_music_folder,
+            commands::download_delete_job,
+            commands::activity_clear,
+            commands::chat_get_state,
+            commands::chat_save_active_thread,
+            commands::chat_archive_active_thread,
+            commands::chat_clear_active_thread,
+            commands::chat_list_events,
+            commands::albums_search,
+            commands::artists_search,
+            commands::album_tracks,
+            commands::artist_latest,
+            commands::duplicates_list,
+            commands::duplicates_plan,
+            commands::duplicates_apply,
+            commands::player_move_queue_item,
+            commands::player_remove_queue_item,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")

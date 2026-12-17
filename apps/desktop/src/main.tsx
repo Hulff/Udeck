@@ -158,7 +158,11 @@ function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = f
         {isDevToastsRoute ? (
           <DevToastsPage />
         ) : (
-          <App apiConnection={apiConnection} engineOverride={engineOverride} />
+          <App
+            apiConnection={apiConnection}
+            engineOverride={engineOverride}
+            initialEngineMode={useTauriEngine ? "api" : "demo"}
+          />
         )}
       </AppErrorBoundary>
     </React.StrictMode>,

@@ -1,8 +1,8 @@
 use std::ffi::c_int;
 use std::fs::File;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rodio::buffer::SamplesBuffer;
@@ -206,17 +206,171 @@ pub fn decode_audio_file(path: &Path, seek_to: Option<Duration>) -> CoreResult<D
     })
 }
 
+enum AudioCmd {
+    Play {
+        path: PathBuf,
+        seek_to: Option<Duration>,
+        volume: f32,
+        start_paused: bool,
+    },
+    Pause,
+    Resume,
+    SetVolume(f32),
+    Stop,
+}
+
+fn spawn_audio_thread(
+    inner: Arc<Mutex<InnerPlayerState>>,
+    events_tx: broadcast::Sender<PlayerState>,
+) -> mpsc::Sender<AudioCmd> {
+    let (tx, rx) = mpsc::channel::<AudioCmd>();
+    let _ = std::thread::Builder::new()
+        .name("udeck-audio".to_string())
+        .spawn(move || {
+            let mut stream: Option<(rodio::OutputStream, rodio::OutputStreamHandle)> = None;
+            let mut sink: Option<rodio::Sink> = None;
+
+            loop {
+                match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(cmd) => match cmd {
+                        AudioCmd::Play {
+                            path,
+                            seek_to,
+                            volume,
+                            start_paused,
+                        } => {
+                            if let Some(prev) = sink.take() {
+                                prev.stop();
+                            }
+                            if stream.is_none() {
+                                if let Ok(pair) = rodio::OutputStream::try_default() {
+                                    stream = Some(pair);
+                                }
+                            }
+                            let Some((_, ref handle)) = stream else {
+                                continue;
+                            };
+                            if let Ok(decoded) = decode_audio_file(&path, seek_to) {
+                                if let Ok(new_sink) = rodio::Sink::try_new(handle) {
+                                    new_sink.set_volume(volume.clamp(0.0, 1.0));
+                                    new_sink.append(decoded.into_rodio_source());
+                                    if start_paused {
+                                        new_sink.pause();
+                                    } else {
+                                        new_sink.play();
+                                    }
+                                    sink = Some(new_sink);
+                                }
+                            }
+                        }
+                        AudioCmd::Pause => {
+                            if let Some(ref s) = sink {
+                                s.pause();
+                            }
+                        }
+                        AudioCmd::Resume => {
+                            if let Some(ref s) = sink {
+                                s.play();
+                            }
+                        }
+                        AudioCmd::SetVolume(vol) => {
+                            if let Some(ref s) = sink {
+                                s.set_volume(vol.clamp(0.0, 1.0));
+                            }
+                        }
+                        AudioCmd::Stop => {
+                            if let Some(prev) = sink.take() {
+                                prev.stop();
+                            }
+                        }
+                    },
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let finished = sink.as_ref().is_some_and(|s| s.empty());
+                        if !finished {
+                            continue;
+                        }
+                        let mut next_play: Option<(PathBuf, f32)> = None;
+                        let mut snapshot: Option<PlayerState> = None;
+                        if let Ok(mut guard) = inner.lock() {
+                            if guard.state.status == "playing" {
+                                if let Some(pos) = guard.state.queue_position {
+                                    if guard.state.options.single {
+                                        DesktopAudioPlayer::apply_position(&mut guard, Some(pos));
+                                    } else if guard.state.options.consume {
+                                        if pos < guard.queue.len() {
+                                            guard.queue.remove(pos);
+                                        }
+                                        let next_idx = if guard.queue.is_empty() {
+                                            None
+                                        } else if pos < guard.queue.len() {
+                                            Some(pos)
+                                        } else if guard.state.options.repeat {
+                                            Some(0)
+                                        } else {
+                                            None
+                                        };
+                                        DesktopAudioPlayer::apply_position(&mut guard, next_idx);
+                                    } else {
+                                        let next_idx = if pos + 1 < guard.queue.len() {
+                                            Some(pos + 1)
+                                        } else if guard.state.options.repeat && !guard.queue.is_empty() {
+                                            Some(0)
+                                        } else {
+                                            None
+                                        };
+                                        DesktopAudioPlayer::apply_position(&mut guard, next_idx);
+                                    }
+                                    if let Some(idx) = guard.state.queue_position {
+                                        if let Some(item) = guard.queue.get(idx) {
+                                            next_play = Some((
+                                                PathBuf::from(&item.path),
+                                                f32::from(guard.state.volume) / 100.0,
+                                            ));
+                                        }
+                                    }
+                                    DesktopAudioPlayer::sync_mpris(&mut guard);
+                                    snapshot = Some(guard.state.clone());
+                                }
+                            }
+                        }
+                        sink = None;
+                        if let Some((path, volume)) = next_play {
+                            if let Some((_, ref handle)) = stream {
+                                if let Ok(decoded) = decode_audio_file(&path, None) {
+                                    if let Ok(new_sink) = rodio::Sink::try_new(handle) {
+                                        new_sink.set_volume(volume.clamp(0.0, 1.0));
+                                        new_sink.append(decoded.into_rodio_source());
+                                        new_sink.play();
+                                        sink = Some(new_sink);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(st) = snapshot {
+                            let _ = events_tx.send(st);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+    tx
+}
+
 struct InnerPlayerState {
     queue: Vec<QueueItem>,
     state: PlayerState,
     mpris_enabled: bool,
     controls: Option<MediaControls>,
+    started_at: Option<Instant>,
+    base_elapsed_sec: f64,
 }
 
 pub struct DesktopAudioPlayer {
     db: Arc<Database>,
-    inner: Mutex<InnerPlayerState>,
+    inner: Arc<Mutex<InnerPlayerState>>,
     events_tx: broadcast::Sender<PlayerState>,
+    audio_tx: mpsc::Sender<AudioCmd>,
 }
 
 fn create_media_controls(_hwnd: Option<*mut std::ffi::c_void>) -> Option<MediaControls> {
@@ -246,29 +400,86 @@ impl DesktopAudioPlayer {
             None
         };
 
+        let inner = Arc::new(Mutex::new(InnerPlayerState {
+            queue: Vec::new(),
+            state: PlayerState {
+                status: "stopped".to_string(),
+                current_track_id: None,
+                queue_position: None,
+                elapsed_sec: 0.0,
+                duration_sec: None,
+                volume: 78,
+                options: PlayerOptions {
+                    random: false,
+                    repeat: false,
+                    single: false,
+                    consume: false,
+                },
+            },
+            mpris_enabled: enable_mpris,
+            controls,
+            started_at: None,
+            base_elapsed_sec: 0.0,
+        }));
+        let audio_tx = spawn_audio_thread(Arc::clone(&inner), events_tx.clone());
+
         Self {
             db,
-            inner: Mutex::new(InnerPlayerState {
-                queue: Vec::new(),
-                state: PlayerState {
-                    status: "stopped".to_string(),
-                    current_track_id: None,
-                    queue_position: None,
-                    elapsed_sec: 0.0,
-                    duration_sec: None,
-                    volume: 78,
-                    options: PlayerOptions {
-                        random: false,
-                        repeat: false,
-                        single: false,
-                        consume: false,
-                    },
-                },
-                mpris_enabled: enable_mpris,
-                controls,
-            }),
+            inner,
             events_tx,
+            audio_tx,
         }
+    }
+
+    pub fn move_queue_item(&self, from: usize, to: usize) -> CoreResult<Vec<QueueItem>> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+        if from < guard.queue.len() && to < guard.queue.len() && from != to {
+            let item = guard.queue.remove(from);
+            guard.queue.insert(to, item);
+            if let Some(pos) = guard.state.queue_position {
+                guard.state.queue_position = Some(if pos == from {
+                    to
+                } else if from < pos && pos <= to {
+                    pos - 1
+                } else if to <= pos && pos < from {
+                    pos + 1
+                } else {
+                    pos
+                });
+            }
+        }
+        Ok(guard.queue.clone())
+    }
+
+    pub fn remove_queue_item(&self, position: usize) -> CoreResult<Vec<QueueItem>> {
+        let (queue, snapshot) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if position < guard.queue.len() {
+                guard.queue.remove(position);
+                if guard.queue.is_empty() {
+                    Self::apply_position(&mut guard, None);
+                    let _ = self.audio_tx.send(AudioCmd::Stop);
+                } else if let Some(pos) = guard.state.queue_position {
+                    if pos == position {
+                        let next_pos = pos.min(guard.queue.len() - 1);
+                        Self::apply_position(&mut guard, Some(next_pos));
+                        self.dispatch_current_track(&guard, None);
+                    } else if position < pos {
+                        guard.state.queue_position = Some(pos - 1);
+                    }
+                }
+                Self::sync_mpris(&mut guard);
+            }
+            (guard.queue.clone(), guard.state.clone())
+        };
+        self.emit_state(&snapshot);
+        Ok(queue)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PlayerState> {
@@ -340,6 +551,12 @@ impl DesktopAudioPlayer {
 
     fn apply_position(guard: &mut InnerPlayerState, idx: Option<usize>) {
         guard.state.queue_position = idx;
+        guard.base_elapsed_sec = 0.0;
+        guard.started_at = if guard.state.status == "playing" {
+            Some(Instant::now())
+        } else {
+            None
+        };
         if let Some(i) = idx {
             if let Some(item) = guard.queue.get(i) {
                 guard.state.current_track_id = Some(item.track_id.clone());
@@ -352,6 +569,38 @@ impl DesktopAudioPlayer {
         guard.state.duration_sec = None;
         guard.state.elapsed_sec = 0.0;
         guard.state.status = "stopped".to_string();
+        guard.started_at = None;
+    }
+
+    fn current_elapsed(guard: &InnerPlayerState) -> f64 {
+        let live = if guard.state.status == "playing" {
+            guard
+                .started_at
+                .map(|t| guard.base_elapsed_sec + t.elapsed().as_secs_f64())
+                .unwrap_or(guard.base_elapsed_sec)
+        } else {
+            guard.base_elapsed_sec
+        };
+        if let Some(dur) = guard.state.duration_sec {
+            live.min(dur)
+        } else {
+            live
+        }
+    }
+
+    fn dispatch_current_track(&self, guard: &InnerPlayerState, seek_to: Option<Duration>) {
+        if let Some(idx) = guard.state.queue_position {
+            if let Some(item) = guard.queue.get(idx) {
+                let _ = self.audio_tx.send(AudioCmd::Play {
+                    path: PathBuf::from(&item.path),
+                    seek_to,
+                    volume: f32::from(guard.state.volume) / 100.0,
+                    start_paused: guard.state.status != "playing",
+                });
+                return;
+            }
+        }
+        let _ = self.audio_tx.send(AudioCmd::Stop);
     }
 
     fn emit_state(&self, state: &PlayerState) {
@@ -362,10 +611,11 @@ impl DesktopAudioPlayer {
 #[async_trait]
 impl Player for DesktopAudioPlayer {
     async fn state(&self) -> CoreResult<PlayerState> {
-        let guard = self
+        let mut guard = self
             .inner
             .lock()
             .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+        guard.state.elapsed_sec = Self::current_elapsed(&guard);
         Ok(guard.state.clone())
     }
 
@@ -392,6 +642,7 @@ impl Player for DesktopAudioPlayer {
                 guard.state.status = "playing".to_string();
                 Self::apply_position(&mut guard, Some(idx));
             }
+            self.dispatch_current_track(&guard, None);
             Self::sync_mpris(&mut guard);
             guard.state.clone()
         };
@@ -424,7 +675,12 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             if guard.state.status == "playing" {
+                let elapsed = Self::current_elapsed(&guard);
+                guard.base_elapsed_sec = elapsed;
+                guard.started_at = None;
+                guard.state.elapsed_sec = elapsed;
                 guard.state.status = "paused".to_string();
+                let _ = self.audio_tx.send(AudioCmd::Pause);
                 Self::sync_mpris(&mut guard);
             }
             guard.state.clone()
@@ -442,8 +698,14 @@ impl Player for DesktopAudioPlayer {
             if !guard.queue.is_empty() {
                 if guard.state.queue_position.is_none() {
                     Self::apply_position(&mut guard, Some(0));
+                    guard.state.status = "playing".to_string();
+                    guard.started_at = Some(Instant::now());
+                    self.dispatch_current_track(&guard, None);
+                } else {
+                    guard.state.status = "playing".to_string();
+                    guard.started_at = Some(Instant::now());
+                    let _ = self.audio_tx.send(AudioCmd::Resume);
                 }
-                guard.state.status = "playing".to_string();
                 Self::sync_mpris(&mut guard);
             }
             guard.state.clone()
@@ -470,6 +732,7 @@ impl Player for DesktopAudioPlayer {
                 } else {
                     Self::apply_position(&mut guard, None);
                 }
+                self.dispatch_current_track(&guard, None);
                 Self::sync_mpris(&mut guard);
             }
             guard.state.clone()
@@ -491,6 +754,7 @@ impl Player for DesktopAudioPlayer {
                 };
                 guard.state.status = "playing".to_string();
                 Self::apply_position(&mut guard, Some(prev_idx));
+                self.dispatch_current_track(&guard, None);
                 Self::sync_mpris(&mut guard);
             }
             guard.state.clone()
@@ -506,7 +770,15 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             let max_dur = guard.state.duration_sec.unwrap_or(f64::MAX);
-            guard.state.elapsed_sec = seconds.clamp(0.0, max_dur);
+            let clamped = seconds.clamp(0.0, max_dur);
+            guard.base_elapsed_sec = clamped;
+            guard.started_at = if guard.state.status == "playing" {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            guard.state.elapsed_sec = clamped;
+            self.dispatch_current_track(&guard, Some(Duration::from_secs_f64(clamped)));
             guard.state.clone()
         };
         self.emit_state(&snapshot);
@@ -520,6 +792,9 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.state.volume = volume.min(100);
+            let _ = self
+                .audio_tx
+                .send(AudioCmd::SetVolume(f32::from(guard.state.volume) / 100.0));
             guard.state.clone()
         };
         self.emit_state(&snapshot);
@@ -562,10 +837,14 @@ impl Player for DesktopAudioPlayer {
                     if removed_indices.contains(&pos) {
                         let new_pos = pos.min(guard.queue.len() - 1);
                         Self::apply_position(&mut guard, Some(new_pos));
+                        self.dispatch_current_track(&guard, None);
                     } else {
                         let shifted = removed_indices.iter().filter(|&&i| i < pos).count();
                         guard.state.queue_position = Some(pos - shifted);
                     }
+                }
+                if guard.queue.is_empty() {
+                    let _ = self.audio_tx.send(AudioCmd::Stop);
                 }
                 Self::sync_mpris(&mut guard);
             }
@@ -583,6 +862,7 @@ impl Player for DesktopAudioPlayer {
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.queue.clear();
             Self::apply_position(&mut guard, None);
+            let _ = self.audio_tx.send(AudioCmd::Stop);
             Self::sync_mpris(&mut guard);
             guard.state.clone()
         };
