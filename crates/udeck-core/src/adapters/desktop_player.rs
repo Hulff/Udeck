@@ -1,0 +1,659 @@
+use std::ffi::c_int;
+use std::fs::File;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use rodio::buffer::SamplesBuffer;
+use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
+use tokio::sync::broadcast;
+
+use crate::db::Database;
+use crate::error::{CoreError, CoreResult};
+use crate::ports::{Player, PlayerOptions, PlayerState, QueueItem};
+
+#[repr(C)]
+struct OpusDecoderOpaque {
+    _private: [u8; 0],
+}
+
+extern "C" {
+    fn opus_decoder_create(fs: i32, channels: c_int, error: *mut c_int) -> *mut OpusDecoderOpaque;
+    fn opus_decode_float(
+        st: *mut OpusDecoderOpaque,
+        data: *const u8,
+        len: i32,
+        pcm: *mut f32,
+        frame_size: c_int,
+        decode_fec: c_int,
+    ) -> c_int;
+    fn opus_decoder_destroy(st: *mut OpusDecoderOpaque);
+}
+
+struct SafeOpusDecoder {
+    raw: *mut OpusDecoderOpaque,
+    channels: usize,
+}
+
+impl SafeOpusDecoder {
+    fn new(sample_rate: i32, channels: usize) -> CoreResult<Self> {
+        let mut err: c_int = 0;
+        let raw = unsafe { opus_decoder_create(sample_rate, channels as c_int, &mut err) };
+        if raw.is_null() || err != 0 {
+            return Err(CoreError::Playback(format!(
+                "opus_decoder_create failed with code {err}"
+            )));
+        }
+        Ok(Self { raw, channels })
+    }
+
+    fn decode_packet(&mut self, packet: &[u8]) -> CoreResult<Vec<f32>> {
+        const MAX_FRAME_SAMPLES: usize = 5760;
+        let mut pcm = vec![0.0f32; MAX_FRAME_SAMPLES * self.channels];
+        let decoded = unsafe {
+            opus_decode_float(
+                self.raw,
+                packet.as_ptr(),
+                packet.len() as i32,
+                pcm.as_mut_ptr(),
+                MAX_FRAME_SAMPLES as c_int,
+                0,
+            )
+        };
+        if decoded < 0 {
+            return Err(CoreError::Playback(format!(
+                "opus_decode_float failed with code {decoded}"
+            )));
+        }
+        pcm.truncate(decoded as usize * self.channels);
+        Ok(pcm)
+    }
+}
+
+impl Drop for SafeOpusDecoder {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { opus_decoder_destroy(self.raw) };
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedAudio {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub samples: Vec<f32>,
+}
+
+impl DecodedAudio {
+    pub fn into_rodio_source(self) -> SamplesBuffer<f32> {
+        SamplesBuffer::new(self.channels, self.sample_rate, self.samples)
+    }
+}
+
+/// Decode `.opus` (via libopus) or `.m4a`/`.mp3`/`.flac`/`.wav` (via symphonia) starting from `seek_to`.
+pub fn decode_audio_file(path: &Path, seek_to: Option<Duration>) -> CoreResult<DecodedAudio> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let file = File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if !ext.is_empty() {
+        hint.with_extension(&ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| CoreError::Playback(format!("Failed to probe audio: {e}")))?;
+
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| CoreError::Playback("No audio track found".into()))?
+        .clone();
+
+    let track_id = track.id;
+    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
+    let sample_rate = track.codec_params.sample_rate.unwrap_or(48_000);
+
+    if let Some(pos) = seek_to {
+        let _ = format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time: Time::from(pos),
+                track_id: Some(track_id),
+            },
+        );
+    }
+
+    let mut samples = Vec::new();
+    if track.codec_params.codec == CODEC_TYPE_OPUS || ext == "opus" {
+        let mut decoder = SafeOpusDecoder::new(48_000, channels)?;
+        loop {
+            match format.next_packet() {
+                Ok(packet) => {
+                    if packet.track_id() == track_id {
+                        samples.extend(decoder.decode_packet(packet.buf())?);
+                    }
+                }
+                Err(SymphoniaError::IoError(err))
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    break;
+                }
+                Err(SymphoniaError::ResetRequired) => continue,
+                Err(err) => return Err(CoreError::Playback(format!("Opus read error: {err}"))),
+            }
+        }
+        return Ok(DecodedAudio {
+            sample_rate: 48_000,
+            channels: channels as u16,
+            samples,
+        });
+    }
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| CoreError::Playback(format!("Decoder init failed: {e}")))?;
+
+    loop {
+        match format.next_packet() {
+            Ok(packet) => {
+                if packet.track_id() != track_id {
+                    continue;
+                }
+                if let Ok(decoded) = decoder.decode(&packet) {
+                    let mut buf =
+                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+                    buf.copy_interleaved_ref(decoded);
+                    samples.extend_from_slice(buf.samples());
+                }
+            }
+            Err(SymphoniaError::IoError(err))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(SymphoniaError::ResetRequired) => continue,
+            Err(err) => return Err(CoreError::Playback(format!("Audio read error: {err}"))),
+        }
+    }
+
+    Ok(DecodedAudio {
+        sample_rate,
+        channels: channels as u16,
+        samples,
+    })
+}
+
+struct InnerPlayerState {
+    queue: Vec<QueueItem>,
+    state: PlayerState,
+    mpris_enabled: bool,
+    controls: Option<MediaControls>,
+}
+
+pub struct DesktopAudioPlayer {
+    db: Arc<Database>,
+    inner: Mutex<InnerPlayerState>,
+    events_tx: broadcast::Sender<PlayerState>,
+}
+
+impl DesktopAudioPlayer {
+    pub fn new(db: Arc<Database>, enable_mpris: bool) -> Self {
+        let (events_tx, _) = broadcast::channel(64);
+        let controls = if enable_mpris {
+            MediaControls::new(PlatformConfig {
+                dbus_name: "udeck",
+                display_name: "Udeck",
+                hwnd: None,
+            })
+            .ok()
+        } else {
+            None
+        };
+
+        Self {
+            db,
+            inner: Mutex::new(InnerPlayerState {
+                queue: Vec::new(),
+                state: PlayerState {
+                    status: "stopped".to_string(),
+                    current_track_id: None,
+                    queue_position: None,
+                    elapsed_sec: 0.0,
+                    duration_sec: None,
+                    volume: 78,
+                    options: PlayerOptions {
+                        random: false,
+                        repeat: false,
+                        single: false,
+                        consume: false,
+                    },
+                },
+                mpris_enabled: enable_mpris,
+                controls,
+            }),
+            events_tx,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<PlayerState> {
+        self.events_tx.subscribe()
+    }
+
+    pub fn set_mpris_publishing(&self, enabled: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.mpris_enabled = enabled;
+            if !enabled {
+                guard.controls = None;
+            } else if guard.controls.is_none() {
+                guard.controls = MediaControls::new(PlatformConfig {
+                    dbus_name: "udeck",
+                    display_name: "Udeck",
+                    hwnd: None,
+                })
+                .ok();
+            }
+            Self::sync_mpris(&mut guard);
+        }
+    }
+
+    fn sync_mpris(guard: &mut InnerPlayerState) {
+        if !guard.mpris_enabled {
+            return;
+        }
+        let current = guard
+            .state
+            .queue_position
+            .and_then(|idx| guard.queue.get(idx))
+            .cloned();
+        if let Some(controls) = guard.controls.as_mut() {
+            if let Some(item) = current {
+                let _ = controls.set_metadata(MediaMetadata {
+                    title: Some(&item.title),
+                    artist: Some(&item.artist),
+                    ..Default::default()
+                });
+            }
+            let pb = match guard.state.status.as_str() {
+                "playing" => MediaPlayback::Playing { progress: None },
+                "paused" => MediaPlayback::Paused { progress: None },
+                _ => MediaPlayback::Stopped,
+            };
+            let _ = controls.set_playback(pb);
+        }
+    }
+
+    fn resolve_queue_items(&self, track_ids: &[String]) -> CoreResult<Vec<QueueItem>> {
+        let mut items = Vec::with_capacity(track_ids.len());
+        for tid in track_ids {
+            if let Some(t) = self.db.get_track(tid)? {
+                items.push(QueueItem {
+                    track_id: t.id,
+                    path: t.path,
+                    title: t.title,
+                    artist: t.artist,
+                    duration_sec: u32::try_from(t.duration_sec).ok(),
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    fn apply_position(guard: &mut InnerPlayerState, idx: Option<usize>) {
+        guard.state.queue_position = idx;
+        if let Some(i) = idx {
+            if let Some(item) = guard.queue.get(i) {
+                guard.state.current_track_id = Some(item.track_id.clone());
+                guard.state.duration_sec = item.duration_sec.map(f64::from);
+                guard.state.elapsed_sec = 0.0;
+                return;
+            }
+        }
+        guard.state.current_track_id = None;
+        guard.state.duration_sec = None;
+        guard.state.elapsed_sec = 0.0;
+        guard.state.status = "stopped".to_string();
+    }
+
+    fn emit_state(&self, state: &PlayerState) {
+        let _ = self.events_tx.send(state.clone());
+    }
+}
+
+#[async_trait]
+impl Player for DesktopAudioPlayer {
+    async fn state(&self) -> CoreResult<PlayerState> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+        Ok(guard.state.clone())
+    }
+
+    async fn queue(&self) -> CoreResult<Vec<QueueItem>> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+        Ok(guard.queue.clone())
+    }
+
+    async fn play(&self, track_ids: Vec<String>, start_index: usize) -> CoreResult<PlayerState> {
+        let items = self.resolve_queue_items(&track_ids)?;
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            guard.queue = items;
+            if guard.queue.is_empty() {
+                Self::apply_position(&mut guard, None);
+            } else {
+                let idx = start_index.min(guard.queue.len() - 1);
+                guard.state.status = "playing".to_string();
+                Self::apply_position(&mut guard, Some(idx));
+            }
+            Self::sync_mpris(&mut guard);
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn enqueue(&self, track_ids: Vec<String>) -> CoreResult<PlayerState> {
+        let items = self.resolve_queue_items(&track_ids)?;
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            let was_empty = guard.queue.is_empty();
+            guard.queue.extend(items);
+            if was_empty && !guard.queue.is_empty() {
+                Self::apply_position(&mut guard, Some(0));
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn pause(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if guard.state.status == "playing" {
+                guard.state.status = "paused".to_string();
+                Self::sync_mpris(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn resume(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if !guard.queue.is_empty() {
+                if guard.state.queue_position.is_none() {
+                    Self::apply_position(&mut guard, Some(0));
+                }
+                guard.state.status = "playing".to_string();
+                Self::sync_mpris(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn next(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if !guard.queue.is_empty() {
+                let next_idx = match guard.state.queue_position {
+                    Some(i) if i + 1 < guard.queue.len() => Some(i + 1),
+                    _ if guard.state.options.repeat => Some(0),
+                    _ => None,
+                };
+                if let Some(ni) = next_idx {
+                    guard.state.status = "playing".to_string();
+                    Self::apply_position(&mut guard, Some(ni));
+                } else {
+                    Self::apply_position(&mut guard, None);
+                }
+                Self::sync_mpris(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn prev(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if !guard.queue.is_empty() {
+                let prev_idx = match guard.state.queue_position {
+                    Some(i) if i > 0 => i - 1,
+                    _ => 0,
+                };
+                guard.state.status = "playing".to_string();
+                Self::apply_position(&mut guard, Some(prev_idx));
+                Self::sync_mpris(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn seek(&self, seconds: f64) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            let max_dur = guard.state.duration_sec.unwrap_or(f64::MAX);
+            guard.state.elapsed_sec = seconds.clamp(0.0, max_dur);
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn set_volume(&self, volume: u8) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            guard.state.volume = volume.min(100);
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn set_options(&self, options: PlayerOptions) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            guard.state.options = options;
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn remove_track(&self, track_id: &str) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            let current_pos = guard.state.queue_position;
+            let removed_indices: Vec<usize> = guard
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.track_id == track_id)
+                .map(|(idx, _)| idx)
+                .collect();
+
+            if !removed_indices.is_empty() {
+                guard.queue.retain(|item| item.track_id != track_id);
+                if guard.queue.is_empty() {
+                    Self::apply_position(&mut guard, None);
+                } else if let Some(pos) = current_pos {
+                    if removed_indices.contains(&pos) {
+                        let new_pos = pos.min(guard.queue.len() - 1);
+                        Self::apply_position(&mut guard, Some(new_pos));
+                    } else {
+                        let shifted = removed_indices.iter().filter(|&&i| i < pos).count();
+                        guard.state.queue_position = Some(pos - shifted);
+                    }
+                }
+                Self::sync_mpris(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn clear_queue(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            guard.queue.clear();
+            Self::apply_position(&mut guard, None);
+            Self::sync_mpris(&mut guard);
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn notify_library_updated(&self) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::TrackRecord;
+    use std::process::Command;
+
+    fn seed_track(db: &Database, id: &str, title: &str) {
+        db.upsert_track(&TrackRecord {
+            id: id.into(),
+            path: format!("/tmp/{id}.opus"),
+            title: title.into(),
+            artist: "Polyphia".into(),
+            album: "RTYWD".into(),
+            album_artist: "".into(),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 180,
+            bitrate_kbps: 160,
+            codec: "opus".into(),
+            file_size_bytes: 1000,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 1,
+        })
+        .expect("seed track");
+    }
+
+    #[tokio::test]
+    async fn manages_queue_seek_and_removes_deleted_track() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        seed_track(&db, "t1", "ABC");
+        seed_track(&db, "t2", "Playing God");
+
+        let player = DesktopAudioPlayer::new(db, false);
+        let st = player
+            .play(vec!["t1".into(), "t2".into()], 0)
+            .await
+            .expect("play");
+        assert_eq!(st.status, "playing");
+        assert_eq!(st.current_track_id.as_deref(), Some("t1"));
+
+        let st_seek = player.seek(42.0).await.expect("seek");
+        assert_eq!(st_seek.elapsed_sec, 42.0);
+
+        let st_removed = player.remove_track("t1").await.expect("remove t1");
+        assert_eq!(st_removed.current_track_id.as_deref(), Some("t2"));
+        assert_eq!(player.queue().await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn decodes_opus_fixture_in_core() {
+        let path = std::env::temp_dir().join("udeck_core_player_test.opus");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "libopus",
+                path.to_str().expect("utf8 path"),
+            ])
+            .status()
+            .expect("ffmpeg");
+        assert!(status.success());
+
+        let decoded = decode_audio_file(&path, Some(Duration::from_millis(500)))
+            .expect("decode opus");
+        assert_eq!(decoded.sample_rate, 48_000);
+        assert!(!decoded.samples.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+}

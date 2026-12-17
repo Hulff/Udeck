@@ -1,15 +1,25 @@
 pub mod adapters;
+pub mod albums;
 pub mod capabilities;
+pub mod chat;
 pub mod config;
 pub mod covers;
 pub mod db;
+pub mod duplicates;
 pub mod error;
+pub mod intent;
+pub mod jobs;
 pub mod library_query;
+pub mod mpd_path_mapping;
+pub mod musicbrainz_metadata;
+pub mod plans;
 pub mod platform;
 pub mod ports;
+pub mod rules;
 pub mod scanner;
 pub mod security;
 pub mod tags;
+pub mod trash;
 
 pub use capabilities::{FolderPickerMode, MprisOverrideMode, RuntimeCapabilities};
 pub use config::AppConfig;
