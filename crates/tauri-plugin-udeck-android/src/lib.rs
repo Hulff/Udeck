@@ -33,6 +33,20 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             #[cfg(not(target_os = "android"))]
             let plugin = desktop::init(app, api)?;
             app.manage(plugin);
+            #[cfg(target_os = "android")]
+            {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    handle
+                        .udeck_android()
+                        .bridge_event(handle.clone(), "player:event")
+                        .await;
+                    handle
+                        .udeck_android()
+                        .bridge_event(handle.clone(), "downloads:event")
+                        .await;
+                });
+            }
             Ok(())
         })
         .build()

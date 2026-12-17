@@ -8,7 +8,10 @@ use udeck_core::capabilities::{MprisOverrideMode, RuntimeCapabilities};
 use udeck_core::db::{ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
 use udeck_core::duplicates::{duplicate_verdict, VerdictCopyInput};
 use udeck_core::intent::{parse_intent, IntentProposal};
-use udeck_core::library_query::{query_library_track_ids, query_library_tracks, LibraryQueryParams, LibraryQueryResult};
+use udeck_core::library_query::{
+    query_library_track_ids, query_library_tracks, track_has_complete_tags, LibraryQueryParams,
+    LibraryQueryResult,
+};
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
 use udeck_core::ports::{DownloadFormat, DownloadRequest, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
 use udeck_core::rules::normalize_text;
@@ -47,6 +50,31 @@ pub fn library_track_ids(
 ) -> Result<Vec<String>, String> {
     let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
     query_library_track_ids(&tracks, &params, &HashSet::new()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn library_incomplete_tags_count(state: State<'_, CoreState>) -> Result<usize, String> {
+    let tracks = state.db.list_tracks("", false).map_err(|e| e.to_string())?;
+    Ok(tracks
+        .iter()
+        .filter(|t| !track_has_complete_tags(t))
+        .count())
+}
+
+#[tauri::command]
+pub fn library_tracks_by_ids(
+    state: State<'_, CoreState>,
+    ids: Vec<String>,
+) -> Result<Vec<TrackRecord>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let id_set: HashSet<String> = ids.into_iter().collect();
+    let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
+    Ok(tracks
+        .into_iter()
+        .filter(|t| id_set.contains(&t.id))
+        .collect())
 }
 
 fn active_music_dir(state: &CoreState) -> String {
@@ -823,5 +851,33 @@ pub async fn player_remove_queue_item(
     {
         let _ = position;
         state.player.queue().await.map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn android_battery_optimization_status(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        app.udeck_android().battery_optimization_status().await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub async fn android_open_battery_settings(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        app.udeck_android().open_battery_settings().await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(false)
     }
 }

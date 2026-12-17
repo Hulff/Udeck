@@ -7,6 +7,9 @@ import android.content.ServiceConnection
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
+import androidx.core.content.ContextCompat
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -15,21 +18,34 @@ class Media3Player(
     private val onStateChanged: (NativePlayerState) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingLatches = CopyOnWriteArrayList<CountDownLatch>()
+    private val bindLock = Any()
+
     @Volatile
     private var service: PlaybackService? = null
+
     @Volatile
     private var bound = false
+
+    @Volatile
+    private var bindingInProgress = false
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val local = (binder as? PlaybackService.LocalBinder)?.service()
             service = local
             bound = local != null
+            bindingInProgress = false
             local?.setStateListener(onStateChanged)
+            for (latch in pendingLatches) {
+                latch.countDown()
+            }
+            pendingLatches.clear()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             bound = false
+            bindingInProgress = false
             service = null
         }
     }
@@ -37,24 +53,37 @@ class Media3Player(
     private fun ensureService(): PlaybackService {
         service?.let { return it }
         val latch = CountDownLatch(1)
-        val intent = Intent(context, PlaybackService::class.java)
-        context.startService(intent)
-        context.bindService(
-            intent,
-            object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                    connection.onServiceConnected(name, binder)
-                    latch.countDown()
-                }
-
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    connection.onServiceDisconnected(name)
-                }
-            },
-            Context.BIND_AUTO_CREATE,
-        )
-        latch.await(3, TimeUnit.SECONDS)
+        pendingLatches.add(latch)
+        val shouldBind = synchronized(bindLock) {
+            if (service != null) {
+                false
+            } else if (!bindingInProgress) {
+                bindingInProgress = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldBind) {
+            val intent = Intent(context, PlaybackService::class.java)
+            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        }
+        if (service == null) {
+            latch.await(3, TimeUnit.SECONDS)
+        }
+        pendingLatches.remove(latch)
         return service ?: error("PlaybackService unavailable")
+    }
+
+    private fun startForegroundIfNeeded() {
+        runCatching {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, PlaybackService::class.java),
+            )
+        }.onFailure { err ->
+            Log.w("UdeckMedia3Player", "Failed to start foreground PlaybackService: ${err.message}")
+        }
     }
 
     private fun <T> onMain(block: (PlaybackService) -> T): T {
@@ -74,12 +103,19 @@ class Media3Player(
 
     fun state(): NativePlayerState = onMain { it.snapshotState() }
     fun queue(): List<NativeQueueItem> = onMain { it.snapshotQueue() }
-    fun play(items: List<NativeQueueItem>, startIndex: Int): NativePlayerState =
-        onMain { it.setQueueAndPlay(items, startIndex) }
+    fun play(items: List<NativeQueueItem>, startIndex: Int): NativePlayerState {
+        if (items.isNotEmpty()) {
+            startForegroundIfNeeded()
+        }
+        return onMain { it.setQueueAndPlay(items, startIndex) }
+    }
 
     fun enqueue(items: List<NativeQueueItem>): NativePlayerState = onMain { it.enqueue(items) }
     fun pause(): NativePlayerState = onMain { it.pause() }
-    fun resume(): NativePlayerState = onMain { it.resume() }
+    fun resume(): NativePlayerState {
+        startForegroundIfNeeded()
+        return onMain { it.resume() }
+    }
     fun next(): NativePlayerState = onMain { it.next() }
     fun prev(): NativePlayerState = onMain { it.prev() }
     fun seek(seconds: Double): NativePlayerState = onMain { it.seek(seconds) }

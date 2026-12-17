@@ -42,7 +42,6 @@ import {
   restorePersistedMessages,
   sanitizeMessagesForPersistence,
   stripCommandWords,
-  trackHasCompleteTags,
   type ActivityLogEntry,
   type AlbumCandidate,
   type AppBatchOutcome,
@@ -430,7 +429,9 @@ export function App({
   const [trackBatchArtistDraft, setTrackBatchArtistDraft] = useState("");
   const [trackBatchArtistSuggestions, setTrackBatchArtistSuggestions] = useState<string[]>([]);
   const [dupes, setDupes] = useState<DuplicateGroup[]>([]);
-  const [library, setLibrary] = useState<Track[]>([]);
+  const [trackCache, setTrackCache] = useState<Map<string, Track>>(() => new Map());
+  const [incompleteTagsCount, setIncompleteTagsCount] = useState<number>(0);
+  const [mobileIncompleteTracks, setMobileIncompleteTracks] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
   const [libraryViewMode, setLibraryViewMode] = useState<LibraryViewMode>(() => loadPersistedLibraryView());
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
@@ -476,6 +477,7 @@ export function App({
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
   const [musicFolder, setMusicFolder] = useState("");
   const [musicFolderBusy, setMusicFolderBusy] = useState(false);
+  const [batteryOptimizationIgnoring, setBatteryOptimizationIgnoring] = useState<boolean | null>(null);
   const [engineMode, setEngineMode] = useState<EngineMode>(initialEngineMode);
   const [connection, setConnection] = useState<ConnectionState>(
     engineOverride || initialEngineMode === "demo" ? "connected" : "connecting",
@@ -661,19 +663,65 @@ export function App({
     return () => window.clearInterval(timer);
   }, [engine, engineMode, connection, modelStatus?.download_state]);
 
+  const mergeTracksIntoCache = useCallback((tracks: Track[]) => {
+    if (tracks.length === 0) return;
+    setTrackCache((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const t of tracks) {
+        if (next.get(t.id) !== t) {
+          next.set(t.id, t);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const removeTracksFromCache = useCallback((ids: Iterable<string>) => {
+    setTrackCache((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const id of ids) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
   useEffect(() => {
     if (engineMode === "api" && connection !== "connected") return;
     let cancelled = false;
-    void engine
-      .listLibrary()
-      .then((tracks) => {
-        if (!cancelled) setLibrary(tracks);
+    const loadCount = engine.getIncompleteTagsCount
+      ? engine.getIncompleteTagsCount()
+      : engine.queryLibrary({ status: "incomplete_tags" }, { limit: 1 }).then((r) => r.filtered_count);
+    void loadCount
+      .then((count) => {
+        if (!cancelled) setIncompleteTagsCount(count);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, [engine, engineMode, connection, libraryRefreshSignal]);
+
+  useEffect(() => {
+    if (!isMobileViewport || page !== "duplicates" || organizeSubTab !== "tags") return;
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    void engine
+      .queryLibrary({ status: "incomplete_tags" }, { limit: 100 })
+      .then((res) => {
+        if (!cancelled) {
+          setMobileIncompleteTracks(res.items);
+          mergeTracksIntoCache(res.items);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isMobileViewport, page, organizeSubTab, engine, engineMode, connection, libraryRefreshSignal, mergeTracksIntoCache]);
 
   function receivePlayerState(next: PlayerState) {
     playbackClockStore.applySnapshot(next);
@@ -715,11 +763,24 @@ export function App({
     let unsubscribe: (() => void) | undefined;
     if (typeof playbackEngine.subscribePlayer === "function") {
       unsubscribe = playbackEngine.subscribePlayer(applyState);
-    } else {
-      void playbackEngine.getPlayerState().then(applyState).catch(() => undefined);
     }
+    void playbackEngine.getPlayerState().then(applyState).catch(() => undefined);
+
+    const onVisibilityChange = () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      void playbackEngine.getPlayerState().then(applyState).catch(() => undefined);
+      void playbackEngine
+        .getQueue()
+        .then((items) => {
+          if (!cancelled) setQueue(items);
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe?.();
     };
   }, [playbackEngine, engineMode, connection]);
@@ -798,6 +859,30 @@ export function App({
       cancelled = true;
     };
   }, [page, engine, engineMode, connection]);
+
+  useEffect(() => {
+    if (page !== "settings" || capabilities.folderPicker !== "saf" || typeof engine.getBatteryOptimizationStatus !== "function") {
+      return;
+    }
+    let cancelled = false;
+    const refreshBatteryStatus = () => {
+      void engine
+        .getBatteryOptimizationStatus?.()
+        .then((ignoring) => {
+          if (!cancelled) setBatteryOptimizationIgnoring(ignoring);
+        })
+        .catch(() => undefined);
+    };
+    refreshBatteryStatus();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshBatteryStatus();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [page, capabilities.folderPicker, engine]);
 
   useEffect(() => {
     if (page !== "settings" || !playbackEngine) return;
@@ -1406,13 +1491,12 @@ export function App({
     if (!silent) setRefreshing(true);
     try {
       if (targetPage === "library") {
-        setLibrary(await engine.refreshLibrary());
+        await engine.refreshLibrary();
         setLibraryRefreshSignal((n) => n + 1);
       }
       if (targetPage === "duplicates") {
-        const [groups, tracks] = await Promise.all([engine.listDuplicates(), engine.listLibrary()]);
+        const groups = await engine.listDuplicates();
         setDupes(groups);
-        setLibrary(tracks);
       }
       if (targetPage === "history") {
         const [act, chatState] = await Promise.all([engine.listActivity(), engine.getChatState()]);
@@ -1502,7 +1586,7 @@ export function App({
 
   async function handleSaveTrackTags(trackId: string, patch: TrackTagsPatch) {
     const updated = await engine.updateTrackTags(trackId, patch);
-    setLibrary((current) => current.map((t) => (t.id === updated.id ? updated : t)));
+    mergeTracksIntoCache([updated]);
     setLibraryRefreshSignal((n) => n + 1);
     const acts = await engine.listActivity().catch(() => []);
     const latest = acts[0];
@@ -1613,7 +1697,7 @@ export function App({
         }
         const entry = await engine.executeTrashTracks(plan.details.plan_id);
         const removedIds = new Set(plan.tracks.map((t) => t.id));
-        setLibrary((current) => current.filter((item) => !removedIds.has(item.id)));
+        removeTracksFromCache(removedIds);
         setLibraryRefreshSignal((n) => n + 1);
         setActivity((current) => [entry, ...current]);
         const count = plan.tracks.length;
@@ -1637,8 +1721,6 @@ export function App({
           throw new Error("Atualização de capas indisponível.");
         }
         const res = await engine.executeCoverBackfill(plan.details.plan_id);
-        const refreshed = await engine.listLibrary().catch(() => null);
-        if (refreshed) setLibrary(refreshed);
         setLibraryRefreshSignal((n) => n + 1);
         const acts = await engine.listActivity().catch(() => null);
         if (acts) setActivity(acts);
@@ -1667,8 +1749,6 @@ export function App({
                       ? current.map((item) => (item.id === undone.id ? undone : item))
                       : [undone, ...current];
                   });
-                  const refreshed = await engine.listLibrary().catch(() => null);
-                  if (refreshed) setLibrary(refreshed);
                   setLibraryRefreshSignal((n) => n + 1);
                   notify.info({ title: "Capas revertidas" });
                 },
@@ -1677,7 +1757,7 @@ export function App({
         });
       } else if (plan.type === "remove_index") {
         await engine.removeTrackFromIndex(plan.track.id);
-        setLibrary((current) => current.filter((item) => item.id !== plan.track.id));
+        removeTracksFromCache([plan.track.id]);
         setLibraryRefreshSignal((n) => n + 1);
         summary = `Removida do índice · ${plan.track.title}`;
         notify.success({
@@ -1686,8 +1766,7 @@ export function App({
         });
       } else if (plan.type === "bulk_edit") {
         const res = await engine.bulkUpdateTags(plan.bulkPlan);
-        const byId = new Map(res.updated.map((t) => [t.id, t]));
-        setLibrary((current) => current.map((t) => byId.get(t.id) ?? t));
+        mergeTracksIntoCache(res.updated);
         setLibraryRefreshSignal((n) => n + 1);
         summary = `Tags atualizadas em ${res.updated.length} faixas`;
         notify.success({
@@ -3695,9 +3774,6 @@ export function App({
         void playbackEngine.getPlayerState().then(receivePlayerState).catch(() => undefined);
         void playbackEngine.getQueue().then(setQueue).catch(() => undefined);
       }
-      if ((engineMode === "demo" || connectionRef.current === "connected") && library.length === 0) {
-        void engine.listLibrary().then(setLibrary).catch(() => undefined);
-      }
       return;
     }
     if (engineMode === "api" && connectionRef.current !== "connected") {
@@ -3711,11 +3787,8 @@ export function App({
     }
     setBusy(true);
     try {
-      if (next === "library") setLibrary(await engine.listLibrary());
       if (next === "duplicates") {
-        const [groups, tracks] = await Promise.all([engine.listDuplicates(), engine.listLibrary()]);
-        setDupes(groups);
-        setLibrary(tracks);
+        setDupes(await engine.listDuplicates());
       }
       if (next === "history") {
         const [act, chatState] = await Promise.all([engine.listActivity(), engine.getChatState()]);
@@ -3805,7 +3878,7 @@ export function App({
       void handleGoToChatMessage(chatId, batchId, jobId),
     onReplaceJob: (job: DownloadJob) => {
       if (!job.trackId) return;
-      const libTrack = library.find((t) => t.id === job.trackId);
+      const libTrack = trackCache.get(job.trackId);
       if (libTrack) {
         startTrackSubstitution({
           trackId: libTrack.id,
@@ -4189,9 +4262,10 @@ export function App({
     const doneJobs = downloadJobs
       .filter((j) => (j.batchId ?? j.album_batch_id) === batchId && j.status === "done")
       .sort((a, b) => (a.track_number ?? 0) - (b.track_number ?? 0));
+    const cachedTracks = Array.from(trackCache.values());
     const ids: string[] = [];
     for (const job of doneJobs) {
-      const match = findLibraryTrackForTitle(job.query, library, job.output_path);
+      const match = findLibraryTrackForTitle(job.query, cachedTracks, job.output_path);
       ids.push(match ? match.id : (job.output_path || job.query || job.job_id));
     }
     return ids;
@@ -4207,8 +4281,9 @@ export function App({
       msg.normalizedQuery,
     ].filter((v): v is string => Boolean(v && v.trim()));
 
+    const cachedTracks = Array.from(trackCache.values());
     for (const title of candidates) {
-      const libMatch = findLibraryTrackForTitle(title, library);
+      const libMatch = findLibraryTrackForTitle(title, cachedTracks);
       if (libMatch) return [libMatch.id];
     }
 
@@ -4226,7 +4301,35 @@ export function App({
     return [];
   }
 
-  const tracksById = useMemo(() => new Map(library.map((track) => [track.id, track])), [library]);
+  const tracksById = trackCache;
+
+  useEffect(() => {
+    if (engineMode === "api" && connection !== "connected") return;
+    if (!engine.getTracksByIds) return;
+    const missingIds = new Set<string>();
+    for (const item of queue) {
+      if (item.trackId && !trackCache.has(item.trackId)) missingIds.add(item.trackId);
+    }
+    for (const grp of dupes) {
+      for (const copy of grp.copies) {
+        if (copy.track_id && !trackCache.has(copy.track_id)) missingIds.add(copy.track_id);
+      }
+    }
+    for (const job of downloadJobs) {
+      if (job.trackId && !trackCache.has(job.trackId)) missingIds.add(job.trackId);
+    }
+    if (missingIds.size === 0) return;
+    let cancelled = false;
+    void engine
+      .getTracksByIds([...missingIds])
+      .then((fetched) => {
+        if (!cancelled) mergeTracksIntoCache(fetched);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, engineMode, connection, queue, dupes, downloadJobs, trackCache, mergeTracksIntoCache]);
 
   const matchedQueueEntry =
     (clock.songId ? queue.find((item) => getQueueItemSongId(item) === clock.songId) : undefined) ??
@@ -4348,10 +4451,7 @@ export function App({
     }
   }, [page]);
 
-  const incompleteLibraryTracks = useMemo(
-    () => library.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)),
-    [library],
-  );
+  const incompleteLibraryTracks = mobileIncompleteTracks;
 
   const mobileHeaderTitle =
     page === "chat"
@@ -5304,7 +5404,7 @@ export function App({
                       onRequestRemoveMissing={libraryRemoveMissingFn}
                       onRequestCoverBackfill={engine.planCoverBackfill ? libraryCoverBackfillFn : undefined}
                       coverBackfillBusy={busy}
-                      onTracksLoaded={setLibrary}
+                      onTracksLoaded={mergeTracksIntoCache}
                       onPlayTracks={playbackEngine ? libraryPlayTracksFn : undefined}
                       onEnqueueTracks={playbackEngine ? libraryEnqueueTracksFn : undefined}
                       onNavigateNewDownload={handleNavigateNewDownload}
@@ -5367,7 +5467,7 @@ export function App({
                               : "text-text-muted"
                           }`}
                         >
-                          Tags ({incompleteLibraryTracks.length})
+                          Tags ({incompleteTagsCount})
                         </button>
                       </div>
                     )}
@@ -5420,7 +5520,7 @@ export function App({
                         <div className="duplicate-grid">
                           {group.copies.map((copy) => {
                             const keep = copy.index === group.rule_winner_index;
-                            const path = copy.track_id ? library.find((track) => track.id === copy.track_id)?.path : undefined;
+                            const path = copy.track_id ? trackCache.get(copy.track_id)?.path : undefined;
                             return (
                               <article
                                 key={`${group.group_id}-${copy.index}`}
@@ -5752,7 +5852,7 @@ export function App({
                               const picked = await engine.pickMusicFolder();
                               if (picked) {
                                 setMusicFolder(picked);
-                                setLibrary(await engine.refreshLibrary());
+                                await engine.refreshLibrary();
                                 setLibraryRefreshSignal((n) => n + 1);
                                 notify.success({
                                   title: "Biblioteca atualizada",
@@ -5775,7 +5875,7 @@ export function App({
                           onClick={async () => {
                             setMusicFolderBusy(true);
                             try {
-                              setLibrary(await engine.refreshLibrary());
+                              await engine.refreshLibrary();
                               setLibraryRefreshSignal((n) => n + 1);
                               notify.success({
                                 title: "Biblioteca atualizada",
@@ -5792,6 +5892,33 @@ export function App({
                         </button>
                       </div>
                     </div>
+                    {capabilities.folderPicker === "saf" && (
+                      <div className="settings-card">
+                        <div>
+                          <strong>Reprodução em segundo plano</strong>
+                          <span>
+                            {batteryOptimizationIgnoring === true
+                              ? "Sem restrições — o sistema não interrompe o áudio em segundo plano."
+                              : batteryOptimizationIgnoring === false
+                                ? "Otimizado — o sistema pode pausar o áudio com a tela apagada. Em Bateria, escolha Sem restrições."
+                                : "Verificando status de otimização de bateria..."}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px]"
+                            onClick={() => {
+                              void engine.openBatterySettings?.().catch((error: unknown) =>
+                                reportFailure("Não foi possível abrir as configurações de bateria", error),
+                              );
+                            }}
+                          >
+                            Abrir configurações de bateria
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <div className="settings-card">
                       <div>
                         <strong>Eventos ao vivo de downloads</strong>

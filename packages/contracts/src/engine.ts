@@ -61,6 +61,8 @@ export interface UdeckEngine {
     filters?: Partial<LibraryFilters>,
     options?: { signal?: AbortSignal }
   ): Promise<string[]>;
+  getIncompleteTagsCount?(): Promise<number>;
+  getTracksByIds?(ids: string[]): Promise<Track[]>;
   scanLibrary(): Promise<{ scanned: number; added: number; removed: number }>;
   listDuplicates(): Promise<DuplicateGroup[]>;
   planDuplicatesApply(
@@ -124,4 +126,6 @@ export interface UdeckEngine {
     refresh?: boolean,
     signal?: AbortSignal
   ): Promise<ArtistLatestResponse>;
+  getBatteryOptimizationStatus?(): Promise<boolean>;
+  openBatterySettings?(): Promise<boolean>;
 }

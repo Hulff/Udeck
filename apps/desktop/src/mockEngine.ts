@@ -7,6 +7,7 @@ import {
   deriveTrackTagsComplete,
   filterAndSortLibraryTrackIds,
   filterAndSortLibraryTracks,
+  trackHasCompleteTags,
   filterRejectedCandidates,
   generateChatTitle,
   isLoopbackHost,
@@ -91,7 +92,11 @@ export type PrototypeEngine = Pick<UdeckEngine,
   "updateTrackTags" | "suggestMusicBrainzMetadata" | "bulkUpdateTags" | "listLabels" | "suggestMetadata"
 > & {
   getCapabilities?: UdeckEngine["getCapabilities"];
+  getBatteryOptimizationStatus?: UdeckEngine["getBatteryOptimizationStatus"];
+  openBatterySettings?: UdeckEngine["openBatterySettings"];
   queryLibraryTrackIds?: UdeckEngine["queryLibraryTrackIds"];
+  getIncompleteTagsCount?: UdeckEngine["getIncompleteTagsCount"];
+  getTracksByIds?: UdeckEngine["getTracksByIds"];
   getMusicFolder?(): Promise<string | null>;
   pickMusicFolder?(path?: string): Promise<string | null>;
   resolveReview?: UdeckEngine["resolveReview"];
@@ -2325,6 +2330,14 @@ export const mockEngine: PrototypePlaybackEngine = {
     return filterAndSortLibraryTrackIds(library, filters, {
       duplicateTrackIds: dupIds,
     });
+  },
+  async getIncompleteTagsCount(): Promise<number> {
+    return library.filter((t) => t.status !== "missing" && !trackHasCompleteTags(t)).length;
+  },
+  async getTracksByIds(ids: string[]): Promise<Track[]> {
+    if (ids.length === 0) return [];
+    const wanted = new Set(ids);
+    return library.filter((t) => wanted.has(t.id));
   },
   async refreshLibrary() {
     return [...library];

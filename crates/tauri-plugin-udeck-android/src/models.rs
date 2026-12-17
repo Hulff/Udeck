@@ -135,6 +135,8 @@ pub struct Media3QueueItem {
     pub path: String,
     pub title: String,
     pub artist: String,
+    #[serde(default)]
+    pub album: String,
     pub duration_sec: Option<u32>,
 }
 
@@ -194,4 +196,16 @@ pub struct Media3StateResponse {
 #[serde(rename_all = "camelCase")]
 pub struct Media3QueueResponse {
     pub items: Vec<Media3QueueItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryOptimizationStatusResponse {
+    pub ignoring: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenBatterySettingsResponse {
+    pub opened: bool,
 }

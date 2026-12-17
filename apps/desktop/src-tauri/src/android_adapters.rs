@@ -218,6 +218,7 @@ impl AndroidMedia3Player {
                     } else {
                         track.artist
                     },
+                    album: track.album,
                     duration_sec: (track.duration_sec > 0).then_some(track.duration_sec as u32),
                 });
             }

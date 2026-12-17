@@ -1,8 +1,16 @@
 package app.udeck.android.plugin
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.result.ActivityResult
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
@@ -181,117 +189,221 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Volatile
+    private var notificationPermissionRequested = false
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted || notificationPermissionRequested) return
+        notificationPermissionRequested = true
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                4202,
+            )
+        }
+    }
+
+    @Command
+    fun requestNotificationPermission(invoke: Invoke) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            invoke.resolve(JSObject().put("granted", true).put("requested", false))
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            activity,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            invoke.resolve(JSObject().put("granted", true).put("requested", false))
+            return
+        }
+        notificationPermissionRequested = true
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                4202,
+            )
+        }
+        invoke.resolve(JSObject().put("granted", false).put("requested", true))
+    }
+
+    @Command
+    fun batteryOptimizationStatus(invoke: Invoke) {
+        runCatching {
+            val pm = activity.getSystemService(PowerManager::class.java)
+            val ignoring = pm?.isIgnoringBatteryOptimizations(activity.packageName) ?: true
+            JSObject().put("ignoring", ignoring)
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun openBatterySettings(invoke: Invoke) {
+        runCatching {
+            val detailsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", activity.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val targetIntent = if (detailsIntent.resolveActivity(activity.packageManager) != null) {
+                detailsIntent
+            } else {
+                fallbackIntent
+            }
+            activity.startActivity(targetIntent)
+            JSObject().put("opened", true)
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
     @Command
     fun media3State(invoke: Invoke) {
-        runCatching { stateToJson(player.state()) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.state()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Queue(invoke: Invoke) {
-        runCatching {
-            val arr = JSArray()
-            for (item in player.queue()) {
-                arr.put(
-                    JSObject()
-                        .put("trackId", item.trackId)
-                        .put("path", item.path)
-                        .put("title", item.title)
-                        .put("artist", item.artist)
-                        .put("durationSec", item.durationSec),
-                )
-            }
-            JSObject().put("items", arr)
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching {
+                val arr = JSArray()
+                for (item in player.queue()) {
+                    arr.put(
+                        JSObject()
+                            .put("trackId", item.trackId)
+                            .put("path", item.path)
+                            .put("title", item.title)
+                            .put("artist", item.artist)
+                            .put("album", item.album)
+                            .put("durationSec", item.durationSec),
+                    )
+                }
+                JSObject().put("items", arr)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Play(invoke: Invoke) {
-        runCatching {
-            val args = invoke.getArgs()
-            val items = parseQueueItems(args.getJSONArray("items"))
-            val startIndex = args.optInt("startIndex", 0)
-            stateToJson(player.play(items, startIndex))
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching {
+                ensureNotificationPermission()
+                val args = invoke.getArgs()
+                val items = parseQueueItems(args.getJSONArray("items"))
+                val startIndex = args.optInt("startIndex", 0)
+                stateToJson(player.play(items, startIndex))
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Enqueue(invoke: Invoke) {
-        runCatching {
-            val items = parseQueueItems(invoke.getArgs().getJSONArray("items"))
-            stateToJson(player.enqueue(items))
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching {
+                val items = parseQueueItems(invoke.getArgs().getJSONArray("items"))
+                stateToJson(player.enqueue(items))
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Pause(invoke: Invoke) {
-        runCatching { stateToJson(player.pause()) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.pause()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Resume(invoke: Invoke) {
-        runCatching { stateToJson(player.resume()) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching {
+                ensureNotificationPermission()
+                stateToJson(player.resume())
+            }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Next(invoke: Invoke) {
-        runCatching { stateToJson(player.next()) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.next()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Prev(invoke: Invoke) {
-        runCatching { stateToJson(player.prev()) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.prev()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3Seek(invoke: Invoke) {
-        runCatching { stateToJson(player.seek(invoke.getArgs().getDouble("seconds"))) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.seek(invoke.getArgs().getDouble("seconds"))) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3SetVolume(invoke: Invoke) {
-        runCatching { stateToJson(player.setVolume(invoke.getArgs().getInt("volume"))) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.setVolume(invoke.getArgs().getInt("volume"))) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3SetOptions(invoke: Invoke) {
-        runCatching {
-            val args = invoke.getArgs()
-            val opts = NativePlayerOptions(
-                random = args.optBoolean("random", false),
-                repeat = args.optBoolean("repeat", false),
-                single = args.optBoolean("single", false),
-                consume = args.optBoolean("consume", false),
-            )
-            stateToJson(player.setOptions(opts))
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val opts = NativePlayerOptions(
+                    random = args.optBoolean("random", false),
+                    repeat = args.optBoolean("repeat", false),
+                    single = args.optBoolean("single", false),
+                    consume = args.optBoolean("consume", false),
+                )
+                stateToJson(player.setOptions(opts))
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3RemoveTrack(invoke: Invoke) {
-        runCatching {
-            stateToJson(player.removeTrack(invoke.getArgs().getString("trackId")))
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching {
+                stateToJson(player.removeTrack(invoke.getArgs().getString("trackId")))
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
     }
 
     @Command
     fun media3ClearQueue(invoke: Invoke) {
-        runCatching { stateToJson(player.clearQueue()) }
-            .onSuccess(invoke::resolve)
-            .onFailure { invoke.reject(it.message) }
+        thread {
+            runCatching { stateToJson(player.clearQueue()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { invoke.reject(it.message) }
+        }
     }
 
     private fun parseQueueItems(arr: org.json.JSONArray): List<NativeQueueItem> {
@@ -305,6 +417,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     path = obj.getString("path"),
                     title = obj.optString("title", "Sem título"),
                     artist = obj.optString("artist", "Desconhecido"),
+                    album = obj.optString("album", ""),
                     durationSec = duration,
                 ),
             )

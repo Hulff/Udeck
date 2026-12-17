@@ -339,6 +339,16 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       });
     },
 
+    async getIncompleteTagsCount() {
+      return tauriInvoke<number>("library_incomplete_tags_count");
+    },
+
+    async getTracksByIds(ids: string[]) {
+      if (ids.length === 0) return [];
+      const rows = await tauriInvoke<Array<Record<string, unknown>>>("library_tracks_by_ids", { ids });
+      return rows.map(mapTrackWithCover);
+    },
+
     async refreshLibrary() {
       await tauriInvoke("library_scan");
       return this.listLibrary();
@@ -760,6 +770,14 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async testMpdConnection() {
       return { ok: true, message: "OK" };
+    },
+
+    getBatteryOptimizationStatus() {
+      return tauriInvoke<boolean>("android_battery_optimization_status");
+    },
+
+    openBatterySettings() {
+      return tauriInvoke<boolean>("android_open_battery_settings");
     },
   };
 }

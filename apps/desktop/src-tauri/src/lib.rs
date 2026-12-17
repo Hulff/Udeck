@@ -129,6 +129,8 @@ pub fn run() {
             commands::library_list,
             commands::library_query,
             commands::library_track_ids,
+            commands::library_incomplete_tags_count,
+            commands::library_tracks_by_ids,
             commands::library_scan,
             commands::library_labels,
             commands::library_suggest_metadata,
@@ -183,6 +185,8 @@ pub fn run() {
             commands::duplicates_apply,
             commands::player_move_queue_item,
             commands::player_remove_queue_item,
+            commands::android_battery_optimization_status,
+            commands::android_open_battery_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")

@@ -1,14 +1,23 @@
 package app.udeck.android.plugin
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Binder
+import android.os.Build
 import android.os.IBinder
+import android.util.Log
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -17,6 +26,7 @@ data class NativeQueueItem(
     val path: String,
     val title: String,
     val artist: String,
+    val album: String = "",
     val durationSec: Long?,
 )
 
@@ -57,8 +67,23 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                "udeck_playback",
+                "Reprodução do Udeck",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        }
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId("udeck_playback")
+                .build(),
+        )
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -67,6 +92,7 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
         player.addListener(object : Player.Listener {
@@ -81,10 +107,44 @@ class PlaybackService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 emitState()
             }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                emitState()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                emitState()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                emitState()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.e("UdeckPlayback", "ExoPlayer error: ${error.errorCodeName}", error)
+                emitState()
+            }
         })
 
         exoPlayer = player
-        mediaSession = MediaSession.Builder(this, player).build()
+        val sessionBuilder = MediaSession.Builder(this, player)
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        if (launchIntent != null) {
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            sessionBuilder.setSessionActivity(pendingIntent)
+        }
+        val session = sessionBuilder.build()
+        mediaSession = session
+        addSession(session)
     }
 
     fun setStateListener(listener: (NativePlayerState) -> Unit) {
@@ -96,7 +156,7 @@ class PlaybackService : MediaSessionService() {
         val idx = player?.currentMediaItemIndex?.takeIf { it in queueItems.indices }
         val status = when {
             player == null -> "stopped"
-            player.isPlaying -> "playing"
+            player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) -> "playing"
             queueItems.isNotEmpty() && player.playbackState != Player.STATE_IDLE -> "paused"
             else -> "stopped"
         }
@@ -205,6 +265,7 @@ class PlaybackService : MediaSessionService() {
                 MediaMetadata.Builder()
                     .setTitle(item.title)
                     .setArtist(item.artist)
+                    .setAlbumTitle(item.album.ifBlank { null })
                     .build(),
             )
             .build()
@@ -216,8 +277,16 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = exoPlayer
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
         mediaSession?.run {
+            removeSession(this)
             player.release()
             release()
         }

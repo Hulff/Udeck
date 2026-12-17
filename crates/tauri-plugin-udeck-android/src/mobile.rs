@@ -1,7 +1,8 @@
 use serde::de::DeserializeOwned;
 use tauri::{
+    ipc::{Channel, InvokeResponseBody},
     plugin::{PluginApi, PluginHandle},
-    AppHandle, Runtime,
+    AppHandle, Emitter, Runtime,
 };
 
 use crate::models::*;
@@ -180,5 +181,44 @@ impl<R: Runtime> UdeckAndroid<R> {
             .run_mobile_plugin_async("media3ClearQueue", serde_json::json!({}))
             .await
             .map_err(|e| e.to_string())
+    }
+
+    pub async fn battery_optimization_status(&self) -> Result<bool, String> {
+        let res: BatteryOptimizationStatusResponse = self
+            .0
+            .run_mobile_plugin_async("batteryOptimizationStatus", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(res.ignoring)
+    }
+
+    pub async fn open_battery_settings(&self) -> Result<bool, String> {
+        let res: OpenBatterySettingsResponse = self
+            .0
+            .run_mobile_plugin_async("openBatterySettings", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(res.opened)
+    }
+
+    pub async fn bridge_event(&self, app: AppHandle<R>, event_name: &'static str) {
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
+                    let _ = app.emit(event_name, val);
+                }
+            }
+            Ok(())
+        });
+        let _: Result<serde_json::Value, _> = self
+            .0
+            .run_mobile_plugin_async(
+                "registerListener",
+                serde_json::json!({
+                    "event": event_name,
+                    "handler": channel,
+                }),
+            )
+            .await;
     }
 }
