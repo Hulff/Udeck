@@ -28,6 +28,7 @@ jobs:
       - name: Gate
         run: |
           cargo test -p udeck-core
+          cargo test -p tauri-plugin-udeck-android
           cargo test -p udeck-desktop
           pnpm test:tokens
           pnpm test:contracts
@@ -54,6 +55,7 @@ jobs:
         shell: bash
         run: |
           cargo test -p udeck-core
+          cargo test -p tauri-plugin-udeck-android
           cargo test -p udeck-desktop
           pnpm test:tokens
           pnpm test:contracts

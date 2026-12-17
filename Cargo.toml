@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/udeck-core",
+    "crates/tauri-plugin-udeck-android",
     "apps/desktop/src-tauri",
 ]
 resolver = "2"

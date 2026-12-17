@@ -390,3 +390,22 @@ pub async fn llm_status(state: State<'_, CoreState>) -> Result<LlmStatus, String
 pub async fn llm_unload(state: State<'_, CoreState>) -> Result<(), String> {
     state.llm.unload().await.map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub async fn pick_music_folder(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        let res = app.udeck_android().saf_pick_folder().await?;
+        Ok(res.tree_uri)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(Some(state.config.music_dir.to_string_lossy().to_string()))
+    }
+}

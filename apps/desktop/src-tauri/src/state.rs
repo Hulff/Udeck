@@ -1,12 +1,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[cfg(not(target_os = "android"))]
 use udeck_core::adapters::FsStorage;
 use udeck_core::capabilities::RuntimeCapabilities;
 use udeck_core::config::AppConfig;
 use udeck_core::db::Database;
 use udeck_core::jobs::JobManager;
-use udeck_core::ports::{Downloader, LlmEngine, NoopLlmEngine, Player};
+use udeck_core::ports::{Downloader, LlmEngine, NoopLlmEngine, Player, Storage};
+
+#[cfg(target_os = "android")]
+use tauri::{AppHandle, Wry};
+
+#[cfg(target_os = "android")]
+use crate::android_adapters::{AndroidMedia3Player, AndroidSafStorage, AndroidYtdlpDownloader};
 
 #[cfg(not(target_os = "android"))]
 use udeck_core::adapters::{
@@ -23,7 +30,7 @@ pub struct CoreState {
     pub config: AppConfig,
     pub capabilities: RuntimeCapabilities,
     pub db: Arc<Database>,
-    pub storage: Arc<FsStorage>,
+    pub storage: Arc<dyn Storage>,
     pub jobs: Arc<JobManager>,
     pub player: Arc<dyn Player>,
     #[cfg(not(target_os = "android"))]
@@ -37,11 +44,12 @@ pub struct CoreState {
 }
 
 impl CoreState {
+    #[cfg(not(target_os = "android"))]
     pub fn bootstrap(data_dir: PathBuf, music_dir: PathBuf) -> Result<Self, String> {
         let config = AppConfig::new(data_dir, music_dir);
         config.ensure_dirs().map_err(|e| e.to_string())?;
         let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
-        let storage = Arc::new(FsStorage);
+        let storage: Arc<dyn Storage> = Arc::new(FsStorage);
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
 
         #[cfg(target_os = "linux")]
@@ -103,9 +111,6 @@ impl CoreState {
             .map_err(|e| e.to_string())?,
         );
 
-        #[cfg(target_os = "android")]
-        let llm: Arc<dyn LlmEngine> = Arc::new(NoopLlmEngine);
-
         // Keep NoopLlmEngine referenced for Android/fallback paths
         let _noop_marker: fn() -> NoopLlmEngine = NoopLlmEngine::default;
         let _ = _noop_marker;
@@ -117,12 +122,38 @@ impl CoreState {
             storage,
             jobs,
             player,
-            #[cfg(not(target_os = "android"))]
             native_player,
-            #[cfg(not(target_os = "android"))]
             switchable_player,
             #[cfg(target_os = "linux")]
             mpris_coordinator,
+            downloader,
+            llm,
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn bootstrap_android(
+        app: AppHandle<Wry>,
+        data_dir: PathBuf,
+        music_dir: PathBuf,
+    ) -> Result<Self, String> {
+        let config = AppConfig::new(data_dir, music_dir);
+        config.ensure_dirs().map_err(|e| e.to_string())?;
+        let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
+        let storage: Arc<dyn Storage> = Arc::new(AndroidSafStorage::new(app.clone()));
+        let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
+        let capabilities = RuntimeCapabilities::android();
+        let player: Arc<dyn Player> = Arc::new(AndroidMedia3Player::new(app.clone(), Arc::clone(&db)));
+        let downloader: Arc<dyn Downloader> = Arc::new(AndroidYtdlpDownloader::new(app));
+        let llm: Arc<dyn LlmEngine> = Arc::new(NoopLlmEngine);
+
+        Ok(Self {
+            config,
+            capabilities,
+            db,
+            storage,
+            jobs,
+            player,
             downloader,
             llm,
         })

@@ -1,0 +1,330 @@
+package app.udeck.android.plugin
+
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.result.ActivityResult
+import app.tauri.annotation.ActivityCallback
+import app.tauri.annotation.Command
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import kotlin.concurrent.thread
+
+@TauriPlugin
+class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
+    private val saf by lazy { SafStorage(activity.applicationContext) }
+    private val downloader by lazy { YtdlpDownloader(activity.applicationContext) }
+    private val player by lazy {
+        Media3Player(activity.applicationContext) { state ->
+            trigger("player:event", stateToJson(state))
+        }
+    }
+
+    @Command
+    fun safPickFolder(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
+        }
+        startActivityForResult(invoke, intent, "onFolderPicked")
+    }
+
+    @ActivityCallback
+    private fun onFolderPicked(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            saf.savePersistedTreeUri(uri)
+            invoke.resolve(JSObject().put("treeUri", uri.toString()))
+        } else {
+            invoke.resolve(JSObject().put("treeUri", saf.persistedTreeUri()))
+        }
+    }
+
+    @Command
+    fun safListAudioFiles(invoke: Invoke) {
+        thread {
+            runCatching {
+                val rootTreeUri = invoke.getArgs().getString("rootTreeUri")
+                val entries = saf.listAudioFiles(rootTreeUri)
+                val arr = JSArray()
+                for (entry in entries) {
+                    arr.put(
+                        JSObject()
+                            .put("path", entry.path)
+                            .put("name", entry.name)
+                            .put("sizeBytes", entry.sizeBytes)
+                            .put("modifiedMs", entry.modifiedMs),
+                    )
+                }
+                JSObject().put("entries", arr)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun safReadBytes(invoke: Invoke) {
+        thread {
+            runCatching {
+                val fileUri = invoke.getArgs().getString("fileUri")
+                JSObject().put("base64", saf.readBytesBase64(fileUri))
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun safWriteBytes(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                saf.writeBytesBase64(args.getString("fileUri"), args.getString("base64"))
+                JSObject()
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun safMoveToTrash(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val trashed = saf.moveToTrash(args.getString("rootTreeUri"), args.getString("fileUri"))
+                JSObject().put("trashedUri", trashed)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun safRestoreFromTrash(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                saf.restoreFromTrash(args.getString("rootTreeUri"), args.getString("trashedUri"))
+                JSObject()
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun ytdlpSearch(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val candidates = downloader.search(
+                    args.getString("query"),
+                    args.optInt("limit", 5),
+                )
+                val arr = JSArray()
+                for (c in candidates) {
+                    arr.put(
+                        JSObject()
+                            .put("candidateId", c.candidateId)
+                            .put("title", c.title)
+                            .put("artist", c.artist)
+                            .put("durationSec", c.durationSec),
+                    )
+                }
+                JSObject().put("candidates", arr)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun ytdlpDownload(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val res = downloader.downloadToSaf(
+                    queryOrUrl = args.getString("query"),
+                    candidateId = args.getString("candidateId"),
+                    outputTreeUri = args.getString("outputTreeUri"),
+                    format = args.optString("format", "m4a"),
+                    title = args.optString("title", "").ifBlank { null },
+                ) { jobId, percent, stage ->
+                    trigger(
+                        "downloads:event",
+                        JSObject()
+                            .put("jobId", jobId)
+                            .put("percent", percent)
+                            .put("stage", stage),
+                    )
+                }
+                JSObject()
+                    .put("jobId", res.jobId)
+                    .put("stage", res.stage)
+                    .put("percent", res.percent)
+                    .put("outputPath", res.outputPath)
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun ytdlpPreview(invoke: Invoke) {
+        thread {
+            runCatching {
+                val candidateId = invoke.getArgs().getString("candidateId")
+                JSObject().put("base64", downloader.previewAudioBase64(candidateId))
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun ytdlpUpdate(invoke: Invoke) {
+        thread {
+            runCatching {
+                JSObject().put("status", downloader.updateRuntime())
+            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }
+    }
+
+    @Command
+    fun media3State(invoke: Invoke) {
+        runCatching { stateToJson(player.state()) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Queue(invoke: Invoke) {
+        runCatching {
+            val arr = JSArray()
+            for (item in player.queue()) {
+                arr.put(
+                    JSObject()
+                        .put("trackId", item.trackId)
+                        .put("path", item.path)
+                        .put("title", item.title)
+                        .put("artist", item.artist)
+                        .put("durationSec", item.durationSec),
+                )
+            }
+            JSObject().put("items", arr)
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Play(invoke: Invoke) {
+        runCatching {
+            val args = invoke.getArgs()
+            val items = parseQueueItems(args.getJSONArray("items"))
+            val startIndex = args.optInt("startIndex", 0)
+            stateToJson(player.play(items, startIndex))
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Enqueue(invoke: Invoke) {
+        runCatching {
+            val items = parseQueueItems(invoke.getArgs().getJSONArray("items"))
+            stateToJson(player.enqueue(items))
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Pause(invoke: Invoke) {
+        runCatching { stateToJson(player.pause()) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Resume(invoke: Invoke) {
+        runCatching { stateToJson(player.resume()) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Next(invoke: Invoke) {
+        runCatching { stateToJson(player.next()) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Prev(invoke: Invoke) {
+        runCatching { stateToJson(player.prev()) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3Seek(invoke: Invoke) {
+        runCatching { stateToJson(player.seek(invoke.getArgs().getDouble("seconds"))) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3SetVolume(invoke: Invoke) {
+        runCatching { stateToJson(player.setVolume(invoke.getArgs().getInt("volume"))) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3SetOptions(invoke: Invoke) {
+        runCatching {
+            val args = invoke.getArgs()
+            val opts = NativePlayerOptions(
+                random = args.optBoolean("random", false),
+                repeat = args.optBoolean("repeat", false),
+                single = args.optBoolean("single", false),
+                consume = args.optBoolean("consume", false),
+            )
+            stateToJson(player.setOptions(opts))
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3RemoveTrack(invoke: Invoke) {
+        runCatching {
+            stateToJson(player.removeTrack(invoke.getArgs().getString("trackId")))
+        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+    }
+
+    @Command
+    fun media3ClearQueue(invoke: Invoke) {
+        runCatching { stateToJson(player.clearQueue()) }
+            .onSuccess(invoke::resolve)
+            .onFailure { invoke.reject(it.message) }
+    }
+
+    private fun parseQueueItems(arr: org.json.JSONArray): List<NativeQueueItem> {
+        val out = mutableListOf<NativeQueueItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val duration = if (obj.isNull("durationSec")) null else obj.optLong("durationSec")
+            out.add(
+                NativeQueueItem(
+                    trackId = obj.getString("trackId"),
+                    path = obj.getString("path"),
+                    title = obj.optString("title", "Sem título"),
+                    artist = obj.optString("artist", "Desconhecido"),
+                    durationSec = duration,
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun stateToJson(state: NativePlayerState): JSObject {
+        val opts = JSObject()
+            .put("random", state.options.random)
+            .put("repeat", state.options.repeat)
+            .put("single", state.options.single)
+            .put("consume", state.options.consume)
+        return JSObject()
+            .put("status", state.status)
+            .put("currentTrackId", state.currentTrackId)
+            .put("queuePosition", state.queuePosition)
+            .put("elapsedSec", state.elapsedSec)
+            .put("durationSec", state.durationSec)
+            .put("volume", state.volume)
+            .put("options", opts)
+    }
+}

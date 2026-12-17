@@ -4024,6 +4024,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-udeck-android"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+]
+
+[[package]]
 name = "tauri-runtime"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4449,11 +4458,14 @@ dependencies = [
 name = "udeck-desktop"
 version = "3.0.0"
 dependencies = [
+ "async-trait",
+ "base64 0.22.1",
  "http",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "tauri-plugin-udeck-android",
  "tokio",
  "udeck-core",
 ]

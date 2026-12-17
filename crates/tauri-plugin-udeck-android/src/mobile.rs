@@ -1,0 +1,184 @@
+use serde::de::DeserializeOwned;
+use tauri::{
+    plugin::{PluginApi, PluginHandle},
+    AppHandle, Runtime,
+};
+
+use crate::models::*;
+
+pub fn init<R: Runtime, C: DeserializeOwned>(
+    _app: &AppHandle<R>,
+    api: PluginApi<R, C>,
+) -> Result<UdeckAndroid<R>, Box<dyn std::error::Error>> {
+    let handle = api.register_android_plugin("app.udeck.android.plugin", "UdeckAndroidPlugin")?;
+    Ok(UdeckAndroid(handle))
+}
+
+pub struct UdeckAndroid<R: Runtime>(PluginHandle<R>);
+
+impl<R: Runtime> UdeckAndroid<R> {
+    pub async fn saf_pick_folder(&self) -> Result<SafPickFolderResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safPickFolder", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn saf_list_audio_files(&self, req: SafListRequest) -> Result<SafListResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safListAudioFiles", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn saf_read_bytes(&self, req: SafReadRequest) -> Result<SafReadResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safReadBytes", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn saf_write_bytes(&self, req: SafWriteRequest) -> Result<(), String> {
+        let _: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("safWriteBytes", req)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub async fn saf_move_to_trash(&self, req: SafMoveRequest) -> Result<SafMoveResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safMoveToTrash", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn saf_restore_from_trash(&self, req: SafRestoreRequest) -> Result<(), String> {
+        let _: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("safRestoreFromTrash", req)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub async fn ytdlp_search(&self, req: YtdlpSearchRequest) -> Result<YtdlpSearchResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpSearch", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_download(&self, req: YtdlpDownloadRequest) -> Result<YtdlpDownloadResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpDownload", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_preview(&self, req: YtdlpPreviewRequest) -> Result<YtdlpPreviewResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpPreview", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_update(&self) -> Result<YtdlpUpdateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpUpdate", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_state(&self) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3State", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_queue(&self) -> Result<Media3QueueResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Queue", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_play(&self, req: Media3PlayRequest) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Play", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_enqueue(&self, req: Media3EnqueueRequest) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Enqueue", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_pause(&self) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Pause", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_resume(&self) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Resume", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_next(&self) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Next", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_prev(&self) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Prev", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_seek(&self, req: Media3SeekRequest) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3Seek", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_set_volume(&self, req: Media3VolumeRequest) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3SetVolume", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_set_options(&self, req: Media3OptionsRequest) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3SetOptions", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_remove_track(&self, req: Media3RemoveTrackRequest) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3RemoveTrack", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_clear_queue(&self) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3ClearQueue", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
