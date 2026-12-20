@@ -47,8 +47,10 @@ async function resolveDownloadUrl(item) {
     return { url: item.url, label: item.url };
   }
   if (item.githubRelease) {
-    const { repo, assetRegex } = item.githubRelease;
-    const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+    const { repo, assetRegex, tag } = item.githubRelease;
+    const apiUrl = tag
+      ? `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`
+      : `https://api.github.com/repos/${repo}/releases/latest`;
     const resp = await fetch(apiUrl, { headers: buildGithubHeaders() });
     if (!resp.ok) {
       throw new Error(`GitHub release lookup failed (${resp.status}) for ${repo}`);

@@ -44,6 +44,7 @@
           "filename": "llama-server",
           "githubRelease": {
             "repo": "ggml-org/llama.cpp",
+            "tag": "b13526",
             "assetRegex": "^llama-b.*-bin-ubuntu-x64\\.tar\\.gz$"
           },
           "archiveExtract": "llama-server",
@@ -99,6 +100,7 @@
           "filename": "llama-server.exe",
           "githubRelease": {
             "repo": "ggml-org/llama.cpp",
+            "tag": "b13526",
             "assetRegex": "^llama-b.*-bin-win-cpu-x64\\.zip$"
           },
           "archiveExtract": "llama-server.exe",
