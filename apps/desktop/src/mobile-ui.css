@@ -81,10 +81,185 @@
 .mobile-full-player-header {
   padding-top: max(4px, env(safe-area-inset-top));
   min-height: calc(56px + env(safe-area-inset-top));
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 60ms,
+    opacity 240ms ease 60ms;
 }
 
 .mobile-full-player-body {
-  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+/* Picture-Disc & Tonearm */
+.mp-disc-spin {
+  animation: mobile-vinyl-rotate 9s linear infinite;
+  will-change: transform;
+}
+
+.mp-tonearm {
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.mp-disc-stage {
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* Inline expandable metadata drawer */
+.mp-meta-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.mp-meta-drawer.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.mp-meta-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 3D Vinyl Queue Shelf */
+.vq-shelf {
+  perspective: 720px;
+}
+
+.vq-rail {
+  scroll-snap-type: x mandatory;
+  padding-inline: calc(50% - 42px);
+  padding-top: 46px;
+  padding-bottom: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.vq-rail.no-snap {
+  scroll-snap-type: none;
+}
+
+.vq-slot {
+  scroll-snap-align: center;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+  transition: transform 80ms linear, opacity 80ms linear;
+}
+
+.vq-vinyl {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.shelf-ledge {
+  height: 2px;
+  width: 100%;
+  background: var(--color-border-strong);
+  border-radius: 9999px;
+  opacity: 0.7;
+}
+
+.shelf-center-tick {
+  width: 18px;
+  height: 3px;
+  margin: 3px auto 0;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  opacity: 0.85;
+}
+
+/* Focus Mode Choreography (GPU: only transform and opacity) */
+.mp-metadata {
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1) 60ms,
+    opacity 240ms ease 60ms;
+}
+
+.mp-waveform {
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1) 85ms,
+    opacity 240ms ease 85ms;
+}
+
+.mp-transport {
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1) 110ms,
+    opacity 240ms ease 110ms;
+}
+
+.mp-queue-shelf {
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1) 130ms,
+    opacity 240ms ease 130ms;
+}
+
+.mp-focus-caption {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  transition:
+    opacity 200ms ease 0ms,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms;
+}
+
+.mobile-full-player.is-idle-focus .mobile-full-player-header {
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, -18px, 0);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    opacity 240ms ease 0ms;
+}
+
+.mobile-full-player.is-idle-focus .mp-metadata {
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
+    opacity 200ms ease 0ms;
+}
+
+.mobile-full-player.is-idle-focus .mp-waveform {
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 22px, 0);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 30ms,
+    opacity 220ms ease 30ms;
+}
+
+.mobile-full-player.is-idle-focus .mp-transport {
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 26px, 0);
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1) 50ms,
+    opacity 240ms ease 50ms;
+}
+
+.mobile-full-player.is-idle-focus .mp-queue-shelf {
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 30px, 0);
+  transition:
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1) 70ms,
+    opacity 260ms ease 70ms;
+}
+
+.mobile-full-player.is-idle-focus .mp-disc-stage {
+  transform: translate3d(0, var(--focus-disc-dy, 48px), 0) scale(1.18);
+}
+
+.mobile-full-player.is-idle-focus .mp-focus-caption {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 440ms ease 160ms,
+    transform 440ms cubic-bezier(0.22, 1, 0.36, 1) 160ms;
 }
 
 @media (max-width: 767px) {
@@ -305,10 +480,81 @@
   .udeck-wave-playing .uwave-bar {
     animation: none !important;
   }
+
+  .conversation,
+  .messages,
+  .messages > *,
+  .messages .glass-card,
+  .messages .results-panel,
+  .messages .result-card,
+  .messages .album-opt,
+  .messages .plan-card,
+  .plan-modal,
+  .plan-track,
+  .user-bubble {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-x: hidden;
+  }
+
+  .messages .result-info {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .messages .glass-card p,
+  .user-bubble {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .result-card .similar,
+  .plan-track-title,
+  .plan-track .text-text,
+  [data-testid^="batch-outcome-"] p,
+  [data-testid^="batch-outcome-"] > div > span {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .result-card .similar::-webkit-scrollbar,
+  .plan-track-title::-webkit-scrollbar,
+  .plan-track .text-text::-webkit-scrollbar,
+  [data-testid^="batch-outcome-"] p::-webkit-scrollbar,
+  [data-testid^="batch-outcome-"] > div > span::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .mobile-full-player,
+  .mobile-full-player-header,
+  .mp-disc-stage,
+  .mp-disc-spin,
+  .mp-tonearm,
+  .mp-meta-drawer,
+  .mp-metadata,
+  .mp-waveform,
+  .mp-transport,
+  .mp-queue-shelf,
+  .mp-focus-caption,
+  .vq-slot,
+  .vq-vinyl,
   .mobile-mini-player,
   .mobile-bottom-nav,
   .mobile-track-row,

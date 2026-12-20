@@ -1,0 +1,376 @@
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import type { MouseEvent, WheelEvent } from "react";
+import { Disc3 } from "lucide-react";
+import { cn } from "../../../lib/cn";
+import type { QueueItemInput } from "../../../lib/playbackClock";
+import { CoverImage } from "../../CoverImage";
+
+const SLOT_W = 68;
+
+export interface VinylQueueShelfProps {
+  queue: QueueItemInput[];
+  curIdx: number;
+  isPlaying: boolean;
+  consume: boolean;
+  resolveCoverRef?: (item: QueueItemInput) => string | null;
+  onTogglePlayPause: () => void;
+  onPlayIndex: (index: number) => void;
+  onToggleConsume: () => void;
+  onClearQueue: () => void;
+}
+
+export const VinylQueueShelf = memo(function VinylQueueShelf({
+  queue,
+  curIdx,
+  isPlaying,
+  consume,
+  resolveCoverRef,
+  onTogglePlayPause,
+  onPlayIndex,
+  onToggleConsume,
+  onClearQueue,
+}: VinylQueueShelfProps) {
+  const safeCurIdx = queue.length === 0 ? -1 : curIdx >= 0 && curIdx < queue.length ? curIdx : 0;
+  const [focusedIdx, setFocusedIdx] = useState<number>(() => Math.max(0, safeCurIdx));
+  const [isMouseDragging, setIsMouseDragging] = useState(false);
+
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const slotRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const vinylRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const rafRef = useRef<number | null>(null);
+  const focusedIdxRef = useRef(focusedIdx);
+  focusedIdxRef.current = focusedIdx;
+
+  const dragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+
+  const apply3DTransforms = useCallback(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const railCenter = rail.scrollLeft + rail.clientWidth / 2;
+    let bestIdx = focusedIdxRef.current;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const slot = slotRefs.current[i];
+      if (!slot) continue;
+      const slotCenter = slot.offsetLeft + slot.offsetWidth / 2;
+      const d = (slotCenter - railCenter) / SLOT_W;
+      const absD = Math.abs(d);
+
+      if (absD < bestDist) {
+        bestDist = absD;
+        bestIdx = i;
+      }
+
+      const isCentered = absD < 0.48;
+      const isPlayingItem = i === safeCurIdx;
+      const isPlayed = safeCurIdx >= 0 && i < safeCurIdx;
+
+      let rotateY = 0;
+      let scale = 1.15;
+      let translateY = -14;
+      let translateX = 0;
+      let zIndex = 20;
+      let opacity = 1;
+
+      if (!isCentered) {
+        rotateY = Math.max(-38, Math.min(38, -d * 18));
+        scale = Math.max(0.76, 0.94 - absD * 0.12);
+        translateY = 0;
+        translateX = -Math.sign(d) * Math.min(10, absD * 4);
+        zIndex = Math.max(1, 18 - Math.round(absD * 3));
+        opacity = Math.max(0.42, 1 - absD * 0.18);
+        if (isPlayed) {
+          opacity *= 0.78;
+        }
+      }
+
+      slot.style.transform = `translate3d(${translateX.toFixed(1)}px, ${translateY}px, 0) scale(${scale.toFixed(3)}) rotateY(${rotateY.toFixed(1)}deg)`;
+      slot.style.zIndex = String(zIndex);
+      slot.style.opacity = opacity.toFixed(2);
+
+      const vinyl = vinylRefs.current[i];
+      if (vinyl) {
+        const vinylY = isCentered ? (isPlayingItem ? -25 : -22) : isPlayingItem ? -16 : 0;
+        vinyl.style.transform = `translate3d(0, ${vinylY}px, 0)`;
+      }
+    }
+
+    if (queue.length > 0 && bestIdx !== focusedIdxRef.current) {
+      focusedIdxRef.current = bestIdx;
+      setFocusedIdx(bestIdx);
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(4);
+      }
+    }
+  }, [queue.length, safeCurIdx]);
+
+  const scheduleTransformUpdate = useCallback(() => {
+    if (rafRef.current !== null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      apply3DTransforms();
+    });
+  }, [apply3DTransforms]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  const scrollToIndex = useCallback((idx: number, smooth = true) => {
+    const rail = railRef.current;
+    if (!rail || idx < 0) return;
+    const slot = slotRefs.current[idx];
+    const targetLeft = slot
+      ? slot.offsetLeft + slot.offsetWidth / 2 - rail.clientWidth / 2
+      : idx * SLOT_W;
+    rail.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: smooth ? "smooth" : "auto",
+    });
+  }, []);
+
+  // Clamp focusedIdx when queue shrinks
+  useEffect(() => {
+    if (queue.length === 0) {
+      setFocusedIdx(0);
+      return;
+    }
+    setFocusedIdx((prev) => Math.min(prev, queue.length - 1));
+  }, [queue.length]);
+
+  // Center on current playing track when track changes
+  useEffect(() => {
+    if (safeCurIdx < 0) return;
+    setFocusedIdx(safeCurIdx);
+    focusedIdxRef.current = safeCurIdx;
+    const id = window.requestAnimationFrame(() => {
+      scrollToIndex(safeCurIdx, true);
+      apply3DTransforms();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [safeCurIdx, scrollToIndex, apply3DTransforms]);
+
+  useEffect(() => {
+    apply3DTransforms();
+  }, [queue, apply3DTransforms]);
+
+  const handleMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !railRef.current) return;
+    dragStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: railRef.current.scrollLeft,
+      moved: false,
+    };
+    setIsMouseDragging(true);
+  };
+
+  useEffect(() => {
+    if (!isMouseDragging) return;
+    const onMove = (e: globalThis.MouseEvent) => {
+      const rail = railRef.current;
+      if (!rail || !dragStateRef.current.active) return;
+      const dx = e.clientX - dragStateRef.current.startX;
+      if (Math.abs(dx) > 4) {
+        dragStateRef.current.moved = true;
+      }
+      rail.scrollLeft = dragStateRef.current.startScrollLeft - dx;
+      scheduleTransformUpdate();
+    };
+    const onUp = () => {
+      dragStateRef.current.active = false;
+      setIsMouseDragging(false);
+      scrollToIndex(focusedIdxRef.current, true);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [isMouseDragging, scheduleTransformUpdate, scrollToIndex]);
+
+  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
+    const rail = railRef.current;
+    if (!rail) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      rail.scrollLeft += e.deltaY;
+      scheduleTransformUpdate();
+    }
+  };
+
+  return (
+    <section className="mp-queue-shelf flex w-full flex-col gap-1.5" aria-label="Fila de reprodução">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-text">
+          <Disc3 size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+          <span className="truncate tabular-nums">
+            {queue.length > 0 ? `${safeCurIdx + 1}/${queue.length}` : "0/0"}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {queue.length > 0 && focusedIdx !== safeCurIdx && (
+            <button
+              type="button"
+              onClick={() => scrollToIndex(safeCurIdx, true)}
+              className="inline-flex h-[25px] items-center rounded-full border border-border-strong bg-surface-raised px-2.5 text-[10.5px] font-medium text-text"
+            >
+              Atual
+            </button>
+          )}
+          <button
+            type="button"
+            aria-pressed={consume}
+            onClick={onToggleConsume}
+            className={cn(
+              "inline-flex h-[25px] items-center rounded-full border px-2.5 text-[10.5px] font-medium",
+              consume
+                ? "border-accent bg-surface-raised text-text"
+                : "border-border bg-surface text-text-muted",
+            )}
+          >
+            Consumir
+          </button>
+          {queue.length > 1 && (
+            <button
+              type="button"
+              onClick={onClearQueue}
+              className="inline-flex h-[25px] items-center rounded-full border border-border bg-surface px-2.5 text-[10.5px] font-medium text-text-muted hover:text-text"
+            >
+              Limpar
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 3D Vinyl Shelf */}
+      {queue.length === 0 ? (
+        <div className="grid h-[86px] place-items-center rounded-[12px] border border-border bg-surface text-[12px] text-text-muted">
+          Fila vazia
+        </div>
+      ) : (
+        <div className="vq-shelf relative pb-1">
+          <div
+            ref={railRef}
+            onScroll={scheduleTransformUpdate}
+            onMouseDown={handleMouseDown}
+            onWheel={handleWheel}
+            className={cn(
+              "vq-rail no-scrollbar flex items-end overflow-x-auto select-none",
+              isMouseDragging && "no-snap cursor-grabbing",
+            )}
+          >
+            {queue.map((item, idx) => {
+              const isCurrent = idx === safeCurIdx;
+              const coverSrc = resolveCoverRef ? resolveCoverRef(item) : null;
+              return (
+                <div
+                  key={`${item.trackId ?? item.title}-${idx}`}
+                  ref={(el) => {
+                    slotRefs.current[idx] = el;
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${idx + 1}. ${item.title} — ${item.artist}`}
+                  onClick={() => {
+                    if (dragStateRef.current.moved) {
+                      dragStateRef.current.moved = false;
+                      return;
+                    }
+                    if (idx !== focusedIdx) {
+                      scrollToIndex(idx, true);
+                    } else if (isCurrent) {
+                      onTogglePlayPause();
+                    } else {
+                      onPlayIndex(idx);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (isCurrent) onTogglePlayPause();
+                      else onPlayIndex(idx);
+                    }
+                  }}
+                  className="vq-slot relative flex h-[64px] w-[68px] shrink-0 cursor-pointer items-center justify-center"
+                >
+                  {/* Peeking inner vinyl disc with full-bleed cover */}
+                  <span
+                    ref={(el) => {
+                      vinylRefs.current[idx] = el;
+                    }}
+                    aria-hidden="true"
+                    className="vq-vinyl pointer-events-none absolute top-1 left-1/2 -ml-[26px] h-[52px] w-[52px] overflow-hidden rounded-full border border-border-strong bg-surface"
+                    style={{ clipPath: "circle(50% at 50% 50%)" }}
+                  >
+                    <span
+                      className={cn(
+                        "relative block h-full w-full rounded-full",
+                        isCurrent && isPlaying && "mp-disc-spin",
+                      )}
+                    >
+                      <CoverImage
+                        src={coverSrc}
+                        alt=""
+                        className="absolute inset-0 h-full w-full scale-[1.03] object-cover"
+                        fallback={null}
+                      />
+                      <span
+                        className="pointer-events-none absolute inset-0 rounded-full"
+                        style={{
+                          background:
+                            "repeating-radial-gradient(circle at center, rgba(0,0,0,0.16) 0px, rgba(0,0,0,0.16) 1.5px, transparent 2.5px, transparent 4.5px)",
+                        }}
+                      />
+                    </span>
+                    <span className="pointer-events-none absolute top-1/2 left-1/2 z-10 h-[8px] w-[8px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-bg" />
+                  </span>
+
+                  {/* Album sleeve */}
+                  <div
+                    className={cn(
+                      "relative z-10 h-[58px] w-[58px] overflow-hidden rounded-[8px] border bg-surface",
+                      isCurrent ? "border-accent" : "border-border-strong",
+                    )}
+                  >
+                    <CoverImage
+                      src={coverSrc}
+                      alt=""
+                      className="absolute inset-0 h-full w-full object-cover"
+                      fallback={
+                        <div className="grid h-full w-full place-items-center text-text-muted">
+                          <Disc3 size={22} aria-hidden="true" />
+                        </div>
+                      }
+                    />
+                    {isCurrent && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1 right-1 h-2 w-2 rounded-full bg-accent"
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="shelf-ledge" aria-hidden="true" />
+          <div className="shelf-center-tick" aria-hidden="true" />
+        </div>
+      )}
+    </section>
+  );
+});

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -105,6 +106,7 @@ import { MobileHeader, type MobileHeaderAction } from "./components/mobile/Mobil
 import { MobileQueueSheet } from "./components/mobile/MobileQueueSheet";
 import { partitionDuplicateEnqueueIds } from "./lib/queueHelpers";
 import { PlayerPod } from "./components/mobile/PlayerPod";
+import { ScanProgressCard } from "./components/ScanProgressCard";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
@@ -1735,6 +1737,11 @@ export function App({
       }
     }
 
+    if (plan.type === "download" || plan.type === "retry") {
+      setPlan(null);
+      void navigate("downloads");
+    }
+
     setBusy(true);
     try {
       let summary = "Plano confirmado";
@@ -1871,6 +1878,9 @@ export function App({
         setDownloadJobs((current) =>
           [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
         );
+        if (job.status === "done" || String(job.status) === "completed") {
+          setLibraryRefreshSignal((n) => n + 1);
+        }
         if (targetReplace) {
           setReplaceTarget(null);
         }
@@ -3592,11 +3602,12 @@ export function App({
 
   async function confirmAlbumPlan() {
     if (!albumPlan) return;
-    if (albumPlan.messageId && albumPlan.requestId) {
+    const currentPlan = albumPlan;
+    if (currentPlan.messageId && currentPlan.requestId) {
       const targetMsg = messagesRef.current.find(
-        (m): m is AppChatMessage => m.id === albumPlan.messageId && m.role === "app",
+        (m): m is AppChatMessage => m.id === currentPlan.messageId && m.role === "app",
       );
-      if (!targetMsg || targetMsg.requestId !== albumPlan.requestId || targetMsg.status !== "pending") {
+      if (!targetMsg || targetMsg.requestId !== currentPlan.requestId || targetMsg.status !== "pending") {
         setAlbumPlan(null);
         notify.info({
           id: "plan:stale-album",
@@ -3607,11 +3618,13 @@ export function App({
       }
     }
 
+    setAlbumPlan(null);
+    void navigate("downloads");
     setBusy(true);
     try {
       const res = await engine.confirmAlbum({
-        plan_id: albumPlan.plan.plan_id,
-        selected_positions: albumPlan.selectedPositions,
+        plan_id: currentPlan.plan.plan_id,
+        selected_positions: currentPlan.selectedPositions,
         audio_format: preferredFormat,
         chat_id: activeChatIdRef.current,
       });
@@ -3622,8 +3635,8 @@ export function App({
           .slice(0, 40);
       });
       const summary = `Baixando ${res.album_title} · ${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"}`;
-      if (albumPlan.messageId && albumPlan.requestId) {
-        updateAppMessage(albumPlan.messageId, albumPlan.requestId, (msg) => ({
+      if (currentPlan.messageId && currentPlan.requestId) {
+        updateAppMessage(currentPlan.messageId, currentPlan.requestId, (msg) => ({
           ...msg,
           status: "confirmed",
           collapsed: true,
@@ -3635,13 +3648,12 @@ export function App({
           artistFuzzyFallback: undefined,
         }));
       }
-      setAlbumPlan(null);
       notify.success({
         title: "Álbum na fila",
         description: `${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"} · ${res.album_title}`,
       });
     } catch (error) {
-      reportFailure("Não foi possível iniciar o lote", error, () => void confirmAlbumPlan());
+      reportFailure("Não foi possível iniciar o lote", error);
     } finally {
       setBusy(false);
     }
@@ -6785,6 +6797,8 @@ export function App({
         />
       )}
 
+      <ScanProgressCard isMobile={isMobileViewport} />
+
       {isMobileViewport && (
         <MobileBottomNav
           activeTab={mobileActiveNavTab}
@@ -6799,6 +6813,7 @@ export function App({
           <MobileFullPlayer
             open={mobileFullPlayerOpen}
             onClose={() => setMobileFullPlayerOpen(false)}
+            track={matchedLibraryTrack ?? null}
             title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
             artist={currentPlayingTrack?.artist || "Artista desconhecido"}
             album={matchedLibraryTrack?.album ?? null}
@@ -6811,6 +6826,9 @@ export function App({
             consume={playerState.consume}
             queue={queue}
             activeTrackId={activeTrackId}
+            resolveCoverRef={(item) =>
+              (item.trackId ? tracksById.get(item.trackId)?.coverRef : null) ?? null
+            }
             onTogglePlayPause={() => void handleTogglePlayPause()}
             onPrev={() => void handlePrevTrack()}
             onNext={() => void handleNextTrack()}
@@ -6821,7 +6839,28 @@ export function App({
             onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
             onMoveQueueItem={(fromPos, toPos) => void handleMoveQueueItem(fromPos, toPos)}
             onRemoveQueueItem={(pos) => void handleRemoveQueueItem(pos)}
-            onClearQueue={() => void handleClearQueue()}
+            onClearQueue={() => {
+              const curIdx = queue.findIndex(
+                (item) => Boolean(activeTrackId) && item.trackId === activeTrackId,
+              );
+              if (curIdx < 0 || !playbackEngine) {
+                void handleClearQueue();
+                return;
+              }
+              void (async () => {
+                try {
+                  let latestQueue = queue;
+                  for (let i = queue.length - 1; i >= 0; i -= 1) {
+                    if (i !== curIdx) {
+                      latestQueue = await playbackEngine.removeQueueItem(i);
+                    }
+                  }
+                  setQueue(latestQueue);
+                } catch (error) {
+                  reportFailure("Não foi possível limpar a fila", error);
+                }
+              })();
+            }}
           />
 
           <MobileQueueSheet
@@ -6869,14 +6908,18 @@ export function App({
 
       <Toaster hidden={isMobileViewport} />
 
-      {plan && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !busy) cancelActivePlan();
-          }}
-        >
+      {plan &&
+        (typeof document !== "undefined" && document.body
+          ? createPortal(
+              <div
+                className="modal-backdrop"
+                style={{ zIndex: 95 }}
+                role="presentation"
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget && !busy) cancelActivePlan();
+                }}
+              >
           <section ref={dialogRef} tabIndex={-1} className="plan-card" role="dialog" aria-modal="true" aria-labelledby="plan-title">
             <div className="plan-heading">
               <span>
@@ -7108,8 +7151,26 @@ export function App({
                 : "A ação só ocorre após sua confirmação"}
             </small>
           </section>
-        </div>
-      )}
+        </div>,
+              document.body,
+            )
+          : (
+              <div
+                className="modal-backdrop"
+                style={{ zIndex: 95 }}
+                role="presentation"
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => {
+                  if (e.target === e.currentTarget && !busy) cancelActivePlan();
+                }}
+              >
+                <section ref={dialogRef} tabIndex={-1} className="plan-card" role="dialog" aria-modal="true" aria-labelledby="plan-title">
+                  <div className="plan-heading">
+                    <span>Plano</span>
+                  </div>
+                </section>
+              </div>
+            ))}
 
       {albumPlan && (
         <AlbumPlanCard
@@ -7590,7 +7651,7 @@ function HistoryRow({
 }
 
 function activityTitle(entry: ActivityLogEntry) {
-  const target = entry.targets.join(", ");
+  const target = (Array.isArray(entry.targets) ? entry.targets : []).join(", ") || "item";
   if (entry.action === "download") return `Baixou ${target}`;
   if (entry.action === "move_to_trash" || entry.action === "cleanup") return `Moveu ${target} para .trash`;
   if (["rename", "write_tags", "embed_cover"].includes(entry.action)) return `Editou ${target}`;

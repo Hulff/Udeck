@@ -17,29 +17,52 @@ function loadFavorites(): Set<string> {
   return new Set();
 }
 
+let sharedFavorites: Set<string> | null = null;
+const listeners = new Set<() => void>();
+
+function getSharedFavorites(): Set<string> {
+  if (!sharedFavorites) {
+    sharedFavorites = loadFavorites();
+  }
+  return sharedFavorites;
+}
+
+function persistAndNotify(next: Set<string>) {
+  sharedFavorites = next;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(next)));
+  } catch {
+    /* ignore storage errors */
+  }
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
 export function useFavorites() {
-  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites());
+  const [favorites, setFavorites] = useState<Set<string>>(() => getSharedFavorites());
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(favorites)));
-    } catch {
-      /* ignore storage errors */
-    }
-  }, [favorites]);
+    const sync = () => {
+      setFavorites(new Set(getSharedFavorites()));
+    };
+    listeners.add(sync);
+    return () => {
+      listeners.delete(sync);
+    };
+  }, []);
 
   const isFavorite = useCallback((trackId: string) => favorites.has(trackId), [favorites]);
 
   const toggleFavorite = useCallback((trackId: string) => {
-    setFavorites((prev) => {
-      const next = new Set(prev);
-      if (next.has(trackId)) {
-        next.delete(trackId);
-      } else {
-        next.add(trackId);
-      }
-      return next;
-    });
+    if (!trackId) return;
+    const next = new Set(getSharedFavorites());
+    if (next.has(trackId)) {
+      next.delete(trackId);
+    } else {
+      next.add(trackId);
+    }
+    persistAndNotify(next);
   }, []);
 
   return { favorites, isFavorite, toggleFavorite };

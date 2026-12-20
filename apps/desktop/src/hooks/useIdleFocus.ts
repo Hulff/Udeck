@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const IDLE_TIMEOUT_MS = 4000;
+const IDLE_TIMEOUT_MS = 5000;
 
 export interface UseIdleFocusOptions {
   enabled: boolean;
   blocked: boolean;
   timeoutMs?: number;
+  onBeforeEnterFocus?: () => void;
 }
 
 export function useIdleFocus({
   enabled,
   blocked,
   timeoutMs = IDLE_TIMEOUT_MS,
+  onBeforeEnterFocus,
 }: UseIdleFocusOptions) {
   const [isFocused, setIsFocused] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const onBeforeEnterFocusRef = useRef(onBeforeEnterFocus);
+  onBeforeEnterFocusRef.current = onBeforeEnterFocus;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -28,6 +32,7 @@ export function useIdleFocus({
     if (!enabled || blocked) return;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      onBeforeEnterFocusRef.current?.();
       setIsFocused(true);
     }, timeoutMs);
   }, [enabled, blocked, timeoutMs, clearTimer]);
@@ -35,6 +40,7 @@ export function useIdleFocus({
   const enterFocus = useCallback(() => {
     if (!enabled || blocked) return;
     clearTimer();
+    onBeforeEnterFocusRef.current?.();
     setIsFocused(true);
   }, [enabled, blocked, clearTimer]);
 
