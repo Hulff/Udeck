@@ -1622,13 +1622,13 @@ export function App({
       const actions = targetIndices
         .map((targetIndex) => {
           const target = group.copies.find((copy) => copy.index === targetIndex);
-          if (!target || !target.track_id) return null;
+          if (!target) return null;
           return {
             type: "move_to_trash",
             target_index: targetIndex,
             artist: target.artist,
             title: target.title,
-            trackId: target.track_id,
+            ...(target.track_id ? { trackId: target.track_id } : {}),
           } as DuplicateAction & { trackId?: string };
         })
         .filter((item): item is DuplicateAction & { trackId?: string } => item !== null);

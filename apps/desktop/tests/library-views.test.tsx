@@ -304,6 +304,7 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
   it("renders segmented control Lista | Álbuns | Grade before Atualizar and persists across reload", async () => {
     const { engine } = makeTestEngine([
       makeTrack({ id: "t1", title: "Primeira", artist: "A", album: "Alb A" }),
+      makeTrack({ id: "t2", title: "Segunda", artist: "A", album: "Alb A" }),
     ]);
     const { unmount } = render(<App initialEngineMode="demo" engineOverride={engine} />);
 

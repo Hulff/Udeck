@@ -346,6 +346,9 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     const bubbleAgain = screen.getByTestId("pod-bubble");
     fireEvent.pointerDown(bubbleAgain, { clientX: 350, clientY: 700, button: 0, pointerType: "touch" });
     fireEvent.pointerUp(bubbleAgain, { clientX: 350, clientY: 700 });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
@@ -562,8 +565,9 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
       track_number: undefined,
       trackNumber: undefined,
     };
-    const t3 = { ...makeTrack("alb-1"), artist: "Tame Impala", album: "Currents" };
-    const groups = groupTracksByAlbum([t1, t2, t3]);
+    const t3 = { ...makeTrack("alb-1"), title: "Let It Happen", artist: "Tame Impala", album: "Currents" };
+    const t4 = { ...makeTrack("alb-2"), title: "Nangs", artist: "Tame Impala", album: "Currents" };
+    const groups = groupTracksByAlbum([t1, t2, t3, t4]);
     expect(groups.map((g) => g.title)).toEqual(["Currents", "Sem álbum"]);
     expect(groups[1].tracks).toHaveLength(2);
   });
@@ -729,6 +733,16 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
       track_number: 1,
       trackNumber: 1,
     };
+    const selfTitled2 = {
+      ...makeTrack("st-2"),
+      title: "Sad But True",
+      artist: "Metallica",
+      albumArtist: "Metallica",
+      album: "Metallica",
+      year: 1991,
+      track_number: 2,
+      trackNumber: 2,
+    };
     const fakeTopic = {
       ...makeTrack("fk-1"),
       artist: "M4rkim",
@@ -738,7 +752,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
       track_number: undefined,
       trackNumber: undefined,
     };
-    const groups = groupTracksByAlbum([selfTitled, fakeTopic]);
+    const groups = groupTracksByAlbum([selfTitled, selfTitled2, fakeTopic]);
     expect(groups.map((g) => g.title)).toEqual(["Metallica", "Sem álbum"]);
   });
 
