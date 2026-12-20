@@ -170,7 +170,7 @@ jobs:
           if-no-files-found: ignore
 
   publish-android:
-    needs: [release, release-android]
+    needs: [release-android]
     runs-on: ubuntu-latest
     steps:
       - name: Download signed Android APK
@@ -178,6 +178,18 @@ jobs:
         with:
           name: udeck-android-release
           path: release-assets
+      - name: Wait for GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for attempt in $(seq 1 60); do
+            if gh release view --repo "$GITHUB_REPOSITORY" "${{ github.ref_name }}" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Release ${{ github.ref_name }} was not created in time" >&2
+          exit 1
       - name: Upload Android APK to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
