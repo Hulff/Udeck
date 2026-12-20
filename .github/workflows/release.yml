@@ -104,6 +104,20 @@ jobs:
           app_gradle = gen / "app/build.gradle.kts"
           txt = app_gradle.read_text()
           txt = txt.replace("minSdk = 24", "minSdk = 26")
+          txt = txt.replace("isMinifyEnabled = true", "isMinifyEnabled = false")
+          txt = txt.replace("isShrinkResources = true", "isShrinkResources = false")
+          if "isMinifyEnabled" not in txt:
+              txt = txt.replace(
+                  'getByName("release") {',
+                  'getByName("release") {\n            isMinifyEnabled = false\n            isShrinkResources = false',
+                  1,
+              )
+          if "abiFilters" not in txt:
+              txt = txt.replace(
+                  "minSdk = 26",
+                  'minSdk = 26\n        ndk {\n            abiFilters += listOf("arm64-v8a")\n        }',
+                  1,
+              )
           if "useLegacyPackaging" not in txt:
               txt = txt.replace(
                   "android {",

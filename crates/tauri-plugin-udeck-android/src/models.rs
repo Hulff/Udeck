@@ -228,8 +228,12 @@ pub struct OpenBatterySettingsResponse {
 pub struct SafTrackMetadataResponse {
     pub title: Option<String>,
     pub artist: Option<String>,
+    #[serde(default)]
+    pub album_artist: Option<String>,
     pub album: Option<String>,
     pub year: Option<i64>,
+    #[serde(default)]
+    pub track_number: Option<i64>,
     pub duration_sec: i64,
     pub bitrate_kbps: i64,
     pub has_cover: bool,

@@ -20,8 +20,10 @@ data class SafAudioEntry(
 data class SafTrackMetadata(
     val title: String?,
     val artist: String?,
+    val albumArtist: String?,
     val album: String?,
     val year: Int?,
+    val trackNumber: Int?,
     val durationSec: Long,
     val bitrateKbps: Long,
     val hasCover: Boolean,
@@ -179,31 +181,50 @@ class SafStorage(private val context: Context) {
         return dest.uri.toString()
     }
 
+    private fun setRetrieverDataSource(retriever: MediaMetadataRetriever, fileUriString: String) {
+        val uri = Uri.parse(fileUriString)
+        val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+        if (pfd != null) {
+            pfd.use {
+                retriever.setDataSource(it.fileDescriptor)
+                return
+            }
+        }
+        retriever.setDataSource(context, uri)
+    }
+
     fun extractMetadata(fileUriString: String): SafTrackMetadata {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, Uri.parse(fileUriString))
+            setRetrieverDataSource(retriever, fileUriString)
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.ifEmpty { null }
+            val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.ifEmpty { null }
             val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.ifEmpty { null }
             val rawYear = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()
                 ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.trim()
             val year = rawYear?.take(4)?.toIntOrNull()?.takeIf { it in 1000..9999 }
+            val rawTrackNum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.trim()
+            val trackNumber = rawTrackNum?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it > 0 }
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
-            val hasCover = runCatching { retriever.embeddedPicture != null }.getOrDefault(false)
+            val picBytes = runCatching { retriever.embeddedPicture }.getOrNull()
+            val hasCover = picBytes != null && picBytes.isNotEmpty()
+            Log.d("UdeckSaf", "extractMetadata uri=$fileUriString hasCover=$hasCover picBytes=${picBytes?.size ?: 0}")
             SafTrackMetadata(
                 title = title,
                 artist = artist,
+                albumArtist = albumArtist,
                 album = album,
                 year = year,
+                trackNumber = trackNumber,
                 durationSec = (durationMs / 1000L).coerceAtLeast(0L),
                 bitrateKbps = (bitrateBps / 1000L).coerceAtLeast(0L),
                 hasCover = hasCover,
             )
         } catch (err: Exception) {
             Log.w("UdeckSaf", "Failed to extract metadata for $fileUriString: ${err.message}")
-            SafTrackMetadata(null, null, null, null, 0L, 0L, false)
+            SafTrackMetadata(null, null, null, null, null, null, 0L, 0L, false)
         } finally {
             runCatching { retriever.release() }
         }
@@ -212,8 +233,13 @@ class SafStorage(private val context: Context) {
     fun extractCoverBase64(fileUriString: String): String? {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, Uri.parse(fileUriString))
-            val bytes = retriever.embeddedPicture ?: return null
+            setRetrieverDataSource(retriever, fileUriString)
+            val bytes = retriever.embeddedPicture
+            if (bytes == null || bytes.isEmpty()) {
+                Log.d("UdeckSaf", "extractCoverBase64 empty for $fileUriString")
+                return null
+            }
+            Log.d("UdeckSaf", "extractCoverBase64 got ${bytes.size} bytes for $fileUriString")
             Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (err: Exception) {
             Log.w("UdeckSaf", "Failed to extract cover for $fileUriString: ${err.message}")

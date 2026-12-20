@@ -43,7 +43,16 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             causeDetail != null -> causeDetail
             else -> "Erro interno"
         }
-        invoke.reject("${err.javaClass.simpleName}: $detail")
+        val traceLines = mutableListOf<String>()
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 4) {
+            val frames = cur.stackTrace.take(5).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+            traceLines.add("${cur.javaClass.name}: ${cur.message ?: ""} [$frames]")
+            cur = cur.cause
+            depth++
+        }
+        invoke.reject("${err.javaClass.simpleName}: $detail\n${traceLines.joinToString("\nCaused by: ")}")
     }
 
     @Command
@@ -142,8 +151,10 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 JSObject()
                     .put("title", meta.title)
                     .put("artist", meta.artist)
+                    .put("albumArtist", meta.albumArtist)
                     .put("album", meta.album)
                     .put("year", meta.year)
+                    .put("trackNumber", meta.trackNumber)
                     .put("durationSec", meta.durationSec)
                     .put("bitrateKbps", meta.bitrateKbps)
                     .put("hasCover", meta.hasCover)
