@@ -148,6 +148,12 @@ jobs:
           name: udeck-android-release
           path: udeck-${{ github.ref_name }}-arm64-v8a.apk
           if-no-files-found: error
+      - name: Upload Android R8 mapping artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udeck-android-mapping
+          path: apps/desktop/src-tauri/gen/android/app/build/outputs/mapping/**/mapping.txt
+          if-no-files-found: ignore
 
   publish-android:
     needs: [release, release-android]
