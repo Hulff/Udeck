@@ -124,6 +124,9 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             .map_err(|e| e.to_string())?;
         let mut added = 0usize;
         let mut restored = 0usize;
+        let mut embedded_covers = 0usize;
+        let mut lofty_fallback_covers = 0usize;
+        let mut db_has_cover = 0usize;
         #[cfg(not(target_os = "android"))]
         let _ = &app;
         for entry in &entries {
@@ -132,9 +135,22 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             if let Some(ref ex) = existing {
                 let needs_topic_cleanup = ex.artist.to_ascii_lowercase().ends_with(" - topic")
                     || (!ex.album.is_empty() && ex.album.eq_ignore_ascii_case(&ex.artist));
-                if ex.file_size_bytes == file_size && ex.duration_sec > 0 && ex.has_cover && !needs_topic_cleanup {
+                let cache_exists = state
+                    .config
+                    .db_path()
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("covers")
+                    .join(format!("{}.bin", ex.id))
+                    .is_file();
+                if ex.file_size_bytes == file_size
+                    && ex.duration_sec > 0
+                    && ex.has_cover
+                    && cache_exists
+                    && !needs_topic_cleanup
+                {
                     if ex.status != "present" {
-                        state.db.mark_track_status(&ex.id, "present").map_err(|e| e.to_string())?;
+                        let _ = state.db.mark_track_status(&ex.id, "present");
                         restored += 1;
                     }
                     continue;
@@ -226,12 +242,15 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 .unwrap_or_else(|| deterministic_track_id(&entry.path));
 
             #[cfg(target_os = "android")]
-            if !has_cover && entry.size_bytes > 0 && entry.size_bytes <= 25_000_000 {
+            if has_cover {
+                embedded_covers += 1;
+            } else if entry.size_bytes > 0 && entry.size_bytes <= 25_000_000 {
                 if let Ok(bytes) = state.storage.read_bytes(&entry.path).await {
                     if let Ok(Some((cover_bytes, _))) =
                         udeck_core::covers::read_embedded_cover_from_bytes(&bytes)
                     {
                         has_cover = true;
+                        lofty_fallback_covers += 1;
                         let cache_path = state
                             .config
                             .db_path()
@@ -247,7 +266,10 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 }
             }
             #[cfg(not(target_os = "android"))]
-            let _ = &mut has_cover;
+            let _ = (&mut has_cover, &mut embedded_covers, &mut lofty_fallback_covers);
+            if has_cover {
+                db_has_cover += 1;
+            }
 
             let track = TrackRecord {
                 id: track_id,
@@ -274,11 +296,19 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                     .map(|t| t.created_at)
                     .unwrap_or_else(|| chrono::Utc::now().timestamp()),
             };
-            state.db.upsert_track(&track).map_err(|e| e.to_string())?;
-            if existing.is_none() {
+            if state.db.upsert_track(&track).is_ok() && existing.is_none() {
                 added += 1;
             }
         }
+        eprintln!(
+            "[udeck-scan] scanned={} added={} restored={} embedded_covers={} lofty_fallback={} db_has_cover={}",
+            entries.len(),
+            added,
+            restored,
+            embedded_covers,
+            lofty_fallback_covers,
+            db_has_cover
+        );
         return Ok(ReconcileStats {
             scanned: entries.len(),
             added,

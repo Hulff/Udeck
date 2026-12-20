@@ -71,7 +71,9 @@ pub fn run() {
                         let _ = app_handle_p.emit("player:event", st);
                     }
                 });
+            }
 
+            {
                 let mut dl_rx = core_state.jobs.subscribe();
                 let app_handle_d = app.handle().clone();
                 tauri::async_runtime::spawn(async move {

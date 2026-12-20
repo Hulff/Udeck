@@ -40,6 +40,8 @@ fn respond_bytes_with_range(
             return Response::builder()
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(header::CONTENT_TYPE, mime)
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(header::CACHE_CONTROL, "public, max-age=86400")
                 .header(header::ACCEPT_RANGES, "bytes")
                 .header(
                     header::CONTENT_RANGE,
@@ -54,6 +56,8 @@ fn respond_bytes_with_range(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, bytes.len())
         .body(bytes.to_vec())
@@ -152,6 +156,7 @@ pub async fn handle_udeck_protocol(
                 return respond_bytes_with_range(&bytes, &mime, range_hdr);
             }
         }
+        eprintln!("[udeck-cover] miss track_id={track_id}");
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Vec::new())

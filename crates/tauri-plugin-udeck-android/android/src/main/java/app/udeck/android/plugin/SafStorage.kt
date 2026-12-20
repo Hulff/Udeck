@@ -203,7 +203,7 @@ class SafStorage(private val context: Context) {
             val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.ifEmpty { null }
             val rawYear = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()
                 ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.trim()
-            val year = rawYear?.take(4)?.toIntOrNull()?.takeIf { it in 1000..9999 }
+            val year = rawYear?.take(4)?.toIntOrNull()?.takeIf { it in 1920..2100 }
             val rawTrackNum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.trim()
             val trackNumber = rawTrackNum?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it > 0 }
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L

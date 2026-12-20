@@ -32,6 +32,9 @@ class YtdlpDownloader(private val context: Context) {
     private var ytdlpInitialized = false
     @Volatile
     private var initialized = false
+    @Volatile
+    private var activeSearchProcessId: String? = null
+    private val searchLock = Any()
 
     fun initYoutubeDL() {
         if (ytdlpInitialized) return
@@ -48,19 +51,89 @@ class YtdlpDownloader(private val context: Context) {
 
     fun updateRuntime(): String {
         initYoutubeDL()
-        val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext)
-        return status?.name ?: "DONE"
+        val primaryErr = runCatching {
+            val status = YoutubeDL.getInstance().updateYoutubeDL(
+                context.applicationContext,
+                YoutubeDL.UpdateChannel.STABLE,
+            )
+            val label = status?.name ?: "DONE"
+            val ver = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull()
+            return if (!ver.isNullOrBlank()) "$label (yt-dlp $ver)" else label
+        }.exceptionOrNull()
+
+        val fallbackStatus = downloadYtDlpDirectFallback(primaryErr)
+        val ver = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull()
+        return if (!ver.isNullOrBlank()) "$fallbackStatus (yt-dlp $ver)" else fallbackStatus
+    }
+
+    private fun downloadYtDlpDirectFallback(primaryErr: Throwable?): String {
+        val url = java.net.URL("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp")
+        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "Udeck/3.0")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException(
+                    "Falha ao atualizar yt-dlp (HTTP $code): ${primaryErr?.message ?: conn.responseMessage}",
+                    primaryErr,
+                )
+            }
+            val targetDir = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp").apply { mkdirs() }
+            val tmpFile = File(targetDir, "yt-dlp.tmp")
+            val finalFile = File(targetDir, "yt-dlp")
+            conn.inputStream.use { input ->
+                tmpFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!tmpFile.exists() || tmpFile.length() < 100_000L) {
+                tmpFile.delete()
+                throw IllegalStateException("Arquivo yt-dlp baixado inválido", primaryErr)
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+            finalFile.setExecutable(true)
+            return "UPDATED_DIRECT"
+        } finally {
+            conn.disconnect()
+        }
     }
 
     fun search(query: String, limit: Int): List<YtdlpCandidate> {
         initYoutubeDL()
+        val processId = "udeck_search_${UUID.randomUUID()}"
+        synchronized(searchLock) {
+            activeSearchProcessId?.let { prev ->
+                android.util.Log.d("UdeckYtdlp", "Cancelling previous search $prev")
+                runCatching { YoutubeDL.getInstance().destroyProcessById(prev) }
+            }
+            activeSearchProcessId = processId
+        }
         val capped = limit.coerceIn(1, 10)
         val request = YoutubeDLRequest("ytsearch$capped:$query").apply {
             addOption("--flat-playlist")
             addOption("--dump-json")
             addOption("--no-warnings")
         }
-        val response = YoutubeDL.getInstance().execute(request, null, null)
+        android.util.Log.d("UdeckYtdlp", "Search start id=$processId query=$query")
+        val response = try {
+            YoutubeDL.getInstance().execute(request, processId, null)
+        } catch (err: Throwable) {
+            android.util.Log.e("UdeckYtdlp", "Search error id=$processId", err)
+            throw err
+        } finally {
+            synchronized(searchLock) {
+                if (activeSearchProcessId == processId) {
+                    activeSearchProcessId = null
+                }
+            }
+        }
+        android.util.Log.d("UdeckYtdlp", "Search end id=$processId exit=${response.exitCode}")
         val candidates = response.out
             .lineSequence()
             .map { it.trim() }
@@ -144,7 +217,21 @@ class YtdlpDownloader(private val context: Context) {
                 addOption("--no-playlist")
                 addOption("-o", File(stagingDir, "%(title)s.%(ext)s").absolutePath)
             }
+            var lastNotifiedPct = -1
             YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                val pctInt = progress.toInt().coerceIn(0, 100)
+                if (progress >= 0f && (lastNotifiedPct < 0 || pctInt - lastNotifiedPct >= 5 || pctInt == 100)) {
+                    lastNotifiedPct = pctInt
+                    runCatching {
+                        context.startService(
+                            Intent(context, DownloadService::class.java).apply {
+                                action = DownloadService.ACTION_START
+                                putExtra(DownloadService.EXTRA_TITLE, title ?: queryOrUrl)
+                                putExtra(DownloadService.EXTRA_PERCENT, pctInt)
+                            },
+                        )
+                    }
+                }
                 onProgress?.invoke(jobId, progress, line ?: "")
             }
 

@@ -204,7 +204,7 @@ impl MusicBrainzClient {
         Ok(Self {
             http,
             user_agent,
-            limiter: Arc::new(RateLimiter::new(Duration::from_secs(1))),
+            limiter: Arc::new(RateLimiter::new(Duration::from_millis(1150))),
             cache_ttl_sec,
         })
     }
@@ -234,26 +234,48 @@ impl MusicBrainzClient {
             }
         }
 
-        self.limiter.wait().await;
-        let mut req = self
-            .http
-            .get(url)
-            .header("User-Agent", &self.user_agent)
-            .header("Accept", "application/json");
-        if !params.is_empty() {
-            req = req.query(params);
+        let mut resp = None;
+        let mut last_status: Option<u16> = None;
+        for attempt in 0..3 {
+            self.limiter.wait().await;
+            let mut req = self
+                .http
+                .get(url)
+                .header("User-Agent", &self.user_agent)
+                .header("Accept", "application/json");
+            if !params.is_empty() {
+                req = req.query(params);
+            }
+            let r = req
+                .send()
+                .await
+                .map_err(|e| CoreError::Download(format!("MusicBrainz request failed: {e}")))?;
+            let status_code = r.status().as_u16();
+            if r.status().is_success() {
+                resp = Some(r);
+                break;
+            }
+            last_status = Some(status_code);
+            if (status_code == 503 || status_code == 429) && attempt < 2 {
+                let retry_after_sec = r
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or((attempt as u64 + 1) * 2)
+                    .clamp(1, 8);
+                tokio::time::sleep(Duration::from_secs(retry_after_sec)).await;
+                continue;
+            }
+            return Err(CoreError::Download(format!("MusicBrainz HTTP {status_code}")));
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| CoreError::Download(format!("MusicBrainz request failed: {e}")))?;
 
-        if !resp.status().is_success() {
-            return Err(CoreError::Download(format!(
+        let resp = resp.ok_or_else(|| {
+            CoreError::Download(format!(
                 "MusicBrainz HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
+                last_status.unwrap_or(503)
+            ))
+        })?;
 
         let val: Value = resp
             .json()

@@ -202,17 +202,25 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching {
                 val args = invoke.getArgs()
+                val query = args.getString("query")
+                val format = args.optString("format", "m4a")
+                val title = args.optString("title", "").ifBlank { null }
                 val res = downloader.downloadToSaf(
-                    queryOrUrl = args.getString("query"),
+                    queryOrUrl = query,
                     candidateId = args.getString("candidateId"),
                     outputTreeUri = args.getString("outputTreeUri"),
-                    format = args.optString("format", "m4a"),
-                    title = args.optString("title", "").ifBlank { null },
+                    format = format,
+                    title = title,
                 ) { jobId, percent, stage ->
+                    val safePct = if (percent >= 0f) percent else 0f
                     trigger(
                         "downloads:event",
                         JSObject()
                             .put("jobId", jobId)
+                            .put("query", title ?: query)
+                            .put("format", format)
+                            .put("status", "downloading")
+                            .put("progress", (safePct / 100f).toDouble())
                             .put("percent", percent)
                             .put("stage", stage),
                     )
