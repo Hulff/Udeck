@@ -114,6 +114,9 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
   const [mbSelectedCand, setMbSelectedCand] = useState<MbAlbumCandidate | null>(null);
   const [mbTracks, setMbTracks] = useState<AlbumTrackItem[]>([]);
   const [mbUpdateTitles, setMbUpdateTitles] = useState(true);
+  const [mbQueryAlbum, setMbQueryAlbum] = useState("");
+  const [mbQueryArtist, setMbQueryArtist] = useState("");
+  const [mbTrackOverrides, setMbTrackOverrides] = useState<Record<string, number | null>>({});
   const longPressTimerRef = useRef<number | null>(null);
   const didLongPressRef = useRef(false);
   const closedAtRef = useRef(0);
@@ -166,11 +169,19 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     setMbSelectedCand(null);
     setMbTracks([]);
     setMbUpdateTitles(true);
+    setMbQueryAlbum("");
+    setMbQueryArtist("");
+    setMbTrackOverrides({});
   };
 
-  const runAlbumSearch = async (album: AlbumGroup) => {
+  const executeAlbumSearch = async (albumTerm: string, artistTerm: string) => {
     if (!isTauriRuntime()) {
       setMbError("Busca do MusicBrainz disponível apenas no app.");
+      return;
+    }
+    const cleanAlbum = albumTerm.trim();
+    if (!cleanAlbum) {
+      setMbError("Informe o nome do álbum para buscar.");
       return;
     }
     setMbOpen(true);
@@ -179,15 +190,13 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     setMbCandidates([]);
     setMbSelectedCand(null);
     setMbTracks([]);
+    setMbTrackOverrides({});
     try {
-      const artistParam =
-        album.artist && album.artist !== "Vários artistas" && album.artist !== "Artista desconhecido"
-          ? album.artist
-          : null;
+      const cleanArtist = artistTerm.trim();
       const results = await tauriInvoke<MbAlbumCandidate[]>("albums_search", {
-        album: album.title,
-        artist: artistParam,
-        limit: 6,
+        album: cleanAlbum,
+        artist: cleanArtist || null,
+        limit: 12,
       });
       setMbCandidates(Array.isArray(results) ? results : []);
       if (!results || results.length === 0) {
@@ -200,6 +209,16 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     }
   };
 
+  const runAlbumSearch = async (album: AlbumGroup) => {
+    const initialArtist =
+      album.artist && album.artist !== "Vários artistas" && album.artist !== "Artista desconhecido"
+        ? album.artist
+        : "";
+    setMbQueryAlbum(album.title);
+    setMbQueryArtist(initialArtist);
+    await executeAlbumSearch(album.title, initialArtist);
+  };
+
   const loadCandidateTracks = async (cand: MbAlbumCandidate) => {
     const rgId = getCandidateReleaseGroupId(cand);
     if (!rgId) {
@@ -210,6 +229,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     setMbError(null);
     setMbSelectedCand(cand);
     setMbTracks([]);
+    setMbTrackOverrides({});
     try {
       const items = await tauriInvoke<AlbumTrackItem[]>("album_tracks", {
         releaseGroupId: rgId,
@@ -220,6 +240,15 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     } finally {
       setMbBusy(false);
     }
+  };
+
+  const resolveMatchedMbTrack = (trTitle: string, trId: string, items: AlbumTrackItem[]): AlbumTrackItem | null => {
+    if (Object.prototype.hasOwnProperty.call(mbTrackOverrides, trId)) {
+      const overridePos = mbTrackOverrides[trId];
+      if (overridePos === null) return null;
+      return items.find((item) => item.position === overridePos) ?? null;
+    }
+    return matchAlbumTrack(trTitle, items) ?? null;
   };
 
   const applyCandidateToAlbum = async (album: AlbumGroup, cand: MbAlbumCandidate, items: AlbumTrackItem[]) => {
@@ -233,7 +262,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     let updatedCount = 0;
     try {
       for (const tr of album.tracks) {
-        const matched = matchAlbumTrack(tr.title, items);
+        const matched = resolveMatchedMbTrack(tr.title, tr.id, items);
         const patch: Record<string, unknown> = {
           album: cand.title || album.title,
         };
@@ -541,6 +570,41 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   </button>
                 </div>
 
+                <form
+                  className="flex flex-col gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void executeAlbumSearch(mbQueryAlbum, mbQueryArtist);
+                  }}
+                >
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={mbQueryAlbum}
+                      onChange={(e) => setMbQueryAlbum(e.target.value)}
+                      placeholder="Nome do álbum"
+                      aria-label="Nome do álbum no MusicBrainz"
+                      className="h-[36px] rounded-[8px] border border-border bg-surface px-2.5 text-[12px] text-text placeholder:text-text-muted outline-none focus:border-accent"
+                    />
+                    <input
+                      type="text"
+                      value={mbQueryArtist}
+                      onChange={(e) => setMbQueryArtist(e.target.value)}
+                      placeholder="Artista (opcional)"
+                      aria-label="Artista no MusicBrainz"
+                      className="h-[36px] rounded-[8px] border border-border bg-surface px-2.5 text-[12px] text-text placeholder:text-text-muted outline-none focus:border-accent"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={mbBusy || mbApplying}
+                    className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded-[8px] border border-border-strong bg-surface-raised px-3 text-[12px] font-medium text-text disabled:opacity-45"
+                  >
+                    <Search size={13} aria-hidden="true" />
+                    <span>Buscar opções</span>
+                  </button>
+                </form>
+
                 {mbBusy && (
                   <div className="flex items-center gap-2 text-[12px] text-text-muted">
                     <Loader2 size={14} className="animate-spin" aria-hidden="true" />
@@ -551,7 +615,10 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                 {mbError && <p className="m-0 text-[12px] text-red-400">{mbError}</p>}
 
                 {!mbBusy && !mbSelectedCand && mbCandidates.length > 0 && (
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex max-h-[220px] flex-col gap-1.5 overflow-y-auto">
+                    <span className="text-[11px] text-text-muted">
+                      Escolha o álbum desejado ({mbCandidates.length}):
+                    </span>
                     {mbCandidates.map((cand, idx) => (
                       <button
                         key={getCandidateReleaseGroupId(cand) || `mb-cand-${idx}`}
@@ -562,7 +629,12 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[13px] font-medium text-text">{cand.title}</div>
                           <div className="truncate text-[11.5px] text-text-muted">
-                            {[cand.artist, cand.first_release_date?.slice(0, 4), cand.primary_type]
+                            {[
+                              cand.artist,
+                              cand.first_release_date?.slice(0, 4),
+                              cand.primary_type,
+                              typeof cand.score === "number" ? `${Math.round(cand.score * 100)}%` : null,
+                            ]
                               .filter(Boolean)
                               .join(" · ")}
                           </div>
@@ -578,7 +650,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                     : NaN;
                   const nextYear = Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100 ? parsedYear : null;
                   const trackDiffs = activeAlbum.tracks.map((tr) => {
-                    const matched = matchAlbumTrack(tr.title, mbTracks);
+                    const matched = resolveMatchedMbTrack(tr.title, tr.id, mbTracks);
                     return {
                       id: tr.id,
                       title: tr.title,
@@ -626,11 +698,11 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                         </div>
                       )}
                     </div>
-                    <div className="max-h-[140px] overflow-y-auto rounded-[10px] border border-border bg-surface p-2 text-[11px]">
+                    <div className="max-h-[180px] overflow-y-auto rounded-[10px] border border-border bg-surface p-2 text-[11px]">
                       {trackDiffs.map((td) => {
                         const titleChanged = Boolean(mbUpdateTitles && td.afterTitle && td.afterTitle !== td.title);
                         return (
-                          <div key={td.id} className="flex flex-col gap-0.5 py-0.5">
+                          <div key={td.id} className="flex flex-col gap-1 border-b border-border/50 py-1.5 last:border-b-0">
                             <div className="flex items-center justify-between gap-2">
                               <span className="min-w-0 flex-1 truncate text-text">{td.title}</span>
                               <span className="shrink-0 tabular-nums text-text-muted">
@@ -640,8 +712,29 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                                 </strong>
                               </span>
                             </div>
+                            {mbTracks.length > 0 && (
+                              <select
+                                aria-label={`Faixa do MusicBrainz para ${td.title}`}
+                                value={td.afterNum ?? ""}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setMbTrackOverrides((prev) => ({
+                                    ...prev,
+                                    [td.id]: raw ? Number(raw) : null,
+                                  }));
+                                }}
+                                className="h-[30px] w-full rounded-[6px] border border-border bg-bg px-2 text-[11px] text-text outline-none focus:border-accent"
+                              >
+                                <option value="">— Manter / sem match</option>
+                                {mbTracks.map((mt) => (
+                                  <option key={`${mt.position}-${mt.title}`} value={mt.position}>
+                                    #{mt.position} · {mt.title}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                             {titleChanged && (
-                              <div className="truncate pl-2 text-[10.5px] text-text-muted">
+                              <div className="truncate pl-1 text-[10.5px] text-text-muted">
                                 → <strong className="text-accent">{td.afterTitle}</strong>
                               </div>
                             )}
@@ -664,10 +757,11 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                         onClick={() => {
                           setMbSelectedCand(null);
                           setMbTracks([]);
+                          setMbTrackOverrides({});
                         }}
                         className="inline-flex min-h-[40px] items-center justify-center rounded-[10px] border border-border bg-surface px-3 text-[12.5px] text-text"
                       >
-                        Voltar
+                        Trocar álbum
                       </button>
                     </div>
                   </div>

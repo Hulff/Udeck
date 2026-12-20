@@ -379,7 +379,7 @@ impl MusicBrainzClient {
             .cloned()
             .unwrap_or_default();
 
-        if rgs.is_empty() && trimmed_artist.is_some() && !trimmed_album.is_empty() {
+        if rgs.len() < limit.min(5) && trimmed_artist.is_some() && !trimmed_album.is_empty() {
             let fallback_q = format!("releasegroup:\"{}\"", escape_lucene(trimmed_album));
             let fallback_key = format!("mb:rg:v2:album:{}", normalize_text(trimmed_album));
             if let Ok(fallback_json) = self
@@ -395,11 +395,25 @@ impl MusicBrainzClient {
                 )
                 .await
             {
-                rgs = fallback_json
+                let extra = fallback_json
                     .get("release-groups")
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
+                let mut seen: std::collections::HashSet<String> = rgs
+                    .iter()
+                    .filter_map(|rg| rg.get("id").and_then(Value::as_str).map(String::from))
+                    .collect();
+                for rg in extra {
+                    if rgs.len() >= limit {
+                        break;
+                    }
+                    if let Some(id) = rg.get("id").and_then(Value::as_str) {
+                        if seen.insert(id.to_string()) {
+                            rgs.push(rg);
+                        }
+                    }
+                }
             }
         }
 
