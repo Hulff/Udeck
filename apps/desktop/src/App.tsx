@@ -108,7 +108,7 @@ import { PlayerPod } from "./components/mobile/PlayerPod";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
-import { notify, type NotificationEntry } from "./lib/notify";
+import { copyTextToClipboard, formatErrorLog, notify, type NotificationEntry } from "./lib/notify";
 import type { TauriApiConnection } from "./lib/tauriBridge";
 import { getQueueItemSongId, playbackClockStore, usePlaybackMeta } from "./lib/playbackClock";
 import {
@@ -484,6 +484,7 @@ export function App({
   const [musicFolderBusy, setMusicFolderBusy] = useState(false);
   const [batteryOptimizationIgnoring, setBatteryOptimizationIgnoring] = useState<boolean | null>(null);
   const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
+  const [copiedLogKey, setCopiedLogKey] = useState<string | null>(null);
   useEffect(() => notify.subscribeHistory(setNotifications), []);
   const unreadNotificationCount = useMemo(
     () => notifications.reduce((acc, item) => (item.read ? acc : acc + 1), 0),
@@ -1484,12 +1485,13 @@ export function App({
 
   function reportFailure(action: string, error: unknown, onRetry?: () => void) {
     if (isAbortError(error)) return;
-    const detail = error instanceof Error ? error.message : "Tente de novo.";
+    const rawDetail = error instanceof Error ? error.message : String(error || "Tente de novo.");
+    const firstLine = rawDetail.split("\n")[0]?.trim() || "Tente de novo.";
     if (engineMode === "api" && !engineOverride && error instanceof TypeError) {
       connectionRef.current = "disconnected";
       setConnection("disconnected");
     }
-    if (/track not found|faixa não encontrada/i.test(detail)) {
+    if (/track not found|faixa não encontrada/i.test(rawDetail)) {
       void refreshActivePage(pageRef.current, true);
       notify.info({
         id: "library:refreshed-missing",
@@ -1498,13 +1500,18 @@ export function App({
       });
       return;
     }
-    const cleanDescription = /failed to fetch|networkerror|load failed/i.test(detail)
+    const cleanDescription = /failed to fetch|networkerror|load failed/i.test(firstLine)
       ? "Serviço local indisponível. Tente de novo."
-      : detail;
+      : firstLine;
+    const errorLog = formatErrorLog(action, error, {
+      page: pageRef.current,
+      engineMode,
+    });
     notify.error({
       id: `err:${action}`,
       title: action,
       description: cleanDescription,
+      errorLog,
       onRetry,
     });
   }
@@ -3978,8 +3985,14 @@ export function App({
       playerState.trackId ?? clock.trackId ?? null,
     );
     if (toAdd.length === 0) {
+      const singleTrackTitle =
+        trackIds.length === 1 ? tracksById.get(trackIds[0])?.title?.trim() : undefined;
       notify.info({
         title: trackIds.length === 1 ? "Essa música já está na fila" : "Essas músicas já estão na fila",
+        description:
+          trackIds.length === 1
+            ? singleTrackTitle || "A faixa já está na fila de reprodução."
+            : `${trackIds.length} faixas selecionadas já estão na fila.`,
       });
       return;
     }
@@ -5621,14 +5634,19 @@ export function App({
                       )
                     ) : (
                       <>
-                    {dupes.length === 0 && (
+                    {(dupes ?? []).length === 0 && (
                       <div className="empty-panel">
                         <Copy />
                         <h2>Nenhum grupo de duplicados</h2>
                         <p>Não encontramos grupos para revisar.</p>
                       </div>
                     )}
-                    {dupes.map((group) => (
+                    {(dupes ?? []).map((group) => {
+                      const copies = Array.isArray(group.copies) ? group.copies : [];
+                      const suggestedTrash = Array.isArray(group.suggested_trash_indices)
+                        ? group.suggested_trash_indices
+                        : copies.map((c) => c.index).filter((idx) => idx !== group.rule_winner_index);
+                      return (
                       <div key={group.group_id}>
                         <div className="duplicate-toolbar">
                           <span>
@@ -5638,7 +5656,7 @@ export function App({
                           <span className="tier">Sinais: {(group.signals ?? []).join(" · ") || "—"}</span>
                         </div>
                         <div className="duplicate-grid">
-                          {group.copies.map((copy) => {
+                          {copies.map((copy) => {
                             const keep = copy.index === group.rule_winner_index;
                             const path = copy.track_id ? trackCache.get(copy.track_id)?.path : undefined;
                             return (
@@ -5661,14 +5679,14 @@ export function App({
                                   <Music2 size={25} />
                                 </div>
                                 <h3>
-                                  {copy.title} — {copy.artist}
+                                  {copy.title || "Sem título"} — {copy.artist || "Desconhecido"}
                                 </h3>
                                 <p>{path ?? `Cópia ${copy.index + 1} · caminho local disponível no plano`}</p>
                                 <div className="dupe-meta">
                                   <span>
-                                    {copy.codec} · {copy.bitrate_kbps} kbps
+                                    {copy.codec || "audio"} · {copy.bitrate_kbps ?? 0} kbps
                                   </span>
-                                  <span>{(copy.file_size_bytes / 1_000_000).toFixed(1)} MB</span>
+                                  <span>{((copy.file_size_bytes ?? 0) / 1_000_000).toFixed(1)} MB</span>
                                 </div>
                               </article>
                             );
@@ -5701,14 +5719,15 @@ export function App({
                           <button
                             type="button"
                             className="primary-button"
-                            disabled={!(trashSelectedByGroup[group.group_id] ?? true) || busy || !group.suggested_trash_indices.length}
+                            disabled={!(trashSelectedByGroup[group.group_id] ?? true) || busy || suggestedTrash.length === 0}
                             onClick={() => void prepareDuplicatePlan(group)}
                           >
                             Revisar plano
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                       </>
                     )}
                     {organizeEditingTracks && organizeEditingTracks.length > 0 && (
@@ -6474,19 +6493,41 @@ export function App({
 
             {page === "notifications" && (
               <section className="content-page">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="eyebrow">Alertas</p>
                     <h2 className="text-[20px] font-semibold text-text">Notificações</h2>
                   </div>
                   {notifications.length > 0 && (
-                    <button
-                      type="button"
-                      className="secondary-button min-h-[44px] px-3 text-[12px]"
-                      onClick={() => notify.clearHistory()}
-                    >
-                      Limpar tudo
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {notifications.some((n) => n.kind === "error" || Boolean(n.errorLog)) && (
+                        <button
+                          type="button"
+                          className="secondary-button min-h-[44px] px-3 text-[12px]"
+                          onClick={() => {
+                            const bundle = notifications
+                              .filter((n) => n.kind === "error" || Boolean(n.errorLog))
+                              .map((n) => n.errorLog || `[${new Date(n.updatedAt).toISOString()}] ${n.title}\n${n.description ?? ""}`)
+                              .join("\n\n---\n\n");
+                            void copyTextToClipboard(bundle).then((ok) => {
+                              if (ok) {
+                                setCopiedLogKey("all");
+                                window.setTimeout(() => setCopiedLogKey((cur) => (cur === "all" ? null : cur)), 2000);
+                              }
+                            });
+                          }}
+                        >
+                          {copiedLogKey === "all" ? "Logs copiados" : "Copiar logs"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] px-3 text-[12px]"
+                        onClick={() => notify.clearHistory()}
+                      >
+                        Limpar tudo
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -6536,18 +6577,52 @@ export function App({
                                 {item.description}
                               </p>
                             )}
-                            {item.onRetry && (
-                              <div className="pt-1">
-                                <button
-                                  type="button"
-                                  className="secondary-button min-h-[36px] px-3 text-[12px]"
-                                  onClick={() => {
-                                    void item.onRetry?.();
-                                    notify.removeHistory(item.id);
-                                  }}
-                                >
-                                  {item.retryLabel ?? "Tentar de novo"}
-                                </button>
+                            {(item.errorLog || item.kind === "error") && (
+                              <details className="pt-1">
+                                <summary className="cursor-pointer text-[11.5px] font-medium text-text-muted hover:text-text">
+                                  Ver log técnico
+                                </summary>
+                                <pre className="mt-1.5 max-h-40 overflow-auto rounded-[8px] border border-border bg-bg p-2 font-mono text-[11px] leading-snug text-text-muted whitespace-pre-wrap break-all">
+                                  {item.errorLog || `${item.title}\n${item.description ?? ""}`}
+                                </pre>
+                              </details>
+                            )}
+                            {(item.onRetry || item.errorLog || item.kind === "error") && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                {item.onRetry && (
+                                  <button
+                                    type="button"
+                                    className="secondary-button min-h-[36px] px-3 text-[12px]"
+                                    onClick={() => {
+                                      void item.onRetry?.();
+                                      notify.removeHistory(item.id);
+                                    }}
+                                  >
+                                    {item.retryLabel ?? "Tentar de novo"}
+                                  </button>
+                                )}
+                                {(item.errorLog || item.kind === "error") && (
+                                  <button
+                                    type="button"
+                                    className="secondary-button min-h-[36px] px-3 text-[12px]"
+                                    onClick={() => {
+                                      const payload =
+                                        item.errorLog ||
+                                        `[${new Date(item.updatedAt).toISOString()}] ${item.title}\n${item.description ?? ""}`;
+                                      void copyTextToClipboard(payload).then((ok) => {
+                                        if (ok) {
+                                          setCopiedLogKey(item.id);
+                                          window.setTimeout(
+                                            () => setCopiedLogKey((cur) => (cur === item.id ? null : cur)),
+                                            2000,
+                                          );
+                                        }
+                                      });
+                                    }}
+                                  >
+                                    {copiedLogKey === item.id ? "Copiado" : "Copiar log"}
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>

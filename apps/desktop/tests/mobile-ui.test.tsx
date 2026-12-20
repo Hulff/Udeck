@@ -10,6 +10,9 @@ import { MobileLibraryControls } from "../src/components/mobile/MobileLibraryCon
 import { MobileQueueSheet } from "../src/components/mobile/MobileQueueSheet";
 import { MobileTrackRow } from "../src/components/mobile/MobileTrackRow";
 import { PlayerPod } from "../src/components/mobile/PlayerPod";
+import { TrackTagEditorDrawer } from "../src/components/TrackTagEditorDrawer";
+import { groupTracksByAlbum } from "../src/lib/libraryViews";
+import { formatErrorLog, notify } from "../src/lib/notify";
 import { playbackClockStore, resetPlaybackClockStore, usePlaybackMeta } from "../src/lib/playbackClock";
 import { partitionDuplicateEnqueueIds } from "../src/lib/queueHelpers";
 import { mockEngine } from "../src/mockEngine";
@@ -241,7 +244,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     fireEvent.change(input, { target: { value: "Queen" } });
     fireEvent.submit(input.closest("form")!);
 
-    expect(await screen.findByText("yt-dlp falhou: network timeout")).toBeInTheDocument();
+    expect((await screen.findAllByText("yt-dlp falhou: network timeout")).length).toBeGreaterThan(0);
   });
 
   it("Mobile Downloads tab renders .mobile-downloads-page container", async () => {
@@ -552,5 +555,134 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(contentScroll).not.toBeNull();
     expect(contentScroll?.textContent).toContain("Alertas");
     expect(contentScroll?.textContent).toContain("Notificações");
+  });
+
+  it("groupTracksByAlbum strips - Topic and puts artist-as-album tracks into Sem álbum", () => {
+    const t1 = { ...makeTrack("top-1"), artist: "Zacch Zacchur - Topic", album: "Zacch Zacchur - Topic" };
+    const t2 = { ...makeTrack("top-2"), artist: "M4rkim", album: "M4rkim" };
+    const t3 = { ...makeTrack("alb-1"), artist: "Tame Impala", album: "Currents" };
+    const groups = groupTracksByAlbum([t1, t2, t3]);
+    expect(groups.map((g) => g.title)).toEqual(["Currents", "Sem álbum"]);
+    expect(groups[1].tracks).toHaveLength(2);
+  });
+
+  it("MobileAlbumsView exposes Editar álbum and track multi-select inside album sheet", () => {
+    const onEditTracks = vi.fn();
+    const t1 = { ...makeTrack("m1"), title: "Track 1", track_number: 1, album: "Currents", artist: "Tame Impala" };
+    const t2 = { ...makeTrack("m2"), title: "Track 2", track_number: 2, album: "Currents", artist: "Tame Impala" };
+    render(
+      <MobileAlbumsView
+        tracks={[t1, t2]}
+        activeTrackId={null}
+        onPlayTracks={vi.fn()}
+        onEnqueueTracks={vi.fn()}
+        onOpenActions={vi.fn()}
+        onEditTracks={onEditTracks}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("mobile-album-card"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar álbum" }));
+    expect(onEditTracks).toHaveBeenCalledWith([t1, t2]);
+  });
+
+  it("TrackTagEditorDrawer formats content:// URI to basename and hides title/trackNumber in bulk mode", () => {
+    const t1 = {
+      ...makeTrack("b1"),
+      path: "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2F01.%20Song.m4a",
+    };
+    const t2 = { ...makeTrack("b2"), title: "Other" };
+
+    const { unmount } = render(
+      <TrackTagEditorDrawer
+        tracks={[t1]}
+        suggestMetadata={vi.fn().mockResolvedValue([])}
+        onClose={vi.fn()}
+        onSaveSingle={vi.fn()}
+        onRequestBulkConfirm={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("01. Song.m4a")).toBeInTheDocument();
+    expect(screen.getByLabelText("Título")).toBeInTheDocument();
+    expect(screen.getByLabelText("Faixa")).toBeInTheDocument();
+    unmount();
+
+    render(
+      <TrackTagEditorDrawer
+        tracks={[t1, t2]}
+        suggestMetadata={vi.fn().mockResolvedValue([])}
+        onClose={vi.fn()}
+        onSaveSingle={vi.fn()}
+        onRequestBulkConfirm={vi.fn()}
+      />,
+    );
+    expect(screen.queryByLabelText("Título")).toBeNull();
+    expect(screen.queryByLabelText("Faixa")).toBeNull();
+    expect(screen.getByLabelText("Álbum")).toBeInTheDocument();
+  });
+
+  it("PlayerPod places bubble above bottom nav clearance", () => {
+    Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+    render(
+      <PlayerPod
+        title="Track"
+        artist="Artist"
+        isPlaying={false}
+        queueCount={1}
+        onTogglePlayPause={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        onExpand={vi.fn()}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+    const bubble = screen.getByTestId("pod-bubble");
+    const match = bubble.style.transform.match(/translate3d\([^,]+,\s*([\d.]+)px/);
+    const y = match ? Number(match[1]) : 999;
+    expect(y).toBeLessThanOrEqual(800 - 116 - 52);
+  });
+
+  it("captures error logs in Notifications and copies individual or all logs to clipboard", async () => {
+    mockMobileMatchMedia();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    notify.clearHistory();
+    const log = formatErrorLog("A busca falhou", new Error("NoClassDefFoundError: ko"), { page: "chat" });
+    expect(log).toContain("A busca falhou");
+    expect(log).toContain("NoClassDefFoundError: ko");
+    expect(log).toContain("page: chat");
+
+    render(<App />);
+    notify.clearHistory();
+    notify.error({
+      id: "err:test-log",
+      title: "A busca falhou",
+      description: "NoClassDefFoundError: ko",
+      errorLog: log,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /notifica/i }));
+
+    const logMatches = await screen.findAllByText("Ver log técnico");
+    expect(logMatches.length).toBeGreaterThan(0);
+    const targetText = await screen.findByText("NoClassDefFoundError: ko");
+    const targetCard = targetText.closest("article");
+    expect(targetCard).not.toBeNull();
+    const copyBtn = Array.from(targetCard!.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Copiar log",
+    );
+    expect(copyBtn).toBeDefined();
+    fireEvent.click(copyBtn!);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(log);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Copiar logs" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
   });
 });

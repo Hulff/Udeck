@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { ShieldCheck, X } from "lucide-react";
 import { App, PageHeading } from "./App";
 import { Toaster } from "./components/Toaster";
-import { notify } from "./lib/notify";
+import { copyTextToClipboard, formatErrorLog, installGlobalErrorCapture, notify } from "./lib/notify";
 import { createTauriEngine } from "./engine/tauriEngine";
 import { isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
 import { seedMockPreviewLibrary } from "./mockEngine";
@@ -119,15 +119,32 @@ const rootElement = document.getElementById("root")!;
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { error: Error | null }
+  { error: Error | null; errorLog: string; copied: boolean }
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { error: null };
+    this.state = { error: null, errorLog: "", copied: false };
   }
 
   static getDerivedStateFromError(error: Error) {
-    return { error };
+    return {
+      error,
+      errorLog: formatErrorLog("AppErrorBoundary", error),
+      copied: false,
+    };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    const errorLog = formatErrorLog("AppErrorBoundary", error, {
+      componentStack: info.componentStack,
+    });
+    this.setState({ errorLog });
+    notify.error({
+      id: "err:crash",
+      title: "Erro inesperado no Udeck",
+      description: error.message,
+      errorLog,
+    });
   }
 
   render() {
@@ -138,19 +155,34 @@ class AppErrorBoundary extends React.Component<
           <pre style={{ whiteSpace: "pre-wrap", opacity: 0.8, marginBottom: 16 }}>
             {this.state.error.message}
           </pre>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            style={{ padding: "10px 16px", borderRadius: 8, background: "#2FE0A1", color: "#090D0E", border: 0, cursor: "pointer" }}
-          >
-            Recarregar
-          </button>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              style={{ padding: "10px 16px", borderRadius: 8, background: "#2FE0A1", color: "#090D0E", border: 0, cursor: "pointer" }}
+            >
+              Recarregar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void copyTextToClipboard(this.state.errorLog).then((ok) => {
+                  if (ok) this.setState({ copied: true });
+                });
+              }}
+              style={{ padding: "10px 16px", borderRadius: 8, background: "#1A2227", color: "#E6ECEF", border: "1px solid #2D3840", cursor: "pointer" }}
+            >
+              {this.state.copied ? "Log copiado" : "Copiar log"}
+            </button>
+          </div>
         </div>
       );
     }
     return this.props.children;
   }
 }
+
+installGlobalErrorCapture();
 
 function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = false) {
   const engineOverride = useTauriEngine ? createTauriEngine() : undefined;
