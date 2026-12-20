@@ -428,8 +428,11 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(within(rail).getByText("BE NOT AFRAID")).toBeInTheDocument();
 
     // Another search runs cleanly without hiding right column, then Cancelar collapses to "Plano cancelado"
-    fireEvent.change(input, { target: { value: "Another Song" } });
-    fireEvent.submit(input.closest("form")!);
+    fireEvent.click(await screen.findByRole("button", { name: "Be Not Afraid Polyphia" }));
+    const resumedInput = await screen.findByLabelText("Mensagem");
+    fireEvent.click(screen.getByRole("button", { name: "Música" }));
+    fireEvent.change(resumedInput, { target: { value: "Another Song" } });
+    fireEvent.submit(resumedInput.closest("form")!);
     const downloadBtn = await screen.findByRole("button", { name: "Baixar" });
     fireEvent.click(downloadBtn);
 
@@ -441,9 +444,10 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     // "Nova conversa" clears active thread, draft, mode chip and returns to home screen keeping downloads visible
     fireEvent.click(screen.getByRole("button", { name: "Música" }));
-    fireEvent.change(input, { target: { value: "rascunho" } });
+    const currentInput = screen.getByLabelText("Mensagem");
+    fireEvent.change(currentInput, { target: { value: "rascunho" } });
     fireEvent.click(screen.getByRole("button", { name: "Nova conversa" }));
-    expect((input as HTMLInputElement).value).toBe("");
+    expect((currentInput as HTMLInputElement).value).toBe("");
     expect(screen.getByText("O que vamos ouvir?")).toBeInTheDocument();
     expect(screen.queryByText("Baixando BE NOT AFRAID · 12 faixas")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Música" })).toHaveAttribute("aria-pressed", "false");
