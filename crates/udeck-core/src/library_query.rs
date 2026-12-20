@@ -18,12 +18,16 @@ pub struct LibraryQueryParams {
     pub q: Option<String>,
     pub artists: Option<Vec<String>>,
     pub albums: Option<Vec<String>>,
+    pub genres: Option<Vec<String>>,
+    pub labels: Option<Vec<String>>,
     pub formats: Option<Vec<String>>,
     pub status: Option<String>,
     pub added_from: Option<String>,
     pub added_to: Option<String>,
     pub duration_min: Option<i64>,
     pub duration_max: Option<i64>,
+    pub year_min: Option<i64>,
+    pub year_max: Option<i64>,
     pub sort: Option<String>,
     pub order: Option<String>,
     pub limit: Option<usize>,
@@ -52,6 +56,8 @@ pub struct StatusFacets {
 pub struct LibraryFacets {
     pub artists: Vec<FacetCount>,
     pub albums: Vec<FacetCount>,
+    pub genres: Vec<FacetCount>,
+    pub labels: Vec<FacetCount>,
     pub formats: Vec<FacetCount>,
     pub statuses: StatusFacets,
 }
@@ -178,6 +184,23 @@ fn query_library_tracks_inner(
         .filter(|s| !s.is_empty())
         .collect();
 
+    let genre_set: HashSet<String> = params
+        .genres
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| fold_text(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let label_set: HashSet<String> = params
+        .labels
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| fold_text(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+
     let mut format_set = HashSet::new();
     for fmt in params.formats.as_deref().unwrap_or(&[]) {
         let low = fmt.trim().to_ascii_lowercase();
@@ -283,6 +306,30 @@ fn query_library_tracks_inner(
         {
             return false;
         }
+        if skip != Some("genres") && !genre_set.is_empty() {
+            let tg = fold_text(&track.genre);
+            if tg.is_empty() || !genre_set.contains(&tg) {
+                return false;
+            }
+        }
+        if skip != Some("labels") && !label_set.is_empty() {
+            let has_label = track.labels.iter().any(|l| label_set.contains(&fold_text(l)));
+            if !has_label {
+                return false;
+            }
+        }
+        if let Some(y_min) = params.year_min {
+            match track.year {
+                Some(y) if y >= y_min => {}
+                _ => return false,
+            }
+        }
+        if let Some(y_max) = params.year_max {
+            match track.year {
+                Some(y) if y <= y_max => {}
+                _ => return false,
+            }
+        }
         if skip != Some("formats") && !format_set.is_empty() {
             match normalize_track_format(track) {
                 Some(fmt) if format_set.contains(fmt) => {}
@@ -367,6 +414,8 @@ fn query_library_tracks_inner(
             facets: LibraryFacets {
                 artists: Vec::new(),
                 albums: Vec::new(),
+                genres: Vec::new(),
+                labels: Vec::new(),
                 formats: Vec::new(),
                 statuses: StatusFacets {
                     all: 0,
@@ -381,6 +430,8 @@ fn query_library_tracks_inner(
 
     let mut artist_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut album_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut genre_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut label_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut format_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for t in all_tracks {
@@ -394,6 +445,20 @@ fn query_library_tracks_inner(
             let al = t.album.trim();
             if !al.is_empty() {
                 *album_counts.entry(al.to_string()).or_default() += 1;
+            }
+        }
+        if matches_status(t, &status_val) && matches_non_status(t, Some("genres")) {
+            let g = t.genre.trim();
+            if !g.is_empty() {
+                *genre_counts.entry(g.to_string()).or_default() += 1;
+            }
+        }
+        if matches_status(t, &status_val) && matches_non_status(t, Some("labels")) {
+            for lbl in &t.labels {
+                let l = lbl.trim();
+                if !l.is_empty() {
+                    *label_counts.entry(l.to_string()).or_default() += 1;
+                }
             }
         }
         if matches_status(t, &status_val) && matches_non_status(t, Some("formats")) {
@@ -437,6 +502,8 @@ fn query_library_tracks_inner(
         facets: LibraryFacets {
             artists: to_facet_vec(artist_counts),
             albums: to_facet_vec(album_counts),
+            genres: to_facet_vec(genre_counts),
+            labels: to_facet_vec(label_counts),
             formats: to_facet_vec(format_counts),
             statuses,
         },

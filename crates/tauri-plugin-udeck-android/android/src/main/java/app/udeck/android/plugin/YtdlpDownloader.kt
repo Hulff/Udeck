@@ -3,6 +3,7 @@ package app.udeck.android.plugin
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
@@ -51,19 +52,39 @@ class YtdlpDownloader(private val context: Context) {
 
     fun updateRuntime(): String {
         initYoutubeDL()
+        val updateStartMs = SystemClock.elapsedRealtime()
+        val verBefore = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull() ?: "unknown"
+        UdeckDebugLog.d(
+            context,
+            "ytdlp.update start ytdlpAndroid=${UdeckDebugLog.YTDLP_ANDROID_VERSION} verBefore=$verBefore channel=STABLE",
+        )
         val primaryErr = runCatching {
             val status = YoutubeDL.getInstance().updateYoutubeDL(
                 context.applicationContext,
                 YoutubeDL.UpdateChannel.STABLE,
             )
             val label = status?.name ?: "DONE"
-            val ver = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull()
-            return if (!ver.isNullOrBlank()) "$label (yt-dlp $ver)" else label
+            val verAfter = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull()
+            val ms = SystemClock.elapsedRealtime() - updateStartMs
+            UdeckDebugLog.d(
+                context,
+                "ytdlp.update end ytdlpAndroid=${UdeckDebugLog.YTDLP_ANDROID_VERSION} verBefore=$verBefore verAfter=${verAfter ?: "unknown"} result=$label ms=$ms",
+            )
+            return if (!verAfter.isNullOrBlank()) "$label (yt-dlp $verAfter)" else label
         }.exceptionOrNull()
 
+        UdeckDebugLog.w(
+            context,
+            "ytdlp.update primary_err=${primaryErr?.message ?: "unknown"} trying_direct_fallback=true",
+        )
         val fallbackStatus = downloadYtDlpDirectFallback(primaryErr)
-        val ver = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull()
-        return if (!ver.isNullOrBlank()) "$fallbackStatus (yt-dlp $ver)" else fallbackStatus
+        val verAfter = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull()
+        val ms = SystemClock.elapsedRealtime() - updateStartMs
+        UdeckDebugLog.d(
+            context,
+            "ytdlp.update end ytdlpAndroid=${UdeckDebugLog.YTDLP_ANDROID_VERSION} verBefore=$verBefore verAfter=${verAfter ?: "unknown"} result=$fallbackStatus ms=$ms",
+        )
+        return if (!verAfter.isNullOrBlank()) "$fallbackStatus (yt-dlp $verAfter)" else fallbackStatus
     }
 
     private fun downloadYtDlpDirectFallback(primaryErr: Throwable?): String {
@@ -115,17 +136,29 @@ class YtdlpDownloader(private val context: Context) {
             activeSearchProcessId = processId
         }
         val capped = limit.coerceIn(1, 10)
+        val extractorClient = "default"
+        val cliArgs = listOf(
+            "--flat-playlist",
+            "--dump-json",
+            "--no-warnings",
+        )
         val request = YoutubeDLRequest("ytsearch$capped:$query").apply {
             addOption("--flat-playlist")
             addOption("--dump-json")
             addOption("--no-warnings")
-            addOption("--extractor-args", "youtube:player_client=android_vr,android_sdkless,android")
         }
+        val searchStartMs = SystemClock.elapsedRealtime()
         android.util.Log.d("UdeckYtdlp", "Search start id=$processId query=$query")
+        UdeckDebugLog.d(
+            context,
+            "ytdlp.search start id=$processId extractorClient=$extractorClient args=${UdeckDebugLog.sanitizeArgs(cliArgs)}",
+        )
         val response = try {
             YoutubeDL.getInstance().execute(request, processId, null)
         } catch (err: Throwable) {
+            val ms = SystemClock.elapsedRealtime() - searchStartMs
             android.util.Log.e("UdeckYtdlp", "Search error id=$processId", err)
+            UdeckDebugLog.e(context, "ytdlp.search exception id=$processId ms=$ms", err)
             throw err
         } finally {
             synchronized(searchLock) {
@@ -134,6 +167,7 @@ class YtdlpDownloader(private val context: Context) {
                 }
             }
         }
+        val searchMs = SystemClock.elapsedRealtime() - searchStartMs
         android.util.Log.d("UdeckYtdlp", "Search end id=$processId exit=${response.exitCode}")
         val candidates = response.out
             .lineSequence()
@@ -154,6 +188,11 @@ class YtdlpDownloader(private val context: Context) {
                 }.getOrNull()
             }
             .toList()
+        val lastErr = UdeckDebugLog.lastErrorLine(response.err, response.out)
+        UdeckDebugLog.d(
+            context,
+            "ytdlp.search end id=$processId exit=${response.exitCode} candidates=${candidates.size} ms=$searchMs lastError=${lastErr ?: "none"}",
+        )
         if (response.exitCode != 0 || (candidates.isEmpty() && response.err.isNotBlank())) {
             val detail = response.err.trim().lineSequence().lastOrNull()?.takeIf { it.isNotBlank() }
                 ?: "exit ${response.exitCode}"
@@ -170,10 +209,10 @@ class YtdlpDownloader(private val context: Context) {
         }
         val target = if (candidateId.startsWith("http")) candidateId else "https://www.youtube.com/watch?v=$candidateId"
         val request = YoutubeDLRequest(target).apply {
-            addOption("-f", "bestaudio/best")
+            addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
+            addOption("--hls-prefer-native")
             addOption("--no-playlist")
             addOption("--download-sections", "*0-30")
-            addOption("--extractor-args", "youtube:player_client=android_vr,android_sdkless,android")
             addOption("-o", File(stagingDir, "preview.%(ext)s").absolutePath)
         }
         YoutubeDL.getInstance().execute(request, null, null)
@@ -223,6 +262,7 @@ class YtdlpDownloader(private val context: Context) {
         ContextCompat.startForegroundService(context, fgIntent)
 
         try {
+            val dlStartMs = SystemClock.elapsedRealtime()
             val stagingDir = File(context.cacheDir, "ytdlp_staging_$effectiveJobId").apply {
                 mkdirs()
             }
@@ -231,32 +271,81 @@ class YtdlpDownloader(private val context: Context) {
                 candidateId.isNotBlank() && !candidateId.contains(' ') -> "https://www.youtube.com/watch?v=$candidateId"
                 else -> "ytsearch1:$queryOrUrl"
             }
+            val extractorClient = "default"
+            val outputTemplate = File(stagingDir, "%(title)s.%(ext)s").absolutePath
+            val cliArgs = listOf(
+                "-f", "bestaudio[protocol^=m3u8]/bestaudio/best",
+                "--hls-prefer-native",
+                "-x",
+                "--audio-format", format,
+                "--embed-thumbnail",
+                "--add-metadata",
+                "--no-playlist",
+                "-o", outputTemplate,
+            )
+            val ytdlpVer = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull() ?: "unknown"
+            UdeckDebugLog.d(
+                context,
+                "ytdlp.download.start jobId=$effectiveJobId format=$format ytdlpVersion=$ytdlpVer ytdlpAndroid=${UdeckDebugLog.YTDLP_ANDROID_VERSION} extractorClient=$extractorClient args=${UdeckDebugLog.sanitizeArgs(cliArgs)}",
+            )
+
             val request = YoutubeDLRequest(source).apply {
+                addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
+                addOption("--hls-prefer-native")
                 addOption("-x")
                 addOption("--audio-format", format)
                 addOption("--embed-thumbnail")
                 addOption("--add-metadata")
                 addOption("--no-playlist")
-                addOption("--extractor-args", "youtube:player_client=android_vr,android_sdkless,android")
-                addOption("-o", File(stagingDir, "%(title)s.%(ext)s").absolutePath)
+                addOption("-o", outputTemplate)
             }
             var lastNotifiedPct = -1
-            val response = YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
-                val pctInt = progress.toInt().coerceIn(0, 100)
-                if (progress >= 0f && (lastNotifiedPct < 0 || pctInt - lastNotifiedPct >= 5 || pctInt == 100)) {
-                    lastNotifiedPct = pctInt
-                    runCatching {
-                        context.startService(
-                            Intent(context, DownloadService::class.java).apply {
-                                action = DownloadService.ACTION_START
-                                putExtra(DownloadService.EXTRA_TITLE, title ?: queryOrUrl)
-                                putExtra(DownloadService.EXTRA_PERCENT, pctInt)
-                            },
-                        )
+            var currentStage = "extraction"
+            var stageStartMs = SystemClock.elapsedRealtime()
+            val execStartMs = stageStartMs
+            val response = try {
+                YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                    val pctInt = progress.toInt().coerceIn(0, 100)
+                    if (progress >= 0f && (lastNotifiedPct < 0 || pctInt - lastNotifiedPct >= 5 || pctInt == 100)) {
+                        lastNotifiedPct = pctInt
+                        runCatching {
+                            context.startService(
+                                Intent(context, DownloadService::class.java).apply {
+                                    action = DownloadService.ACTION_START
+                                    putExtra(DownloadService.EXTRA_TITLE, title ?: queryOrUrl)
+                                    putExtra(DownloadService.EXTRA_PERCENT, pctInt)
+                                },
+                            )
+                        }
                     }
+                    val nextStage = mapYtdlpStage(line)
+                    if (nextStage != currentStage) {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        UdeckDebugLog.d(
+                            context,
+                            "ytdlp.download.stage jobId=$effectiveJobId prevStage=$currentStage prevStageMs=${nowMs - stageStartMs} nextStage=$nextStage",
+                        )
+                        currentStage = nextStage
+                        stageStartMs = nowMs
+                    }
+                    onProgress?.invoke(effectiveJobId, progress, nextStage)
                 }
-                onProgress?.invoke(effectiveJobId, progress, mapYtdlpStage(line))
+            } catch (err: Throwable) {
+                val execMs = SystemClock.elapsedRealtime() - execStartMs
+                val lastErr = UdeckDebugLog.lastErrorLine(err.message, null)
+                UdeckDebugLog.e(
+                    context,
+                    "ytdlp.download.exec jobId=$effectiveJobId exitCode=-1 lastStage=$currentStage lastStageMs=${SystemClock.elapsedRealtime() - stageStartMs} execMs=$execMs lastError=${lastErr ?: "none"}",
+                    err,
+                )
+                throw IllegalStateException(lastErr ?: err.message ?: "yt-dlp falhou", err)
             }
+            val execMs = SystemClock.elapsedRealtime() - execStartMs
+            val lastError = UdeckDebugLog.lastErrorLine(response.err, response.out)
+            UdeckDebugLog.d(
+                context,
+                "ytdlp.download.exec jobId=$effectiveJobId exitCode=${response.exitCode} lastStage=$currentStage lastStageMs=${SystemClock.elapsedRealtime() - stageStartMs} execMs=$execMs lastError=${lastError ?: "none"}",
+            )
             if (response.exitCode != 0) {
                 val errDetail = response.err.trim().ifBlank { response.out.trim() }
                 throw IllegalStateException("yt-dlp exit ${response.exitCode}: $errDetail")
@@ -268,6 +357,7 @@ class YtdlpDownloader(private val context: Context) {
                 ?.maxByOrNull { it.lastModified() }
                 ?: error("No downloaded audio produced in staging directory")
 
+            val safStartMs = SystemClock.elapsedRealtime()
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(outputTreeUri))
                 ?: error("Invalid SAF output tree URI")
             val mime = when (format.lowercase()) {
@@ -283,6 +373,11 @@ class YtdlpDownloader(private val context: Context) {
                     input.copyTo(output)
                 }
             }
+            val safMs = SystemClock.elapsedRealtime() - safStartMs
+            UdeckDebugLog.d(
+                context,
+                "ytdlp.download.saf_write jobId=$effectiveJobId stagingFile=${downloaded.name} stagingBytes=${downloaded.length()} targetUri=${target.uri} ms=$safMs totalMs=${SystemClock.elapsedRealtime() - dlStartMs} result=ok",
+            )
             stagingDir.deleteRecursively()
             return YtdlpDownloadResult(
                 jobId = effectiveJobId,

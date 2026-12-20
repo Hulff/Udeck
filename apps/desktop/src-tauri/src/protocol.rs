@@ -67,7 +67,7 @@ fn respond_bytes_with_range(
 pub fn normalize_udeck_route(uri: &http::Uri) -> String {
     let path = uri.path().trim_start_matches('/');
     if let Some(host) = uri.host() {
-        if !host.is_empty() && host != "udeck.localhost" {
+        if !host.is_empty() && host != "udeck.localhost" && host != "localhost" {
             return if path.is_empty() {
                 host.to_string()
             } else {
@@ -76,6 +76,14 @@ pub fn normalize_udeck_route(uri: &http::Uri) -> String {
         }
     }
     path.to_string()
+}
+
+fn empty_cors_response(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 fn detect_image_mime(bytes: &[u8]) -> &'static str {
@@ -105,86 +113,97 @@ pub async fn handle_udeck_protocol(
     // udeck://cover/track/{track_id} or http://udeck.localhost/cover/track/{track_id}
     if let Some(track_id) = path.strip_prefix("cover/track/") {
         if track_id.contains("..") || track_id.contains('/') {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .body(Vec::new())
-                .unwrap();
+            return empty_cors_response(StatusCode::BAD_REQUEST);
         }
-        if let Ok(Some(track)) = state.db.get_track(track_id) {
+        let cache_path = state
+            .config
+            .db_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("covers")
+            .join(format!("{track_id}.bin"));
+        let track_opt = state.db.get_track(track_id).ok().flatten();
+        if let Some(ref track) = track_opt {
             if track.path.starts_with("content://") {
-                let cache_path = state
-                    .config
-                    .db_path()
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("covers")
-                    .join(format!("{track_id}.bin"));
                 if let Ok(cached) = std::fs::read(&cache_path) {
                     if !cached.is_empty() {
-                        return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                        let mime = detect_image_mime(&cached);
+                        crate::debug_log::log_debug(format!(
+                            "cover.hit source=cache track_id={track_id} bytes={} mime={mime} cache_path={} cache_exists=true",
+                            cached.len(),
+                            cache_path.display()
+                        ));
+                        return respond_bytes_with_range(&cached, mime, range_hdr);
                     }
                 }
                 #[cfg(target_os = "android")]
                 {
                     use base64::Engine;
                     use tauri_plugin_udeck_android::UdeckAndroidExt;
-                    let mut extracted: Option<(Vec<u8>, String)> = None;
+                    let mut extracted: Option<(Vec<u8>, String, &'static str)> = None;
                     if let Ok(res) = app.udeck_android().saf_extract_cover(track.path.clone()).await {
                         if let Some(b64) = res.base64 {
                             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                                 let mime = detect_image_mime(&bytes).to_string();
-                                extracted = Some((bytes, mime));
+                                extracted = Some((bytes, mime, "saf"));
                             }
                         }
                     }
                     if extracted.is_none() {
                         if let Ok(audio_bytes) = state.storage.read_bytes(&track.path).await {
                             if let Ok(Some((bytes, mime))) = read_embedded_cover_from_bytes(&audio_bytes) {
-                                extracted = Some((bytes, mime));
+                                extracted = Some((bytes, mime, "lofty_bytes"));
                             }
                         }
                     }
-                    if let Some((bytes, mime)) = extracted {
+                    if let Some((bytes, mime, source)) = extracted {
                         if let Some(parent) = cache_path.parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
                         let _ = std::fs::write(&cache_path, &bytes);
+                        let cache_exists = cache_path.is_file();
+                        crate::debug_log::log_debug(format!(
+                            "cover.hit source={source} track_id={track_id} bytes={} mime={mime} cache_path={} cache_exists={cache_exists}",
+                            bytes.len(),
+                            cache_path.display()
+                        ));
                         return respond_bytes_with_range(&bytes, &mime, range_hdr);
                     }
                 }
             } else if let Ok(Some((bytes, mime))) = read_embedded_cover(Path::new(&track.path)) {
+                crate::debug_log::log_debug(format!(
+                    "cover.hit source=lofty_file track_id={track_id} bytes={} mime={mime} cache_path={} cache_exists={}",
+                    bytes.len(),
+                    cache_path.display(),
+                    cache_path.is_file()
+                ));
                 return respond_bytes_with_range(&bytes, &mime, range_hdr);
             }
         }
+        let db_found = track_opt.is_some();
+        let db_has_cover = track_opt.as_ref().map(|t| t.has_cover).unwrap_or(false);
+        let cache_exists = cache_path.is_file();
+        crate::debug_log::log_debug(format!(
+            "cover.miss track_id={track_id} db_found={db_found} db_has_cover={db_has_cover} cache_path={} cache_exists={cache_exists}",
+            cache_path.display()
+        ));
         eprintln!("[udeck-cover] miss track_id={track_id}");
-        return Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Vec::new())
-            .unwrap();
+        return empty_cors_response(StatusCode::NOT_FOUND);
     }
 
     // udeck://preview/{candidate_id}
     if let Some(candidate_id) = path.strip_prefix("preview/") {
         if candidate_id.contains("..") || candidate_id.contains('/') {
-            return Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .body(Vec::new())
-                .unwrap();
+            return empty_cors_response(StatusCode::BAD_REQUEST);
         }
         let cid = candidate_id.to_string();
         if let Ok(bytes) = state.downloader.preview_audio(&cid).await {
             return respond_bytes_with_range(&bytes, "audio/mp4", range_hdr);
         }
-        return Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Vec::new())
-            .unwrap();
+        return empty_cors_response(StatusCode::NOT_FOUND);
     }
 
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .body(Vec::new())
-        .unwrap()
+    empty_cors_response(StatusCode::NOT_FOUND)
 }
 
 #[cfg(test)]
@@ -207,6 +226,9 @@ mod tests {
 
         let localhost_uri: http::Uri = "http://udeck.localhost/cover/track/abc123".parse().unwrap();
         assert_eq!(normalize_udeck_route(&localhost_uri), "cover/track/abc123");
+
+        let android_reverted_uri: http::Uri = "udeck://localhost/cover/track/abc123".parse().unwrap();
+        assert_eq!(normalize_udeck_route(&android_reverted_uri), "cover/track/abc123");
 
         let preview_uri: http::Uri = "udeck://preview/vid_1".parse().unwrap();
         assert_eq!(normalize_udeck_route(&preview_uri), "preview/vid_1");

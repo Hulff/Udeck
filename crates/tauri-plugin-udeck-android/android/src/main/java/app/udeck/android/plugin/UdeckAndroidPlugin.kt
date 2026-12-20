@@ -265,7 +265,12 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     fun ytdlpVersion(invoke: Invoke) {
         thread {
             runCatching {
-                JSObject().put("version", downloader.version())
+                val ver = downloader.version()
+                UdeckDebugLog.d(
+                    activity.applicationContext,
+                    "ytdlp.version ytdlp=$ver ytdlpAndroid=${UdeckDebugLog.YTDLP_ANDROID_VERSION}",
+                )
+                JSObject().put("version", ver)
             }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }

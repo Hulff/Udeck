@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::State;
+use tauri::{Emitter, State};
 use udeck_core::albums::{AlbumCandidate, AlbumTrackItem, ArtistCandidate};
 use udeck_core::capabilities::{MprisOverrideMode, RuntimeCapabilities};
 use udeck_core::db::{ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
@@ -93,12 +96,16 @@ pub fn get_music_folder(state: State<'_, CoreState>) -> String {
 }
 
 fn strip_topic_suffix(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() > 8 && trimmed[trimmed.len() - 8..].eq_ignore_ascii_case(" - topic") {
-        trimmed[..trimmed.len() - 8].trim().to_string()
-    } else {
-        trimmed.to_string()
+    let trimmed = raw.trim().trim_matches('\u{feff}').trim();
+    if trimmed.len() > 8 {
+        let split_idx = trimmed.len() - 8;
+        if trimmed.is_char_boundary(split_idx)
+            && trimmed[split_idx..].eq_ignore_ascii_case(" - topic")
+        {
+            return trimmed[..split_idx].trim().to_string();
+        }
     }
+    trimmed.to_string()
 }
 
 #[cfg(target_os = "android")]
@@ -113,25 +120,253 @@ fn sanitize_imported_album(album: &str, artist: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanErrorEntry {
+    pub path: String,
+    pub etapa: String,
+    pub motivo: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub scan_id: String,
+    pub status: String,
+    pub total: Option<usize>,
+    pub lidas: usize,
+    pub adicionadas: usize,
+    pub existentes: usize,
+    pub com_capa: usize,
+    pub sem_capa: usize,
+    pub capa_gravada: usize,
+    pub erros: usize,
+    pub atual: Option<String>,
+    pub etapa: String,
+    pub indice: usize,
+    pub ts: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<ScanErrorEntry>,
+}
+
+struct ScanHeartbeatState {
+    index: usize,
+    total: Option<usize>,
+    path: String,
+    etapa: String,
+    started_at: Instant,
+}
+
+struct AbortOnDrop(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[tauri::command]
+pub fn is_debug_build() -> bool {
+    crate::debug_log::DEBUG_ENABLED
+}
+
+#[tauri::command]
+pub fn library_scan_cancel(state: State<'_, CoreState>) -> Result<(), String> {
+    crate::debug_log::log_debug("scan.control cancel_requested=true");
+    state.scan_control.request_cancel();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn library_scan_skip(state: State<'_, CoreState>) -> Result<(), String> {
+    crate::debug_log::log_debug("scan.control skip_requested=true");
+    state.scan_control.request_skip();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_scan_progress(
+    app: &tauri::AppHandle,
+    scan_id: &str,
+    status: &str,
+    total: Option<usize>,
+    lidas: usize,
+    adicionadas: usize,
+    existentes: usize,
+    com_capa: usize,
+    sem_capa: usize,
+    capa_gravada: usize,
+    erros: usize,
+    atual: Option<String>,
+    etapa: &str,
+    indice: usize,
+    last_error: Option<ScanErrorEntry>,
+) {
+    let payload = ScanProgressEvent {
+        scan_id: scan_id.to_string(),
+        status: status.to_string(),
+        total,
+        lidas,
+        adicionadas,
+        existentes,
+        com_capa,
+        sem_capa,
+        capa_gravada,
+        erros,
+        atual,
+        etapa: etapa.to_string(),
+        indice,
+        ts: chrono::Utc::now().timestamp_millis(),
+        last_error,
+    };
+    let _ = app.emit("scan:progress", payload);
+}
+
 #[tauri::command]
 pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) -> Result<ReconcileStats, String> {
     let root = active_music_dir(&state);
+    state.scan_control.reset();
+    let scan_id = uuid::Uuid::new_v4().to_string();
+    let scan_start = Instant::now();
+
+    crate::debug_log::log_debug(format!(
+        "scan.start scan_id={scan_id} root={root} concurrency=1 batch=1 buffer=none chunks=none watchdog_s=15 heartbeat_s=5"
+    ));
+    emit_scan_progress(
+        &app,
+        &scan_id,
+        "scanning",
+        None,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        None,
+        "listando_pasta",
+        0,
+        None,
+    );
+
     if root.starts_with("content://") {
-        let entries = state
-            .storage
-            .list_audio_files(&root)
-            .await
-            .map_err(|e| e.to_string())?;
+        let entries = match state.storage.list_audio_files(&root).await {
+            Ok(list) => list,
+            Err(err) => {
+                let msg = err.to_string();
+                emit_scan_progress(
+                    &app,
+                    &scan_id,
+                    "cancelled",
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    Some(root.clone()),
+                    "erro",
+                    0,
+                    Some(ScanErrorEntry {
+                        path: root.clone(),
+                        etapa: "listando_pasta".to_string(),
+                        motivo: msg.clone(),
+                    }),
+                );
+                return Err(msg);
+            }
+        };
+        let total_entries = entries.len();
+        crate::debug_log::log_debug(format!(
+            "scan.listed scan_id={scan_id} root={root} total_files={total_entries} list_ms={}",
+            scan_start.elapsed().as_millis()
+        ));
+
+        let hb_state = Arc::new(Mutex::new(ScanHeartbeatState {
+            index: 0,
+            total: Some(total_entries),
+            path: String::new(),
+            etapa: "iniciando".to_string(),
+            started_at: scan_start,
+        }));
+        let hb_state_clone = Arc::clone(&hb_state);
+        let hb_scan_id = scan_id.clone();
+        let _hb_guard = AbortOnDrop(tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if let Ok(st) = hb_state_clone.lock() {
+                    crate::debug_log::log_debug(format!(
+                        "scan.heartbeat scan_id={hb_scan_id} idx={}/{} etapa={} elapsed_ms={} path={}",
+                        st.index,
+                        st.total.unwrap_or(0),
+                        st.etapa,
+                        st.started_at.elapsed().as_millis(),
+                        st.path
+                    ));
+                }
+            }
+        }));
+
+        let mut lidas = 0usize;
         let mut added = 0usize;
+        let mut existentes = 0usize;
         let mut restored = 0usize;
         let mut embedded_covers = 0usize;
+        let mut sem_capa = 0usize;
         let mut cached_on_disk = 0usize;
         let mut db_has_cover = 0usize;
         let mut scan_errors = 0usize;
-        #[cfg(not(target_os = "android"))]
-        let _ = &app;
-        for entry in &entries {
+        let mut cancelled = false;
+
+        for (zero_idx, entry) in entries.iter().enumerate() {
+            let idx = zero_idx + 1;
+            if state.scan_control.is_cancelled() {
+                cancelled = true;
+                emit_scan_progress(
+                    &app,
+                    &scan_id,
+                    "cancelling",
+                    Some(total_entries),
+                    lidas,
+                    added,
+                    existentes,
+                    embedded_covers,
+                    sem_capa,
+                    cached_on_disk,
+                    scan_errors,
+                    Some(entry.path.clone()),
+                    "cancelando",
+                    idx,
+                    None,
+                );
+                crate::debug_log::log_debug(format!(
+                    "scan.cancelled scan_id={scan_id} at_idx={idx}/{total_entries}"
+                ));
+                break;
+            }
+
             let file_size = i64::try_from(entry.size_bytes).unwrap_or(0);
+            let ext = entry
+                .name
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_else(|| "unknown".to_string());
+            crate::debug_log::log_debug(format!(
+                "scan.track.begin scan_id={scan_id} idx={idx}/{total_entries} size_bytes={file_size} ext={ext} uri={}",
+                entry.path
+            ));
+
+            if let Ok(mut st) = hb_state.lock() {
+                st.index = idx;
+                st.path = entry.path.clone();
+                st.etapa = "verificar_banco".to_string();
+            }
+
             let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
             if let Some(ref ex) = existing {
                 let needs_topic_cleanup = ex.artist.to_ascii_lowercase().ends_with(" - topic")
@@ -154,6 +389,31 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                         let _ = state.db.mark_track_status(&ex.id, "present");
                         restored += 1;
                     }
+                    lidas += 1;
+                    existentes += 1;
+                    embedded_covers += 1;
+                    cached_on_disk += 1;
+                    db_has_cover += 1;
+                    crate::debug_log::log_debug(format!(
+                        "scan.track.end scan_id={scan_id} idx={idx}/{total_entries} etapa=existente lidas={lidas} added={added} existentes={existentes} com_capa={embedded_covers} capa_gravada={cached_on_disk} erros={scan_errors}"
+                    ));
+                    emit_scan_progress(
+                        &app,
+                        &scan_id,
+                        "scanning",
+                        Some(total_entries),
+                        lidas,
+                        added,
+                        existentes,
+                        embedded_covers,
+                        sem_capa,
+                        cached_on_disk,
+                        scan_errors,
+                        Some(entry.path.clone()),
+                        "existente",
+                        idx,
+                        None,
+                    );
                     continue;
                 }
             }
@@ -185,42 +445,138 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 .join("covers")
                 .join(format!("{track_id}.bin"));
 
+            if let Ok(mut st) = hb_state.lock() {
+                st.etapa = "ler_metadados".to_string();
+            }
+            emit_scan_progress(
+                &app,
+                &scan_id,
+                "scanning",
+                Some(total_entries),
+                lidas,
+                added,
+                existentes,
+                embedded_covers,
+                sem_capa,
+                cached_on_disk,
+                scan_errors,
+                Some(entry.path.clone()),
+                "ler_metadados",
+                idx,
+                None,
+            );
+
+            let mut track_error: Option<ScanErrorEntry> = None;
             #[cfg(target_os = "android")]
             let extracted = {
                 use tauri_plugin_udeck_android::UdeckAndroidExt;
-                match tokio::time::timeout(
-                    std::time::Duration::from_secs(6),
-                    app.udeck_android().saf_read_metadata(
-                        entry.path.clone(),
-                        Some(cover_cache_path.to_string_lossy().into_owned()),
-                    ),
-                )
-                .await
-                {
-                    Ok(Ok(meta)) => Some(meta),
-                    Ok(Err(err)) => {
+                let meta_start = Instant::now();
+                let meta_fut = app.udeck_android().saf_read_metadata(
+                    entry.path.clone(),
+                    Some(cover_cache_path.to_string_lossy().into_owned()),
+                );
+                let res = tokio::select! {
+                    r = meta_fut => Some(r),
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                        eprintln!(
+                            "[udeck-scan] saf_read_metadata watchdog (>15s) uri={}",
+                            entry.path
+                        );
+                        crate::debug_log::log_debug(format!(
+                            "scan.watchdog scan_id={scan_id} idx={idx}/{total_entries} etapa=ler_metadados reason=watchdog_15s uri={}",
+                            entry.path
+                        ));
+                        track_error = Some(ScanErrorEntry {
+                            path: entry.path.clone(),
+                            etapa: "ler_metadados".to_string(),
+                            motivo: "Timeout de 15s (watchdog)".to_string(),
+                        });
+                        None
+                    }
+                    _ = state.scan_control.skip_notify.notified() => {
+                        if state.scan_control.is_cancelled() {
+                            cancelled = true;
+                            None
+                        } else if state.scan_control.take_skip() {
+                            crate::debug_log::log_debug(format!(
+                                "scan.skip scan_id={scan_id} idx={idx}/{total_entries} etapa=ler_metadados reason=skipped_by_user uri={}",
+                                entry.path
+                            ));
+                            track_error = Some(ScanErrorEntry {
+                                path: entry.path.clone(),
+                                etapa: "ler_metadados".to_string(),
+                                motivo: "Faixa pulada pelo usuário".to_string(),
+                            });
+                            None
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if cancelled {
+                    break;
+                }
+                match res {
+                    Some(Ok(meta)) => {
+                        crate::debug_log::log_debug(format!(
+                            "scan.track.meta scan_id={scan_id} idx={idx} ms={} result=ok has_cover={}",
+                            meta_start.elapsed().as_millis(),
+                            meta.has_cover
+                        ));
+                        Some(meta)
+                    }
+                    Some(Err(err)) => {
                         eprintln!(
                             "[udeck-scan] saf_read_metadata error uri={} err={}",
                             entry.path, err
                         );
-                        scan_errors += 1;
+                        crate::debug_log::log_debug(format!(
+                            "scan.track.meta scan_id={scan_id} idx={idx} ms={} result=err err={err}",
+                            meta_start.elapsed().as_millis()
+                        ));
+                        track_error = Some(ScanErrorEntry {
+                            path: entry.path.clone(),
+                            etapa: "ler_metadados".to_string(),
+                            motivo: err,
+                        });
                         None
                     }
-                    Err(_) => {
-                        eprintln!(
-                            "[udeck-scan] saf_read_metadata timeout (>6s) uri={}",
-                            entry.path
-                        );
-                        scan_errors += 1;
-                        None
-                    }
+                    None => None,
                 }
             };
             #[cfg(not(target_os = "android"))]
             let extracted: Option<()> = None;
 
+            if let Some(err_entry) = track_error {
+                scan_errors += 1;
+                lidas += 1;
+                crate::debug_log::log_debug(format!(
+                    "scan.track.error scan_id={scan_id} idx={idx}/{total_entries} etapa={} motivo={} uri={}",
+                    err_entry.etapa, err_entry.motivo, err_entry.path
+                ));
+                let etapa = err_entry.etapa.clone();
+                emit_scan_progress(
+                    &app,
+                    &scan_id,
+                    "scanning",
+                    Some(total_entries),
+                    lidas,
+                    added,
+                    existentes,
+                    embedded_covers,
+                    sem_capa,
+                    cached_on_disk,
+                    scan_errors,
+                    Some(entry.path.clone()),
+                    &etapa,
+                    idx,
+                    Some(err_entry),
+                );
+                continue;
+            }
+
             #[cfg(target_os = "android")]
-            let (title, artist, album_artist, album, year, track_number, duration_sec, bitrate_kbps, mut has_cover) =
+            let (title, artist, album_artist, album, year, track_number, duration_sec, bitrate_kbps, has_cover) =
                 match extracted {
                     Some(m) => {
                         let clean_artist = strip_topic_suffix(
@@ -282,9 +638,20 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             if has_cover {
                 embedded_covers += 1;
                 db_has_cover += 1;
+            } else {
+                sem_capa += 1;
             }
-            if cover_cache_path.exists() {
+            let cache_exists_after = cover_cache_path.is_file();
+            if cache_exists_after {
                 cached_on_disk += 1;
+            }
+            crate::debug_log::log_debug(format!(
+                "scan.track.cover scan_id={scan_id} idx={idx} track_id={track_id} db_has_cover={has_cover} cache_path={} cache_exists={cache_exists_after}",
+                cover_cache_path.display()
+            ));
+
+            if let Ok(mut st) = hb_state.lock() {
+                st.etapa = "gravar_banco".to_string();
             }
 
             let track = TrackRecord {
@@ -312,10 +679,72 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                     .map(|t| t.created_at)
                     .unwrap_or_else(|| chrono::Utc::now().timestamp()),
             };
-            if state.db.upsert_track(&track).is_ok() && existing.is_none() {
-                added += 1;
+            let db_start = Instant::now();
+            match state.db.upsert_track(&track) {
+                Ok(_) => {
+                    if existing.is_none() {
+                        added += 1;
+                    } else {
+                        existentes += 1;
+                    }
+                    crate::debug_log::log_debug(format!(
+                        "scan.track.db scan_id={scan_id} idx={idx} ms={} result=ok",
+                        db_start.elapsed().as_millis()
+                    ));
+                }
+                Err(err) => {
+                    scan_errors += 1;
+                    crate::debug_log::log_debug(format!(
+                        "scan.track.db scan_id={scan_id} idx={idx} ms={} result=err err={err}",
+                        db_start.elapsed().as_millis()
+                    ));
+                }
             }
+            lidas += 1;
+            crate::debug_log::log_debug(format!(
+                "scan.track.end scan_id={scan_id} idx={idx}/{total_entries} lidas={lidas} added={added} existentes={existentes} com_capa={embedded_covers} sem_capa={sem_capa} capa_gravada={cached_on_disk} erros={scan_errors}"
+            ));
+            emit_scan_progress(
+                &app,
+                &scan_id,
+                "scanning",
+                Some(total_entries),
+                lidas,
+                added,
+                existentes,
+                embedded_covers,
+                sem_capa,
+                cached_on_disk,
+                scan_errors,
+                Some(entry.path.clone()),
+                "gravar_banco",
+                idx,
+                None,
+            );
         }
+
+        let final_status = if cancelled { "cancelled" } else { "completed" };
+        emit_scan_progress(
+            &app,
+            &scan_id,
+            final_status,
+            Some(total_entries),
+            lidas,
+            added,
+            existentes,
+            embedded_covers,
+            sem_capa,
+            cached_on_disk,
+            scan_errors,
+            None,
+            if cancelled { "cancelado" } else { "concluido" },
+            lidas,
+            None,
+        );
+        crate::debug_log::log_debug(format!(
+            "scan.summary scan_id={scan_id} status={final_status} total={total_entries} lidas={lidas} added={added} existentes={existentes} restored={restored} com_capa={embedded_covers} sem_capa={sem_capa} capa_gravada={cached_on_disk} db_has_cover={db_has_cover} erros={scan_errors} total_ms={}",
+            scan_start.elapsed().as_millis()
+        ));
         eprintln!(
             "[udeck-scan] scanned={} added={} restored={} embedded_covers={} cached_on_disk={} db_has_cover={} errors={}",
             entries.len(),
@@ -335,7 +764,33 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
     }
     let root_path = Path::new(&root);
     let trash_path = root_path.join(".trash");
-    reconcile_library(&state.db, root_path, &trash_path).map_err(|e| e.to_string())
+    let stats = reconcile_library(&state.db, root_path, &trash_path).map_err(|e| e.to_string())?;
+    emit_scan_progress(
+        &app,
+        &scan_id,
+        "completed",
+        Some(stats.scanned),
+        stats.scanned,
+        stats.added,
+        stats.scanned.saturating_sub(stats.added),
+        0,
+        0,
+        0,
+        0,
+        None,
+        "concluido",
+        stats.scanned,
+        None,
+    );
+    crate::debug_log::log_debug(format!(
+        "scan.summary scan_id={scan_id} status=completed scanned={} added={} restored={} missing={} total_ms={}",
+        stats.scanned,
+        stats.added,
+        stats.restored,
+        stats.missing,
+        scan_start.elapsed().as_millis()
+    ));
+    Ok(stats)
 }
 
 #[tauri::command]
@@ -486,12 +941,15 @@ pub async fn search_tracks(
 
 #[tauri::command]
 pub async fn download_start(
+    app: tauri::AppHandle,
     state: State<'_, CoreState>,
     query: String,
     candidate_id: String,
     format: Option<DownloadFormat>,
     chat_id: Option<String>,
 ) -> Result<DownloadJobRecord, String> {
+    #[cfg(not(target_os = "android"))]
+    let _ = &app;
     let fmt = format.unwrap_or(DownloadFormat::M4a);
     let fmt_str = match fmt {
         DownloadFormat::M4a => "m4a",
@@ -503,6 +961,7 @@ pub async fn download_start(
         .create_job(&query, fmt_str, chat_id.as_deref())
         .map_err(|e| e.to_string())?;
     let out_dir = active_music_dir(&state);
+    let query_for_fallback = query.clone();
     let res = state
         .downloader
         .download(DownloadRequest {
@@ -516,16 +975,145 @@ pub async fn download_start(
         })
         .await;
     match res {
-        Ok(progress) => state
-            .jobs
-            .update_status(
-                &job.job_id,
-                "completed",
-                100.0,
-                progress.output_path.as_deref(),
-                None,
-            )
-            .map_err(|e| e.to_string()),
+        Ok(progress) => {
+            if let Some(ref out_path) = progress.output_path {
+                let track_id = deterministic_track_id(out_path);
+                let (fallback_artist, fallback_title) = query_for_fallback
+                    .split_once(" - ")
+                    .map(|(a, t)| (strip_topic_suffix(a), t.trim().to_string()))
+                    .unwrap_or_else(|| (String::new(), query_for_fallback.trim().to_string()));
+                let cover_cache_path = state
+                    .config
+                    .db_path()
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("covers")
+                    .join(format!("{track_id}.bin"));
+
+                if out_path.starts_with("content://") {
+                    #[cfg(target_os = "android")]
+                    {
+                        use tauri_plugin_udeck_android::UdeckAndroidExt;
+                        let meta_opt = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            app.udeck_android().saf_read_metadata(
+                                out_path.clone(),
+                                Some(cover_cache_path.to_string_lossy().into_owned()),
+                            ),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+
+                        let (title, artist, album_artist, album, year, track_number, duration_sec, bitrate_kbps, has_cover) =
+                            match meta_opt {
+                                Some(m) => {
+                                    let clean_artist = strip_topic_suffix(
+                                        &m.artist.filter(|s| !s.is_empty()).unwrap_or(fallback_artist),
+                                    );
+                                    let clean_album_artist = m
+                                        .album_artist
+                                        .map(|s| strip_topic_suffix(&s))
+                                        .unwrap_or_default();
+                                    let clean_album = sanitize_imported_album(
+                                        &m.album.unwrap_or_default(),
+                                        &clean_artist,
+                                    );
+                                    (
+                                        m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title),
+                                        clean_artist,
+                                        clean_album_artist,
+                                        clean_album,
+                                        m.year,
+                                        m.track_number,
+                                        m.duration_sec,
+                                        m.bitrate_kbps,
+                                        m.has_cover,
+                                    )
+                                }
+                                None => (
+                                    fallback_title,
+                                    fallback_artist,
+                                    String::new(),
+                                    String::new(),
+                                    None,
+                                    None,
+                                    0,
+                                    0,
+                                    false,
+                                ),
+                            };
+                        let track = TrackRecord {
+                            id: track_id,
+                            path: out_path.clone(),
+                            title,
+                            artist,
+                            album,
+                            album_artist,
+                            track_number,
+                            disc_number: None,
+                            year,
+                            genre: String::new(),
+                            labels: Vec::new(),
+                            duration_sec,
+                            bitrate_kbps,
+                            codec: fmt_str.to_string(),
+                            file_size_bytes: 0,
+                            has_cover,
+                            fingerprint: None,
+                            is_live: false,
+                            status: "present".to_string(),
+                            created_at: chrono::Utc::now().timestamp(),
+                        };
+                        let _ = state.db.upsert_track(&track);
+                    }
+                } else if let Ok(meta) = udeck_core::tags::read_audio_metadata(Path::new(out_path)) {
+                    let title = if meta.title.trim().is_empty() {
+                        fallback_title
+                    } else {
+                        meta.title
+                    };
+                    let artist = if meta.artist.trim().is_empty() {
+                        fallback_artist
+                    } else {
+                        meta.artist
+                    };
+                    let track = TrackRecord {
+                        id: track_id,
+                        path: out_path.clone(),
+                        title,
+                        artist,
+                        album: meta.album,
+                        album_artist: meta.album_artist,
+                        track_number: meta.track_number,
+                        disc_number: meta.disc_number,
+                        year: meta.year,
+                        genre: meta.genre,
+                        labels: Vec::new(),
+                        duration_sec: meta.duration_sec,
+                        bitrate_kbps: meta.bitrate_kbps,
+                        codec: meta.codec,
+                        file_size_bytes: meta.file_size_bytes,
+                        has_cover: meta.has_cover,
+                        fingerprint: None,
+                        is_live: false,
+                        status: "present".to_string(),
+                        created_at: chrono::Utc::now().timestamp(),
+                    };
+                    let _ = state.db.upsert_track(&track);
+                }
+            }
+            state
+                .jobs
+                .update_status(
+                    &job.job_id,
+                    "completed",
+                    100.0,
+                    progress.output_path.as_deref(),
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
         Err(err) => state
             .jobs
             .update_status(&job.job_id, "failed", 0.0, None, Some(&err.to_string()))
@@ -598,11 +1186,27 @@ pub fn intent_parse(
 
 #[tauri::command]
 pub fn trash_plan(state: State<'_, CoreState>, track_ids: Vec<String>) -> Result<PlanCard, String> {
+    let display_targets: Vec<String> = track_ids
+        .iter()
+        .map(|tid| {
+            if let Ok(Some(t)) = state.db.get_track(tid) {
+                let artist = t.artist.trim();
+                let title = t.title.trim();
+                if !artist.is_empty() && !title.is_empty() {
+                    return format!("{artist} - {title}");
+                }
+                if !title.is_empty() {
+                    return title.to_string();
+                }
+            }
+            tid.clone()
+        })
+        .collect();
     create_plan(
         &state.db,
         "trash",
         &format!("Mover {} faixa(s) para .trash", track_ids.len()),
-        track_ids.clone(),
+        display_targets,
         &serde_json::json!({ "track_ids": track_ids }),
         900,
         None,
@@ -630,11 +1234,17 @@ pub async fn trash_execute(
     for tid in &track_ids {
         let _ = state.player.remove_track(tid).await;
     }
+    let music_dir = active_music_dir(&state);
+    let trash_dir = if music_dir.starts_with("content://") {
+        std::path::PathBuf::from(format!("{music_dir}/.trash"))
+    } else {
+        state.config.trash_dir()
+    };
     let entry = move_tracks_to_trash(
         &state.db,
         state.storage.as_ref(),
         &track_ids,
-        &state.config.trash_dir(),
+        &trash_dir,
         state.config.retention_days,
         None,
     )
@@ -1029,16 +1639,38 @@ pub async fn artist_latest(
 pub async fn suggest_musicbrainz_metadata(
     state: State<'_, CoreState>,
     track_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
 ) -> Result<Value, String> {
-    let track = state
+    let mut track = state
         .db
         .get_track(&track_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Track not found: {track_id}"))?;
-    Ok(state
-        .musicbrainz
-        .suggest_track_metadata(Some(&state.db), &track)
-        .await)
+    if let Some(t) = title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        track.title = t;
+    }
+    if let Some(a) = artist.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        track.artist = a;
+    }
+    if let Some(al) = album.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        track.album = al;
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(15),
+        state
+            .musicbrainz
+            .suggest_track_metadata(Some(&state.db), &track),
+    )
+    .await
+    {
+        Ok(val) => Ok(val),
+        Err(_) => Ok(serde_json::json!({
+            "matched": false,
+            "failure": { "reason": "catalog_unavailable" }
+        })),
+    }
 }
 
 #[tauri::command]

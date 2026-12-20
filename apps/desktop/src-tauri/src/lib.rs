@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod android_adapters;
 mod commands;
+mod debug_log;
 mod protocol;
 mod state;
 
@@ -136,6 +137,9 @@ pub fn run() {
             commands::library_incomplete_tags_count,
             commands::library_tracks_by_ids,
             commands::library_scan,
+            commands::library_scan_cancel,
+            commands::library_scan_skip,
+            commands::is_debug_build,
             commands::library_labels,
             commands::library_suggest_metadata,
             commands::track_update_tags,

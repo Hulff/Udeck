@@ -34,7 +34,7 @@ pub async fn move_tracks_to_trash(
         let Some(track) = db.get_track(tid)? else {
             continue;
         };
-        let trashed_path = if Path::new(&track.path).exists() {
+        let trashed_path = if track.path.starts_with("content://") || Path::new(&track.path).exists() {
             storage.move_to_trash(&track.path, &trash_str).await?
         } else {
             track.path.clone()
@@ -83,7 +83,7 @@ pub async fn undo_activity(
         let items: Vec<TrashedItemState> = serde_json::from_str(&entry.before_state_json)
             .map_err(|e| CoreError::Database(e.to_string()))?;
         for item in items {
-            if Path::new(&item.trashed_path).exists() {
+            if item.trashed_path.starts_with("content://") || Path::new(&item.trashed_path).exists() {
                 storage
                     .restore_from_trash(&item.trashed_path, &item.original_path)
                     .await?;

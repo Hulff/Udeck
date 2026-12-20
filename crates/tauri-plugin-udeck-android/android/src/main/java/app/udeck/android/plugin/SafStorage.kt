@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.Base64
 import android.util.Log
@@ -42,14 +43,25 @@ class SafStorage(private val context: Context) {
 
     fun persistedTreeUri(): String? = prefs.getString("music_tree_uri", null)
 
+    private fun resolveTreeRoot(rootTreeUri: String): DocumentFile? {
+        val docIdx = rootTreeUri.indexOf("/document/")
+        val candidateUri = if (docIdx > 0) rootTreeUri.substring(0, docIdx) else rootTreeUri
+        return runCatching { DocumentFile.fromTreeUri(context, Uri.parse(candidateUri)) }.getOrNull()
+            ?: persistedTreeUri()?.let {
+                runCatching { DocumentFile.fromTreeUri(context, Uri.parse(it)) }.getOrNull()
+            }
+    }
+
     fun ensureTrashDir(rootTreeUri: String): DocumentFile {
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(rootTreeUri))
+        val root = resolveTreeRoot(rootTreeUri)
             ?: error("Invalid SAF tree URI: $rootTreeUri")
         return root.findFile(".trash") ?: root.createDirectory(".trash")
             ?: error("Unable to create .trash directory in SAF tree")
     }
 
     fun listAudioFiles(rootTreeUri: String): List<SafAudioEntry> {
+        val listStartMs = SystemClock.elapsedRealtime()
+        UdeckDebugLog.d(context, "saf.list start uri=$rootTreeUri")
         val treeUri = Uri.parse(rootTreeUri)
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val exts = setOf("m4a", "opus", "mp3", "flac", "ogg", "wav", "alac", "aac")
@@ -106,8 +118,11 @@ class SafStorage(private val context: Context) {
                 }
             }.onFailure { err ->
                 Log.w("UdeckSaf", "Failed to list SAF directory $parentDocId: ${err.message}")
+                UdeckDebugLog.w(context, "saf.list dir_err parent=$parentDocId err=${err.message}")
             }
         }
+        val listMs = SystemClock.elapsedRealtime() - listStartMs
+        UdeckDebugLog.d(context, "saf.list end uri=$rootTreeUri count=${results.size} ms=$listMs")
         return results
     }
 
@@ -140,7 +155,7 @@ class SafStorage(private val context: Context) {
         val doc = DocumentFile.fromSingleUri(context, fileUri)
             ?: error("Source document not found: $fileUriString")
         val trashDir = ensureTrashDir(rootTreeUri)
-        val rootDocUri = DocumentFile.fromTreeUri(context, Uri.parse(rootTreeUri))?.uri
+        val rootDocUri = resolveTreeRoot(rootTreeUri)?.uri
             ?: error("Invalid root tree URI")
 
         return try {
@@ -156,7 +171,7 @@ class SafStorage(private val context: Context) {
         val fileUri = Uri.parse(trashedUriString)
         val doc = DocumentFile.fromSingleUri(context, fileUri)
             ?: error("Trashed document not found: $trashedUriString")
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(rootTreeUri))
+        val root = resolveTreeRoot(rootTreeUri)
             ?: error("Invalid SAF tree URI")
         val trashDir = ensureTrashDir(rootTreeUri)
 
@@ -181,22 +196,31 @@ class SafStorage(private val context: Context) {
         return dest.uri.toString()
     }
 
-    private fun setRetrieverDataSource(retriever: MediaMetadataRetriever, fileUriString: String) {
+    private fun setRetrieverDataSource(retriever: MediaMetadataRetriever, fileUriString: String): String {
         val uri = Uri.parse(fileUriString)
         val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
         if (pfd != null) {
             pfd.use {
                 retriever.setDataSource(it.fileDescriptor)
-                return
+                return "pfd"
             }
         }
         retriever.setDataSource(context, uri)
+        return "context_uri"
     }
 
     fun extractMetadata(fileUriString: String, coverCachePath: String? = null): SafTrackMetadata {
         val retriever = MediaMetadataRetriever()
         return try {
-            setRetrieverDataSource(retriever, fileUriString)
+            val openStart = SystemClock.elapsedRealtime()
+            val openMode = setRetrieverDataSource(retriever, fileUriString)
+            val openMs = SystemClock.elapsedRealtime() - openStart
+            UdeckDebugLog.d(
+                context,
+                "saf.meta step=abrir_arquivo uri=$fileUriString mode=$openMode ms=$openMs result=ok",
+            )
+
+            val tagsStart = SystemClock.elapsedRealtime()
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.ifEmpty { null }
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.ifEmpty { null }
             val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim()?.ifEmpty { null }
@@ -208,17 +232,47 @@ class SafStorage(private val context: Context) {
             val trackNumber = rawTrackNum?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it > 0 }
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
+            val tagsMs = SystemClock.elapsedRealtime() - tagsStart
+            UdeckDebugLog.d(
+                context,
+                "saf.meta step=ler_tags uri=$fileUriString hasTitle=${title != null} hasArtist=${artist != null} durationMs=$durationMs bitrateBps=$bitrateBps ms=$tagsMs result=ok",
+            )
+
+            val coverReadStart = SystemClock.elapsedRealtime()
             val picBytes = runCatching { retriever.embeddedPicture }.getOrNull()
+            val coverReadMs = SystemClock.elapsedRealtime() - coverReadStart
             val hasCover = picBytes != null && picBytes.isNotEmpty()
+            val coverMime = UdeckDebugLog.detectImageMime(picBytes)
+            UdeckDebugLog.d(
+                context,
+                "saf.meta step=ler_capa uri=$fileUriString hasCover=$hasCover picBytes=${picBytes?.size ?: 0} mime=$coverMime ms=$coverReadMs result=${if (hasCover) "ok" else "empty"}",
+            )
+
             if (hasCover && !coverCachePath.isNullOrBlank()) {
+                val writeStart = SystemClock.elapsedRealtime()
+                var writeResult = "ok"
+                val outFile = java.io.File(coverCachePath)
                 runCatching {
-                    val outFile = java.io.File(coverCachePath)
                     outFile.parentFile?.mkdirs()
                     outFile.writeBytes(picBytes!!)
                 }.onFailure { err ->
+                    writeResult = "err:${err.message}"
                     Log.w("UdeckSaf", "Failed to write cover cache to $coverCachePath: ${err.message}")
                 }
+                val writeMs = SystemClock.elapsedRealtime() - writeStart
+                val existsAfter = outFile.exists()
+                val sizeAfter = if (existsAfter) outFile.length() else 0L
+                UdeckDebugLog.d(
+                    context,
+                    "saf.meta step=gravar_capa uri=$fileUriString path=$coverCachePath existsAfter=$existsAfter sizeAfter=$sizeAfter ms=$writeMs result=$writeResult",
+                )
+            } else {
+                UdeckDebugLog.d(
+                    context,
+                    "saf.meta step=gravar_capa uri=$fileUriString path=${coverCachePath ?: "none"} existsAfter=false sizeAfter=0 ms=0 result=skipped",
+                )
             }
+
             Log.d("UdeckSaf", "extractMetadata uri=$fileUriString hasCover=$hasCover picBytes=${picBytes?.size ?: 0}")
             SafTrackMetadata(
                 title = title,
@@ -233,6 +287,7 @@ class SafStorage(private val context: Context) {
             )
         } catch (err: Exception) {
             Log.w("UdeckSaf", "Failed to extract metadata for $fileUriString: ${err.message}")
+            UdeckDebugLog.w(context, "saf.meta step=err uri=$fileUriString err=${err.javaClass.simpleName}:${err.message}")
             SafTrackMetadata(null, null, null, null, null, null, 0L, 0L, false)
         } finally {
             runCatching { retriever.release() }
@@ -241,17 +296,24 @@ class SafStorage(private val context: Context) {
 
     fun extractCoverBase64(fileUriString: String): String? {
         val retriever = MediaMetadataRetriever()
+        val startMs = SystemClock.elapsedRealtime()
         return try {
             setRetrieverDataSource(retriever, fileUriString)
             val bytes = retriever.embeddedPicture
+            val elapsedMs = SystemClock.elapsedRealtime() - startMs
             if (bytes == null || bytes.isEmpty()) {
                 Log.d("UdeckSaf", "extractCoverBase64 empty for $fileUriString")
+                UdeckDebugLog.d(context, "saf.extractCover uri=$fileUriString bytes=0 mime=none ms=$elapsedMs result=empty")
                 return null
             }
+            val mime = UdeckDebugLog.detectImageMime(bytes)
             Log.d("UdeckSaf", "extractCoverBase64 got ${bytes.size} bytes for $fileUriString")
+            UdeckDebugLog.d(context, "saf.extractCover uri=$fileUriString bytes=${bytes.size} mime=$mime ms=$elapsedMs result=ok")
             Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (err: Exception) {
+            val elapsedMs = SystemClock.elapsedRealtime() - startMs
             Log.w("UdeckSaf", "Failed to extract cover for $fileUriString: ${err.message}")
+            UdeckDebugLog.w(context, "saf.extractCover uri=$fileUriString bytes=0 mime=none ms=$elapsedMs result=err:${err.message}")
             null
         } finally {
             runCatching { retriever.release() }

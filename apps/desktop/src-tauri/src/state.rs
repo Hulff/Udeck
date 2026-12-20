@@ -1,5 +1,7 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tokio::sync::Notify;
 
 #[cfg(not(target_os = "android"))]
 use udeck_core::adapters::FsStorage;
@@ -27,12 +29,52 @@ use udeck_core::adapters::mpris_coordinator::{ActivePlayerBackend, MprisCoordina
 #[cfg(target_os = "linux")]
 use udeck_core::capabilities::MprisOverrideMode;
 
+pub struct ScanControl {
+    cancelled: AtomicBool,
+    skip_current: AtomicBool,
+    pub skip_notify: Notify,
+}
+
+impl ScanControl {
+    pub fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            skip_current: AtomicBool::new(false),
+            skip_notify: Notify::new(),
+        }
+    }
+
+    pub fn reset(&self) {
+        self.cancelled.store(false, Ordering::SeqCst);
+        self.skip_current.store(false, Ordering::SeqCst);
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.skip_notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn request_skip(&self) {
+        self.skip_current.store(true, Ordering::SeqCst);
+        self.skip_notify.notify_waiters();
+    }
+
+    pub fn take_skip(&self) -> bool {
+        self.skip_current.swap(false, Ordering::SeqCst)
+    }
+}
+
 pub struct CoreState {
     pub config: AppConfig,
     pub capabilities: RuntimeCapabilities,
     pub db: Arc<Database>,
     pub storage: Arc<dyn Storage>,
     pub jobs: Arc<JobManager>,
+    pub scan_control: Arc<ScanControl>,
     pub player: Arc<dyn Player>,
     #[cfg(not(target_os = "android"))]
     pub native_player: Arc<DesktopAudioPlayer>,
@@ -55,6 +97,7 @@ impl CoreState {
         let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
         let storage: Arc<dyn Storage> = Arc::new(FsStorage);
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
+        let scan_control = Arc::new(ScanControl::new());
 
         #[cfg(target_os = "linux")]
         let capabilities = RuntimeCapabilities::desktop_linux();
@@ -164,6 +207,7 @@ impl CoreState {
             db,
             storage,
             jobs,
+            scan_control,
             player,
             native_player,
             switchable_player,
@@ -187,6 +231,7 @@ impl CoreState {
         let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
         let storage: Arc<dyn Storage> = Arc::new(AndroidSafStorage::new(app.clone()));
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
+        let scan_control = Arc::new(ScanControl::new());
         let capabilities = RuntimeCapabilities::android();
         let player: Arc<dyn Player> = Arc::new(AndroidMedia3Player::new(app.clone(), Arc::clone(&db)));
         let downloader: Arc<dyn Downloader> = Arc::new(AndroidYtdlpDownloader::new(app));
@@ -205,6 +250,7 @@ impl CoreState {
             db,
             storage,
             jobs,
+            scan_control,
             player,
             downloader,
             llm,

@@ -20,7 +20,7 @@ fn video_suffix_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|visualizer|lyric\s*video)?|lyric\s*video|audio|visualizer|hd|4k|1080p|hq|clipe\s*oficial|video\s*oficial|letra)[\)\]]|\s*\|\s*letra.*$",
+            r"(?i)\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|visualizer|visualiser|lyric\s*video|lyrics)?|lyric\s*video|lyrics|audio(?:\s*only)?|visualizer|visualiser|video|mv|hd|4k|1080p|hq|clipe\s*oficial|video\s*oficial|letra|mp3_\d+k?|m4a_\d+k?|explicit|clean|remaster(?:ed)?(?:\s*\d{4})?|(?:feat\.?|ft\.?|prod\.?)\s+[^\)\]]+)[\)\]]|\s*[\|｜]\s*.*$|\s*-yt\.savetube\.me\b|\s+(?:official\s*(?:music\s*)?(?:audio|video|visualizer|visualiser|lyric\s*video)|lyric\s*video|visualizer|visualiser)\b|\s+(?:feat\.?|ft\.?)\s+[^-|]+$",
         )
         .expect("valid video suffix regex")
     })
@@ -49,15 +49,30 @@ pub fn escape_lucene(text: &str) -> String {
 }
 
 pub fn title_similarity(query_title: &str, candidate_title: &str) -> f64 {
-    let q = normalize_text(query_title);
-    let c = normalize_text(candidate_title);
+    let q = normalize_text(&strip_video_suffixes(query_title));
+    let c = normalize_text(&strip_video_suffixes(candidate_title));
     if q.is_empty() || c.is_empty() {
         return 0.0;
     }
     if q == c {
         return 100.0;
     }
-    normalized_levenshtein(&q, &c) * 100.0
+    let mut score = normalized_levenshtein(&q, &c) * 100.0;
+    let min_len = q.len().min(c.len());
+    if min_len >= 4 && (q.contains(&c) || c.contains(&q)) {
+        score = score.max(90.0);
+    }
+    let q_tokens: HashSet<&str> = q.split_whitespace().collect();
+    let c_tokens: HashSet<&str> = c.split_whitespace().collect();
+    let min_tokens = q_tokens.len().min(c_tokens.len());
+    if min_tokens >= 2 {
+        let overlap = q_tokens.intersection(&c_tokens).count();
+        let ratio = overlap as f64 / min_tokens as f64;
+        if ratio >= 0.75 {
+            score = score.max(ratio * 92.0);
+        }
+    }
+    score
 }
 
 pub fn strip_video_suffixes(text: &str) -> String {
@@ -337,22 +352,56 @@ impl MusicBrainzClient {
         artist: Option<&str>,
         limit: usize,
     ) -> CoreResult<Vec<AlbumCandidate>> {
-        let mut q = format!("releasegroup:\"{}\"", escape_lucene(album_query.trim()));
-        if let Some(art) = artist.filter(|s| !s.trim().is_empty()) {
-            q.push_str(&format!(" AND artist:\"{}\"", escape_lucene(art.trim())));
+        let trimmed_album = album_query.trim();
+        let trimmed_artist = artist.map(str::trim).filter(|s| !s.is_empty());
+        let mut q = format!("releasegroup:\"{}\"", escape_lucene(trimmed_album));
+        if let Some(art) = trimmed_artist {
+            q.push_str(&format!(" AND artist:\"{}\"", escape_lucene(art)));
         }
-        let url = format!("{MB_BASE_URL}/release-group?query={q}&limit={limit}&fmt=json");
+        let limit_str = limit.to_string();
+        let base_url = format!("{MB_BASE_URL}/release-group");
         let cache_key = format!(
-            "mb:rg:{}:{}",
-            normalize_text(album_query),
-            normalize_text(artist.unwrap_or(""))
+            "mb:rg:v2:{}:{}",
+            normalize_text(trimmed_album),
+            normalize_text(trimmed_artist.unwrap_or(""))
         );
-        let json = self.get_json_cached(db, &cache_key, &url).await?;
-        let rgs = json
+        let json = self
+            .get_json_cached_with_query(
+                db,
+                &cache_key,
+                &base_url,
+                &[("query", q.as_str()), ("limit", limit_str.as_str()), ("fmt", "json")],
+            )
+            .await?;
+        let mut rgs = json
             .get("release-groups")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+
+        if rgs.is_empty() && trimmed_artist.is_some() && !trimmed_album.is_empty() {
+            let fallback_q = format!("releasegroup:\"{}\"", escape_lucene(trimmed_album));
+            let fallback_key = format!("mb:rg:v2:album:{}", normalize_text(trimmed_album));
+            if let Ok(fallback_json) = self
+                .get_json_cached_with_query(
+                    db,
+                    &fallback_key,
+                    &base_url,
+                    &[
+                        ("query", fallback_q.as_str()),
+                        ("limit", limit_str.as_str()),
+                        ("fmt", "json"),
+                    ],
+                )
+                .await
+            {
+                rgs = fallback_json
+                    .get("release-groups")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
 
         Ok(rgs
             .into_iter()
@@ -624,10 +673,16 @@ pub fn clean_musicbrainz_query_parts(raw_title: &str, raw_artist: &str) -> (Stri
         Regex::new(r"^\d{1,3}\s*[.\-_)]\s+").expect("valid track prefix regex")
     });
 
-    let mut artist = raw_artist.trim().to_string();
-    if artist.len() > 8 && artist[artist.len() - 8..].eq_ignore_ascii_case(" - topic") {
-        artist = artist[..artist.len() - 8].trim().to_string();
+    let mut artist = raw_artist.trim().trim_matches('\u{feff}').trim().to_string();
+    if artist.len() > 8 {
+        let split_idx = artist.len() - 8;
+        if artist.is_char_boundary(split_idx)
+            && artist[split_idx..].eq_ignore_ascii_case(" - topic")
+        {
+            artist = artist[..split_idx].trim().to_string();
+        }
     }
+    artist = strip_video_suffixes(&artist);
 
     let mut title = strip_video_suffixes(raw_title.trim());
     title = prefix_re.replace(&title, "").trim().to_string();
