@@ -29,6 +29,7 @@ target/
 .gradle/
 apps/android/android/
 apps/android/ios/
+apps/desktop/src-tauri/gen/android/
 spikes/*/android/
 spikes/*/ios/
 spikes/*/node_modules/
