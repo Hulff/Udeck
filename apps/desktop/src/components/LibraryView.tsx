@@ -50,6 +50,7 @@ import { CoverImage } from "./CoverImage";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
+import { MobileArtistsView } from "./mobile/MobileArtistsView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
 import { MobileSheet } from "./mobile/MobileSheet";
 import { MobileTrackRow } from "./mobile/MobileTrackRow";
@@ -238,6 +239,7 @@ export function LibraryViewImpl({
     refreshSignal,
     queryLibrary,
     pageSize: LIBRARY_PAGE_SIZE,
+    loadAll: viewMode === "albums" || viewMode === "artists",
   });
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
   const [artistQuery, setArtistQuery] = useState<string>("");
@@ -1683,6 +1685,16 @@ export function LibraryViewImpl({
             onReplaceTrack={onReplaceTrack}
             onPlayTracks={onPlayTracks}
             onEnqueueTracks={onEnqueueTracks}
+          />
+        )}
+
+        {result.items.length > 0 && viewMode === "artists" && (
+          <MobileArtistsView
+            tracks={result.items}
+            activeTrackId={activeTrackId}
+            onPlayTracks={onPlayTracks}
+            onEnqueueTracks={onEnqueueTracks}
+            onOpenActions={handleOpenTrackActions}
           />
         )}
 

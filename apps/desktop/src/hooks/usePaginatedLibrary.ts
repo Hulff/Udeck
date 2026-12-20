@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { LibraryFacets, LibraryFilters, LibraryQueryResult, Track } from "@udeck/contracts";
 
 export const LIBRARY_PAGE_SIZE = 100;
+const LOAD_ALL_PAGE_SIZE = 500;
+const MAX_AUTO_PAGES = 50;
 
 const EMPTY_FACETS: LibraryFacets = {
   artists: [],
@@ -30,6 +32,7 @@ export interface UsePaginatedLibraryOptions {
     options?: { cursor?: string | null; limit?: number; signal?: AbortSignal },
   ) => Promise<LibraryQueryResult>;
   pageSize?: number;
+  loadAll?: boolean;
 }
 
 export interface UsePaginatedLibraryResult {
@@ -65,6 +68,7 @@ export function usePaginatedLibrary({
   refreshSignal,
   queryLibrary,
   pageSize = LIBRARY_PAGE_SIZE,
+  loadAll = false,
 }: UsePaginatedLibraryOptions): UsePaginatedLibraryResult {
   const [result, setResult] = useState<LibraryQueryResult>({
     items: [],
@@ -86,10 +90,12 @@ export function usePaginatedLibrary({
   const filtersRef = useRef(filters);
   const queryLibraryRef = useRef(queryLibrary);
   const pageSizeRef = useRef(pageSize);
+  const loadAllRef = useRef(loadAll);
 
   filtersRef.current = filters;
   queryLibraryRef.current = queryLibrary;
   pageSizeRef.current = pageSize;
+  loadAllRef.current = loadAll;
   nextCursorRef.current = result.next_cursor;
   loadingRef.current = loading;
 
@@ -118,19 +124,41 @@ export function usePaginatedLibrary({
       setErrorMsg(null);
 
       try {
+        const effectiveLimit = loadAllRef.current ? LOAD_ALL_PAGE_SIZE : pageSizeRef.current;
         const res = await queryLibraryRef.current(activeFilters, {
           cursor,
-          limit: pageSizeRef.current,
+          limit: effectiveLimit,
           signal: controller.signal,
         });
         if (controller.signal.aborted || reqId !== requestIdRef.current) return;
 
+        let accumulatedItems = res.items;
+        let nextCursor = res.next_cursor;
+        let pageCount = 1;
+
+        while (loadAllRef.current && nextCursor && pageCount < MAX_AUTO_PAGES) {
+          const nextRes = await queryLibraryRef.current(activeFilters, {
+            cursor: nextCursor,
+            limit: LOAD_ALL_PAGE_SIZE,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || reqId !== requestIdRef.current) return;
+          accumulatedItems = mergeUniqueTracks(accumulatedItems, nextRes.items);
+          if (!nextRes.next_cursor || nextRes.next_cursor === nextCursor) {
+            nextCursor = null;
+            break;
+          }
+          nextCursor = nextRes.next_cursor;
+          pageCount += 1;
+        }
+
         setResult((prev) => {
-          const items = append ? mergeUniqueTracks(prev.items, res.items) : res.items;
-          nextCursorRef.current = res.next_cursor;
+          const items = append ? mergeUniqueTracks(prev.items, accumulatedItems) : accumulatedItems;
+          nextCursorRef.current = nextCursor;
           return {
             ...res,
             items,
+            next_cursor: nextCursor,
             facets: append ? prev.facets : res.facets,
           };
         });
@@ -170,6 +198,11 @@ export function usePaginatedLibrary({
     if (!cursor || loadingRef.current || loadingMoreRef.current) return;
     await fetchPage(filtersRef.current, cursor, true);
   }, [fetchPage]);
+
+  useEffect(() => {
+    if (!loadAll || !result.next_cursor || loading || loadingMore) return;
+    void loadMore();
+  }, [loadAll, result.next_cursor, loading, loadingMore, loadMore]);
 
   const reload = useCallback(async () => {
     await fetchPage(filtersRef.current, null, false);

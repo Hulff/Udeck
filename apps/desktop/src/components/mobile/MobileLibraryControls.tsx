@@ -13,11 +13,12 @@ import {
   SlidersHorizontal,
   Tag,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
 
-export type MobileLibraryViewMode = "list" | "albums" | "grid";
+export type MobileLibraryViewMode = "list" | "albums" | "artists" | "grid";
 
 export interface MobileLibraryControlsProps {
   searchDraft: string;
@@ -131,6 +132,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
           [
             { id: "list", label: "Lista", icon: List },
             { id: "albums", label: "Álbuns", icon: Album },
+            { id: "artists", label: "Artistas", icon: Users },
             { id: "grid", label: "Grade", icon: LayoutGrid },
           ] as const
         ).map((opt) => {

@@ -60,6 +60,7 @@ import {
   type ClarificationOption,
   type DownloadFormat,
   type DownloadJob,
+  type DuplicateAction,
   type DuplicateGroup,
   type EnqueueMode,
   type IntentEngineMode,
@@ -114,6 +115,7 @@ import { copyTextToClipboard, formatErrorLog, notify, type NotificationEntry } f
 import type { TauriApiConnection } from "./lib/tauriBridge";
 import { getQueueItemSongId, playbackClockStore, usePlaybackMeta } from "./lib/playbackClock";
 import {
+  findInvalidAlbumTracks,
   loadPersistedLibraryView,
   savePersistedLibraryView,
   type LibraryViewMode,
@@ -535,8 +537,10 @@ export function App({
   const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
   const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
   const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
-  const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags">("duplicates");
+  const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags" | "albums">("duplicates");
   const [organizeEditingTracks, setOrganizeEditingTracks] = useState<Track[] | null>(null);
+  const [organizeAlbumTracks, setOrganizeAlbumTracks] = useState<Track[]>([]);
+  const [cleaningInvalidAlbums, setCleaningInvalidAlbums] = useState(false);
   const previousMobilePageRef = useRef<MobileNavTab>("chat");
   const composerInputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const isComposingRef = useRef(false);
@@ -753,6 +757,36 @@ export function App({
       cancelled = true;
     };
   }, [isMobileViewport, page, organizeSubTab, engine, engineMode, connection, libraryRefreshSignal, mergeTracksIntoCache]);
+
+  useEffect(() => {
+    if (page !== "duplicates") return;
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const all: Track[] = [];
+        let cursor: string | null = null;
+        let pages = 0;
+        do {
+          const res = await engine.queryLibrary({}, { cursor, limit: 500 });
+          if (cancelled) return;
+          all.push(...res.items);
+          if (!res.next_cursor || res.next_cursor === cursor) break;
+          cursor = res.next_cursor;
+          pages += 1;
+        } while (cursor && pages < 50);
+        if (!cancelled) {
+          setOrganizeAlbumTracks(all);
+          mergeTracksIntoCache(all);
+        }
+      } catch {
+        /* ignore organize album load errors */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [page, engine, engineMode, connection, libraryRefreshSignal, mergeTracksIntoCache]);
 
   function receivePlayerState(next: PlayerState) {
     playbackClockStore.applySnapshot(next);
@@ -1581,22 +1615,55 @@ export function App({
   async function prepareDuplicatePlan(group: DuplicateGroup) {
     setBusy(true);
     try {
-      const targetIndex = group.suggested_trash_indices[0];
-      const target = group.copies.find((copy) => copy.index === targetIndex);
-      if (!target) throw new Error("O grupo não informa uma cópia candidata válida.");
-      const details = await engine.planDuplicatesApply(group.group_id, [
-        {
-          type: "move_to_trash",
-          target_index: targetIndex,
-          artist: target.artist,
-          title: target.title,
-        },
-      ]);
+      const targetIndices =
+        Array.isArray(group.suggested_trash_indices) && group.suggested_trash_indices.length > 0
+          ? group.suggested_trash_indices
+          : group.copies.map((c) => c.index).filter((idx) => idx !== group.rule_winner_index);
+      const actions = targetIndices
+        .map((targetIndex) => {
+          const target = group.copies.find((copy) => copy.index === targetIndex);
+          if (!target || !target.track_id) return null;
+          return {
+            type: "move_to_trash",
+            target_index: targetIndex,
+            artist: target.artist,
+            title: target.title,
+            trackId: target.track_id,
+          } as DuplicateAction & { trackId?: string };
+        })
+        .filter((item): item is DuplicateAction & { trackId?: string } => item !== null);
+      if (actions.length === 0) throw new Error("O grupo não informa uma cópia candidata válida.");
+      const details = await engine.planDuplicatesApply(group.group_id, actions);
       setPlan({ type: "duplicates", details });
     } catch (error) {
       reportFailure("Não foi possível preparar o plano", error, () => void prepareDuplicatePlan(group));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleClearInvalidAlbums(targets: Track[]) {
+    if (targets.length === 0 || cleaningInvalidAlbums) return;
+    setCleaningInvalidAlbums(true);
+    try {
+      let cleared = 0;
+      for (const tr of targets) {
+        await engine.updateTrackTags(tr.id, { album: "" });
+        cleared += 1;
+      }
+      const clearedSet = new Set(targets.map((t) => t.id));
+      setOrganizeAlbumTracks((prev) =>
+        prev.map((t) => (clearedSet.has(t.id) ? { ...t, album: "" } : t)),
+      );
+      setLibraryRefreshSignal((n) => n + 1);
+      notify.success({
+        title: "Álbuns limpos",
+        description: `${cleared} ${cleared === 1 ? "faixa movida" : "faixas movidas"} para Sem álbum.`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível limpar os álbuns", error);
+    } finally {
+      setCleaningInvalidAlbums(false);
     }
   }
 
@@ -4629,6 +4696,10 @@ export function App({
   }, [page]);
 
   const incompleteLibraryTracks = mobileIncompleteTracks;
+  const invalidAlbumEntries = useMemo(
+    () => findInvalidAlbumTracks(organizeAlbumTracks),
+    [organizeAlbumTracks],
+  );
 
   const mobileHeaderTitle =
     page === "chat"
@@ -5549,6 +5620,7 @@ export function App({
                             [
                               { id: "list", label: "Lista" },
                               { id: "albums", label: "Álbuns" },
+                              { id: "artists", label: "Artistas" },
                               { id: "grid", label: "Grade" },
                             ] as const
                           ).map((option) => {
@@ -5623,31 +5695,35 @@ export function App({
                       onRefresh={() => void refreshActivePage("duplicates")}
                       refreshing={refreshing}
                     />
-                    {isMobileViewport && (
-                      <div
-                        className="mb-3 grid grid-cols-2 gap-1 rounded-[12px] border border-border bg-surface p-1"
-                        role="tablist"
-                        aria-label="Organizar biblioteca"
+                    <div
+                      className={
+                        isMobileViewport
+                          ? "mb-3 grid grid-cols-3 gap-1 rounded-[12px] border border-border bg-surface p-1"
+                          : "mb-4 inline-grid grid-cols-2 gap-1 rounded-[12px] border border-border bg-surface p-1"
+                      }
+                      role="tablist"
+                      aria-label="Organizar biblioteca"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={organizeSubTab === "duplicates"}
+                        onClick={() => setOrganizeSubTab("duplicates")}
+                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                          organizeSubTab === "duplicates"
+                            ? "bg-surface-raised text-accent"
+                            : "text-text-muted"
+                        }`}
                       >
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={organizeSubTab === "duplicates"}
-                          onClick={() => setOrganizeSubTab("duplicates")}
-                          className={`min-h-[44px] rounded-[8px] text-[13px] font-medium ${
-                            organizeSubTab === "duplicates"
-                              ? "bg-surface-raised text-accent"
-                              : "text-text-muted"
-                          }`}
-                        >
-                          Duplicados ({dupes.length})
-                        </button>
+                        Duplicados ({dupes.length})
+                      </button>
+                      {isMobileViewport && (
                         <button
                           type="button"
                           role="tab"
                           aria-selected={organizeSubTab === "tags"}
                           onClick={() => setOrganizeSubTab("tags")}
-                          className={`min-h-[44px] rounded-[8px] text-[13px] font-medium ${
+                          className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
                             organizeSubTab === "tags"
                               ? "bg-surface-raised text-accent"
                               : "text-text-muted"
@@ -5655,9 +5731,79 @@ export function App({
                         >
                           Tags ({incompleteTagsCount})
                         </button>
-                      </div>
-                    )}
-                    {isMobileViewport && organizeSubTab === "tags" ? (
+                      )}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={organizeSubTab === "albums"}
+                        onClick={() => setOrganizeSubTab("albums")}
+                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                          organizeSubTab === "albums"
+                            ? "bg-surface-raised text-accent"
+                            : "text-text-muted"
+                        }`}
+                      >
+                        Álbuns ({invalidAlbumEntries.length})
+                      </button>
+                    </div>
+                    {organizeSubTab === "albums" ? (
+                      invalidAlbumEntries.length === 0 ? (
+                        <div className="empty-panel">
+                          <Check />
+                          <h2>Nenhum álbum avulso para limpar</h2>
+                          <p>Nenhuma música com álbum de 1 faixa ou álbum igual ao título.</p>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-2 rounded-[12px] border border-border bg-surface px-3 py-2.5">
+                            <span className="text-[13px] text-text-muted">
+                              {invalidAlbumEntries.length}{" "}
+                              {invalidAlbumEntries.length === 1 ? "faixa encontrada" : "faixas encontradas"}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={cleaningInvalidAlbums}
+                              className="primary-button min-h-[40px] px-3.5 text-[12.5px] disabled:opacity-45"
+                              onClick={() =>
+                                void handleClearInvalidAlbums(invalidAlbumEntries.map((e) => e.track))
+                              }
+                            >
+                              {cleaningInvalidAlbums
+                                ? "Limpando…"
+                                : `Limpar todos (${invalidAlbumEntries.length})`}
+                            </button>
+                          </div>
+                          <div className="flex flex-col divide-y divide-border rounded-[12px] border border-border bg-surface">
+                            {invalidAlbumEntries.map(({ track, reason }) => (
+                              <div
+                                key={track.id}
+                                className="flex min-h-[58px] items-center justify-between gap-3 px-3 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[14px] font-medium text-text">{track.title}</p>
+                                  <p className="truncate text-[12px] text-text-muted">
+                                    {track.artist || "Artista desconhecido"} · Álbum: {track.album}
+                                  </p>
+                                  <span className="text-[11px] text-accent">
+                                    {reason === "album_equals_title"
+                                      ? "Álbum igual ao título"
+                                      : "Álbum com 1 música"}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={cleaningInvalidAlbums}
+                                  className="secondary-button min-h-[40px] shrink-0 px-3 text-[12px] disabled:opacity-45"
+                                  onClick={() => void handleClearInvalidAlbums([track])}
+                                >
+                                  Limpar
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    ) : isMobileViewport && organizeSubTab === "tags" ? (
                       incompleteLibraryTracks.length === 0 ? (
                         <div className="empty-panel">
                           <Check />
