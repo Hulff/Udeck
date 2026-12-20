@@ -187,6 +187,8 @@
   }
 
   .content-page:not(.library-page-shell) {
+    width: 100%;
+    margin: 0;
     padding: 12px;
   }
 

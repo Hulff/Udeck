@@ -6,8 +6,8 @@ import { CoverImage } from "../CoverImage";
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 10;
-const SWIPE_THRESHOLD_PX = 84;
-const SWIPE_MAX_PX = 112;
+const SWIPE_THRESHOLD_RATIO = 0.4;
+const MIN_SWIPE_THRESHOLD_PX = 84;
 
 export interface MobileTrackRowProps {
   track: Track;
@@ -41,8 +41,13 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   const didLongPressRef = useRef(false);
   const swipingRef = useRef(false);
   const swipeOffsetRef = useRef(0);
+  const rowWidthRef = useRef(0);
   const [swipeOffset, setSwipeOffset] = useState(0);
   const isMissing = track.status === "missing";
+  const swipeThreshold =
+    rowWidthRef.current > 0
+      ? Math.max(MIN_SWIPE_THRESHOLD_PX, Math.round(rowWidthRef.current * SWIPE_THRESHOLD_RATIO))
+      : MIN_SWIPE_THRESHOLD_PX;
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -64,6 +69,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
     didLongPressRef.current = false;
     swipingRef.current = false;
     swipeOffsetRef.current = 0;
+    rowWidthRef.current = e.currentTarget.clientWidth;
     startPosRef.current = { x: e.clientX, y: e.clientY };
 
     if (!selectionMode) {
@@ -89,27 +95,39 @@ export const MobileTrackRow = memo(function MobileTrackRow({
       clearTimer();
     }
     if (!selectionMode && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-      swipingRef.current = true;
-      const clamped = Math.max(-SWIPE_MAX_PX, Math.min(SWIPE_MAX_PX, dx));
+      if (!swipingRef.current) {
+        swipingRef.current = true;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }
+      const maxSwipe =
+        rowWidthRef.current > 0
+          ? Math.max(140, Math.round(rowWidthRef.current * 0.5))
+          : 140;
+      const clamped = Math.max(-maxSwipe, Math.min(maxSwipe, dx));
       swipeOffsetRef.current = clamped;
       setSwipeOffset(clamped);
     }
   };
 
-  const finishPointer = () => {
+  const finishPointer = (e: PointerEvent<HTMLElement>) => {
     clearTimer();
     startPosRef.current = null;
     if (swipingRef.current) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
       const offset = swipeOffsetRef.current;
+      const threshold =
+        rowWidthRef.current > 0
+          ? Math.max(MIN_SWIPE_THRESHOLD_PX, Math.round(rowWidthRef.current * SWIPE_THRESHOLD_RATIO))
+          : MIN_SWIPE_THRESHOLD_PX;
       swipingRef.current = false;
       swipeOffsetRef.current = 0;
       setSwipeOffset(0);
-      if (offset >= SWIPE_THRESHOLD_PX && !isMissing && onSwipeEnqueue) {
+      if (offset >= threshold && !isMissing && onSwipeEnqueue) {
         if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
           navigator.vibrate(12);
         }
         onSwipeEnqueue(track);
-      } else if (offset <= -SWIPE_THRESHOLD_PX) {
+      } else if (offset <= -threshold) {
         onOpenActions(track);
       }
       didLongPressRef.current = true;
@@ -152,18 +170,29 @@ export const MobileTrackRow = memo(function MobileTrackRow({
         <div
           aria-hidden="true"
           className={cn(
-            "absolute inset-0 flex items-center px-5",
-            swipeOffset > 0 ? "justify-start bg-accent/15 text-accent" : "justify-end bg-surface-raised text-text",
+            "absolute inset-0 flex items-center gap-2 px-5 text-[12.5px] font-semibold transition-colors",
+            swipeOffset > 0
+              ? swipeOffset >= swipeThreshold
+                ? "justify-start bg-accent/25 text-accent"
+                : "justify-start bg-accent/12 text-accent/80"
+              : "justify-end bg-surface-raised text-text",
           )}
         >
-          {swipeOffset > 0 ? <ListPlus size={18} /> : <MoreVertical size={18} />}
+          {swipeOffset > 0 ? (
+            <>
+              <ListPlus size={18} />
+              <span>Adicionar à fila</span>
+            </>
+          ) : (
+            <MoreVertical size={18} />
+          )}
         </div>
       )}
 
       <article
         data-testid="mobile-track-row"
         className={cn(
-          "mobile-track-row relative flex h-full w-full items-center gap-3 bg-bg pl-4 pr-2 text-text select-none",
+          "mobile-track-row relative flex h-full w-full items-center gap-3 bg-bg pl-4 pr-2 text-text select-none touch-pan-y",
           isMissing && "opacity-60",
           isSelected && "bg-surface-raised",
         )}

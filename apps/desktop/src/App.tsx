@@ -103,6 +103,7 @@ import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBo
 import { MobileFullPlayer } from "./components/mobile/MobileFullPlayer";
 import { MobileHeader, type MobileHeaderAction } from "./components/mobile/MobileHeader";
 import { MobileQueueSheet } from "./components/mobile/MobileQueueSheet";
+import { partitionDuplicateEnqueueIds } from "./lib/queueHelpers";
 import { PlayerPod } from "./components/mobile/PlayerPod";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
@@ -3971,14 +3972,29 @@ export function App({
     chatId: string | null = null,
   ) {
     if (!playbackEngine || trackIds.length === 0) return;
+    const { toAdd, duplicateCount } = partitionDuplicateEnqueueIds(
+      trackIds,
+      queue,
+      playerState.trackId ?? clock.trackId ?? null,
+    );
+    if (toAdd.length === 0) {
+      notify.info({
+        title: trackIds.length === 1 ? "Essa música já está na fila" : "Essas músicas já estão na fila",
+      });
+      return;
+    }
     setPlaybackAttempted(true);
     try {
-      const updatedQueue = await playbackEngine.enqueue(trackIds, mode, chatId ? { chatId } : undefined);
+      const updatedQueue = await playbackEngine.enqueue(toAdd, mode, chatId ? { chatId } : undefined);
       setQueue(updatedQueue);
       if (chatId) void refreshChatEvents(chatId);
+      const skippedText =
+        duplicateCount > 0
+          ? ` (${duplicateCount} ${duplicateCount === 1 ? "já estava" : "já estavam"} na fila)`
+          : "";
       notify.success({
         title: mode === "next" ? "Adicionada a seguir" : "Adicionada à fila",
-        description: `${trackIds.length} ${trackIds.length === 1 ? "faixa" : "faixas"} na fila.`,
+        description: `${toAdd.length} ${toAdd.length === 1 ? "faixa" : "faixas"} na fila.${skippedText}`,
       });
     } catch (error) {
       reportFailure("Não foi possível adicionar à fila", error);
@@ -4045,7 +4061,13 @@ export function App({
         : !single
           ? { repeat: true, single: true }
           : { repeat: false, single: false };
-      receivePlayerState(await playbackEngine.setOptions(next));
+      receivePlayerState(
+        await playbackEngine.setOptions({
+          random: Boolean(playerState.random),
+          consume: Boolean(playerState.consume),
+          ...next,
+        }),
+      );
     } catch (error) {
       reportFailure("Não foi possível alterar o modo repetir", error);
     }
@@ -4054,7 +4076,14 @@ export function App({
   async function handleToggleRandom() {
     if (!playbackEngine) return;
     try {
-      receivePlayerState(await playbackEngine.setOptions({ random: !playerState.random }));
+      receivePlayerState(
+        await playbackEngine.setOptions({
+          random: !playerState.random,
+          repeat: Boolean(playerState.repeat),
+          single: Boolean(playerState.single),
+          consume: Boolean(playerState.consume),
+        }),
+      );
     } catch (error) {
       reportFailure("Não foi possível alterar o modo aleatório", error);
     }
@@ -4063,7 +4092,14 @@ export function App({
   async function handleToggleConsume() {
     if (!playbackEngine) return;
     try {
-      receivePlayerState(await playbackEngine.setOptions({ consume: !playerState.consume }));
+      receivePlayerState(
+        await playbackEngine.setOptions({
+          random: Boolean(playerState.random),
+          repeat: Boolean(playerState.repeat),
+          single: Boolean(playerState.single),
+          consume: !playerState.consume,
+        }),
+      );
     } catch (error) {
       reportFailure("Não foi possível alterar o modo consumir", error);
     }
@@ -4098,6 +4134,8 @@ export function App({
     if (!playbackEngine) return;
     try {
       setQueue(await playbackEngine.clearQueue());
+      const nextState = await playbackEngine.getPlayerState().catch(() => null);
+      if (nextState) receivePlayerState(nextState);
     } catch (error) {
       reportFailure("Não foi possível limpar a fila", error);
     }
@@ -6433,8 +6471,6 @@ export function App({
                     </div>
                   </section>
                 )}
-              </div>
-            )}
 
             {page === "notifications" && (
               <section className="content-page">
@@ -6529,6 +6565,8 @@ export function App({
                   </div>
                 )}
               </section>
+            )}
+              </div>
             )}
           </div>
 

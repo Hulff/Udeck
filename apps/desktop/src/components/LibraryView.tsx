@@ -49,6 +49,7 @@ import { LIBRARY_PAGE_SIZE, usePaginatedLibrary } from "../hooks/usePaginatedLib
 import { CoverImage } from "./CoverImage";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
+import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
 import { MobileCrateView } from "./mobile/MobileCrateView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
 import { MobileSheet } from "./mobile/MobileSheet";
@@ -247,6 +248,7 @@ export function LibraryViewImpl({
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
+  const [mobileCrateMode, setMobileCrateMode] = useState<boolean>(false);
   const isMobile = useIsMobile();
   const { isFavorite, toggleFavorite } = useFavorites();
   const lastScrollTopRef = useRef(0);
@@ -1242,10 +1244,20 @@ export function LibraryViewImpl({
                   : "Duração"
           }
           onOpenSort={() => setSortSheetOpen(true)}
-          viewMode={viewMode === "albums" ? "crate" : (viewMode as MobileLibraryViewMode)}
+          viewMode={
+            viewMode === "albums" && mobileCrateMode
+              ? "crate"
+              : (viewMode as MobileLibraryViewMode)
+          }
           onViewModeChange={(next) => {
             setControlsCollapsed(false);
-            onViewModeChange?.(next === "crate" ? "albums" : next);
+            if (next === "crate") {
+              setMobileCrateMode(true);
+              onViewModeChange?.("albums");
+            } else {
+              setMobileCrateMode(false);
+              onViewModeChange?.(next);
+            }
           }}
           incompleteCount={incompleteCount}
           onClickIncompleteTags={() => {
@@ -1639,7 +1651,7 @@ export function LibraryViewImpl({
           </div>
         )}
 
-        {result.items.length > 0 && viewMode === "albums" && isMobile && (
+        {result.items.length > 0 && viewMode === "albums" && isMobile && mobileCrateMode && (
           <MobileCrateView
             tracks={result.items}
             activeTrackId={activeTrackId}
@@ -1652,6 +1664,17 @@ export function LibraryViewImpl({
             onOpenActions={handleOpenTrackActions}
             onOpenFullPlayer={onOpenFullPlayer}
             onNearEnd={loadMore}
+          />
+        )}
+
+        {result.items.length > 0 && viewMode === "albums" && isMobile && !mobileCrateMode && (
+          <MobileAlbumsView
+            tracks={result.items}
+            activeTrackId={activeTrackId}
+            onPlayTracks={onPlayTracks}
+            onEnqueueTracks={onEnqueueTracks}
+            onOpenActions={handleOpenTrackActions}
+            onEditTracks={(ts) => setEditingTracks(ts)}
           />
         )}
 

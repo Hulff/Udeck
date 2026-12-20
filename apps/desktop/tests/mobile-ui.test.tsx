@@ -2,13 +2,16 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@udeck/contracts";
 import { App } from "../src/App";
+import { MobileAlbumsView } from "../src/components/mobile/MobileAlbumsView";
 import { MobileBottomNav } from "../src/components/mobile/MobileBottomNav";
 import { MobileCrateView } from "../src/components/mobile/MobileCrateView";
 import { MobileFullPlayer } from "../src/components/mobile/MobileFullPlayer";
+import { MobileLibraryControls } from "../src/components/mobile/MobileLibraryControls";
 import { MobileQueueSheet } from "../src/components/mobile/MobileQueueSheet";
 import { MobileTrackRow } from "../src/components/mobile/MobileTrackRow";
 import { PlayerPod } from "../src/components/mobile/PlayerPod";
 import { playbackClockStore, resetPlaybackClockStore, usePlaybackMeta } from "../src/lib/playbackClock";
+import { partitionDuplicateEnqueueIds } from "../src/lib/queueHelpers";
 import { mockEngine } from "../src/mockEngine";
 
 function mockMobileMatchMedia() {
@@ -436,5 +439,118 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Limpar fila" }));
     expect(onClearQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("partitionDuplicateEnqueueIds blocks tracks already in queue, currently playing, or repeated in batch", () => {
+    const res = partitionDuplicateEnqueueIds(
+      ["t1", "t2", "t3", "t3", "t4"],
+      [
+        { trackId: "t2", title: "Two", artist: "B", durationSec: 180 },
+      ],
+      "t1",
+    );
+    expect(res.toAdd).toEqual(["t3", "t4"]);
+    expect(res.duplicateCount).toBe(3);
+  });
+
+  it("MobileTrackRow swiping right >= 40% triggers onSwipeEnqueue and resets, < 40% does not", () => {
+    const onSwipeEnqueue = vi.fn();
+    const track = makeTrack("swipe-1");
+    render(
+      <MobileTrackRow
+        track={track}
+        offsetY={0}
+        isSelected={false}
+        isCurrentTrack={false}
+        selectionMode={false}
+        durationLabel="3:30"
+        onPlay={vi.fn()}
+        onToggleSelect={vi.fn()}
+        onLongPressSelect={vi.fn()}
+        onOpenActions={vi.fn()}
+        onSwipeEnqueue={onSwipeEnqueue}
+      />,
+    );
+
+    const row = screen.getByTestId("mobile-track-row");
+    Object.defineProperty(row, "clientWidth", { value: 300, configurable: true });
+
+    // Below 40% (120px): 60px should not trigger
+    fireEvent.pointerDown(row, { pointerId: 1, button: 0, clientX: 0, clientY: 10 });
+    fireEvent.pointerMove(row, { pointerId: 1, clientX: 60, clientY: 10 });
+    fireEvent.pointerUp(row, { pointerId: 1, clientX: 60, clientY: 10 });
+    expect(onSwipeEnqueue).not.toHaveBeenCalled();
+
+    // Above 40% (120px): 135px should trigger
+    fireEvent.pointerDown(row, { pointerId: 2, button: 0, clientX: 0, clientY: 10 });
+    fireEvent.pointerMove(row, { pointerId: 2, clientX: 135, clientY: 10 });
+    expect(screen.getByText("Adicionar à fila")).toBeInTheDocument();
+    fireEvent.pointerUp(row, { pointerId: 2, clientX: 135, clientY: 10 });
+    expect(onSwipeEnqueue).toHaveBeenCalledWith(track);
+  });
+
+  it("MobileLibraryControls keeps Caixa mode alongside Álbuns and MobileAlbumsView groups by album", () => {
+    const onViewModeChange = vi.fn();
+    render(
+      <MobileLibraryControls
+        searchDraft=""
+        onSearchChange={vi.fn()}
+        activeGroupCount={0}
+        onOpenFilters={vi.fn()}
+        sortLabel="Mais recentes"
+        onOpenSort={vi.fn()}
+        viewMode="albums"
+        onViewModeChange={onViewModeChange}
+        incompleteCount={0}
+        onClickIncompleteTags={vi.fn()}
+        summaryText="2 faixas"
+        loading={false}
+        canPlayFiltered={true}
+        collapsed={false}
+        selectedCount={0}
+        onEditSelected={vi.fn()}
+        onClearSelected={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Álbuns" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Caixa" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Caixa" }));
+    expect(onViewModeChange).toHaveBeenCalledWith("crate");
+
+    const t1 = { ...makeTrack("a1"), title: "Second", track_number: 2, album: "Currents", artist: "Tame Impala" };
+    const t2 = { ...makeTrack("a2"), title: "First", track_number: 1, album: "Currents", artist: "Tame Impala" };
+    render(
+      <MobileAlbumsView
+        tracks={[t1, t2]}
+        activeTrackId={null}
+        onPlayTracks={vi.fn()}
+        onEnqueueTracks={vi.fn()}
+        onOpenActions={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("mobile-album-card"));
+    const sheet = screen.getByTestId("mobile-album-sheet");
+    expect(sheet).toBeInTheDocument();
+    const text = sheet.textContent ?? "";
+    expect(text.indexOf("First")).toBeLessThan(text.indexOf("Second"));
+  });
+
+  it("renders notifications page inside .content-scroll on mobile without an empty scroll gap", async () => {
+    mockMobileMatchMedia();
+    const { container } = render(<App />);
+
+    const bellBtn = await screen.findByRole("button", { name: /notifica/i });
+    fireEvent.click(bellBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2, name: "Notificações" })).toBeInTheDocument();
+    });
+
+    const contentScroll = container.querySelector(".content-scroll");
+    expect(contentScroll).not.toBeNull();
+    expect(contentScroll?.textContent).toContain("Alertas");
+    expect(contentScroll?.textContent).toContain("Notificações");
   });
 });
