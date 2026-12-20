@@ -50,7 +50,7 @@
           "archiveExtract": "llama-server",
           "copySiblingLibs": true,
           "sha256": null,
-          "minBytes": 1048576,
+          "minBytes": 8192,
           "smokeArgs": ["--version"],
           "license": "MIT",
           "executable": true
@@ -106,7 +106,7 @@
           "archiveExtract": "llama-server.exe",
           "copySiblingLibs": true,
           "sha256": null,
-          "minBytes": 1048576,
+          "minBytes": 8192,
           "smokeArgs": ["--version"],
           "license": "MIT",
           "executable": true

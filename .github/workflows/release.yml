@@ -65,7 +65,6 @@ jobs:
           args: --config '{"bundle":{"resources":["resources/bin/${{ matrix.bin_dir }}/*"]}}'
 
   release-android:
-    needs: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,9 +127,7 @@ jobs:
       - name: Build Android arm64 APK
         working-directory: apps/desktop
         run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
-      - name: Sign, Verify & Upload Android APK to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sign & Verify Android APK
         run: |
           APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -path "*arm64*" -name "*.apk" | head -n 1)
           if [ -z "$APK" ]; then
@@ -145,4 +142,23 @@ jobs:
           "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias udeck --ks-pass pass:udeckpass --key-pass pass:udeckpass --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$OUT_APK" /tmp/udeck-aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
           "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
-          gh release upload "${{ github.ref_name }}" "$OUT_APK" --clobber
+      - name: Upload signed Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udeck-android-release
+          path: udeck-${{ github.ref_name }}-arm64-v8a.apk
+          if-no-files-found: error
+
+  publish-android:
+    needs: [release, release-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download signed Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: udeck-android-release
+          path: release-assets
+      - name: Upload Android APK to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" release-assets/udeck-${{ github.ref_name }}-arm64-v8a.apk --clobber
