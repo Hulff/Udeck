@@ -92,6 +92,27 @@ pub fn get_music_folder(state: State<'_, CoreState>) -> String {
     active_music_dir(&state)
 }
 
+fn strip_topic_suffix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() > 8 && trimmed[trimmed.len() - 8..].eq_ignore_ascii_case(" - topic") {
+        trimmed[..trimmed.len() - 8].trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn sanitize_imported_album(album: &str, artist: &str) -> String {
+    let cleaned = strip_topic_suffix(album);
+    if cleaned.is_empty()
+        || (!artist.is_empty() && cleaned.eq_ignore_ascii_case(artist))
+    {
+        String::new()
+    } else {
+        cleaned
+    }
+}
+
 #[tauri::command]
 pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) -> Result<ReconcileStats, String> {
     let root = active_music_dir(&state);
@@ -109,7 +130,9 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             let file_size = i64::try_from(entry.size_bytes).unwrap_or(0);
             let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
             if let Some(ref ex) = existing {
-                if ex.file_size_bytes == file_size && (ex.duration_sec > 0 || ex.has_cover) {
+                let needs_topic_cleanup = ex.artist.to_ascii_lowercase().ends_with(" - topic")
+                    || (!ex.album.is_empty() && ex.album.eq_ignore_ascii_case(&ex.artist));
+                if ex.file_size_bytes == file_size && ex.duration_sec > 0 && ex.has_cover && !needs_topic_cleanup {
                     if ex.status != "present" {
                         state.db.mark_track_status(&ex.id, "present").map_err(|e| e.to_string())?;
                         restored += 1;
@@ -130,7 +153,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 .unwrap_or_else(|| "m4a".to_string());
             let (fallback_artist, fallback_title) = stem
                 .split_once(" - ")
-                .map(|(a, t)| (a.trim().to_string(), t.trim().to_string()))
+                .map(|(a, t)| (strip_topic_suffix(a), t.trim().to_string()))
                 .unwrap_or_else(|| (String::new(), stem.trim().to_string()));
 
             #[cfg(target_os = "android")]
@@ -145,33 +168,95 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             let extracted: Option<()> = None;
 
             #[cfg(target_os = "android")]
-            let (title, artist, album, year, duration_sec, bitrate_kbps, has_cover) = match extracted {
-                Some(m) => (
-                    m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title),
-                    m.artist.filter(|s| !s.is_empty()).unwrap_or(fallback_artist),
-                    m.album.unwrap_or_default(),
-                    m.year,
-                    m.duration_sec,
-                    m.bitrate_kbps,
-                    m.has_cover,
-                ),
-                None => (fallback_title, fallback_artist, String::new(), None, 0, 0, false),
-            };
+            let (title, artist, album_artist, album, year, track_number, duration_sec, bitrate_kbps, mut has_cover) =
+                match extracted {
+                    Some(m) => {
+                        let clean_artist = strip_topic_suffix(
+                            &m.artist.filter(|s| !s.is_empty()).unwrap_or(fallback_artist),
+                        );
+                        let clean_album_artist = m
+                            .album_artist
+                            .map(|s| strip_topic_suffix(&s))
+                            .unwrap_or_default();
+                        let clean_album = sanitize_imported_album(
+                            &m.album.unwrap_or_default(),
+                            &clean_artist,
+                        );
+                        (
+                            m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title),
+                            clean_artist,
+                            clean_album_artist,
+                            clean_album,
+                            m.year,
+                            m.track_number,
+                            m.duration_sec,
+                            m.bitrate_kbps,
+                            m.has_cover,
+                        )
+                    }
+                    None => (
+                        fallback_title,
+                        fallback_artist,
+                        String::new(),
+                        String::new(),
+                        None,
+                        None,
+                        0,
+                        0,
+                        false,
+                    ),
+                };
             #[cfg(not(target_os = "android"))]
-            let (title, artist, album, year, duration_sec, bitrate_kbps, has_cover) =
-                (fallback_title, fallback_artist, String::new(), None, 0, 0, false);
+            let (title, artist, album_artist, album, year, track_number, duration_sec, bitrate_kbps, mut has_cover) =
+                (
+                    fallback_title,
+                    fallback_artist,
+                    String::new(),
+                    String::new(),
+                    None,
+                    None,
+                    0,
+                    0,
+                    false,
+                );
+
+            let track_id = existing
+                .as_ref()
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| deterministic_track_id(&entry.path));
+
+            #[cfg(target_os = "android")]
+            if !has_cover && entry.size_bytes > 0 && entry.size_bytes <= 25_000_000 {
+                if let Ok(bytes) = state.storage.read_bytes(&entry.path).await {
+                    if let Ok(Some((cover_bytes, _))) =
+                        udeck_core::covers::read_embedded_cover_from_bytes(&bytes)
+                    {
+                        has_cover = true;
+                        let cache_path = state
+                            .config
+                            .db_path()
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join("covers")
+                            .join(format!("{track_id}.bin"));
+                        if let Some(parent) = cache_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&cache_path, &cover_bytes);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = &mut has_cover;
 
             let track = TrackRecord {
-                id: existing
-                    .as_ref()
-                    .map(|t| t.id.clone())
-                    .unwrap_or_else(|| deterministic_track_id(&entry.path)),
+                id: track_id,
                 path: entry.path.clone(),
                 title,
                 artist,
                 album,
-                album_artist: String::new(),
-                track_number: None,
+                album_artist,
+                track_number,
                 disc_number: None,
                 year,
                 genre: String::new(),
@@ -894,6 +979,9 @@ pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String
             "possible"
         };
         let rule_winner_index = verdict.as_ref().map(|v| v.keep_index).unwrap_or(0);
+        let suggested_trash_indices: Vec<usize> = (0..copies.len())
+            .filter(|idx| *idx != rule_winner_index)
+            .collect();
         let mapped_copies: Vec<Value> = copies
             .iter()
             .enumerate()
@@ -919,6 +1007,7 @@ pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String
             "group_id": key,
             "confidence_tier": confidence_tier,
             "rule_winner_index": rule_winner_index,
+            "suggested_trash_indices": suggested_trash_indices,
             "signals": ["mesmo artista e título"],
             "copies": mapped_copies,
             "verdict": verdict_val,

@@ -46,9 +46,11 @@ function mapTrackWithCover(raw: Record<string, unknown>): Track {
   const hasCover = Boolean(raw.has_cover ?? raw.hasCover ?? false);
   const useLocalhostScheme =
     typeof navigator !== "undefined" && /Android|Windows/i.test(navigator.userAgent);
+  const localhostProto =
+    typeof window !== "undefined" && window.location?.protocol === "https:" ? "https" : "http";
   const coverUrl = id
     ? useLocalhostScheme
-      ? `http://udeck.localhost/cover/track/${encodeURIComponent(id)}`
+      ? `${localhostProto}://udeck.localhost/cover/track/${encodeURIComponent(id)}`
       : `udeck://cover/track/${encodeURIComponent(id)}`
     : null;
   return {
@@ -382,7 +384,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async listDuplicates(): Promise<DuplicateGroup[]> {
       const raw = await tauriInvoke<Array<Record<string, unknown>>>("duplicates_list");
-      return raw.map((g) => {
+      return (Array.isArray(raw) ? raw : []).map((g) => {
         const copies = Array.isArray(g.copies)
           ? (g.copies as Array<Record<string, unknown>>).map((c, idx) => ({
               ...mapTrackWithCover(c),
@@ -391,14 +393,19 @@ export function createTauriEngine(): PrototypePlaybackEngine {
             }))
           : [];
         const rawVerdict = (g.verdict ?? {}) as Record<string, unknown>;
+        const ruleWinnerIndex = Number(g.rule_winner_index ?? 0);
+        const suggestedTrashIndices = Array.isArray(g.suggested_trash_indices)
+          ? g.suggested_trash_indices.map((n) => Number(n))
+          : copies.map((c) => c.index).filter((idx) => idx !== ruleWinnerIndex);
         return {
           ...g,
           confidence_tier: g.confidence_tier === "high" ? "high" : "possible",
-          rule_winner_index: Number(g.rule_winner_index ?? 0),
+          rule_winner_index: ruleWinnerIndex,
+          suggested_trash_indices: suggestedTrashIndices,
           signals: Array.isArray(g.signals) ? g.signals.map(String) : [],
           copies,
           verdict: {
-            keep_index: Number(rawVerdict.keep_index ?? g.rule_winner_index ?? 0),
+            keep_index: Number(rawVerdict.keep_index ?? ruleWinnerIndex),
             confidence: Number(rawVerdict.confidence ?? 0),
             reason: String(rawVerdict.reason ?? ""),
           },
@@ -673,8 +680,20 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       });
     },
 
-    async bulkUpdateTags(_plan: BulkEditPlan) {
-      return { updated: [], activityId: "" };
+    async bulkUpdateTags(plan: BulkEditPlan) {
+      const updated: Track[] = [];
+      for (const trackId of plan.trackIds) {
+        try {
+          const res = await tauriInvoke<Record<string, unknown>>("track_update_tags", {
+            trackId,
+            patch: plan.patch,
+          });
+          updated.push(mapTrackWithCover(res));
+        } catch {
+          // Continue processing remaining tracks in the batch if one file fails.
+        }
+      }
+      return { updated, activityId: `bulk-${Date.now()}` };
     },
 
     listLabels() {

@@ -26,7 +26,7 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (/^udeck:\/\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
     return trimmed;
   }
-  if (/^http:\/\/udeck\.localhost\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
+  if (/^https?:\/\/udeck\.localhost\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
     return trimmed;
   }
   const apiMatch = trimmed.match(SAFE_API_COVER_RE);

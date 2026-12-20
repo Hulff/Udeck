@@ -215,6 +215,16 @@ impl MusicBrainzClient {
         cache_key: &str,
         url: &str,
     ) -> CoreResult<Value> {
+        self.get_json_cached_with_query(db, cache_key, url, &[]).await
+    }
+
+    async fn get_json_cached_with_query(
+        &self,
+        db: Option<&Database>,
+        cache_key: &str,
+        url: &str,
+        params: &[(&str, &str)],
+    ) -> CoreResult<Value> {
         let now = Utc::now().timestamp();
         if let Some(database) = db {
             if let Some(cached) = database.get_album_cache(cache_key, now)? {
@@ -225,11 +235,15 @@ impl MusicBrainzClient {
         }
 
         self.limiter.wait().await;
-        let resp = self
+        let mut req = self
             .http
             .get(url)
             .header("User-Agent", &self.user_agent)
-            .header("Accept", "application/json")
+            .header("Accept", "application/json");
+        if !params.is_empty() {
+            req = req.query(params);
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| CoreError::Download(format!("MusicBrainz request failed: {e}")))?;
@@ -494,9 +508,7 @@ impl MusicBrainzClient {
         db: Option<&Database>,
         track: &crate::db::TrackRecord,
     ) -> Value {
-        let title_clean = strip_video_suffixes(track.title.trim());
-        let artist_clean = track.artist.trim();
-        let album_clean = track.album.trim();
+        let (title_clean, artist_clean) = clean_musicbrainz_query_parts(&track.title, &track.artist);
 
         let before = serde_json::json!({
             "title": track.title,
@@ -519,24 +531,54 @@ impl MusicBrainzClient {
 
         let mut query_parts = Vec::new();
         if !title_clean.is_empty() {
-            query_parts.push(format!("recording:%22{}%22", escape_lucene(&title_clean)));
+            query_parts.push(format!("recording:\"{}\"", escape_lucene(&title_clean)));
         }
         if !artist_clean.is_empty() && !artist_clean.eq_ignore_ascii_case("desconhecido") {
-            query_parts.push(format!("artist:%22{}%22", escape_lucene(artist_clean)));
+            query_parts.push(format!("artist:\"{}\"", escape_lucene(&artist_clean)));
         }
-        if !album_clean.is_empty() {
-            query_parts.push(format!("release:%22{}%22", escape_lucene(album_clean)));
-        }
-        let lucene_query = query_parts.join("%20AND%20");
-        let url = format!("{MB_BASE_URL}/recording?query={lucene_query}&limit=8&fmt=json");
+        let lucene_query = query_parts.join(" AND ");
+        let base_url = format!("{MB_BASE_URL}/recording");
         let cache_key = format!(
-            "mb:recording:{}:{}:{}",
+            "mb:recording:v2:{}:{}",
             normalize_text(&title_clean),
-            normalize_text(artist_clean),
-            normalize_text(album_clean)
+            normalize_text(&artist_clean),
         );
 
-        match self.get_json_cached(db, &cache_key, &url).await {
+        let primary = self
+            .get_json_cached_with_query(
+                db,
+                &cache_key,
+                &base_url,
+                &[("query", &lucene_query), ("limit", "8"), ("fmt", "json")],
+            )
+            .await;
+
+        let json_res = match primary {
+            Ok(json) => {
+                let empty = json
+                    .get("recordings")
+                    .and_then(Value::as_array)
+                    .map(|a| a.is_empty())
+                    .unwrap_or(true);
+                if empty && !title_clean.is_empty() && !artist_clean.is_empty() {
+                    let fallback_q = format!("recording:\"{}\"", escape_lucene(&title_clean));
+                    let fallback_key = format!("mb:recording:v2:title:{}", normalize_text(&title_clean));
+                    self.get_json_cached_with_query(
+                        db,
+                        &fallback_key,
+                        &base_url,
+                        &[("query", &fallback_q), ("limit", "8"), ("fmt", "json")],
+                    )
+                    .await
+                    .or(Ok(json))
+                } else {
+                    Ok(json)
+                }
+            }
+            Err(e) => Err(e),
+        };
+
+        match json_res {
             Ok(json) => build_recording_suggestion_from_json(&json, track, &before),
             Err(err) => {
                 let msg = err.to_string();
@@ -552,6 +594,32 @@ impl MusicBrainzClient {
             }
         }
     }
+}
+
+pub fn clean_musicbrainz_query_parts(raw_title: &str, raw_artist: &str) -> (String, String) {
+    static TRACK_NUM_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    let prefix_re = TRACK_NUM_PREFIX_RE.get_or_init(|| {
+        Regex::new(r"^\d{1,3}\s*[.\-_)]\s+").expect("valid track prefix regex")
+    });
+
+    let mut artist = raw_artist.trim().to_string();
+    if artist.len() > 8 && artist[artist.len() - 8..].eq_ignore_ascii_case(" - topic") {
+        artist = artist[..artist.len() - 8].trim().to_string();
+    }
+
+    let mut title = strip_video_suffixes(raw_title.trim());
+    title = prefix_re.replace(&title, "").trim().to_string();
+    if let Some((maybe_artist, rest)) = title.split_once(" - ") {
+        let ma = maybe_artist.trim();
+        let rest_trimmed = rest.trim();
+        if !rest_trimmed.is_empty() && (artist.is_empty() || ma.eq_ignore_ascii_case(&artist)) {
+            if artist.is_empty() {
+                artist = ma.to_string();
+            }
+            title = rest_trimmed.to_string();
+        }
+    }
+    (title, artist)
 }
 
 pub fn parse_http_status_code(err_msg: &str) -> Option<u16> {
@@ -865,5 +933,12 @@ mod tests {
         assert_eq!(mismatch["matched"], false);
         assert_eq!(mismatch["failure"]["reason"], "duration_mismatch");
         assert_eq!(parse_http_status_code("MusicBrainz HTTP 503"), Some(503));
+
+        let (ct, ca) = clean_musicbrainz_query_parts(
+            "02. Baco Exu do Blues - Queima Minha Pele (Official Audio)",
+            "Baco Exu do Blues - Topic",
+        );
+        assert_eq!(ct, "Queima Minha Pele");
+        assert_eq!(ca, "Baco Exu do Blues");
     }
 }
