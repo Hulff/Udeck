@@ -174,6 +174,7 @@ export const PlayerPod = memo(function PlayerPod({
   }, []);
 
   const handlePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     dragRef.current = {
@@ -231,7 +232,9 @@ export const PlayerPod = memo(function PlayerPod({
     }
 
     if (!d.longPressed) {
-      onExpand();
+      e.preventDefault();
+      e.stopPropagation();
+      window.setTimeout(onExpand, 0);
     }
   };
 
@@ -245,7 +248,11 @@ export const PlayerPod = memo(function PlayerPod({
         <div
           className="fixed inset-0 z-[34] bg-transparent"
           role="presentation"
-          onClick={() => setExpanded(false)}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setExpanded(false);
+          }}
         />
       )}
 
@@ -253,6 +260,7 @@ export const PlayerPod = memo(function PlayerPod({
         <section
           aria-label="Controles rápidos do player"
           data-testid="pod-card"
+          onClick={(e) => e.stopPropagation()}
           className="mobile-pod-card fixed inset-x-3 z-[35] flex flex-col gap-2.5 rounded-[16px] border border-border-strong bg-surface p-3 text-text"
           style={{
             bottom: "calc(var(--mobile-nav-h) + env(safe-area-inset-bottom) + 10px)",
@@ -349,6 +357,10 @@ export const PlayerPod = memo(function PlayerPod({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           style={{
             width: BUBBLE_SIZE,
             height: BUBBLE_SIZE,

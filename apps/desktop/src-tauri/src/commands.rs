@@ -1756,11 +1756,29 @@ pub fn duplicates_plan(
     group_id: String,
     trash_track_ids: Vec<String>,
 ) -> Result<PlanCard, String> {
+    let items: Vec<String> = trash_track_ids
+        .iter()
+        .map(|id| {
+            state
+                .db
+                .get_track(id)
+                .ok()
+                .flatten()
+                .map(|t| {
+                    if t.artist.trim().is_empty() {
+                        t.title
+                    } else {
+                        format!("{} - {}", t.artist, t.title)
+                    }
+                })
+                .unwrap_or_else(|| id.clone())
+        })
+        .collect();
     create_plan(
         &state.db,
         "trash",
         &format!("Limpar duplicadas ({group_id})"),
-        trash_track_ids.clone(),
+        items,
         &serde_json::json!({ "track_ids": trash_track_ids }),
         900,
         None,

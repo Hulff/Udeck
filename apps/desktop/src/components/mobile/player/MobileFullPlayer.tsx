@@ -159,6 +159,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
         aria-modal={open || undefined}
         aria-label="Player em tela cheia"
         data-testid="mobile-full-player"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Topbar */}
         <header className="mobile-full-player-header relative z-10 flex shrink-0 items-center justify-between border-b border-border px-2">
@@ -166,7 +167,11 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
             type="button"
             className="inline-grid h-[44px] w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface"
             aria-label="Recolher player"
-            onClick={onClose}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }}
           >
             <ChevronDown size={22} aria-hidden="true" />
           </button>

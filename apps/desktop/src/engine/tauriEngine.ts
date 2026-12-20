@@ -523,8 +523,14 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     async planDuplicatesApply(groupId: string, actions: DuplicateAction[]): Promise<PlanCard> {
       const trashIds = actions
         .filter((a) => a.type === "move_to_trash")
-        .map((a) => (a as { trackId?: string }).trackId)
+        .map((a) => {
+          const withId = a as { trackId?: string; track_id?: string };
+          return withId.trackId ?? withId.track_id ?? null;
+        })
         .filter((id): id is string => Boolean(id));
+      if (trashIds.length === 0) {
+        throw new Error("Nenhuma faixa válida selecionada para mover para .trash.");
+      }
       return tauriInvoke<PlanCard>("duplicates_plan", {
         groupId,
         trashTrackIds: trashIds,
@@ -532,7 +538,8 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async applyDuplicatesPlan(planId: string): Promise<ActivityLogEntry> {
-      return tauriInvoke<ActivityLogEntry>("duplicates_apply", { planId });
+      const raw = await tauriInvoke<Record<string, unknown>>("duplicates_apply", { planId });
+      return mapActivityEntry(raw);
     },
 
     async listActivity() {
