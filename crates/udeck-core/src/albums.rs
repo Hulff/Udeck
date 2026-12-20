@@ -929,8 +929,9 @@ mod tests {
     fn strips_video_suffixes_and_caches_in_sqlite() {
         assert_eq!(
             strip_video_suffixes("ABC feat. Sophia Black (Official Music Video)"),
-            "ABC feat. Sophia Black"
+            "ABC"
         );
+        assert_eq!(strip_video_suffixes("ABC feat. Sophia Black"), "ABC");
         let db = Database::open_in_memory().expect("db");
         db.set_album_cache("k1", r#"{"ok":true}"#, 100, 200)
             .expect("set cache");
