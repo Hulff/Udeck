@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { ShieldCheck, X } from "lucide-react";
 import { App, PageHeading } from "./App";
 import { Toaster } from "./components/Toaster";
+import { initDebugDiagnostics } from "./lib/debugDiag";
 import { copyTextToClipboard, formatErrorLog, installGlobalErrorCapture, notify } from "./lib/notify";
 import { createTauriEngine } from "./engine/tauriEngine";
 import { isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
@@ -183,6 +184,7 @@ class AppErrorBoundary extends React.Component<
 }
 
 installGlobalErrorCapture();
+initDebugDiagnostics();
 
 function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = false) {
   const engineOverride = useTauriEngine ? createTauriEngine() : undefined;
