@@ -488,6 +488,257 @@ impl MusicBrainzClient {
         items.truncate(limit);
         Ok(items)
     }
+
+    pub async fn suggest_track_metadata(
+        &self,
+        db: Option<&Database>,
+        track: &crate::db::TrackRecord,
+    ) -> Value {
+        let title_clean = strip_video_suffixes(track.title.trim());
+        let artist_clean = track.artist.trim();
+        let album_clean = track.album.trim();
+
+        let before = serde_json::json!({
+            "title": track.title,
+            "artist": track.artist,
+            "albumArtist": track.album_artist,
+            "album": track.album,
+            "year": track.year,
+            "trackNumber": track.track_number,
+            "discNumber": track.disc_number,
+            "hasCover": track.has_cover,
+        });
+
+        if title_clean.is_empty() && artist_clean.is_empty() {
+            return serde_json::json!({
+                "matched": false,
+                "failure": { "reason": "incomplete_metadata" },
+                "before": before,
+            });
+        }
+
+        let mut query_parts = Vec::new();
+        if !title_clean.is_empty() {
+            query_parts.push(format!("recording:%22{}%22", escape_lucene(&title_clean)));
+        }
+        if !artist_clean.is_empty() && !artist_clean.eq_ignore_ascii_case("desconhecido") {
+            query_parts.push(format!("artist:%22{}%22", escape_lucene(artist_clean)));
+        }
+        if !album_clean.is_empty() {
+            query_parts.push(format!("release:%22{}%22", escape_lucene(album_clean)));
+        }
+        let lucene_query = query_parts.join("%20AND%20");
+        let url = format!("{MB_BASE_URL}/recording?query={lucene_query}&limit=8&fmt=json");
+        let cache_key = format!(
+            "mb:recording:{}:{}:{}",
+            normalize_text(&title_clean),
+            normalize_text(artist_clean),
+            normalize_text(album_clean)
+        );
+
+        match self.get_json_cached(db, &cache_key, &url).await {
+            Ok(json) => build_recording_suggestion_from_json(&json, track, &before),
+            Err(err) => {
+                let msg = err.to_string();
+                let status = parse_http_status_code(&msg);
+                serde_json::json!({
+                    "matched": false,
+                    "failure": {
+                        "reason": "catalog_unavailable",
+                        "catalog_status": status,
+                    },
+                    "before": before,
+                })
+            }
+        }
+    }
+}
+
+pub fn parse_http_status_code(err_msg: &str) -> Option<u16> {
+    let idx = err_msg.find("HTTP ")?;
+    let rest = &err_msg[idx + 5..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u16>().ok()
+}
+
+pub fn build_recording_suggestion_from_json(
+    json: &Value,
+    track: &crate::db::TrackRecord,
+    before: &Value,
+) -> Value {
+    let recordings = json
+        .get("recordings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if recordings.is_empty() {
+        return serde_json::json!({
+            "matched": false,
+            "failure": { "reason": "no_track_match" },
+            "before": before,
+        });
+    }
+
+    let local_title = normalize_text(&strip_video_suffixes(&track.title));
+    let local_ms = (track.duration_sec > 0).then_some((track.duration_sec * 1000) as i64);
+    let mut catalog_durations_ms: Vec<i64> = Vec::new();
+    let mut best: Option<(f64, &Value)> = None;
+    let mut duration_mismatch_found = false;
+
+    for rec in &recordings {
+        let rec_title = rec.get("title").and_then(Value::as_str).unwrap_or("");
+        let title_sim = if local_title.is_empty() {
+            0.7
+        } else {
+            normalized_levenshtein(&local_title, &normalize_text(rec_title))
+        };
+        if title_sim < 0.55 {
+            continue;
+        }
+        let rec_ms = rec.get("length").and_then(Value::as_i64);
+        if let Some(ms) = rec_ms {
+            catalog_durations_ms.push(ms);
+        }
+        if let (Some(l_ms), Some(r_ms)) = (local_ms, rec_ms) {
+            if (l_ms - r_ms).abs() > 15_000 {
+                duration_mismatch_found = true;
+                continue;
+            }
+        }
+        let mb_score = rec.get("score").and_then(Value::as_f64).unwrap_or(0.0) / 100.0;
+        let combined = title_sim * 0.65 + mb_score * 0.35;
+        if best.map(|(s, _)| combined > s).unwrap_or(true) {
+            best = Some((combined, rec));
+        }
+    }
+
+    let Some((best_score, rec)) = best else {
+        if duration_mismatch_found && !catalog_durations_ms.is_empty() {
+            return serde_json::json!({
+                "matched": false,
+                "failure": {
+                    "reason": "duration_mismatch",
+                    "local_duration_ms": local_ms,
+                    "catalog_durations_ms": catalog_durations_ms,
+                },
+                "before": before,
+            });
+        }
+        return serde_json::json!({
+            "matched": false,
+            "failure": { "reason": "no_track_match" },
+            "before": before,
+        });
+    };
+
+    let recording_id = rec.get("id").and_then(Value::as_str).map(str::to_string);
+    let rec_title = rec
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or(&track.title)
+        .to_string();
+    let rec_artist = rec
+        .get("artist-credit")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|first| first.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or(&track.artist)
+        .to_string();
+
+    let first_release = rec
+        .get("releases")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+
+    let release_id = first_release
+        .and_then(|r| r.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let release_group_id = first_release
+        .and_then(|r| r.get("release-group"))
+        .and_then(|rg| rg.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let rec_album = first_release
+        .and_then(|r| r.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or(&track.album)
+        .to_string();
+    let rec_year = first_release
+        .and_then(|r| r.get("date"))
+        .and_then(Value::as_str)
+        .and_then(|d| d.get(0..4))
+        .and_then(|y| y.parse::<i64>().ok())
+        .or(track.year);
+
+    let track_number = first_release
+        .and_then(|r| r.get("media"))
+        .and_then(Value::as_array)
+        .and_then(|m| m.first())
+        .and_then(|m| m.get("track"))
+        .and_then(Value::as_array)
+        .and_then(|t| t.first())
+        .and_then(|t| t.get("number"))
+        .and_then(Value::as_str)
+        .and_then(|n| n.parse::<i64>().ok())
+        .or(track.track_number);
+
+    let disc_number = first_release
+        .and_then(|r| r.get("media"))
+        .and_then(Value::as_array)
+        .and_then(|m| m.first())
+        .and_then(|m| m.get("position"))
+        .and_then(Value::as_i64)
+        .or(track.disc_number);
+
+    let cover_ref = if !track.has_cover {
+        release_group_id
+            .as_ref()
+            .map(|rg| format!("https://coverartarchive.org/release-group/{rg}/front-250"))
+            .or_else(|| {
+                release_id
+                    .as_ref()
+                    .map(|rid| format!("https://coverartarchive.org/release/{rid}/front-250"))
+            })
+    } else {
+        None
+    };
+
+    let after = serde_json::json!({
+        "title": rec_title,
+        "artist": rec_artist,
+        "albumArtist": if track.album_artist.is_empty() { rec_artist.clone() } else { track.album_artist.clone() },
+        "album": rec_album,
+        "year": rec_year,
+        "trackNumber": track_number,
+        "discNumber": disc_number,
+    });
+
+    let mut patch = serde_json::json!({
+        "title": rec_title,
+        "artist": rec_artist,
+        "albumArtist": if track.album_artist.is_empty() { rec_artist } else { track.album_artist.clone() },
+        "album": rec_album,
+        "year": rec_year,
+        "trackNumber": track_number,
+        "discNumber": disc_number,
+    });
+    if let Some(ref c) = cover_ref {
+        patch["coverRef"] = Value::String(c.clone());
+    }
+
+    serde_json::json!({
+        "matched": true,
+        "releaseGroupId": release_group_id,
+        "releaseId": release_id,
+        "recordingId": recording_id,
+        "confidence": if best_score >= 0.85 { "high" } else { "medium" },
+        "before": before,
+        "after": after,
+        "patch": patch,
+    })
 }
 
 #[cfg(test)]
@@ -540,5 +791,79 @@ mod tests {
             .expect("set cache");
         assert!(db.get_album_cache("k1", 150).unwrap().is_some());
         assert!(db.get_album_cache("k1", 250).unwrap().is_none());
+    }
+
+    #[test]
+    fn builds_musicbrainz_suggestion_and_detects_duration_mismatch() {
+        let track = crate::db::TrackRecord {
+            id: "t1".into(),
+            path: "/m/less_i_know.m4a".into(),
+            title: "The Less I Know the Better".into(),
+            artist: "Tame Impala".into(),
+            album: "".into(),
+            album_artist: "".into(),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 216,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 1024,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 0,
+        };
+        let before = serde_json::json!({
+            "title": track.title,
+            "artist": track.artist,
+            "albumArtist": track.album_artist,
+            "album": track.album,
+            "year": track.year,
+            "trackNumber": track.track_number,
+            "discNumber": track.disc_number,
+            "hasCover": track.has_cover,
+        });
+        let ok_json = serde_json::json!({
+            "recordings": [{
+                "id": "rec-1",
+                "score": 100,
+                "title": "The Less I Know the Better",
+                "length": 216000,
+                "artist-credit": [{ "name": "Tame Impala" }],
+                "releases": [{
+                    "id": "rel-1",
+                    "title": "Currents",
+                    "date": "2015-07-17",
+                    "release-group": { "id": "rg-1" },
+                    "media": [{ "position": 1, "track": [{ "number": "7" }] }]
+                }]
+            }]
+        });
+        let suggestion = build_recording_suggestion_from_json(&ok_json, &track, &before);
+        assert_eq!(suggestion["matched"], true);
+        assert_eq!(suggestion["patch"]["album"], "Currents");
+        assert_eq!(suggestion["patch"]["year"], 2015);
+        assert_eq!(suggestion["patch"]["trackNumber"], 7);
+        assert_eq!(
+            suggestion["patch"]["coverRef"],
+            "https://coverartarchive.org/release-group/rg-1/front-250"
+        );
+
+        let mismatch_json = serde_json::json!({
+            "recordings": [{
+                "id": "rec-2",
+                "score": 95,
+                "title": "The Less I Know the Better",
+                "length": 400000
+            }]
+        });
+        let mismatch = build_recording_suggestion_from_json(&mismatch_json, &track, &before);
+        assert_eq!(mismatch["matched"], false);
+        assert_eq!(mismatch["failure"]["reason"], "duration_mismatch");
+        assert_eq!(parse_http_status_code("MusicBrainz HTTP 503"), Some(503));
     }
 }

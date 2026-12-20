@@ -2,6 +2,8 @@ use std::path::Path;
 
 use http::{header, Request, Response, StatusCode};
 use udeck_core::covers::read_embedded_cover;
+#[cfg(target_os = "android")]
+use udeck_core::covers::read_embedded_cover_from_bytes;
 
 use crate::state::CoreState;
 
@@ -82,7 +84,7 @@ fn detect_image_mime(bytes: &[u8]) -> &'static str {
     }
 }
 
-pub fn handle_udeck_protocol(
+pub async fn handle_udeck_protocol(
     app: &tauri::AppHandle,
     state: &CoreState,
     req: &Request<Vec<u8>>,
@@ -122,20 +124,28 @@ pub fn handle_udeck_protocol(
                 {
                     use base64::Engine;
                     use tauri_plugin_udeck_android::UdeckAndroidExt;
-                    let path_uri = track.path.clone();
-                    let app_h = app.clone();
-                    if let Ok(res) = tauri::async_runtime::block_on(async move {
-                        app_h.udeck_android().saf_extract_cover(path_uri).await
-                    }) {
+                    let mut extracted: Option<(Vec<u8>, String)> = None;
+                    if let Ok(res) = app.udeck_android().saf_extract_cover(track.path.clone()).await {
                         if let Some(b64) = res.base64 {
                             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                                if let Some(parent) = cache_path.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                let _ = std::fs::write(&cache_path, &bytes);
-                                return respond_bytes_with_range(&bytes, detect_image_mime(&bytes), range_hdr);
+                                let mime = detect_image_mime(&bytes).to_string();
+                                extracted = Some((bytes, mime));
                             }
                         }
+                    }
+                    if extracted.is_none() {
+                        if let Ok(audio_bytes) = state.storage.read_bytes(&track.path).await {
+                            if let Ok(Some((bytes, mime))) = read_embedded_cover_from_bytes(&audio_bytes) {
+                                extracted = Some((bytes, mime));
+                            }
+                        }
+                    }
+                    if let Some((bytes, mime)) = extracted {
+                        if let Some(parent) = cache_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&cache_path, &bytes);
+                        return respond_bytes_with_range(&bytes, &mime, range_hdr);
                     }
                 }
             } else if let Ok(Some((bytes, mime))) = read_embedded_cover(Path::new(&track.path)) {
@@ -156,10 +166,8 @@ pub fn handle_udeck_protocol(
                 .body(Vec::new())
                 .unwrap();
         }
-        let dl = state.downloader.clone();
         let cid = candidate_id.to_string();
-        let res = tauri::async_runtime::block_on(async move { dl.preview_audio(&cid).await });
-        if let Ok(bytes) = res {
+        if let Ok(bytes) = state.downloader.preview_audio(&cid).await {
             return respond_bytes_with_range(&bytes, "audio/mp4", range_hdr);
         }
         return Response::builder()

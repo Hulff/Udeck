@@ -64,22 +64,31 @@ pub fn read_embedded_cover(path: &Path) -> CoreResult<Option<(Vec<u8>, String)>>
         .read()
         .map_err(|e| CoreError::Storage(format!("Failed to read audio file for cover: {e}")))?;
 
-    let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
-    let Some(t) = tag else {
-        return Ok(None);
-    };
-    let pic = t
+    Ok(extract_cover_from_tagged_file(&tagged_file))
+}
+
+pub fn read_embedded_cover_from_bytes(bytes: &[u8]) -> CoreResult<Option<(Vec<u8>, String)>> {
+    let tagged_file = Probe::new(Cursor::new(bytes))
+        .guess_file_type()
+        .map_err(|e| CoreError::Storage(format!("Failed to probe audio bytes for cover: {e}")))?
+        .read()
+        .map_err(|e| CoreError::Storage(format!("Failed to read audio bytes for cover: {e}")))?;
+
+    Ok(extract_cover_from_tagged_file(&tagged_file))
+}
+
+fn extract_cover_from_tagged_file(tagged_file: &lofty::file::TaggedFile) -> Option<(Vec<u8>, String)> {
+    let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag())?;
+    let pic = tag
         .pictures()
         .iter()
         .find(|p| p.pic_type() == PictureType::CoverFront)
-        .or_else(|| t.pictures().first());
-    Ok(pic.map(|p| {
-        let mime = p
-            .mime_type()
-            .map(|m| m.as_str().to_string())
-            .unwrap_or_else(|| "image/jpeg".to_string());
-        (p.data().to_vec(), mime)
-    }))
+        .or_else(|| tag.pictures().first())?;
+    let mime = pic
+        .mime_type()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "image/jpeg".to_string());
+    Some((pic.data().to_vec(), mime))
 }
 
 pub fn embed_cover_jpeg(path: &Path, jpeg_bytes: &[u8]) -> CoreResult<()> {

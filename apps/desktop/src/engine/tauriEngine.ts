@@ -667,8 +667,10 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return mapTrackWithCover(updated);
     },
 
-    async suggestMusicBrainzMetadata(_id: string): Promise<MusicBrainzMetadataSuggestion> {
-      throw new Error("MusicBrainz suggestion pending");
+    async suggestMusicBrainzMetadata(id: string): Promise<MusicBrainzMetadataSuggestion> {
+      return tauriInvoke<MusicBrainzMetadataSuggestion>("suggest_musicbrainz_metadata", {
+        trackId: id,
+      });
     },
 
     async bulkUpdateTags(_plan: BulkEditPlan) {

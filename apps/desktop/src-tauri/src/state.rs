@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_os = "android"))]
 use udeck_core::adapters::FsStorage;
+use udeck_core::albums::MusicBrainzClient;
 use udeck_core::capabilities::RuntimeCapabilities;
 use udeck_core::config::AppConfig;
 use udeck_core::db::Database;
@@ -41,6 +42,7 @@ pub struct CoreState {
     pub mpris_coordinator: Arc<MprisCoordinator>,
     pub downloader: Arc<dyn Downloader>,
     pub llm: Arc<dyn LlmEngine>,
+    pub musicbrainz: Arc<MusicBrainzClient>,
     #[cfg(not(target_os = "android"))]
     pub desktop_llm: Arc<DesktopLlamaEngine>,
 }
@@ -148,6 +150,14 @@ impl CoreState {
         let _noop_marker: fn() -> NoopLlmEngine = NoopLlmEngine::default;
         let _ = _noop_marker;
 
+        let musicbrainz = Arc::new(
+            MusicBrainzClient::new(
+                config.musicbrainz_user_agent.clone(),
+                config.musicbrainz_cache_ttl_sec,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+
         Ok(Self {
             config,
             capabilities,
@@ -161,6 +171,7 @@ impl CoreState {
             mpris_coordinator,
             downloader,
             llm,
+            musicbrainz,
             desktop_llm,
         })
     }
@@ -180,6 +191,13 @@ impl CoreState {
         let player: Arc<dyn Player> = Arc::new(AndroidMedia3Player::new(app.clone(), Arc::clone(&db)));
         let downloader: Arc<dyn Downloader> = Arc::new(AndroidYtdlpDownloader::new(app));
         let llm: Arc<dyn LlmEngine> = Arc::new(NoopLlmEngine);
+        let musicbrainz = Arc::new(
+            MusicBrainzClient::new(
+                config.musicbrainz_user_agent.clone(),
+                config.musicbrainz_cache_ttl_sec,
+            )
+            .map_err(|e| e.to_string())?,
+        );
 
         Ok(Self {
             config,
@@ -190,6 +208,7 @@ impl CoreState {
             player,
             downloader,
             llm,
+            musicbrainz,
         })
     }
 }

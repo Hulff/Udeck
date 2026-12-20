@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use tauri::State;
-use udeck_core::albums::{AlbumCandidate, AlbumTrackItem, ArtistCandidate, MusicBrainzClient};
+use udeck_core::albums::{AlbumCandidate, AlbumTrackItem, ArtistCandidate};
 use udeck_core::capabilities::{MprisOverrideMode, RuntimeCapabilities};
 use udeck_core::db::{ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
 use udeck_core::duplicates::{duplicate_verdict, VerdictCopyInput};
@@ -793,12 +793,8 @@ pub async fn albums_search(
     artist: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<AlbumCandidate>, String> {
-    let client = MusicBrainzClient::new(
-        state.config.musicbrainz_user_agent.clone(),
-        state.config.musicbrainz_cache_ttl_sec,
-    )
-    .map_err(|e| e.to_string())?;
-    client
+    state
+        .musicbrainz
         .search_albums(Some(&state.db), &album, artist.as_deref(), limit.unwrap_or(8))
         .await
         .map_err(|e| e.to_string())
@@ -810,12 +806,8 @@ pub async fn artists_search(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<ArtistCandidate>, String> {
-    let client = MusicBrainzClient::new(
-        state.config.musicbrainz_user_agent.clone(),
-        state.config.musicbrainz_cache_ttl_sec,
-    )
-    .map_err(|e| e.to_string())?;
-    client
+    state
+        .musicbrainz
         .search_artists(Some(&state.db), &query, limit.unwrap_or(5))
         .await
         .map_err(|e| e.to_string())
@@ -826,12 +818,8 @@ pub async fn album_tracks(
     state: State<'_, CoreState>,
     release_group_id: String,
 ) -> Result<Vec<AlbumTrackItem>, String> {
-    let client = MusicBrainzClient::new(
-        state.config.musicbrainz_user_agent.clone(),
-        state.config.musicbrainz_cache_ttl_sec,
-    )
-    .map_err(|e| e.to_string())?;
-    client
+    state
+        .musicbrainz
         .get_album_tracks(Some(&state.db), &release_group_id)
         .await
         .map_err(|e| e.to_string())
@@ -843,15 +831,27 @@ pub async fn artist_latest(
     artist_id: String,
     count: Option<usize>,
 ) -> Result<Vec<AlbumCandidate>, String> {
-    let client = MusicBrainzClient::new(
-        state.config.musicbrainz_user_agent.clone(),
-        state.config.musicbrainz_cache_ttl_sec,
-    )
-    .map_err(|e| e.to_string())?;
-    client
+    state
+        .musicbrainz
         .get_artist_latest(Some(&state.db), &artist_id, count.unwrap_or(10))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn suggest_musicbrainz_metadata(
+    state: State<'_, CoreState>,
+    track_id: String,
+) -> Result<Value, String> {
+    let track = state
+        .db
+        .get_track(&track_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Track not found: {track_id}"))?;
+    Ok(state
+        .musicbrainz
+        .suggest_track_metadata(Some(&state.db), &track)
+        .await)
 }
 
 #[tauri::command]
@@ -955,12 +955,14 @@ pub async fn duplicates_apply(
 
 #[tauri::command]
 pub async fn player_move_queue_item(
+    app: tauri::AppHandle,
     state: State<'_, CoreState>,
     from: usize,
     to: usize,
 ) -> Result<Vec<QueueItem>, String> {
     #[cfg(not(target_os = "android"))]
     {
+        let _ = app;
         state
             .native_player
             .move_queue_item(from, to)
@@ -968,18 +970,36 @@ pub async fn player_move_queue_item(
     }
     #[cfg(target_os = "android")]
     {
-        let _ = (from, to);
-        state.player.queue().await.map_err(|e| e.to_string())
+        let _ = state;
+        use tauri_plugin_udeck_android::models::Media3MoveQueueItemRequest;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        let res = app
+            .udeck_android()
+            .media3_move_queue_item(Media3MoveQueueItemRequest { from, to })
+            .await?;
+        Ok(res
+            .items
+            .into_iter()
+            .map(|i| QueueItem {
+                track_id: i.track_id,
+                path: i.path,
+                title: i.title,
+                artist: i.artist,
+                duration_sec: i.duration_sec,
+            })
+            .collect())
     }
 }
 
 #[tauri::command]
 pub async fn player_remove_queue_item(
+    app: tauri::AppHandle,
     state: State<'_, CoreState>,
     position: usize,
 ) -> Result<Vec<QueueItem>, String> {
     #[cfg(not(target_os = "android"))]
     {
+        let _ = app;
         state
             .native_player
             .remove_queue_item(position)
@@ -987,8 +1007,24 @@ pub async fn player_remove_queue_item(
     }
     #[cfg(target_os = "android")]
     {
-        let _ = position;
-        state.player.queue().await.map_err(|e| e.to_string())
+        let _ = state;
+        use tauri_plugin_udeck_android::models::Media3RemoveQueueItemRequest;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        let res = app
+            .udeck_android()
+            .media3_remove_queue_item(Media3RemoveQueueItemRequest { position })
+            .await?;
+        Ok(res
+            .items
+            .into_iter()
+            .map(|i| QueueItem {
+                track_id: i.track_id,
+                path: i.path,
+                title: i.title,
+                artist: i.artist,
+                duration_sec: i.duration_sec,
+            })
+            .collect())
     }
 }
 

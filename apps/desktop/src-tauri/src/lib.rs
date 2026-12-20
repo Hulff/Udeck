@@ -32,15 +32,19 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_udeck_android::init())
-        .register_uri_scheme_protocol("udeck", |ctx, req| {
-            if let Some(core_state) = ctx.app_handle().try_state::<state::CoreState>() {
-                protocol::handle_udeck_protocol(ctx.app_handle(), &core_state, &req)
-            } else {
-                http::Response::builder()
-                    .status(http::StatusCode::SERVICE_UNAVAILABLE)
-                    .body(Vec::new())
-                    .unwrap()
-            }
+        .register_asynchronous_uri_scheme_protocol("udeck", |ctx, req, responder| {
+            let app_handle = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let resp = if let Some(core_state) = app_handle.try_state::<state::CoreState>() {
+                    protocol::handle_udeck_protocol(&app_handle, &core_state, &req).await
+                } else {
+                    http::Response::builder()
+                        .status(http::StatusCode::SERVICE_UNAVAILABLE)
+                        .body(Vec::new())
+                        .unwrap()
+                };
+                responder.respond(resp);
+            });
         })
         .setup(|app| {
             let data_dir = app
@@ -180,6 +184,7 @@ pub fn run() {
             commands::artists_search,
             commands::album_tracks,
             commands::artist_latest,
+            commands::suggest_musicbrainz_metadata,
             commands::duplicates_list,
             commands::duplicates_plan,
             commands::duplicates_apply,
