@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, CoreResult};
-use crate::platform::free_ram_mb;
+use crate::platform::{free_ram_mb, validate_native_binary};
 use crate::ports::{LlmEngine, LlmStatus};
 
 pub const DEFAULT_MODEL_FILENAME: &str = "udeck-qwen3-0.6b-q8_0.gguf";
@@ -417,6 +417,12 @@ impl DesktopLlamaEngine {
         if !server_bin.is_file() {
             return Ok(());
         }
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        validate_native_binary(server_bin, bin_name, 100 * 1024).map_err(CoreError::Llm)?;
         if !self.has_enough_ram() {
             return Err(CoreError::Llm("Insufficient free RAM for local LLM".into()));
         }

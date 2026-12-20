@@ -15,9 +15,11 @@ jobs:
           - os: ubuntu-latest
             platform: linux
             target: x86_64-unknown-linux-gnu
+            bin_dir: linux-x64
           - os: windows-latest
             platform: windows
             target: x86_64-pc-windows-msvc
+            bin_dir: win-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +47,11 @@ jobs:
           pnpm --filter @udeck/desktop test --minWorkers=1 --maxWorkers=2
           pnpm --filter @udeck/desktop build
       - name: Fetch Standalone Desktop Binaries
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/fetch-desktop-bins.mjs --target ${{ matrix.target }}
+      - name: Verify Standalone Desktop Binaries
+        run: node scripts/verify-desktop-bins.mjs --target ${{ matrix.target }}
       - name: Build and release Tauri bundle
         uses: tauri-apps/tauri-action@v0
         env:
@@ -56,7 +62,7 @@ jobs:
           releaseName: Udeck ${{ github.ref_name }}
           releaseDraft: false
           prerelease: false
-          args: --config '{"bundle":{"resources":["resources/bin/*"]}}'
+          args: --config '{"bundle":{"resources":["resources/bin/${{ matrix.bin_dir }}/*"]}}'
 
   release-android:
     needs: release

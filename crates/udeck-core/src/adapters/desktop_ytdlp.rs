@@ -8,7 +8,10 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
+use crate::platform::validate_native_binary;
 use crate::ports::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader, SearchCandidate};
+
+const MIN_NATIVE_BINARY_BYTES: u64 = 100 * 1024;
 
 pub struct DesktopYtdlpDownloader {
     ytdlp_dir: PathBuf,
@@ -82,6 +85,24 @@ impl DesktopYtdlpDownloader {
         cmd
     }
 
+    fn validate_runtime_binaries(&self) -> CoreResult<()> {
+        let ytdlp_bin = self.resolve_ytdlp_bin();
+        if ytdlp_bin.is_file() || ytdlp_bin.is_absolute() {
+            let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+            validate_native_binary(&ytdlp_bin, name, MIN_NATIVE_BINARY_BYTES)
+                .map_err(CoreError::Download)?;
+        }
+        if let Some(ref rt) = self.js_runtime_arg {
+            if let Some(qjs_path) = rt.trim().strip_prefix("quickjs:") {
+                let qjs = Path::new(qjs_path);
+                let name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
+                validate_native_binary(qjs, name, MIN_NATIVE_BINARY_BYTES)
+                    .map_err(CoreError::Download)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn register_ephemeral_candidate(&self, source_url: String) -> String {
         let id = Uuid::new_v4().simple().to_string();
         if let Ok(mut map) = self.ephemeral_urls.lock() {
@@ -105,6 +126,7 @@ impl DesktopYtdlpDownloader {
 #[async_trait]
 impl Downloader for DesktopYtdlpDownloader {
     async fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchCandidate>> {
+        self.validate_runtime_binaries()?;
         let bounded = limit.clamp(1, 10);
         let search_expr = format!("ytsearch{bounded}:{query}");
         let mut cmd = self.base_command();
@@ -115,10 +137,19 @@ impl Downloader for DesktopYtdlpDownloader {
             .map_err(|e| CoreError::Download(format!("yt-dlp search failed to start: {e}")))?;
 
         if !output.status.success() {
-            return Err(CoreError::Download(format!(
-                "yt-dlp search exited with {}",
-                output.status
-            )));
+            let stderr_tail = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let detail = if stderr_tail.is_empty() {
+                format!("yt-dlp search exited with {}", output.status)
+            } else {
+                format!("yt-dlp search exited with {}: {stderr_tail}", output.status)
+            };
+            return Err(CoreError::Download(detail));
         }
 
         let json: Value = serde_json::from_slice(&output.stdout)
@@ -161,6 +192,7 @@ impl Downloader for DesktopYtdlpDownloader {
     }
 
     async fn download(&self, request: DownloadRequest) -> CoreResult<DownloadProgress> {
+        self.validate_runtime_binaries()?;
         let source_url = self.resolve_ephemeral_url(&request.candidate_id)?;
         let out_dir = Path::new(&request.output_dir);
         std::fs::create_dir_all(out_dir)?;
@@ -214,6 +246,7 @@ impl Downloader for DesktopYtdlpDownloader {
     }
 
     async fn preview_audio(&self, candidate_id: &str) -> CoreResult<Vec<u8>> {
+        self.validate_runtime_binaries()?;
         let source_url = self.resolve_ephemeral_url(candidate_id)?;
         let mut cmd = self.base_command();
         cmd.args(["-f", "bestaudio", "-o", "-", &source_url]);

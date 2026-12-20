@@ -1,73 +1,115 @@
 {
-  "version": "3.0.0",
+  "version": "3.0.1",
   "targets": {
-    "x86_64-unknown-linux-gnu": [
-      {
-        "name": "yt-dlp",
-        "filename": "yt-dlp",
-        "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
-        "sha256": null,
-        "license": "Unlicense",
-        "executable": true
-      },
-      {
-        "name": "ffmpeg",
-        "filename": "ffmpeg",
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
-        "sha256": null,
-        "license": "GPL-3.0",
-        "executable": true
-      },
-      {
-        "name": "qjs",
-        "filename": "qjs",
-        "url": "https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz",
-        "sha256": null,
-        "license": "MIT",
-        "executable": true
-      },
-      {
-        "name": "llama-server",
-        "filename": "llama-server",
-        "url": "https://github.com/ggml-org/llama.cpp/releases/latest",
-        "sha256": null,
-        "license": "MIT",
-        "executable": true
-      }
-    ],
-    "x86_64-pc-windows-msvc": [
-      {
-        "name": "yt-dlp",
-        "filename": "yt-dlp.exe",
-        "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-        "sha256": null,
-        "license": "Unlicense",
-        "executable": true
-      },
-      {
-        "name": "ffmpeg",
-        "filename": "ffmpeg.exe",
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
-        "sha256": null,
-        "license": "GPL-3.0",
-        "executable": true
-      },
-      {
-        "name": "qjs",
-        "filename": "qjs.exe",
-        "url": "https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz",
-        "sha256": null,
-        "license": "MIT",
-        "executable": true
-      },
-      {
-        "name": "llama-server",
-        "filename": "llama-server.exe",
-        "url": "https://github.com/ggml-org/llama.cpp/releases/latest",
-        "sha256": null,
-        "license": "MIT",
-        "executable": true
-      }
-    ]
+    "x86_64-unknown-linux-gnu": {
+      "platformDir": "linux-x64",
+      "binaries": [
+        {
+          "name": "yt-dlp",
+          "filename": "yt-dlp",
+          "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
+          "sha256": null,
+          "minBytes": 1048576,
+          "smokeArgs": ["--version"],
+          "license": "Unlicense",
+          "executable": true
+        },
+        {
+          "name": "ffmpeg",
+          "filename": "ffmpeg",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+          "archiveExtract": "ffmpeg",
+          "sha256": null,
+          "minBytes": 5242880,
+          "smokeArgs": ["-version"],
+          "license": "GPL-3.0",
+          "executable": true
+        },
+        {
+          "name": "qjs",
+          "filename": "qjs",
+          "githubRelease": {
+            "repo": "quickjs-ng/quickjs",
+            "assetRegex": "^qjs-linux-x86_64$"
+          },
+          "sha256": null,
+          "minBytes": 102400,
+          "smokeArgs": ["-e", "console.log(1)"],
+          "smokeExpectedStdout": "1",
+          "license": "MIT",
+          "executable": true
+        },
+        {
+          "name": "llama-server",
+          "filename": "llama-server",
+          "githubRelease": {
+            "repo": "ggml-org/llama.cpp",
+            "assetRegex": "^llama-b.*-bin-ubuntu-x64\\.tar\\.gz$"
+          },
+          "archiveExtract": "llama-server",
+          "copySiblingLibs": true,
+          "sha256": null,
+          "minBytes": 1048576,
+          "smokeArgs": ["--version"],
+          "license": "MIT",
+          "executable": true
+        }
+      ]
+    },
+    "x86_64-pc-windows-msvc": {
+      "platformDir": "win-x64",
+      "binaries": [
+        {
+          "name": "yt-dlp",
+          "filename": "yt-dlp.exe",
+          "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+          "sha256": null,
+          "minBytes": 1048576,
+          "smokeArgs": ["--version"],
+          "license": "Unlicense",
+          "executable": true
+        },
+        {
+          "name": "ffmpeg",
+          "filename": "ffmpeg.exe",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+          "archiveExtract": "ffmpeg.exe",
+          "sha256": null,
+          "minBytes": 5242880,
+          "smokeArgs": ["-version"],
+          "license": "GPL-3.0",
+          "executable": true
+        },
+        {
+          "name": "qjs",
+          "filename": "qjs.exe",
+          "githubRelease": {
+            "repo": "quickjs-ng/quickjs",
+            "assetRegex": "^qjs-windows-x86_64\\.exe$"
+          },
+          "sha256": null,
+          "minBytes": 102400,
+          "smokeArgs": ["-e", "console.log(1)"],
+          "smokeExpectedStdout": "1",
+          "license": "MIT",
+          "executable": true
+        },
+        {
+          "name": "llama-server",
+          "filename": "llama-server.exe",
+          "githubRelease": {
+            "repo": "ggml-org/llama.cpp",
+            "assetRegex": "^llama-b.*-bin-win-cpu-x64\\.zip$"
+          },
+          "archiveExtract": "llama-server.exe",
+          "copySiblingLibs": true,
+          "sha256": null,
+          "minBytes": 1048576,
+          "smokeArgs": ["--version"],
+          "license": "MIT",
+          "executable": true
+        }
+      ]
+    }
   }
 }

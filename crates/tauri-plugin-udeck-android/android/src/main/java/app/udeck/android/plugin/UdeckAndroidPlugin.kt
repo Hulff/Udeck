@@ -30,6 +30,13 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun rejectError(invoke: Invoke, err: Throwable) {
+        val detail = err.message?.takeIf { it.isNotBlank() }
+            ?: err.cause?.message?.takeIf { it.isNotBlank() }
+            ?: "Erro interno"
+        invoke.reject("${err.javaClass.simpleName}: $detail")
+    }
+
     @Command
     fun safPickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -70,7 +77,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     )
                 }
                 JSObject().put("entries", arr)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -80,7 +87,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             runCatching {
                 val fileUri = invoke.getArgs().getString("fileUri")
                 JSObject().put("base64", saf.readBytesBase64(fileUri))
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -91,7 +98,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 val args = invoke.getArgs()
                 saf.writeBytesBase64(args.getString("fileUri"), args.getString("base64"))
                 JSObject()
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -102,7 +109,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 val args = invoke.getArgs()
                 val trashed = saf.moveToTrash(args.getString("rootTreeUri"), args.getString("fileUri"))
                 JSObject().put("trashedUri", trashed)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -113,7 +120,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 val args = invoke.getArgs()
                 saf.restoreFromTrash(args.getString("rootTreeUri"), args.getString("trashedUri"))
                 JSObject()
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -131,7 +138,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     .put("durationSec", meta.durationSec)
                     .put("bitrateKbps", meta.bitrateKbps)
                     .put("hasCover", meta.hasCover)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -142,7 +149,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 val fileUri = invoke.getArgs().getString("fileUri")
                 val b64 = saf.extractCoverBase64(fileUri)
                 JSObject().put("base64", b64)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -166,7 +173,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     )
                 }
                 JSObject().put("candidates", arr)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -195,7 +202,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     .put("stage", res.stage)
                     .put("percent", res.percent)
                     .put("outputPath", res.outputPath)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -205,7 +212,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             runCatching {
                 val candidateId = invoke.getArgs().getString("candidateId")
                 JSObject().put("base64", downloader.previewAudioBase64(candidateId))
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -214,7 +221,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching {
                 JSObject().put("status", downloader.updateRuntime())
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -269,7 +276,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             val pm = activity.getSystemService(PowerManager::class.java)
             val ignoring = pm?.isIgnoringBatteryOptimizations(activity.packageName) ?: true
             JSObject().put("ignoring", ignoring)
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
     }
 
     @Command
@@ -288,7 +295,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             }
             activity.startActivity(targetIntent)
             JSObject().put("opened", true)
-        }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+        }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
     }
 
     @Command
@@ -296,7 +303,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.state()) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -317,7 +324,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     )
                 }
                 JSObject().put("items", arr)
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -330,7 +337,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 val items = parseQueueItems(args.getJSONArray("items"))
                 val startIndex = args.optInt("startIndex", 0)
                 stateToJson(player.play(items, startIndex))
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -340,7 +347,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             runCatching {
                 val items = parseQueueItems(invoke.getArgs().getJSONArray("items"))
                 stateToJson(player.enqueue(items))
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -349,7 +356,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.pause()) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -361,7 +368,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 stateToJson(player.resume())
             }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -370,7 +377,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.next()) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -379,7 +386,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.prev()) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -388,7 +395,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.seek(invoke.getArgs().getDouble("seconds"))) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -397,7 +404,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.setVolume(invoke.getArgs().getInt("volume"))) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -413,7 +420,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     consume = args.optBoolean("consume", false),
                 )
                 stateToJson(player.setOptions(opts))
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -422,7 +429,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching {
                 stateToJson(player.removeTrack(invoke.getArgs().getString("trackId")))
-            }.onSuccess(invoke::resolve).onFailure { invoke.reject(it.message) }
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
@@ -431,7 +438,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching { stateToJson(player.clearQueue()) }
                 .onSuccess(invoke::resolve)
-                .onFailure { invoke.reject(it.message) }
+                .onFailure { rejectError(invoke, it) }
         }
     }
 

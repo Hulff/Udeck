@@ -61,7 +61,7 @@ class YtdlpDownloader(private val context: Context) {
             addOption("--no-warnings")
         }
         val response = YoutubeDL.getInstance().execute(request, null, null)
-        return response.out
+        val candidates = response.out
             .lineSequence()
             .map { it.trim() }
             .filter { it.startsWith("{") }
@@ -80,6 +80,12 @@ class YtdlpDownloader(private val context: Context) {
                 }.getOrNull()
             }
             .toList()
+        if (response.exitCode != 0 || (candidates.isEmpty() && response.err.isNotBlank())) {
+            val detail = response.err.trim().lineSequence().lastOrNull()?.takeIf { it.isNotBlank() }
+                ?: "exit ${response.exitCode}"
+            throw IllegalStateException("yt-dlp falhou: $detail")
+        }
+        return candidates
     }
 
     fun previewAudioBase64(candidateId: String): String {

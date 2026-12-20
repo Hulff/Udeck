@@ -81,7 +81,16 @@ impl CoreState {
             let exe_dir = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let platform_subdir = if cfg!(windows) {
+                "win-x64"
+            } else {
+                "linux-x64"
+            };
             let bin_dir = exe_dir.as_ref().and_then(|d| {
+                let platform_res = d.join("resources").join("bin").join(platform_subdir);
+                if platform_res.is_dir() {
+                    return Some(platform_res);
+                }
                 let res = d.join("resources").join("bin");
                 if res.is_dir() {
                     Some(res)

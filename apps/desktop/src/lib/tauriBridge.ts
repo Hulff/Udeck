@@ -32,6 +32,17 @@ export function isTauriRuntime(
   return getTauriInvoke(win) !== null;
 }
 
+export function extractTauriErrorMessage(err: unknown, cmd: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err && typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.message === "string" && rec.message.trim()) return rec.message.trim();
+    if (typeof rec.error === "string" && rec.error.trim()) return rec.error.trim();
+  }
+  return `Falha ao executar comando ${cmd}`;
+}
+
 export async function tauriInvoke<T>(
   cmd: string,
   args?: Record<string, unknown>,
@@ -43,7 +54,12 @@ export async function tauriInvoke<T>(
   if (!invoke) {
     throw new Error(`Tauri runtime unavailable for command: ${cmd}`);
   }
-  return (await invoke(cmd, args)) as T;
+  try {
+    return (await invoke(cmd, args)) as T;
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    throw new Error(extractTauriErrorMessage(err, cmd));
+  }
 }
 
 export function tauriListen<T>(

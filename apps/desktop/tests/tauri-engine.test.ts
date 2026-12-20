@@ -6,6 +6,7 @@ import {
 } from "@udeck/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTauriEngine } from "../src/engine/tauriEngine";
+import { tauriInvoke } from "../src/lib/tauriBridge";
 import { buildIntentSummaryChips } from "../src/lib/intentSummary";
 import { resolveSafeCoverUrl } from "../src/lib/media";
 
@@ -197,5 +198,17 @@ describe("TauriEngine & udeck:// cover protocol (UI-01..UI-03)", () => {
 
     expect(await engine.getMusicFolder?.()).toContain("content://");
     expect(await engine.pickMusicFolder?.()).toBe("content://picked");
+  });
+
+  it("wraps non-Error Tauri IPC rejections into Error instances with message", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async () => {
+        throw "yt-dlp falhou: HTTP Error 429";
+      }),
+    };
+
+    await expect(tauriInvoke("search_tracks", { query: "test" })).rejects.toThrow(
+      "yt-dlp falhou: HTTP Error 429",
+    );
   });
 });

@@ -26,6 +26,26 @@ pnpm --filter @udeck/desktop test --minWorkers=1 --maxWorkers=2
 pnpm --filter @udeck/desktop build
 ```
 
+## Bundled Desktop Binaries & QuickJS
+
+Desktop installers bundle platform-specific native binaries under `apps/desktop/src-tauri/resources/bin/<platform>/` (`win-x64` or `linux-x64`):
+- **QuickJS (`qjs` / `qjs.exe`):** `quickjs-ng/quickjs` official prebuilt release (`qjs-windows-x86_64.exe` / `qjs-linux-x86_64`, MIT).
+- **yt-dlp (`yt-dlp` / `yt-dlp.exe`):** `yt-dlp/yt-dlp` official release (Unlicense).
+- **FFmpeg (`ffmpeg` / `ffmpeg.exe`):** `BtbN/FFmpeg-Builds` GPL build.
+- **llama-server:** `ggml-org/llama.cpp` CPU release (MIT).
+
+Before executing any bundled binary, `udeck-core` verifies file existence, minimum size, and executable header (`MZ` on Windows, `\x7fELF` on Linux).
+
+### Troubleshooting `qjs.exe` on Windows
+If Windows reports *"Aplicação de 16 Bits Não Suportada"* or Udeck reports a corrupted binary:
+```powershell
+$f = "$env:LOCALAPPDATA\Udeck\resources\bin\win-x64\qjs.exe"
+(Get-Item $f).Length         # should be > 100 KB
+Format-Hex $f -Count 16      # valid PE starts with 4D 5A (MZ)
+& $f -e "console.log(1)"     # should print 1
+```
+Re-run `node scripts/fetch-desktop-bins.mjs` and `node scripts/verify-desktop-bins.mjs` when building locally, or reinstall from the latest GitHub Release.
+
 ## License
 
 Udeck is free software under the **GNU General Public License v3.0** (`LICENSE`). See `THIRD_PARTY_LICENSES.md` for bundled binary licenses.
