@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useIsMobile } from "../hooks/useIsMobile";
 import {
   ArrowDown,
   ArrowRight,
@@ -230,6 +231,8 @@ export function ChatMessageList({
   const [refinementDrafts, setRefinementDrafts] = useState<Record<string, string>>({});
   const nearBottomRef = useRef(true);
   const lastRenderedVersionRef = useRef("");
+  const isMobile = useIsMobile();
+  const [expandedTitles, setExpandedTitles] = useState<Record<string, boolean>>({});
 
   const virtualThreshold = 200;
   const hiddenCount = !showAllHistory && messages.length > virtualThreshold ? messages.length - virtualThreshold : 0;
@@ -712,7 +715,7 @@ export function ChatMessageList({
                               )}
                               <span
                                 className={`type-pill ${
-                                  cand.primary_type.toLowerCase() === "album" ? "album" : "single"
+                                  (cand.primary_type || "").toLowerCase() === "album" ? "album" : "single"
                                 }`}
                               >
                                 {cand.primary_type}
@@ -751,7 +754,7 @@ export function ChatMessageList({
                                 )}
                                 <span
                                   className={`type-pill ${
-                                    cand.primary_type.toLowerCase() === "album" ? "album" : "single"
+                                    (cand.primary_type || "").toLowerCase() === "album" ? "album" : "single"
                                   }`}
                                 >
                                   {cand.primary_type}
@@ -1008,7 +1011,7 @@ export function ChatMessageList({
                           : "Encontrei estas opções. Escolha uma para revisar o plano de download."}
                     </p>
                     <p className="search-query-label">
-                      Passe o mouse na capa para ouvir a prévia · Busca usada: “{msg.normalizedQuery}”
+                      {isMobile ? "Toque na capa para ouvir a prévia" : "Passe o mouse na capa para ouvir a prévia"} · Busca usada: “{msg.normalizedQuery}”
                     </p>
                     <div className="results-panel glass-card">
                       <div className="result-list">
@@ -1043,7 +1046,15 @@ export function ChatMessageList({
                                   </span>
                                 </button>
                                 <div className="result-info">
-                                  <h3 className="result-title">{result.title}</h3>
+                                  <h3
+                                    className={`result-title cursor-pointer ${expandedTitles[result.id] ? "whitespace-normal break-words" : "line-clamp-2"}`}
+                                    title={result.title}
+                                    onClick={() =>
+                                      setExpandedTitles((prev) => ({ ...prev, [result.id]: !prev[result.id] }))
+                                    }
+                                  >
+                                    {result.title}
+                                  </h3>
                                   <div className="result-meta tabular-nums">
                                     <span>{result.channel}</span>
                                     <span>·</span>

@@ -160,7 +160,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                     {allSelected && <Check size={14} />}
                   </span>
                 )}
-                {group.year && (
+                {!group.isNoAlbum && group.year && (
                   <span className="absolute right-1.5 bottom-1.5 rounded-[6px] bg-black/70 px-1.5 py-0.5 text-[10.5px] font-medium text-white tabular-nums">
                     {group.year}
                   </span>

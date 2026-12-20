@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { ChevronDown, Disc3, ListMusic, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { resolveEffectiveDuration, usePlaybackClock } from "../../lib/playbackClock";
+import { useHasOpenOverlay } from "../../lib/overlayState";
 import { CoverImage } from "../CoverImage";
 
 const BUBBLE_SIZE = 52;
@@ -116,6 +117,7 @@ export const PlayerPod = memo(function PlayerPod({
   onExpand,
   onOpenQueue,
 }: PlayerPodProps) {
+  const hasOpenOverlay = useHasOpenOverlay();
   const [expanded, setExpanded] = useState(false);
   const [side, setSide] = useState<"left" | "right">("right");
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
@@ -232,6 +234,10 @@ export const PlayerPod = memo(function PlayerPod({
       onExpand();
     }
   };
+
+  if (hasOpenOverlay) {
+    return null;
+  }
 
   return (
     <>

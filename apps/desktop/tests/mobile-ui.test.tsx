@@ -2,12 +2,15 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@udeck/contracts";
 import { App } from "../src/App";
+import { ChatMessageList } from "../src/components/ChatMessageList";
+import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
 import { MobileAlbumsView } from "../src/components/mobile/MobileAlbumsView";
 import { MobileBottomNav } from "../src/components/mobile/MobileBottomNav";
 import { MobileCrateView } from "../src/components/mobile/MobileCrateView";
 import { MobileFullPlayer } from "../src/components/mobile/MobileFullPlayer";
 import { MobileLibraryControls } from "../src/components/mobile/MobileLibraryControls";
 import { MobileQueueSheet } from "../src/components/mobile/MobileQueueSheet";
+import { MobileSheet } from "../src/components/mobile/MobileSheet";
 import { MobileTrackRow } from "../src/components/mobile/MobileTrackRow";
 import { PlayerPod } from "../src/components/mobile/PlayerPod";
 import { TrackTagEditorDrawer } from "../src/components/TrackTagEditorDrawer";
@@ -559,7 +562,14 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
 
   it("groupTracksByAlbum strips - Topic and puts artist-as-album tracks into Sem álbum", () => {
     const t1 = { ...makeTrack("top-1"), artist: "Zacch Zacchur - Topic", album: "Zacch Zacchur - Topic" };
-    const t2 = { ...makeTrack("top-2"), artist: "M4rkim", album: "M4rkim" };
+    const t2 = {
+      ...makeTrack("top-2"),
+      artist: "M4rkim",
+      album: "M4rkim",
+      year: null,
+      track_number: undefined,
+      trackNumber: undefined,
+    };
     const t3 = { ...makeTrack("alb-1"), artist: "Tame Impala", album: "Currents" };
     const groups = groupTracksByAlbum([t1, t2, t3]);
     expect(groups.map((g) => g.title)).toEqual(["Currents", "Sem álbum"]);
@@ -684,5 +694,147 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("DownloadQueuePanel handles missing job.format without toUpperCase crash", () => {
+    render(
+      <DownloadQueuePanel
+        jobs={[
+          {
+            job_id: "j-missing-fmt",
+            query: "Tame Impala - Let It Happen",
+            format: undefined as unknown as "m4a",
+            status: "downloading",
+            progress: 42,
+            created_at: "2026-12-20T09:00:00Z",
+          },
+        ]}
+        onCancel={vi.fn()}
+        onRetry={vi.fn()}
+        onSkip={vi.fn()}
+        onDelete={vi.fn()}
+        onClearLogs={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/M4A · 42%/)).toBeInTheDocument();
+  });
+
+  it("groupTracksByAlbum ignores invalid 1904 year and omits year on Sem álbum", () => {
+    const t1 = { ...makeTrack("y1"), artist: "Artist", album: "", year: 1904 };
+    const t2 = { ...makeTrack("y2"), artist: "Artist", album: "Real Album", year: 1904 };
+    const t3 = { ...makeTrack("y3"), artist: "Artist", album: "Old Invalid", year: 1919 };
+    const groups = groupTracksByAlbum([t1, t2, t3]);
+    expect(groups.every((g) => g.year === null)).toBe(true);
+  });
+
+  it("groupTracksByAlbum preserves legitimate self-titled album while moving artist-only fakes to Sem álbum", () => {
+    const selfTitled = {
+      ...makeTrack("st-1"),
+      artist: "Metallica",
+      albumArtist: "Metallica",
+      album: "Metallica",
+      year: 1991,
+      track_number: 1,
+      trackNumber: 1,
+    };
+    const fakeTopic = {
+      ...makeTrack("fk-1"),
+      artist: "M4rkim",
+      albumArtist: "",
+      album: "M4rkim",
+      year: null,
+      track_number: undefined,
+      trackNumber: undefined,
+    };
+    const groups = groupTracksByAlbum([selfTitled, fakeTopic]);
+    expect(groups.map((g) => g.title)).toEqual(["Metallica", "Sem álbum"]);
+  });
+
+  it("PlayerPod hides automatically while MobileSheet is open", () => {
+    render(
+      <>
+        <PlayerPod
+          title="Track"
+          artist="Artist"
+          isPlaying={false}
+          queueCount={1}
+          onTogglePlayPause={vi.fn()}
+          onPrev={vi.fn()}
+          onNext={vi.fn()}
+          onExpand={vi.fn()}
+          onOpenQueue={vi.fn()}
+        />
+        <MobileSheet open={true} onClose={vi.fn()} title="Álbum">
+          <div>Conteúdo</div>
+        </MobileSheet>
+      </>,
+    );
+    expect(screen.queryByTestId("pod-bubble")).toBeNull();
+  });
+
+  it("MobileSheet renders via portal in document.body with vh sizing", () => {
+    const { container } = render(
+      <MobileSheet open={true} onClose={vi.fn()} title="Álbum teste">
+        <div>Faixa 1</div>
+      </MobileSheet>,
+    );
+    expect(container.querySelector('[data-testid="mobile-sheet"]')).toBeNull();
+    const sheet = screen.getByTestId("mobile-sheet");
+    expect(sheet.style.height).toBe("78vh");
+    expect(sheet.style.maxHeight).toBe("90vh");
+  });
+
+  it("ChatMessageList uses touch preview copy on mobile and toggles long result title", () => {
+    mockMobileMatchMedia();
+    render(
+      <ChatMessageList
+        messages={[
+          {
+            id: "m1",
+            role: "assistant",
+            text: "",
+            status: "pending",
+            normalizedQuery: "tame impala",
+            results: [
+              {
+                id: "vid1",
+                candidate_id: "vid1",
+                title: "Tame Impala - The Less I Know The Better (Official Audio Extended)",
+                channel: "Tame Impala",
+                duration_sec: 216,
+                url: "",
+                similar_in_library: false,
+                similar_track_title: null,
+              },
+            ],
+          },
+        ]}
+        busy={false}
+        activePreviewKey={null}
+        setActivePreviewKey={vi.fn()}
+        expandedCommands={{}}
+        setExpandedCommands={vi.fn()}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+        onSelectResult={vi.fn()}
+        onRetryMessage={vi.fn()}
+        onShowAllResults={vi.fn()}
+        onConfirmAlbumPlan={vi.fn()}
+        onCancelAlbumPlan={vi.fn()}
+        onSelectAlbumCandidate={vi.fn()}
+        onSelectArtistCandidate={vi.fn()}
+        onSelectClarificationOption={vi.fn()}
+        onRejectCandidates={vi.fn()}
+        onResolveReview={vi.fn()}
+        onRetryBatchJobs={vi.fn()}
+        onSkipBatchJobs={vi.fn()}
+        onReopenMessage={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Toque na capa para ouvir a prévia/)).toBeInTheDocument();
+    const titleEl = screen.getByText(/Tame Impala - The Less I Know The Better/);
+    expect(titleEl.className).toContain("line-clamp-2");
+    fireEvent.click(titleEl);
+    expect(titleEl.className).toContain("whitespace-normal");
   });
 });

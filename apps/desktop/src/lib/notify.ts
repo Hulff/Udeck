@@ -86,6 +86,7 @@ export function formatErrorLog(
 ): string {
   const lines: string[] = [
     `[${new Date().toISOString()}] ${action}`,
+    "appVersion: 3.0.0",
   ];
   if (context) {
     for (const [key, value] of Object.entries(context)) {
@@ -269,5 +270,11 @@ export const notify = {
       history = [];
       emitHistory();
     }
+  },
+  getErrorLogsText(): string {
+    return history
+      .filter((n) => n.kind === "error" || Boolean(n.errorLog))
+      .map((n) => n.errorLog || `[${new Date(n.updatedAt).toISOString()}] ${n.title}\n${n.description ?? ""}`)
+      .join("\n\n---\n\n");
   },
 };

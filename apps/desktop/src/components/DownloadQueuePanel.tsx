@@ -198,7 +198,7 @@ export function DownloadQueuePanel({
                 <div className="download-job-badges">
                   <span className={`job-status ${job.status}`}>{downloadStatusLabel(stageKey)}</span>
                   <span className="job-format-progress">
-                    {job.format.toUpperCase()} · {isIndeterminate ? "…" : `${pct}%`}
+                    {(job.format || "m4a").toUpperCase()} · {isIndeterminate ? "…" : `${pct}%`}
                     {speedText ? ` · ${speedText}` : ""}
                     {etaText ? ` · ${etaText}` : ""}
                   </span>

@@ -320,7 +320,7 @@ export function PlayerView({
                 <div className="player-track-submeta mt-1 inline-flex flex-wrap items-center justify-center gap-2 text-[12px] text-text-muted">
                   {albumYear && <span className="truncate">{albumYear}</span>}
                   {currentTrackMeta?.codec && (
-                    <span className="player-codec-badge">{currentTrackMeta.codec.toUpperCase()}</span>
+                    <span className="player-codec-badge">{(currentTrackMeta.codec || "").toUpperCase()}</span>
                   )}
                 </div>
               )}

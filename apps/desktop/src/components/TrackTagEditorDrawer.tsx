@@ -219,7 +219,7 @@ export function TrackTagEditorDrawer({
   const [appliedChanges, setAppliedChanges] = useState<Array<{ key: string; label: string; before: unknown; after: unknown }>>([]);
   const [newCoverDimensions, setNewCoverDimensions] = useState<string | null>(null);
   const musicBrainzChanges = useMemo(() => getMusicBrainzFieldChanges(musicBrainzSuggestion), [musicBrainzSuggestion]);
-  const isEnglish = (navigator.languages?.[0] ?? navigator.language).toLowerCase().startsWith("en");
+  const isEnglish = (navigator.languages?.[0] ?? navigator.language ?? "pt").toLowerCase().startsWith("en");
   const unchangedCount = Math.max(0, 8 - musicBrainzChanges.length);
   const selectedCount = musicBrainzChanges.filter(({ key }) => musicBrainzSelected[key]).length;
 
@@ -506,9 +506,14 @@ export function TrackTagEditorDrawer({
                       : musicBrainzSuggestion.failure?.reason === "ambiguous_track"
                         ? (isEnglish ? "More than one track could match." : "Mais de uma faixa pode corresponder.")
                         : musicBrainzSuggestion.failure?.reason === "catalog_unavailable"
-                          ? (isEnglish
-                              ? `MusicBrainz is temporarily unavailable${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`
-                              : `O catálogo MusicBrainz está indisponível no momento${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`)
+                          ? (musicBrainzSuggestion.failure.catalog_status === 503 ||
+                             musicBrainzSuggestion.failure.catalog_status === 429
+                              ? (isEnglish
+                                  ? `MusicBrainz is busy (HTTP ${musicBrainzSuggestion.failure.catalog_status}). Please try again in a moment.`
+                                  : `MusicBrainz ocupado (HTTP ${musicBrainzSuggestion.failure.catalog_status}). Tente de novo em instantes.`)
+                              : (isEnglish
+                                  ? `MusicBrainz is temporarily unavailable${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`
+                                  : `O catálogo MusicBrainz está indisponível no momento${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`))
                           : musicBrainzSuggestion.failure?.reason === "no_track_match"
                             ? (isEnglish ? "No track with a matching title and artist was found." : "Não encontrei faixa com título e artista correspondentes.")
                             : musicBrainzSuggestion.failure?.reason === "ambiguous_album"

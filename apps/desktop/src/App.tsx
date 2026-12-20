@@ -239,7 +239,7 @@ function findLibraryTrackForTitle(rawTitle: string, tracks: Track[], outputPath?
   if (outputPath) {
     const cleanOut = outputPath.replace(/\\/g, "/").trim().toLowerCase();
     const byPath = tracks.find((t) => {
-      const tp = t.path.replace(/\\/g, "/").trim().toLowerCase();
+      const tp = (t.path || "").replace(/\\/g, "/").trim().toLowerCase();
       return tp === cleanOut || tp.endsWith(`/${cleanOut}`) || cleanOut.endsWith(`/${tp}`);
     });
     if (byPath) return byPath;
@@ -899,7 +899,7 @@ export function App({
   }, [page, capabilities.folderPicker, engine]);
 
   useEffect(() => {
-    if (page !== "settings" || !playbackEngine) return;
+    if (page !== "settings" || !playbackEngine || isMobileViewport || capabilities.folderPicker === "saf") return;
     let cancelled = false;
     void playbackEngine
       .getMpdSettings()
@@ -910,7 +910,7 @@ export function App({
     return () => {
       cancelled = true;
     };
-  }, [page, playbackEngine]);
+  }, [page, playbackEngine, isMobileViewport, capabilities.folderPicker]);
 
   async function refreshRecentChats() {
     if (engineMode === "api" && connection !== "connected") return;
@@ -1540,7 +1540,7 @@ export function App({
           const cfg = await engine.getCoverSettings().catch(() => null);
           if (cfg) setCoverSquareCrop(Boolean(cfg.square_crop));
         }
-        if (playbackEngine) {
+        if (playbackEngine && !isMobileViewport && capabilities.folderPicker !== "saf") {
           applyMpdSettingsSnapshot(await playbackEngine.getMpdSettings());
         }
       }
@@ -1828,7 +1828,7 @@ export function App({
         summary = `Repetindo ${job.query}`;
         notify.success({
           title: "Na fila",
-          description: `${job.query} · ${job.format.toUpperCase()}`,
+          description: `${job.query} · ${(job.format || "m4a").toUpperCase()}`,
         });
       } else {
         const targetReplace = plan.replaceTarget ?? replaceTarget ?? null;
@@ -1854,7 +1854,7 @@ export function App({
           : `Baixando ${plan.result.title}`;
         notify.success({
           title: "Na fila",
-          description: `${job.query} · ${job.format.toUpperCase()}`,
+          description: `${job.query} · ${(job.format || "m4a").toUpperCase()}`,
         });
       }
 
@@ -2632,7 +2632,17 @@ export function App({
         if (isStaleTurn(requestId, opts?.signal)) return;
       }
       const catalogStartedAt = performance.now();
-      const found = await engine.search(effectiveQuery, opts?.limit ?? 3, opts?.signal, opts?.refresh, activeChatIdRef.current);
+      let timeoutId: number | undefined;
+      const found = await Promise.race([
+        engine.search(effectiveQuery, opts?.limit ?? 3, opts?.signal, opts?.refresh, activeChatIdRef.current),
+        new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(() => {
+            reject(new Error("A busca demorou demais (tempo limite de 25 s). Tente de novo."));
+          }, 25_000);
+        }),
+      ]).finally(() => {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      });
       if (isStaleTurn(requestId, opts?.signal)) return;
       recordActionStep(appMsgId, requestId, {
         key: "catalog",
@@ -2712,6 +2722,7 @@ export function App({
     }
     finally {
       if (ownsTiming) finishActionTiming(appMsgId, requestId);
+      setBusy(false);
     }
   }
 
@@ -3847,7 +3858,7 @@ export function App({
           const cfg = await engine.getCoverSettings().catch(() => null);
           if (cfg) setCoverSquareCrop(Boolean(cfg.square_crop));
         }
-        if (playbackEngine) {
+        if (playbackEngine && !isMobileViewport && capabilities.folderPicker !== "saf") {
           applyMpdSettingsSnapshot(await playbackEngine.getMpdSettings());
         }
       }
@@ -6254,6 +6265,7 @@ export function App({
                         Verificar atualização
                       </button>
                     </div>
+                    {!isMobileViewport && capabilities.folderPicker !== "saf" && (
                     <div
                       ref={mpdSectionRef}
                       data-testid="settings-mpd-section"
@@ -6480,6 +6492,39 @@ export function App({
                         </form>
                       )}
                     </div>
+                    )}
+                    <div className="setting-row">
+                      <div className="setting-info">
+                        <strong>Logs de diagnóstico</strong>
+                        <span>Copie os registros de erro capturados para compartilhar ou depurar.</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px]"
+                        onClick={() => {
+                          const bundle = notify.getErrorLogsText();
+                          if (!bundle) {
+                            notify.info({
+                              id: "info:no-logs",
+                              title: "Nenhum log de erro",
+                              description: "Nenhum erro foi registrado nesta sessão.",
+                            });
+                            return;
+                          }
+                          void copyTextToClipboard(bundle).then((ok) => {
+                            if (ok) {
+                              setCopiedLogKey("settings");
+                              window.setTimeout(
+                                () => setCopiedLogKey((cur) => (cur === "settings" ? null : cur)),
+                                2000,
+                              );
+                            }
+                          });
+                        }}
+                      >
+                        {copiedLogKey === "settings" ? "Logs copiados" : "Copiar logs de erro"}
+                      </button>
+                    </div>
                     <div className="settings-note">
                       <ShieldCheck />
                       <p>
@@ -6680,7 +6725,7 @@ export function App({
         )}
       </main>
 
-      {showMobileMiniPlayer && !mobileFullPlayerOpen && (
+      {showMobileMiniPlayer && !mobileFullPlayerOpen && !mobileQueueSheetOpen && (
         <PlayerPod
           title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
           artist={currentPlayingTrack?.artist || "Artista desconhecido"}
@@ -6934,7 +6979,7 @@ export function App({
                 <div className="plan-item my-0 border border-accent">
                   <Download size={18} aria-hidden="true" />
                   <div className="min-w-0 grid gap-0.5">
-                    <span className="text-[11px] text-accent">Nova versão ({preferredFormat.toUpperCase()})</span>
+                    <span className="text-[11px] text-accent">Nova versão ({(preferredFormat || "m4a").toUpperCase()})</span>
                     <strong className="truncate text-text">
                       {plan.result.title}
                       {plan.result.channel ? ` · ${plan.result.channel}` : ""}
@@ -6957,7 +7002,7 @@ export function App({
                         : plan.type === "clear_chat"
                           ? `${messages.length} mensagens na conversa atual`
                           : plan.type === "retry"
-                            ? `${plan.job.query} · ${plan.job.format.toUpperCase()}`
+                            ? `${plan.job.query} · ${(plan.job.format || "m4a").toUpperCase()}`
                             : plan.result.title}
                 </span>
               </div>
@@ -7306,7 +7351,7 @@ export function App({
                 </button>
               </div>
               <span className="text-[12px] text-text-muted">
-                Formato: {preferredFormat.toUpperCase()}
+                Formato: {(preferredFormat || "m4a").toUpperCase()}
               </span>
             </div>
 

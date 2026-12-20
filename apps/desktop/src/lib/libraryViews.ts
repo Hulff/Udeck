@@ -85,11 +85,18 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
     const cleanArtist = rawAlbumArtist || rawArtist;
     const rawAlbum = (track.album || "").trim();
     const cleanAlbum = stripTopicSuffix(rawAlbum);
+    const hasLegitAlbumSignals =
+      (typeof track.year === "number" && track.year >= 1920) ||
+      (typeof track.track_number === "number" && track.track_number > 0) ||
+      (typeof track.trackNumber === "number" && track.trackNumber > 0);
+    const equalsArtistWithoutAlbumSignals =
+      !hasLegitAlbumSignals &&
+      ((rawArtist !== "" && cleanAlbum.toLowerCase() === rawArtist.toLowerCase()) ||
+        (rawAlbumArtist !== "" && cleanAlbum.toLowerCase() === rawAlbumArtist.toLowerCase()));
     const isFakeArtistAlbum =
       !cleanAlbum ||
       /\s+-\s+topic$/i.test(rawAlbum) ||
-      (rawArtist !== "" && cleanAlbum.toLowerCase() === rawArtist.toLowerCase()) ||
-      (rawAlbumArtist !== "" && cleanAlbum.toLowerCase() === rawAlbumArtist.toLowerCase());
+      equalsArtistWithoutAlbumSignals;
     if (isFakeArtistAlbum) {
       noAlbumTracks.push(track);
       continue;
@@ -120,7 +127,7 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
     const playableTrackIds: string[] = [];
 
     for (const t of sortedTracks) {
-      if (year === null && typeof t.year === "number" && t.year >= 1900) {
+      if (!isNoAlbum && year === null && typeof t.year === "number" && t.year >= 1920) {
         year = t.year;
       }
       if (coverRef === null) {

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Drawer as DrawerPrimitive } from "vaul";
 import { cn } from "@/lib/cn";
+import { acquireOverlay, releaseOverlay } from "@/lib/overlayState";
 
 function Drawer({ ...props }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
   return <DrawerPrimitive.Root data-slot="drawer" {...props} />;
@@ -29,6 +30,10 @@ function DrawerOverlay({ className, ...props }: React.ComponentProps<typeof Draw
 }
 
 function DrawerContent({ className, children, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
+  React.useEffect(() => {
+    acquireOverlay();
+    return () => releaseOverlay();
+  }, []);
   return (
     <DrawerPortal data-slot="drawer-portal">
       <DrawerOverlay />

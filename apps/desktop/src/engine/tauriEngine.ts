@@ -256,6 +256,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           title: String(c.title ?? ""),
           channel: String(c.artist ?? ""),
           duration_sec: (c.durationSec ?? c.duration_sec ?? null) as number | null,
+          coverRef: cid ? `https://i.ytimg.com/vi/${encodeURIComponent(cid)}/mqdefault.jpg` : null,
           url: "",
           similar_in_library: false,
           similar_track_title: null,
@@ -299,7 +300,31 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     subscribeDownloads(onEvent) {
-      return tauriListen<DownloadJob>("downloads:event", onEvent);
+      return tauriListen<Record<string, unknown>>("downloads:event", (raw) => {
+        const jobId = String(raw.job_id ?? raw.jobId ?? "");
+        if (!jobId) return;
+        const pctRaw =
+          typeof raw.progress_pct === "number"
+            ? raw.progress_pct
+            : typeof raw.percent === "number"
+              ? raw.percent
+              : typeof raw.progress === "number"
+                ? raw.progress <= 1 && raw.progress > 0
+                  ? raw.progress * 100
+                  : raw.progress
+                : 0;
+        const progress = pctRaw >= 0 ? Math.min(100, Math.round(pctRaw)) : 0;
+        const status = String(raw.status ?? (progress >= 100 ? "completed" : "downloading")) as DownloadJob["status"];
+        onEvent({
+          ...(raw as unknown as DownloadJob),
+          job_id: jobId,
+          query: String(raw.query ?? raw.title ?? "Download"),
+          format: String(raw.format ?? "m4a") as DownloadJob["format"],
+          status,
+          progress,
+          stage: typeof raw.stage === "string" ? raw.stage : undefined,
+        });
+      });
     },
 
     async listLibrary(query) {
