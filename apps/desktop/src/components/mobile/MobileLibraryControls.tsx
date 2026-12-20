@@ -2,6 +2,7 @@ import { memo } from "react";
 import {
   Album,
   ArrowUpDown,
+  CheckSquare,
   Disc3,
   LayoutGrid,
   List,
@@ -36,7 +37,10 @@ export interface MobileLibraryControlsProps {
   onPlayAll?: () => void;
   onShuffleAll?: () => void;
   collapsed: boolean;
+  selectionMode?: boolean;
+  onToggleSelectionMode?: () => void;
   selectedCount: number;
+  onSelectAll?: () => void;
   onEnqueueSelected?: () => void;
   onEditSelected: () => void;
   onTrashSelected?: () => void;
@@ -60,7 +64,10 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
   onPlayAll,
   onShuffleAll,
   collapsed,
+  selectionMode = false,
+  onToggleSelectionMode,
   selectedCount,
+  onSelectAll,
   onEnqueueSelected,
   onEditSelected,
   onTrashSelected,
@@ -150,6 +157,23 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
           );
         })}
 
+        {onToggleSelectionMode && (
+          <button
+            type="button"
+            aria-pressed={selectionMode || selectedCount > 0}
+            className={cn(
+              "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium",
+              selectionMode || selectedCount > 0
+                ? "border-accent bg-surface-raised text-accent"
+                : "border-border bg-surface text-text-muted hover:text-text",
+            )}
+            onClick={onToggleSelectionMode}
+          >
+            <CheckSquare size={15} aria-hidden="true" />
+            <span>Selecionar</span>
+          </button>
+        )}
+
         {incompleteCount > 0 && (
           <button
             type="button"
@@ -205,6 +229,17 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
                 {selectedCount} selecionadas
               </strong>
               <div className="flex shrink-0 items-center gap-1">
+                {onSelectAll && (
+                  <button
+                    type="button"
+                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface-raised"
+                    aria-label="Selecionar tudo"
+                    title="Selecionar tudo"
+                    onClick={onSelectAll}
+                  >
+                    <CheckSquare size={18} aria-hidden="true" />
+                  </button>
+                )}
                 {onEnqueueSelected && (
                   <button
                     type="button"

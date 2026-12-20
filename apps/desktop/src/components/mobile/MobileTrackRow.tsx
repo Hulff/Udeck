@@ -6,8 +6,9 @@ import { CoverImage } from "../CoverImage";
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 10;
-const SWIPE_THRESHOLD_RATIO = 0.4;
-const MIN_SWIPE_THRESHOLD_PX = 84;
+const SWIPE_THRESHOLD_RATIO = 0.35;
+const MIN_SWIPE_THRESHOLD_PX = 72;
+const FALLBACK_SWIPE_THRESHOLD_PX = 84;
 
 export interface MobileTrackRowProps {
   track: Track;
@@ -37,6 +38,8 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   onSwipeEnqueue,
 }: MobileTrackRowProps) {
   const timerRef = useRef<number | null>(null);
+  const articleRef = useRef<HTMLElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const didLongPressRef = useRef(false);
   const swipingRef = useRef(false);
@@ -47,7 +50,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   const swipeThreshold =
     rowWidthRef.current > 0
       ? Math.max(MIN_SWIPE_THRESHOLD_PX, Math.round(rowWidthRef.current * SWIPE_THRESHOLD_RATIO))
-      : MIN_SWIPE_THRESHOLD_PX;
+      : FALLBACK_SWIPE_THRESHOLD_PX;
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -57,12 +60,43 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   };
 
   useEffect(() => {
+    const el = articleRef.current;
+    if (!el) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!t) return;
+      touchStartRef.current = { x: t.clientX, y: t.clientY };
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const start = touchStartRef.current;
+      const t = e.touches[0];
+      if (!start || !t || selectionMode) return;
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        e.preventDefault();
+      }
+    };
+    const onTouchEnd = () => {
+      touchStartRef.current = null;
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+
     return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
     };
-  }, []);
+  }, [selectionMode]);
 
   const handlePointerDown = (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -94,7 +128,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
     if (Math.hypot(dx, dy) > MOVE_CANCEL_PX) {
       clearTimer();
     }
-    if (!selectionMode && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+    if (!selectionMode && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
       if (!swipingRef.current) {
         swipingRef.current = true;
         e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -118,7 +152,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
       const threshold =
         rowWidthRef.current > 0
           ? Math.max(MIN_SWIPE_THRESHOLD_PX, Math.round(rowWidthRef.current * SWIPE_THRESHOLD_RATIO))
-          : MIN_SWIPE_THRESHOLD_PX;
+          : FALLBACK_SWIPE_THRESHOLD_PX;
       swipingRef.current = false;
       swipeOffsetRef.current = 0;
       setSwipeOffset(0);
@@ -190,6 +224,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
       )}
 
       <article
+        ref={articleRef}
         data-testid="mobile-track-row"
         className={cn(
           "mobile-track-row relative flex h-full w-full items-center gap-3 bg-bg pl-4 pr-2 text-text select-none touch-pan-y",
@@ -206,6 +241,19 @@ export const MobileTrackRow = memo(function MobileTrackRow({
         onPointerCancel={finishPointer}
         onClick={handleClick}
       >
+        {selectionMode && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "grid h-5 w-5 shrink-0 place-items-center rounded-full border transition-colors",
+              isSelected
+                ? "border-accent bg-accent text-on-accent"
+                : "border-border-strong bg-surface",
+            )}
+          >
+            {isSelected && <Check size={13} />}
+          </span>
+        )}
         <div className="relative grid h-[48px] w-[48px] shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface">
           <CoverImage
             src={track.coverRef}

@@ -8,6 +8,22 @@ const BUBBLE_SIZE = 52;
 const EDGE_MARGIN = 12;
 const LONG_PRESS_MS = 450;
 const DRAG_THRESHOLD_PX = 8;
+const DEFAULT_BOTTOM_CLEARANCE = 116;
+
+function getBottomClearance(): number {
+  if (typeof document === "undefined") return DEFAULT_BOTTOM_CLEARANCE;
+  const nav = document.querySelector(".mobile-bottom-nav") as HTMLElement | null;
+  const navHeight = nav?.getBoundingClientRect().height ?? 0;
+  return Math.max(DEFAULT_BOTTOM_CLEARANCE, Math.round(navHeight) + 24);
+}
+
+function getSafeBounds() {
+  const w = typeof window !== "undefined" ? window.innerWidth : 390;
+  const h = typeof window !== "undefined" ? (window.visualViewport?.height ?? window.innerHeight) : 844;
+  const minY = 72;
+  const maxY = Math.max(minY, h - getBottomClearance() - BUBBLE_SIZE);
+  return { w, h, minY, maxY };
+}
 
 const PodProgressRing = memo(function PodProgressRing({
   fallbackDurationSec,
@@ -103,9 +119,8 @@ export const PlayerPod = memo(function PlayerPod({
   const [expanded, setExpanded] = useState(false);
   const [side, setSide] = useState<"left" | "right">("right");
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    const w = typeof window !== "undefined" ? window.innerWidth : 390;
-    const h = typeof window !== "undefined" ? window.innerHeight : 844;
-    return { x: w - BUBBLE_SIZE - EDGE_MARGIN, y: Math.max(76, h - 140) };
+    const { w, maxY } = getSafeBounds();
+    return { x: w - BUBBLE_SIZE - EDGE_MARGIN, y: maxY };
   });
 
   const dragRef = useRef<{
@@ -134,20 +149,27 @@ export const PlayerPod = memo(function PlayerPod({
     }
   };
 
-  useEffect(() => {
-    return () => clearTimer();
-  }, []);
-
   const clampPos = (x: number, y: number) => {
-    const w = typeof window !== "undefined" ? window.innerWidth : 390;
-    const h = typeof window !== "undefined" ? window.innerHeight : 844;
-    const minY = 64;
-    const maxY = Math.max(minY, h - 80 - BUBBLE_SIZE);
+    const { w, minY, maxY } = getSafeBounds();
     return {
       x: Math.max(EDGE_MARGIN, Math.min(w - BUBBLE_SIZE - EDGE_MARGIN, x)),
       y: Math.max(minY, Math.min(maxY, y)),
     };
   };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => {
+      setPos((prev) => clampPos(prev.x, prev.y));
+    };
+    window.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    return () => {
+      clearTimer();
+      window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+    };
+  }, []);
 
   const handlePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -324,8 +346,8 @@ export const PlayerPod = memo(function PlayerPod({
           style={{
             width: BUBBLE_SIZE,
             height: BUBBLE_SIZE,
-            transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
-            opacity: isScrolling ? 0.42 : 1,
+            transform: `translate3d(${pos.x}px, ${pos.y}px, 0) scale(${isScrolling ? 0.92 : 1})`,
+            opacity: isScrolling ? 0.35 : 1,
           }}
           className={cn(
             "mobile-pod-bubble fixed left-0 top-0 z-[35] grid place-items-center rounded-full bg-surface p-1 touch-none select-none",

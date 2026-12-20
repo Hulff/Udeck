@@ -90,10 +90,23 @@ function useMetadataSuggestions(
   }, [baseSuggestions, querySuggestions]);
 }
 
-/** Format track path for display without ever exposing an absolute filesystem path. */
+/** Format track path for display without ever exposing an absolute filesystem path or raw content:// URI. */
 function formatSafeDisplayPath(rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, "/").trim();
-  if (!normalized) return "Faixa sem caminho";
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "Faixa sem caminho";
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
+  }
+  const normalized = decoded.replace(/\\/g, "/");
+  if (normalized.startsWith("content://")) {
+    const tail = normalized.split("/").filter(Boolean).pop() ?? "";
+    const afterColon = tail.includes(":") ? tail.split(":").pop() ?? tail : tail;
+    const leaf = afterColon.split("/").filter(Boolean).pop() ?? afterColon;
+    return leaf || "Arquivo local";
+  }
   const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
   if (!isAbsolute) return normalized;
   const parts = normalized.split("/").filter(Boolean);
@@ -443,8 +456,17 @@ export function TrackTagEditorDrawer({
           )}
         </DrawerHeader>
 
+        <form
+          ref={formRef}
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitForm();
+          }}
+        >
+          <div className="flex-1 space-y-5 overflow-y-auto p-4">
         {!isBulk && suggestMusicBrainzMetadata && (
-          <section className="mx-4 mb-3 rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
+          <section className="rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
             <Button
               type="button"
               variant="secondary"
@@ -484,7 +506,9 @@ export function TrackTagEditorDrawer({
                       : musicBrainzSuggestion.failure?.reason === "ambiguous_track"
                         ? (isEnglish ? "More than one track could match." : "Mais de uma faixa pode corresponder.")
                         : musicBrainzSuggestion.failure?.reason === "catalog_unavailable"
-                          ? (isEnglish ? "MusicBrainz is temporarily unavailable." : "O catálogo MusicBrainz está indisponível no momento.")
+                          ? (isEnglish
+                              ? `MusicBrainz is temporarily unavailable${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`
+                              : `O catálogo MusicBrainz está indisponível no momento${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`)
                           : musicBrainzSuggestion.failure?.reason === "no_track_match"
                             ? (isEnglish ? "No track with a matching title and artist was found." : "Não encontrei faixa com título e artista correspondentes.")
                             : musicBrainzSuggestion.failure?.reason === "ambiguous_album"
@@ -622,37 +646,32 @@ export function TrackTagEditorDrawer({
           </section>
         )}
 
-        {!appliedActivityId && <form
-          ref={formRef}
-          className="flex min-h-0 flex-1 flex-col"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submitForm();
-          }}
-        >
-          <div className="flex-1 space-y-5 overflow-y-auto p-4">
+        {!appliedActivityId && (
+          <>
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
                 <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Faixa</h3>
                 <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
               </div>
 
-              <div>
-                <Label htmlFor={`${baseId}-title`}>Título</Label>
-                <Input
-                  ref={titleInputRef}
-                  id={`${baseId}-title`}
-                  type="text"
-                  value={title}
-                  aria-invalid={Boolean(errors.title)}
-                  placeholder={isBulk && sharedTitle.mixed ? "Vários valores" : "Título da faixa"}
-                  onChange={(e) => {
-                    markDirty("title");
-                    setTitle(e.target.value);
-                  }}
-                />
-                {errors.title && <small className="field-error mt-1 block">{errors.title}</small>}
-              </div>
+              {!isBulk && (
+                <div>
+                  <Label htmlFor={`${baseId}-title`}>Título</Label>
+                  <Input
+                    ref={titleInputRef}
+                    id={`${baseId}-title`}
+                    type="text"
+                    value={title}
+                    aria-invalid={Boolean(errors.title)}
+                    placeholder="Título da faixa"
+                    onChange={(e) => {
+                      markDirty("title");
+                      setTitle(e.target.value);
+                    }}
+                  />
+                  {errors.title && <small className="field-error mt-1 block">{errors.title}</small>}
+                </div>
+              )}
 
               <div>
                 <Label htmlFor={`${baseId}-artist`}>Artista</Label>
@@ -703,7 +722,7 @@ export function TrackTagEditorDrawer({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className={isBulk ? "grid grid-cols-1 gap-3" : "grid grid-cols-2 gap-3"}>
                 <div>
                   <Label htmlFor={`${baseId}-year`}>Ano</Label>
                   <TagSuggestionInput
@@ -722,23 +741,25 @@ export function TrackTagEditorDrawer({
                   {errors.year && <small className="field-error mt-1 block">{errors.year}</small>}
                 </div>
 
-                <div>
-                  <Label htmlFor={`${baseId}-track-num`}>Faixa</Label>
-                  <Input
-                    id={`${baseId}-track-num`}
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    value={trackNumText}
-                    aria-invalid={Boolean(errors.trackNumber)}
-                    placeholder={isBulk && sharedTrackNum.mixed ? "Vários valores" : "1"}
-                    onChange={(e) => {
-                      markDirty("trackNumber");
-                      setTrackNumText(e.target.value);
-                    }}
-                  />
-                  {errors.trackNumber && <small className="field-error mt-1 block">{errors.trackNumber}</small>}
-                </div>
+                {!isBulk && (
+                  <div>
+                    <Label htmlFor={`${baseId}-track-num`}>Faixa</Label>
+                    <Input
+                      id={`${baseId}-track-num`}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={trackNumText}
+                      aria-invalid={Boolean(errors.trackNumber)}
+                      placeholder="1"
+                      onChange={(e) => {
+                        markDirty("trackNumber");
+                        setTrackNumText(e.target.value);
+                      }}
+                    />
+                    {errors.trackNumber && <small className="field-error mt-1 block">{errors.trackNumber}</small>}
+                  </div>
+                )}
               </div>
             </section>
 
@@ -864,17 +885,21 @@ export function TrackTagEditorDrawer({
             </section>
 
             {submitError && <p className="field-error m-0">{submitError}</p>}
+          </>
+        )}
           </div>
 
-          <DrawerFooter>
-            <Button type="button" variant="secondary" onClick={requestClose} disabled={saving}>
-              Cancelar
-            </Button>
-            <Button type="submit" variant="primary" disabled={!isDirty || saving}>
-              {saving ? "Salvando..." : "Salvar"}
-            </Button>
-          </DrawerFooter>
-        </form>}
+          {!appliedActivityId && (
+            <DrawerFooter>
+              <Button type="button" variant="secondary" onClick={requestClose} disabled={saving}>
+                Cancelar
+              </Button>
+              <Button type="submit" variant="primary" disabled={!isDirty || saving}>
+                {saving ? "Salvando..." : "Salvar"}
+              </Button>
+            </DrawerFooter>
+          )}
+        </form>
       </DrawerContent>
     </Drawer>
   );

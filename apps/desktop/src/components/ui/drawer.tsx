@@ -35,9 +35,9 @@ function DrawerContent({ className, children, ...props }: React.ComponentProps<t
       <DrawerPrimitive.Content
         data-slot="drawer-content"
         className={cn(
-          "glass-drawer group/drawer-content fixed z-50 flex h-auto flex-col bg-surface text-text outline-none",
-          "data-[vaul-drawer-direction=top]:inset-x-0 data-[vaul-drawer-direction=top]:top-0 data-[vaul-drawer-direction=top]:max-h-[90vh] data-[vaul-drawer-direction=top]:rounded-b-[16px] data-[vaul-drawer-direction=top]:border-b data-[vaul-drawer-direction=top]:border-border-strong",
-          "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:max-h-[90vh] data-[vaul-drawer-direction=bottom]:rounded-t-[16px] data-[vaul-drawer-direction=bottom]:border-t data-[vaul-drawer-direction=bottom]:border-border-strong",
+          "glass-drawer group/drawer-content fixed z-50 flex h-auto flex-col overflow-hidden bg-surface text-text outline-none",
+          "data-[vaul-drawer-direction=top]:inset-x-0 data-[vaul-drawer-direction=top]:top-0 data-[vaul-drawer-direction=top]:max-h-[90dvh] data-[vaul-drawer-direction=top]:rounded-b-[16px] data-[vaul-drawer-direction=top]:border-b data-[vaul-drawer-direction=top]:border-border-strong",
+          "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:max-h-[90dvh] data-[vaul-drawer-direction=bottom]:rounded-t-[16px] data-[vaul-drawer-direction=bottom]:border-t data-[vaul-drawer-direction=bottom]:border-border-strong",
           "data-[vaul-drawer-direction=right]:inset-y-0 data-[vaul-drawer-direction=right]:right-0 data-[vaul-drawer-direction=right]:h-full data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:max-w-[420px] data-[vaul-drawer-direction=right]:rounded-l-[16px] data-[vaul-drawer-direction=right]:border-l data-[vaul-drawer-direction=right]:border-border-strong",
           "data-[vaul-drawer-direction=left]:inset-y-0 data-[vaul-drawer-direction=left]:left-0 data-[vaul-drawer-direction=left]:h-full data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:max-w-[420px] data-[vaul-drawer-direction=left]:rounded-r-[16px] data-[vaul-drawer-direction=left]:border-r data-[vaul-drawer-direction=left]:border-border-strong",
           className,

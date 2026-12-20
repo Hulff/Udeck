@@ -69,18 +69,33 @@ function compareAlbumTracks(a: Track, b: Track): number {
   return a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" });
 }
 
+export function stripTopicSuffix(raw: string): string {
+  return raw.replace(/\s+-\s+topic$/i, "").trim();
+}
+
 export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
   const groups = new Map<string, Track[]>();
   const noAlbumTracks: Track[] = [];
 
   for (const track of tracks) {
-    const albumName = (track.album || "").trim();
-    if (!albumName) {
+    const rawArtist = stripTopicSuffix((track.artist || "").trim());
+    const rawAlbumArtist = stripTopicSuffix(
+      (track.albumArtist || track.album_artist || "").trim(),
+    );
+    const cleanArtist = rawAlbumArtist || rawArtist;
+    const rawAlbum = (track.album || "").trim();
+    const cleanAlbum = stripTopicSuffix(rawAlbum);
+    const isFakeArtistAlbum =
+      !cleanAlbum ||
+      /\s+-\s+topic$/i.test(rawAlbum) ||
+      (rawArtist !== "" && cleanAlbum.toLowerCase() === rawArtist.toLowerCase()) ||
+      (rawAlbumArtist !== "" && cleanAlbum.toLowerCase() === rawAlbumArtist.toLowerCase());
+    if (isFakeArtistAlbum) {
       noAlbumTracks.push(track);
       continue;
     }
-    const artistName = (track.albumArtist || track.album_artist || track.artist || "").trim().toLowerCase();
-    const key = `${artistName}::${albumName.toLowerCase()}`;
+    const artistKey = cleanArtist.toLowerCase();
+    const key = `${artistKey}::${cleanAlbum.toLowerCase()}`;
     const existing = groups.get(key);
     if (existing) {
       existing.push(track);
@@ -92,10 +107,11 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
   const buildGroup = (key: string, rawTracks: Track[], isNoAlbum: boolean): AlbumGroup => {
     const sortedTracks = [...rawTracks].sort(compareAlbumTracks);
     const first = sortedTracks[0];
-    const title = isNoAlbum ? "Sem álbum" : (first.album || "").trim();
+    const title = isNoAlbum ? "Sem álbum" : stripTopicSuffix((first.album || "").trim());
     const artist = isNoAlbum
       ? ""
-      : (first.albumArtist || first.album_artist || first.artist || "").trim() || "Artista desconhecido";
+      : stripTopicSuffix((first.albumArtist || first.album_artist || first.artist || "").trim()) ||
+        "Artista desconhecido";
 
     let year: number | null = null;
     let coverRef: string | null = null;

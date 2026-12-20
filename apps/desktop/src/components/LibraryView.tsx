@@ -249,6 +249,7 @@ export function LibraryViewImpl({
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
   const [mobileCrateMode, setMobileCrateMode] = useState<boolean>(false);
+  const [mobileSelectionMode, setMobileSelectionMode] = useState<boolean>(false);
   const isMobile = useIsMobile();
   const { isFavorite, toggleFavorite } = useFavorites();
   const lastScrollTopRef = useRef(0);
@@ -1276,7 +1277,18 @@ export function LibraryViewImpl({
           onPlayAll={() => void handlePlayAllFiltered()}
           onShuffleAll={() => void handleShuffleAllFiltered()}
           collapsed={controlsCollapsed}
+          selectionMode={mobileSelectionMode}
+          onToggleSelectionMode={() => {
+            setMobileSelectionMode((prev) => {
+              if (prev) setSelectedIds([]);
+              return !prev;
+            });
+          }}
           selectedCount={selectedIds.length}
+          onSelectAll={() => {
+            const allIds = result.items.map((t) => t.id);
+            setSelectedIds((prev) => (prev.length === allIds.length ? [] : allIds));
+          }}
           onEnqueueSelected={
             onEnqueueTracks
               ? () => {
@@ -1285,6 +1297,7 @@ export function LibraryViewImpl({
                     .map((t) => t.id);
                   if (ids.length > 0) onEnqueueTracks(ids, "end");
                   setSelectedIds([]);
+                  setMobileSelectionMode(false);
                 }
               : undefined
           }
@@ -1302,7 +1315,10 @@ export function LibraryViewImpl({
                 }
               : undefined
           }
-          onClearSelected={() => setSelectedIds([])}
+          onClearSelected={() => {
+            setSelectedIds([]);
+            setMobileSelectionMode(false);
+          }}
         />
       )}
 
@@ -1357,7 +1373,7 @@ export function LibraryViewImpl({
                     offsetY={idx * 68}
                     isSelected={selectedIdSet.has(track.id)}
                     isCurrentTrack={Boolean(activeTrackId) && activeTrackId === track.id}
-                    selectionMode={selectedIds.length > 0}
+                    selectionMode={mobileSelectionMode || selectedIds.length > 0}
                     durationLabel={track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
                     onPlay={handlePlaySingleTrack}
                     onToggleSelect={toggleSelectTrack}
@@ -1377,7 +1393,7 @@ export function LibraryViewImpl({
                     offsetY={vRow.start}
                     isSelected={selectedIdSet.has(track.id)}
                     isCurrentTrack={Boolean(activeTrackId) && activeTrackId === track.id}
-                    selectionMode={selectedIds.length > 0}
+                    selectionMode={mobileSelectionMode || selectedIds.length > 0}
                     durationLabel={track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
                     onPlay={handlePlaySingleTrack}
                     onToggleSelect={toggleSelectTrack}
@@ -1671,6 +1687,9 @@ export function LibraryViewImpl({
           <MobileAlbumsView
             tracks={result.items}
             activeTrackId={activeTrackId}
+            selectionMode={mobileSelectionMode}
+            selectedTrackIds={selectedIds}
+            onSelectTrackIds={setSelectedIds}
             onPlayTracks={onPlayTracks}
             onEnqueueTracks={onEnqueueTracks}
             onOpenActions={handleOpenTrackActions}
