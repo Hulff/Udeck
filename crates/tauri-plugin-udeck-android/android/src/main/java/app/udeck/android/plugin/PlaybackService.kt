@@ -57,6 +57,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private val queueItems = mutableListOf<NativeQueueItem>()
     private var options = NativePlayerOptions()
+    private var lastMediaItemIndex: Int = C.INDEX_UNSET
     private var onStateChanged: ((NativePlayerState) -> Unit)? = null
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -105,6 +106,19 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val prevIdx = lastMediaItemIndex
+                val currentIdx = player.currentMediaItemIndex
+                if (
+                    options.consume &&
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    prevIdx != C.INDEX_UNSET &&
+                    prevIdx in queueItems.indices &&
+                    prevIdx != currentIdx
+                ) {
+                    queueItems.removeAt(prevIdx)
+                    player.removeMediaItem(prevIdx)
+                }
+                lastMediaItemIndex = player.currentMediaItemIndex
                 emitState()
             }
 
@@ -181,15 +195,21 @@ class PlaybackService : MediaSessionService() {
         val mediaItems = items.map(::toMediaItem)
         val clamped = startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0))
         player.setMediaItems(mediaItems, clamped, 0L)
+        lastMediaItemIndex = if (mediaItems.isNotEmpty()) clamped else C.INDEX_UNSET
         player.prepare()
         player.play()
         return snapshotState()
     }
 
     fun enqueue(items: List<NativeQueueItem>): NativePlayerState {
-        queueItems.addAll(items)
+        val existingIds = queueItems.map { it.trackId }.toMutableSet()
+        val deduped = items.filter { existingIds.add(it.trackId) }
+        if (deduped.isEmpty()) {
+            return snapshotState()
+        }
+        queueItems.addAll(deduped)
         exoPlayer?.let { player ->
-            player.addMediaItems(items.map(::toMediaItem))
+            player.addMediaItems(deduped.map(::toMediaItem))
             if (player.playbackState == Player.STATE_IDLE && queueItems.isNotEmpty()) {
                 player.prepare()
             }
@@ -240,20 +260,51 @@ class PlaybackService : MediaSessionService() {
         return snapshotState()
     }
 
+    fun moveQueueItem(from: Int, to: Int): List<NativeQueueItem> {
+        if (from !in queueItems.indices || to !in queueItems.indices || from == to) {
+            return queueItems.toList()
+        }
+        val item = queueItems.removeAt(from)
+        queueItems.add(to, item)
+        exoPlayer?.let { player ->
+            player.moveMediaItem(from, to)
+            lastMediaItemIndex = player.currentMediaItemIndex
+        }
+        emitState()
+        return queueItems.toList()
+    }
+
+    fun removeQueueItem(position: Int): List<NativeQueueItem> {
+        if (position !in queueItems.indices) {
+            return queueItems.toList()
+        }
+        queueItems.removeAt(position)
+        exoPlayer?.let { player ->
+            player.removeMediaItem(position)
+            lastMediaItemIndex = player.currentMediaItemIndex
+        }
+        emitState()
+        return queueItems.toList()
+    }
+
     fun removeTrack(trackId: String): NativePlayerState {
         val player = exoPlayer
         val idx = queueItems.indexOfFirst { it.trackId == trackId }
         if (idx >= 0) {
             queueItems.removeAt(idx)
             player?.removeMediaItem(idx)
+            lastMediaItemIndex = player?.currentMediaItemIndex ?: C.INDEX_UNSET
+            emitState()
         }
         return snapshotState()
     }
 
     fun clearQueue(): NativePlayerState {
         queueItems.clear()
+        lastMediaItemIndex = C.INDEX_UNSET
         exoPlayer?.clearMediaItems()
         exoPlayer?.stop()
+        emitState()
         return snapshotState()
     }
 

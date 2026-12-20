@@ -658,7 +658,16 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             let was_empty = guard.queue.is_empty();
-            guard.queue.extend(items);
+            let mut existing_ids: std::collections::HashSet<String> = guard
+                .queue
+                .iter()
+                .map(|q| q.track_id.clone())
+                .collect();
+            for item in items {
+                if existing_ids.insert(item.track_id.clone()) {
+                    guard.queue.push(item);
+                }
+            }
             if was_empty && !guard.queue.is_empty() {
                 Self::apply_position(&mut guard, Some(0));
             }

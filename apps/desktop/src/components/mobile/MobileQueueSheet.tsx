@@ -55,7 +55,7 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
             <Flame size={14} aria-hidden="true" />
             <span>Consumir</span>
           </button>
-          {queue.length > 1 && (
+          {queue.length > 0 && (
             <button
               type="button"
               onClick={onClearQueue}
@@ -125,7 +125,10 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
                       className="inline-grid h-[40px] w-[36px] place-items-center rounded-[8px] text-text-muted hover:bg-bg hover:text-text disabled:opacity-30"
                       aria-label={`Mover ${item.title} para cima`}
                       disabled={idx === 0}
-                      onClick={() => onMoveItem(idx, idx - 1)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMoveItem(idx, idx - 1);
+                      }}
                     >
                       <ChevronUp size={16} aria-hidden="true" />
                     </button>
@@ -134,7 +137,10 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
                       className="inline-grid h-[40px] w-[36px] place-items-center rounded-[8px] text-text-muted hover:bg-bg hover:text-text disabled:opacity-30"
                       aria-label={`Mover ${item.title} para baixo`}
                       disabled={idx === queue.length - 1}
-                      onClick={() => onMoveItem(idx, idx + 1)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMoveItem(idx, idx + 1);
+                      }}
                     >
                       <ChevronDown size={16} aria-hidden="true" />
                     </button>
@@ -142,8 +148,14 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
                       type="button"
                       className="inline-grid h-[40px] w-[36px] place-items-center rounded-[8px] text-text-muted hover:bg-bg hover:text-text disabled:opacity-30"
                       aria-label={`Remover ${item.title} da fila`}
-                      disabled={queue.length <= 1}
-                      onClick={() => onRemoveItem(idx)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (queue.length <= 1) {
+                          onClearQueue();
+                        } else {
+                          onRemoveItem(idx);
+                        }
+                      }}
                     >
                       <X size={16} aria-hidden="true" />
                     </button>

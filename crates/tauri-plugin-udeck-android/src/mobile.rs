@@ -190,6 +190,26 @@ impl<R: Runtime> UdeckAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn media3_move_queue_item(
+        &self,
+        req: Media3MoveQueueItemRequest,
+    ) -> Result<Media3QueueResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3MoveQueueItem", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_remove_queue_item(
+        &self,
+        req: Media3RemoveQueueItemRequest,
+    ) -> Result<Media3QueueResponse, String> {
+        self.0
+            .run_mobile_plugin_async("media3RemoveQueueItem", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn media3_clear_queue(&self) -> Result<Media3StateResponse, String> {
         self.0
             .run_mobile_plugin_async("media3ClearQueue", serde_json::json!({}))

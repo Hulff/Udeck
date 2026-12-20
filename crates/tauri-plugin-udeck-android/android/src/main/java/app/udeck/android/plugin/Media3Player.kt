@@ -121,6 +121,8 @@ class Media3Player(
     fun seek(seconds: Double): NativePlayerState = onMain { it.seek(seconds) }
     fun setVolume(volume: Int): NativePlayerState = onMain { it.setVolume(volume) }
     fun setOptions(options: NativePlayerOptions): NativePlayerState = onMain { it.setOptions(options) }
+    fun moveQueueItem(from: Int, to: Int): List<NativeQueueItem> = onMain { it.moveQueueItem(from, to) }
+    fun removeQueueItem(position: Int): List<NativeQueueItem> = onMain { it.removeQueueItem(position) }
     fun removeTrack(trackId: String): NativePlayerState = onMain { it.removeTrack(trackId) }
     fun clearQueue(): NativePlayerState = onMain { it.clearQueue() }
 }

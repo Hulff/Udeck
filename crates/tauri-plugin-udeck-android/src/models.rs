@@ -182,6 +182,19 @@ pub struct Media3RemoveTrackRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Media3MoveQueueItemRequest {
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Media3RemoveQueueItemRequest {
+    pub position: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Media3StateResponse {
     pub status: String,
     pub current_track_id: Option<String>,

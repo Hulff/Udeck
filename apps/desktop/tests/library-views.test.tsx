@@ -502,7 +502,16 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     fireEvent.click(within(animalsSection).getByRole("button", { name: "Mostrar menos" }));
     expect(within(animalsSection).queryByText("Canção 1")).not.toBeInTheDocument();
 
-    // Album actions: Tocar álbum, Adicionar à fila, Editar álbum
+    // Album actions: Adicionar à fila, Tocar álbum, Editar álbum
+    fireEvent.click(within(animalsSection).getByRole("button", { name: "Adicionar à fila" }));
+    await waitFor(() => {
+      expect(enqueueSpy).toHaveBeenCalled();
+      expect(enqueueSpy.mock.calls[0].slice(0, 2)).toEqual([
+        ["alb-6", "alb-5", "alb-4", "alb-3", "alb-2", "alb-1"],
+        "end",
+      ]);
+    });
+
     fireEvent.click(within(animalsSection).getByRole("button", { name: "Tocar álbum" }));
     await waitFor(() => {
       expect(playSpy).toHaveBeenCalled();
@@ -519,15 +528,6 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
       expect(playSpy.mock.calls[1].slice(0, 2)).toEqual([
         ["alb-6", "alb-5", "alb-4", "alb-3", "alb-2", "alb-1"],
         2,
-      ]);
-    });
-
-    fireEvent.click(within(animalsSection).getByRole("button", { name: "Adicionar à fila" }));
-    await waitFor(() => {
-      expect(enqueueSpy).toHaveBeenCalled();
-      expect(enqueueSpy.mock.calls[0].slice(0, 2)).toEqual([
-        ["alb-6", "alb-5", "alb-4", "alb-3", "alb-2", "alb-1"],
-        "end",
       ]);
     });
 

@@ -31,9 +31,18 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun rejectError(invoke: Invoke, err: Throwable) {
-        val detail = err.message?.takeIf { it.isNotBlank() }
-            ?: err.cause?.message?.takeIf { it.isNotBlank() }
-            ?: "Erro interno"
+        android.util.Log.e("UdeckAndroidPlugin", "Command failed", err)
+        val primary = err.message?.takeIf { it.isNotBlank() }
+        val causeDetail = err.cause?.let { c ->
+            val msg = c.message?.takeIf { it.isNotBlank() }
+            if (msg != null) "${c.javaClass.simpleName}: $msg" else c.javaClass.simpleName
+        }
+        val detail = when {
+            primary != null && causeDetail != null && !primary.contains(causeDetail) -> "$primary ($causeDetail)"
+            primary != null -> primary
+            causeDetail != null -> causeDetail
+            else -> "Erro interno"
+        }
         invoke.reject("${err.javaClass.simpleName}: $detail")
     }
 
@@ -431,6 +440,43 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 stateToJson(player.removeTrack(invoke.getArgs().getString("trackId")))
             }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
+    }
+
+    @Command
+    fun media3MoveQueueItem(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val items = player.moveQueueItem(args.getInt("from"), args.getInt("to"))
+                queueItemsToJson(items)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun media3RemoveQueueItem(invoke: Invoke) {
+        thread {
+            runCatching {
+                val items = player.removeQueueItem(invoke.getArgs().getInt("position"))
+                queueItemsToJson(items)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    private fun queueItemsToJson(items: List<NativeQueueItem>): JSObject {
+        val arr = JSArray()
+        for (item in items) {
+            arr.put(
+                JSObject()
+                    .put("trackId", item.trackId)
+                    .put("path", item.path)
+                    .put("title", item.title)
+                    .put("artist", item.artist)
+                    .put("album", item.album)
+                    .put("durationSec", item.durationSec),
+            )
+        }
+        return JSObject().put("items", arr)
     }
 
     @Command
