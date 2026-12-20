@@ -4,9 +4,7 @@ mod commands;
 mod protocol;
 mod state;
 
-#[cfg(not(target_os = "android"))]
-use tauri::Emitter;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg(desktop)]
 use tauri::{
