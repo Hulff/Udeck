@@ -6,7 +6,6 @@ import { ChatMessageList } from "../src/components/ChatMessageList";
 import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
 import { MobileAlbumsView } from "../src/components/mobile/MobileAlbumsView";
 import { MobileBottomNav } from "../src/components/mobile/MobileBottomNav";
-import { MobileCrateView } from "../src/components/mobile/MobileCrateView";
 import { MobileFullPlayer } from "../src/components/mobile/MobileFullPlayer";
 import { MobileLibraryControls } from "../src/components/mobile/MobileLibraryControls";
 import { MobileQueueSheet } from "../src/components/mobile/MobileQueueSheet";
@@ -295,34 +294,22 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(onOpenActions).toHaveBeenCalledWith(track);
   });
 
-  it("MobileCrateView renders front cover controls and toggles favorite", () => {
+  it("MobileAlbumsView opens an album and starts playback for its tracks", () => {
     const tracks = [makeTrack("c-1"), makeTrack("c-2")];
-    const onToggleFavorite = vi.fn();
-    const onEnqueueTrack = vi.fn();
-    const onPlayTrack = vi.fn();
+    const onPlayTracks = vi.fn();
 
     render(
-      <MobileCrateView
+      <MobileAlbumsView
         tracks={tracks}
         activeTrackId={null}
-        isPlaying={false}
-        isFavorite={() => false}
-        onToggleFavorite={onToggleFavorite}
-        onPlayTrack={onPlayTrack}
-        onEnqueueTrack={onEnqueueTrack}
+        onPlayTracks={onPlayTracks}
         onOpenActions={vi.fn()}
       />,
     );
 
-    expect(screen.getByText("1 / 2")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Favoritar" }));
-    expect(onToggleFavorite).toHaveBeenCalledWith("c-1");
-
-    fireEvent.click(screen.getByRole("button", { name: "Adicionar à fila" }));
-    expect(onEnqueueTrack).toHaveBeenCalledWith(tracks[0]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Tocar" }));
-    expect(onPlayTrack).toHaveBeenCalledWith("c-1");
+    fireEvent.click(screen.getByTestId("mobile-album-card"));
+    fireEvent.click(screen.getByRole("button", { name: "Tocar álbum" }));
+    expect(onPlayTracks).toHaveBeenCalledWith(["c-1", "c-2"], 0);
   });
 
   it("PlayerPod opens PodCard on 450ms long-press and expands FullPlayer on tap", () => {
@@ -362,7 +349,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
-  it("MobileFullPlayer enters Focus Mode via Maximize2 or 4000ms timer and WakeShield absorbs first tap", () => {
+  it("MobileFullPlayer enters Focus Mode via Maximize2 or 5000ms timer and WakeShield absorbs first tap", () => {
     vi.useFakeTimers();
     const onPrev = vi.fn();
 
@@ -395,14 +382,15 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     );
 
     act(() => {
-      vi.advanceTimersByTime(4050);
+      vi.advanceTimersByTime(5050);
     });
 
     const shield = screen.getByTestId("wake-shield");
-    expect(screen.getByTestId("idle-progress-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-full-player")).toHaveClass("is-idle-focus");
 
     fireEvent.pointerDown(shield);
     expect(screen.queryByTestId("wake-shield")).toBeNull();
+    expect(screen.getByTestId("mobile-full-player")).not.toHaveClass("is-idle-focus");
     expect(onPrev).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Modo foco" }));
@@ -495,7 +483,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(onSwipeEnqueue).toHaveBeenCalledWith(track);
   });
 
-  it("MobileLibraryControls keeps Caixa mode alongside Álbuns and MobileAlbumsView groups by album", () => {
+  it("MobileLibraryControls exposes the current view modes and MobileAlbumsView groups by album", () => {
     const onViewModeChange = vi.fn();
     render(
       <MobileLibraryControls
@@ -519,10 +507,14 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: "Álbuns" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Caixa" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Caixa" }));
-    expect(onViewModeChange).toHaveBeenCalledWith("crate");
+    for (const [label, mode] of [
+      ["Lista", "list"],
+      ["Álbuns", "albums"],
+      ["Grade", "grid"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(onViewModeChange).toHaveBeenLastCalledWith(mode);
+    }
 
     const t1 = { ...makeTrack("a1"), title: "Second", track_number: 2, album: "Currents", artist: "Tame Impala" };
     const t2 = { ...makeTrack("a2"), title: "First", track_number: 1, album: "Currents", artist: "Tame Impala" };
