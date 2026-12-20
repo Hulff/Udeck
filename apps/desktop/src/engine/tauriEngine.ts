@@ -39,7 +39,7 @@ import type {
   TrackTagsPatch,
 } from "@udeck/contracts";
 import type { PrototypePlaybackEngine } from "../mockEngine";
-import { getRuntimeCapabilities, tauriInvoke, tauriListen } from "../lib/tauriBridge";
+import { getRuntimeCapabilities, isTauriRuntime, tauriInvoke, tauriListen } from "../lib/tauriBridge";
 
 function mapTrackWithCover(raw: Record<string, unknown>): Track {
   const id = String(raw.id ?? "");
@@ -240,6 +240,13 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     pickMusicFolder(path?: string): Promise<string | null> {
+      if (!isTauriRuntime()) {
+        return Promise.reject(
+          new Error(
+            "Seleção de pasta indisponível no navegador (vite dev). Execute pnpm --filter @udeck/desktop tauri:dev para abrir o app desktop.",
+          ),
+        );
+      }
       return tauriInvoke<string | null>("pick_music_folder", { path: path ?? null });
     },
 
@@ -648,6 +655,10 @@ export function createTauriEngine(): PrototypePlaybackEngine {
         output_lines: stdout ? stdout.split("\n") : [],
         exit_code: 0,
       };
+    },
+
+    getYtdlpVersion() {
+      return tauriInvoke<string>("system_ytdlp_version");
     },
 
     async listChats(): Promise<ChatListResponse> {

@@ -93,6 +93,7 @@ pub struct YtdlpSearchResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtdlpDownloadRequest {
+    pub job_id: Option<String>,
     pub query: String,
     pub candidate_id: String,
     pub format: String,
@@ -126,6 +127,12 @@ pub struct YtdlpPreviewResponse {
 #[serde(rename_all = "camelCase")]
 pub struct YtdlpUpdateResponse {
     pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtdlpVersionResponse {
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

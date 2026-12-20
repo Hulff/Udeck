@@ -232,7 +232,6 @@ export function ChatMessageList({
   const nearBottomRef = useRef(true);
   const lastRenderedVersionRef = useRef("");
   const isMobile = useIsMobile();
-  const [expandedTitles, setExpandedTitles] = useState<Record<string, boolean>>({});
 
   const virtualThreshold = 200;
   const hiddenCount = !showAllHistory && messages.length > virtualThreshold ? messages.length - virtualThreshold : 0;
@@ -1045,13 +1044,10 @@ export function ChatMessageList({
                                     {isPreviewOpen ? <Pause size={16} /> : <Play size={16} />}
                                   </span>
                                 </button>
-                                <div className="result-info">
+                                <div className="result-info min-w-0 max-w-full">
                                   <h3
-                                    className={`result-title cursor-pointer ${expandedTitles[result.id] ? "whitespace-normal break-words" : "line-clamp-2"}`}
+                                    className="result-title min-w-0 max-w-full overflow-x-auto whitespace-nowrap no-scrollbar"
                                     title={result.title}
-                                    onClick={() =>
-                                      setExpandedTitles((prev) => ({ ...prev, [result.id]: !prev[result.id] }))
-                                    }
                                   >
                                     {result.title}
                                   </h3>

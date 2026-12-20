@@ -145,6 +145,7 @@ pub fn run() {
             commands::download_retry,
             commands::download_skip,
             commands::system_ytdlp_update,
+            commands::system_ytdlp_version,
             commands::intent_parse,
             commands::trash_plan,
             commands::trash_execute,

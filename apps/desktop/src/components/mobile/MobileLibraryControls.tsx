@@ -63,7 +63,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
   canPlayFiltered,
   onPlayAll,
   onShuffleAll,
-  collapsed,
+  collapsed: _collapsed,
   selectionMode = false,
   onToggleSelectionMode,
   selectedCount,
@@ -78,7 +78,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
       className="mobile-library-top flex shrink-0 flex-col gap-2.5 px-4 pt-2.5 pb-1.5"
       data-testid="mobile-library-top"
     >
-      <div className={cn("mobile-lib-collapsible", collapsed && selectedCount === 0 && "is-collapsed")}>
+      <div className="mobile-lib-collapsible">
         <div className="mobile-lib-collapsible-inner">
           <div className="relative flex items-center">
             <Search
@@ -187,7 +187,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
       </div>
 
       <div
-        className={cn("mobile-lib-collapsible", collapsed && selectedCount === 0 && "is-collapsed")}
+        className="mobile-lib-collapsible"
         aria-live="polite"
         aria-busy={loading}
       >

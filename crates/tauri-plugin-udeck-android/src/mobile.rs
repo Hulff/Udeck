@@ -64,9 +64,19 @@ impl<R: Runtime> UdeckAndroid<R> {
         Ok(())
     }
 
-    pub async fn saf_read_metadata(&self, file_uri: String) -> Result<SafTrackMetadataResponse, String> {
+    pub async fn saf_read_metadata(
+        &self,
+        file_uri: String,
+        cover_cache_path: Option<String>,
+    ) -> Result<SafTrackMetadataResponse, String> {
         self.0
-            .run_mobile_plugin_async("safReadMetadata", serde_json::json!({ "fileUri": file_uri }))
+            .run_mobile_plugin_async(
+                "safReadMetadata",
+                serde_json::json!({
+                    "fileUri": file_uri,
+                    "coverCachePath": cover_cache_path,
+                }),
+            )
             .await
             .map_err(|e| e.to_string())
     }
@@ -102,6 +112,13 @@ impl<R: Runtime> UdeckAndroid<R> {
     pub async fn ytdlp_update(&self) -> Result<YtdlpUpdateResponse, String> {
         self.0
             .run_mobile_plugin_async("ytdlpUpdate", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_version(&self) -> Result<YtdlpVersionResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpVersion", serde_json::json!({}))
             .await
             .map_err(|e| e.to_string())
     }

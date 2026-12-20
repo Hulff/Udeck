@@ -784,7 +784,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(sheet.style.maxHeight).toBe("90vh");
   });
 
-  it("ChatMessageList uses touch preview copy on mobile and toggles long result title", () => {
+  it("ChatMessageList uses touch preview copy on mobile and keeps long result titles horizontally scrollable", () => {
     mockMobileMatchMedia();
     render(
       <ChatMessageList
@@ -833,8 +833,271 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     );
     expect(screen.getByText(/Toque na capa para ouvir a prévia/)).toBeInTheDocument();
     const titleEl = screen.getByText(/Tame Impala - The Less I Know The Better/);
-    expect(titleEl.className).toContain("line-clamp-2");
-    fireEvent.click(titleEl);
-    expect(titleEl.className).toContain("whitespace-normal");
+    expect(titleEl.className).toContain("overflow-x-auto");
+    expect(titleEl.className).toContain("whitespace-nowrap");
+  });
+
+  it("TrackTagEditorDrawer does not auto-focus title on open, supports Buscar de novo, single button pair, and Aplicar with null activityId", async () => {
+    const track: Track = {
+      id: "t-mb-1",
+      path: "content://track/1",
+      title: "Let It Happen",
+      artist: "Tame Impala",
+      album: "",
+      album_artist: "",
+      track_number: null,
+      disc_number: null,
+      year: null,
+      genre: "",
+      labels: [],
+      duration_sec: 467,
+      bitrate_kbps: 256,
+      codec: "m4a",
+      file_size_bytes: 1024,
+      has_cover: false,
+      fingerprint: null,
+      is_live: false,
+      status: "present",
+      created_at: 1000,
+    };
+
+    const suggestMock = vi
+      .fn()
+      .mockResolvedValueOnce({ matched: false, failure: { reason: "no_track_match" } })
+      .mockResolvedValueOnce({
+        matched: true,
+        before: {
+          title: "Let It Happen",
+          artist: "Tame Impala",
+          album: "",
+          albumArtist: "",
+          year: null,
+          trackNumber: null,
+          discNumber: null,
+          coverRef: "",
+        },
+        after: {
+          title: "Let It Happen",
+          artist: "Tame Impala",
+          album: "Currents",
+          albumArtist: "Tame Impala",
+          year: 2015,
+          trackNumber: 1,
+          discNumber: 1,
+          coverRef: "",
+        },
+        patch: {
+          album: "Currents",
+          albumArtist: "Tame Impala",
+          year: 2015,
+          trackNumber: 1,
+          discNumber: 1,
+        },
+      });
+    const onSaveSingle = vi.fn().mockResolvedValue(null);
+
+    render(
+      <TrackTagEditorDrawer
+        open={true}
+        tracks={[track]}
+        onClose={vi.fn()}
+        onSaveSingle={onSaveSingle}
+        onSaveBulk={vi.fn()}
+        suggestMetadata={vi.fn(async () => [])}
+        suggestMusicBrainzMetadata={suggestMock}
+      />,
+    );
+
+    const titleInput = screen.getByDisplayValue("Let It Happen");
+    expect(document.activeElement).not.toBe(titleInput);
+
+    fireEvent.click(screen.getByRole("button", { name: /Search MusicBrainz|Buscar dados no MusicBrainz/i }));
+    await screen.findByTestId("musicbrainz-no-proposal");
+
+    fireEvent.click(screen.getByRole("button", { name: /Search again|Buscar de novo/i }));
+    await screen.findByTestId("musicbrainz-proposal-headline");
+    expect(suggestMock).toHaveBeenCalledTimes(2);
+
+    // Only one Cancel button when MusicBrainz proposal is open (DrawerFooter hidden)
+    expect(screen.getAllByRole("button", { name: /^Cancel$|^Cancelar$/i })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Apply|Aplicar/i }));
+    await screen.findByTestId("musicbrainz-applied");
+    expect(onSaveSingle).toHaveBeenCalledTimes(1);
+  });
+
+  it("MobileLibraryControls keeps top controls expanded even when collapsed=true to avoid Android 10 WebView scroll glitch", () => {
+    const { container } = render(
+      <MobileLibraryControls
+        searchDraft=""
+        onSearchChange={vi.fn()}
+        activeGroupCount={0}
+        onOpenFilters={vi.fn()}
+        sortLabel="Título"
+        onOpenSort={vi.fn()}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        collapsed={true}
+        summaryText="10 faixas"
+        selectedCount={0}
+        onEditSelected={vi.fn()}
+        onClearSelected={vi.fn()}
+      />,
+    );
+    expect(container.querySelector(".is-collapsed")).toBeNull();
+  });
+
+  it("App ignores ghost null download jobs and removes missing job silently on cancel", async () => {
+    mockMobileMatchMedia();
+    let emitJob: ((job: any) => void) | null = null;
+    const engine = {
+      ...mockEngine,
+      subscribeDownloads: (cb: (job: any) => void) => {
+        emitJob = cb;
+        return () => {};
+      },
+      cancelDownload: vi.fn(async () => {
+        throw new Error("Download error: Job não encontrado: ghost-missing");
+      }),
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} enableMediaSession={false} />);
+    const downloadsBtn = await screen.findByRole("button", { name: "Downloads" });
+    fireEvent.click(downloadsBtn);
+
+    act(() => {
+      emitJob?.({
+        job_id: "ghost-missing",
+        query: "Musica Fantasma",
+        format: "m4a",
+        status: "downloading",
+        progress: 0,
+        output_path: null,
+        error: null,
+        created_at: 1000,
+      });
+    });
+
+    await screen.findByText("Musica Fantasma");
+
+    act(() => {
+      emitJob?.({
+        job_id: "null",
+        query: "null",
+        format: "m4a",
+        status: "downloading",
+        progress: 0,
+        output_path: null,
+        error: null,
+      });
+      emitJob?.({
+        job_id: "unknown-job",
+        query: "null",
+        format: "m4a",
+        status: "downloading",
+        progress: 0,
+        output_path: null,
+        error: null,
+      });
+    });
+    expect(screen.queryByText("null")).toBeNull();
+
+    const cancelBtn = await screen.findByRole("button", { name: /Cancelar/ });
+    fireEvent.click(cancelBtn);
+    await waitFor(() => {
+      expect(screen.queryByText("Musica Fantasma")).toBeNull();
+    });
+  });
+
+  it("MobileTrackRow renders special-char, empty, quoted, and emoji titles without crashing", () => {
+    const specialTracks: Track[] = [
+      {
+        id: "sp-1",
+        path: "content://1",
+        title: "",
+        artist: 'Artista "Teste"',
+        album: "Álbum ♪",
+        album_artist: "",
+        track_number: null,
+        disc_number: null,
+        year: null,
+        genre: "",
+        labels: [],
+        duration_sec: 120,
+        bitrate_kbps: 192,
+        codec: "m4a",
+        file_size_bytes: 100,
+        has_cover: false,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1,
+      },
+      {
+        id: "sp-2",
+        path: "content://2",
+        title: "🔥 Música [Live] (Remaster) '2026' ♪",
+        artist: "@AniRap",
+        album: "",
+        album_artist: "",
+        track_number: null,
+        disc_number: null,
+        year: null,
+        genre: "",
+        labels: [],
+        duration_sec: 180,
+        bitrate_kbps: 192,
+        codec: "m4a",
+        file_size_bytes: 100,
+        has_cover: false,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 2,
+      },
+    ];
+    for (const track of specialTracks) {
+      render(
+        <MobileTrackRow
+          key={track.id}
+          track={track}
+          isSelected={false}
+          isCurrentTrack={false}
+          selectionMode={false}
+          durationLabel="2:00"
+          onPlay={vi.fn()}
+          onToggleSelect={vi.fn()}
+          onLongPressSelect={vi.fn()}
+          onOpenActions={vi.fn()}
+        />,
+      );
+    }
+    expect(screen.getByText(/🔥 Música \[Live\]/)).toBeInTheDocument();
+  });
+
+  it("Settings renders Logs de diagnóstico inside .settings-card and warns when picking folder in browser demo mode", async () => {
+    mockMobileMatchMedia();
+    const { container } = render(
+      <App initialEngineMode="demo" engineOverride={mockEngine} enableMediaSession={false} />,
+    );
+    const openSettingsBtn = await screen.findByRole("button", { name: "Configurações" });
+    fireEvent.click(openSettingsBtn);
+
+    const diagHeading = await screen.findByText("Logs de diagnóstico");
+    const card = diagHeading.closest(".settings-card");
+    expect(card).not.toBeNull();
+    expect(container.querySelector(".setting-row")).toBeNull();
+
+    const infoSpy = vi.spyOn(notify, "info");
+    const pickBtn = screen.getByRole("button", { name: "Selecionar pasta de músicas" });
+    fireEvent.click(pickBtn);
+    await waitFor(() => {
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Seleção de pasta indisponível no navegador",
+        }),
+      );
+    });
+    infoSpy.mockRestore();
   });
 });

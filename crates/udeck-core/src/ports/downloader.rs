@@ -23,6 +23,7 @@ pub struct SearchCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
+    pub job_id: Option<String>,
     pub query: String,
     pub candidate_id: String,
     pub format: DownloadFormat,

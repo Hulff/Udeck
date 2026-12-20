@@ -149,6 +149,7 @@ impl Downloader for AndroidYtdlpDownloader {
             .app
             .udeck_android()
             .ytdlp_download(YtdlpDownloadRequest {
+                job_id: request.job_id,
                 query: request.query,
                 candidate_id: request.candidate_id,
                 format: format.to_string(),

@@ -119,6 +119,7 @@ class YtdlpDownloader(private val context: Context) {
             addOption("--flat-playlist")
             addOption("--dump-json")
             addOption("--no-warnings")
+            addOption("--extractor-args", "youtube:player_client=android_vr,android_sdkless,android")
         }
         android.util.Log.d("UdeckYtdlp", "Search start id=$processId query=$query")
         val response = try {
@@ -172,6 +173,7 @@ class YtdlpDownloader(private val context: Context) {
             addOption("-f", "bestaudio/best")
             addOption("--no-playlist")
             addOption("--download-sections", "*0-30")
+            addOption("--extractor-args", "youtube:player_client=android_vr,android_sdkless,android")
             addOption("-o", File(stagingDir, "preview.%(ext)s").absolutePath)
         }
         YoutubeDL.getInstance().execute(request, null, null)
@@ -182,17 +184,37 @@ class YtdlpDownloader(private val context: Context) {
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
+    fun version(): String {
+        init()
+        return runCatching {
+            YoutubeDL.getInstance().version(context)?.trim()?.takeIf { it.isNotEmpty() } ?: "desconhecida"
+        }.getOrElse { err ->
+            android.util.Log.w("UdeckYtdlp", "Failed to read yt-dlp version: ${err.message}")
+            "desconhecida"
+        }
+    }
+
+    private fun mapYtdlpStage(line: String?): String {
+        val trimmed = line.orEmpty().lowercase()
+        return when {
+            trimmed.contains("[embedthumbnail]") || trimmed.contains("embedding") -> "embedding_cover"
+            trimmed.contains("[extractaudio]") || trimmed.contains("[ffmpeg]") -> "converting"
+            else -> "downloading"
+        }
+    }
+
     fun downloadToSaf(
         queryOrUrl: String,
         candidateId: String,
         outputTreeUri: String,
         format: String = "m4a",
         title: String? = null,
+        jobId: String? = null,
         onProgress: ((String, Float, String) -> Unit)? = null,
     ): YtdlpDownloadResult {
         init()
-        val jobId = UUID.randomUUID().toString()
-        val processId = "udeck_$jobId"
+        val effectiveJobId = jobId?.takeIf { it.isNotBlank() && it != "null" } ?: UUID.randomUUID().toString()
+        val processId = "udeck_$effectiveJobId"
         val fgIntent = Intent(context, DownloadService::class.java).apply {
             action = DownloadService.ACTION_START
             putExtra(DownloadService.EXTRA_TITLE, title ?: queryOrUrl)
@@ -201,7 +223,7 @@ class YtdlpDownloader(private val context: Context) {
         ContextCompat.startForegroundService(context, fgIntent)
 
         try {
-            val stagingDir = File(context.cacheDir, "ytdlp_staging_$jobId").apply {
+            val stagingDir = File(context.cacheDir, "ytdlp_staging_$effectiveJobId").apply {
                 mkdirs()
             }
             val source = when {
@@ -215,10 +237,11 @@ class YtdlpDownloader(private val context: Context) {
                 addOption("--embed-thumbnail")
                 addOption("--add-metadata")
                 addOption("--no-playlist")
+                addOption("--extractor-args", "youtube:player_client=android_vr,android_sdkless,android")
                 addOption("-o", File(stagingDir, "%(title)s.%(ext)s").absolutePath)
             }
             var lastNotifiedPct = -1
-            YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+            val response = YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
                 val pctInt = progress.toInt().coerceIn(0, 100)
                 if (progress >= 0f && (lastNotifiedPct < 0 || pctInt - lastNotifiedPct >= 5 || pctInt == 100)) {
                     lastNotifiedPct = pctInt
@@ -232,10 +255,17 @@ class YtdlpDownloader(private val context: Context) {
                         )
                     }
                 }
-                onProgress?.invoke(jobId, progress, line ?: "")
+                onProgress?.invoke(effectiveJobId, progress, mapYtdlpStage(line))
+            }
+            if (response.exitCode != 0) {
+                val errDetail = response.err.trim().ifBlank { response.out.trim() }
+                throw IllegalStateException("yt-dlp exit ${response.exitCode}: $errDetail")
             }
 
-            val downloaded = stagingDir.listFiles()?.maxByOrNull { it.lastModified() }
+            val audioExts = setOf("m4a", "mp3", "opus", "ogg", "flac", "wav", "aac", "webm")
+            val downloaded = stagingDir.listFiles()
+                ?.filter { it.isFile && it.extension.lowercase() in audioExts }
+                ?.maxByOrNull { it.lastModified() }
                 ?: error("No downloaded audio produced in staging directory")
 
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(outputTreeUri))
@@ -255,7 +285,7 @@ class YtdlpDownloader(private val context: Context) {
             }
             stagingDir.deleteRecursively()
             return YtdlpDownloadResult(
-                jobId = jobId,
+                jobId = effectiveJobId,
                 stage = "completed",
                 percent = 100f,
                 outputPath = target.uri.toString(),

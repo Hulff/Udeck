@@ -238,7 +238,7 @@ impl Downloader for DesktopYtdlpDownloader {
             .map(str::to_string);
 
         Ok(DownloadProgress {
-            job_id: Uuid::new_v4().simple().to_string(),
+            job_id: request.job_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string()),
             stage: "completed".to_string(),
             percent: Some(100.0),
             output_path: printed_path,

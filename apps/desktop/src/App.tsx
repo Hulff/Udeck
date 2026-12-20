@@ -477,6 +477,7 @@ export function App({
     loadIntentExplanationLanguage(navigator.languages?.[0] ?? navigator.language),
   );
   const [coverSquareCrop, setCoverSquareCrop] = useState(true);
+  const [ytdlpVersion, setYtdlpVersion] = useState<string | null>(null);
   const [musicBrainzDebugEnabled, setMusicBrainzDebugEnabled] = useState(false);
   const [musicBrainzDebugBusy, setMusicBrainzDebugBusy] = useState(false);
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
@@ -558,6 +559,20 @@ export function App({
   const warnedCoverJobIdsRef = useRef<Set<string>>(new Set());
 
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultTauriEngine);
+
+  useEffect(() => {
+    if (page !== "settings" || !engine.getYtdlpVersion) return;
+    let cancelled = false;
+    void engine
+      .getYtdlpVersion()
+      .then((ver) => {
+        if (!cancelled) setYtdlpVersion(ver);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [page, engine]);
   const getCandidateEmbed = useMemo(
     () => (engine.getCandidateEmbed ? engine.getCandidateEmbed.bind(engine) : undefined),
     [engine],
@@ -1325,9 +1340,19 @@ export function App({
     }
     setStreamState("connecting");
     const receiveJob = (job: DownloadJob) => {
+      if (!job?.job_id || job.job_id === "null") {
+        return;
+      }
+      const hasValidTitle = Boolean(job.query && job.query.trim() && job.query !== "null");
       setDownloadJobs((current) => {
+        const existing = current.find((item) => item.job_id === job.job_id);
+        if (!existing && !hasValidTitle) {
+          return current;
+        }
+        const merged: DownloadJob =
+          existing && !hasValidTitle ? { ...job, query: existing.query } : job;
         const rest = current.filter((item) => item.job_id !== job.job_id);
-        return [job, ...rest].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a)).slice(0, 40);
+        return [merged, ...rest].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a)).slice(0, 40);
       });
       if (job.status === "done") {
         setLibraryRefreshSignal((n) => n + 1);
@@ -1942,7 +1967,12 @@ export function App({
           .slice(0, 40),
       );
     } catch (error) {
-      reportFailure("Não foi possível cancelar o download", error, () => void cancelDownloadJob(job));
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes("Job não encontrado") || msg.includes("not found")) {
+        setDownloadJobs((current) => current.filter((item) => item.job_id !== job.job_id));
+      } else {
+        reportFailure("Não foi possível cancelar o download", error, () => void cancelDownloadJob(job));
+      }
     } finally {
       setJobActionId(null);
     }
@@ -5996,7 +6026,15 @@ export function App({
                           className="secondary-button min-h-[44px]"
                           disabled={musicFolderBusy}
                           onClick={async () => {
-                            if (typeof engine.pickMusicFolder !== "function") return;
+                            if (typeof engine.pickMusicFolder !== "function") {
+                              notify.info({
+                                id: "info:folder-picker-demo",
+                                title: "Seleção de pasta indisponível no navegador",
+                                description:
+                                  "O comando vite dev roda em modo web/demo. Use pnpm --filter @udeck/desktop tauri:dev para selecionar pastas locais.",
+                              });
+                              return;
+                            }
                             setMusicFolderBusy(true);
                             try {
                               const picked = await engine.pickMusicFolder();
@@ -6242,7 +6280,10 @@ export function App({
                     <div className="settings-card">
                       <div>
                         <strong>yt-dlp</strong>
-                        <span>Atualize o componente de busca local.</span>
+                        <span>
+                          Atualize o componente de busca local.{" "}
+                          {ytdlpVersion ? `Versão: ${ytdlpVersion}` : "Versão: —"}
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -6252,12 +6293,13 @@ export function App({
                           setBusy(true);
                           void engine
                             .updateYtdlp()
-                            .then((result) =>
+                            .then((result) => {
+                              void engine.getYtdlpVersion?.().then(setYtdlpVersion).catch(() => undefined);
                               notify.success({
                                 title: "yt-dlp atualizado",
                                 description: result.output_lines[0] ?? "Atualização concluída.",
-                              }),
-                            )
+                              });
+                            })
                             .catch((error: unknown) => reportFailure("Falha ao atualizar yt-dlp", error))
                             .finally(() => setBusy(false));
                         }}
@@ -6493,8 +6535,8 @@ export function App({
                       )}
                     </div>
                     )}
-                    <div className="setting-row">
-                      <div className="setting-info">
+                    <div className="settings-card">
+                      <div>
                         <strong>Logs de diagnóstico</strong>
                         <span>Copie os registros de erro capturados para compartilhar ou depurar.</span>
                       </div>

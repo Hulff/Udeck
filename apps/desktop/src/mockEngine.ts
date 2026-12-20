@@ -97,6 +97,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   queryLibraryTrackIds?: UdeckEngine["queryLibraryTrackIds"];
   getIncompleteTagsCount?: UdeckEngine["getIncompleteTagsCount"];
   getTracksByIds?: UdeckEngine["getTracksByIds"];
+  getYtdlpVersion?: UdeckEngine["getYtdlpVersion"];
   getMusicFolder?(): Promise<string | null>;
   pickMusicFolder?(path?: string): Promise<string | null>;
   resolveReview?: UdeckEngine["resolveReview"];
@@ -2600,6 +2601,7 @@ export const mockEngine: PrototypePlaybackEngine = {
     };
   },
   async updateYtdlp() { return { command: "yt-dlp --update", output_lines: ["Atualização simulada."], exit_code: 0 }; },
+  async getYtdlpVersion() { return "2026.01.01-mock"; },
   async parseIntent(input) {
     const raw = input.text.trim();
     const excludeMatch = raw.match(/^(?:tira|remove|sem)\s+(.+)$/i);

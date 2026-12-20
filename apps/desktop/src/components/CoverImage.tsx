@@ -19,6 +19,13 @@ interface AuthLoadState {
   status: "loading" | "ready" | "error";
 }
 
+let coverDiagCount = 0;
+function logCoverDiag(event: "load" | "error", src: string) {
+  if (coverDiagCount >= 3) return;
+  coverDiagCount += 1;
+  console.debug(`[CoverImage:${event}]`, { src });
+}
+
 /** Render cover artwork safely, fetching authenticated loopback covers as cached `blob:` URLs and falling back cleanly on error. */
 export function CoverImage({ src, alt = "", className, fallback }: CoverImageProps) {
   const safeSrc = resolveSafeCoverUrl(src);
@@ -79,7 +86,11 @@ export function CoverImage({ src, alt = "", className, fallback }: CoverImagePro
       src={displaySrc}
       alt={alt}
       className={className}
-      onError={() => setFailedSrc(safeSrc)}
+      onLoad={() => logCoverDiag("load", safeSrc)}
+      onError={() => {
+        logCoverDiag("error", safeSrc);
+        setFailedSrc(safeSrc);
+      }}
     />
   );
 }

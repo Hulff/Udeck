@@ -125,8 +125,9 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
         let mut added = 0usize;
         let mut restored = 0usize;
         let mut embedded_covers = 0usize;
-        let mut lofty_fallback_covers = 0usize;
+        let mut cached_on_disk = 0usize;
         let mut db_has_cover = 0usize;
+        let mut scan_errors = 0usize;
         #[cfg(not(target_os = "android"))]
         let _ = &app;
         for entry in &entries {
@@ -172,13 +173,48 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 .map(|(a, t)| (strip_topic_suffix(a), t.trim().to_string()))
                 .unwrap_or_else(|| (String::new(), stem.trim().to_string()));
 
+            let track_id = existing
+                .as_ref()
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| deterministic_track_id(&entry.path));
+            let cover_cache_path = state
+                .config
+                .db_path()
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("covers")
+                .join(format!("{track_id}.bin"));
+
             #[cfg(target_os = "android")]
             let extracted = {
                 use tauri_plugin_udeck_android::UdeckAndroidExt;
-                app.udeck_android()
-                    .saf_read_metadata(entry.path.clone())
-                    .await
-                    .ok()
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(6),
+                    app.udeck_android().saf_read_metadata(
+                        entry.path.clone(),
+                        Some(cover_cache_path.to_string_lossy().into_owned()),
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(meta)) => Some(meta),
+                    Ok(Err(err)) => {
+                        eprintln!(
+                            "[udeck-scan] saf_read_metadata error uri={} err={}",
+                            entry.path, err
+                        );
+                        scan_errors += 1;
+                        None
+                    }
+                    Err(_) => {
+                        eprintln!(
+                            "[udeck-scan] saf_read_metadata timeout (>6s) uri={}",
+                            entry.path
+                        );
+                        scan_errors += 1;
+                        None
+                    }
+                }
             };
             #[cfg(not(target_os = "android"))]
             let extracted: Option<()> = None;
@@ -241,34 +277,14 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 .map(|t| t.id.clone())
                 .unwrap_or_else(|| deterministic_track_id(&entry.path));
 
-            #[cfg(target_os = "android")]
+            #[cfg(not(target_os = "android"))]
+            let _ = (&mut has_cover, &mut embedded_covers, &mut scan_errors);
             if has_cover {
                 embedded_covers += 1;
-            } else if entry.size_bytes > 0 && entry.size_bytes <= 25_000_000 {
-                if let Ok(bytes) = state.storage.read_bytes(&entry.path).await {
-                    if let Ok(Some((cover_bytes, _))) =
-                        udeck_core::covers::read_embedded_cover_from_bytes(&bytes)
-                    {
-                        has_cover = true;
-                        lofty_fallback_covers += 1;
-                        let cache_path = state
-                            .config
-                            .db_path()
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join("covers")
-                            .join(format!("{track_id}.bin"));
-                        if let Some(parent) = cache_path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let _ = std::fs::write(&cache_path, &cover_bytes);
-                    }
-                }
-            }
-            #[cfg(not(target_os = "android"))]
-            let _ = (&mut has_cover, &mut embedded_covers, &mut lofty_fallback_covers);
-            if has_cover {
                 db_has_cover += 1;
+            }
+            if cover_cache_path.exists() {
+                cached_on_disk += 1;
             }
 
             let track = TrackRecord {
@@ -301,13 +317,14 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             }
         }
         eprintln!(
-            "[udeck-scan] scanned={} added={} restored={} embedded_covers={} lofty_fallback={} db_has_cover={}",
+            "[udeck-scan] scanned={} added={} restored={} embedded_covers={} cached_on_disk={} db_has_cover={} errors={}",
             entries.len(),
             added,
             restored,
             embedded_covers,
-            lofty_fallback_covers,
-            db_has_cover
+            cached_on_disk,
+            db_has_cover,
+            scan_errors
         );
         return Ok(ReconcileStats {
             scanned: entries.len(),
@@ -350,22 +367,35 @@ pub async fn track_update_tags(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Faixa não encontrada.".to_string())?;
 
-    let str_field = |k: &str| patch.get(k).and_then(Value::as_str).map(str::to_string);
-    let opt_u32_field = |k: &str| -> Option<Option<u32>> {
-        let val = patch.get(k)?;
-        if val.is_null() {
-            Some(None)
-        } else {
-            val.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some)
-        }
+    let str_any = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .find_map(|k| patch.get(*k).and_then(Value::as_str).map(str::to_string))
     };
-    let opt_i64_field = |k: &str| -> Option<Option<i64>> {
-        let val = patch.get(k)?;
-        if val.is_null() {
-            Some(None)
-        } else {
-            val.as_i64().map(Some)
+    let opt_u32_any = |keys: &[&str]| -> Option<Option<u32>> {
+        for k in keys {
+            if let Some(val) = patch.get(*k) {
+                if val.is_null() {
+                    return Some(None);
+                }
+                if let Some(n) = val.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    return Some(Some(n));
+                }
+            }
         }
+        None
+    };
+    let opt_i64_any = |keys: &[&str]| -> Option<Option<i64>> {
+        for k in keys {
+            if let Some(val) = patch.get(*k) {
+                if val.is_null() {
+                    return Some(None);
+                }
+                if let Some(n) = val.as_i64() {
+                    return Some(Some(n));
+                }
+            }
+        }
+        None
     };
     let labels_field = patch.get("labels").and_then(|v| v.as_array()).map(|arr| {
         arr.iter()
@@ -374,14 +404,14 @@ pub async fn track_update_tags(
     });
 
     let audio_patch = AudioTagPatch {
-        title: str_field("title"),
-        artist: str_field("artist"),
-        album: str_field("album"),
-        album_artist: str_field("album_artist"),
-        track_number: opt_u32_field("track_number"),
-        disc_number: opt_u32_field("disc_number"),
-        year: opt_u32_field("year"),
-        genre: str_field("genre"),
+        title: str_any(&["title"]),
+        artist: str_any(&["artist"]),
+        album: str_any(&["album"]),
+        album_artist: str_any(&["albumArtist", "album_artist"]),
+        track_number: opt_u32_any(&["trackNumber", "track_number"]),
+        disc_number: opt_u32_any(&["discNumber", "disc_number"]),
+        year: opt_u32_any(&["year"]),
+        genre: str_any(&["genre"]),
     };
 
     if track.path.starts_with("content://") {
@@ -416,18 +446,29 @@ pub async fn track_update_tags(
         artist: audio_patch.artist,
         album: audio_patch.album,
         album_artist: audio_patch.album_artist,
-        track_number: opt_i64_field("track_number"),
-        disc_number: opt_i64_field("disc_number"),
-        year: opt_i64_field("year"),
+        track_number: opt_i64_any(&["trackNumber", "track_number"]),
+        disc_number: opt_i64_any(&["discNumber", "disc_number"]),
+        year: opt_i64_any(&["year"]),
         genre: audio_patch.genre,
         labels: labels_field,
-        ..Default::default()
+        has_cover: Some(track.has_cover),
     };
-    state
+    let updated = state
         .db
         .update_track_metadata(&track_id, &db_patch)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Faixa não encontrada após atualização.".to_string())
+        .ok_or_else(|| "Faixa não encontrada após atualização.".to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    let _ = state.db.insert_activity(&ActivityLogRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        action: "write_tags".to_string(),
+        targets_json: serde_json::to_string(&vec![track.id.clone()]).unwrap_or_else(|_| "[]".to_string()),
+        before_state_json: serde_json::to_string(&track).unwrap_or_else(|_| "{}".to_string()),
+        created_at: now,
+        expires_at: now + 30 * 86_400,
+        undone: false,
+    });
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -465,6 +506,7 @@ pub async fn download_start(
     let res = state
         .downloader
         .download(DownloadRequest {
+            job_id: Some(job.job_id.clone()),
             query,
             candidate_id,
             format: fmt,
@@ -513,6 +555,36 @@ pub async fn system_ytdlp_update(state: State<'_, CoreState>) -> Result<String, 
         .update_runtime()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_version(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_version()
+            .await
+            .map(|res| res.version);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        if let Ok(output) = tokio::process::Command::new("yt-dlp")
+            .arg("--version")
+            .output()
+            .await
+        {
+            if output.status.success() {
+                let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !ver.is_empty() {
+                    return Ok(ver);
+                }
+            }
+        }
+        Ok("bundled".to_string())
+    }
 }
 
 #[tauri::command]

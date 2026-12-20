@@ -146,8 +146,14 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     fun safReadMetadata(invoke: Invoke) {
         thread {
             runCatching {
-                val fileUri = invoke.getArgs().getString("fileUri")
-                val meta = saf.extractMetadata(fileUri)
+                val args = invoke.getArgs()
+                val fileUri = args.getString("fileUri")
+                val coverCachePath = if (args.isNull("coverCachePath")) {
+                    null
+                } else {
+                    args.optString("coverCachePath", "").ifBlank { null }
+                }
+                val meta = saf.extractMetadata(fileUri, coverCachePath)
                 JSObject()
                     .put("title", meta.title)
                     .put("artist", meta.artist)
@@ -204,13 +210,15 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 val args = invoke.getArgs()
                 val query = args.getString("query")
                 val format = args.optString("format", "m4a")
-                val title = args.optString("title", "").ifBlank { null }
+                val title = if (args.isNull("title")) null else args.optString("title", "").ifBlank { null }
+                val reqJobId = if (args.isNull("jobId")) null else args.optString("jobId", "").ifBlank { null }
                 val res = downloader.downloadToSaf(
                     queryOrUrl = query,
                     candidateId = args.getString("candidateId"),
                     outputTreeUri = args.getString("outputTreeUri"),
                     format = format,
                     title = title,
+                    jobId = reqJobId,
                 ) { jobId, percent, stage ->
                     val safePct = if (percent >= 0f) percent else 0f
                     trigger(
@@ -249,6 +257,15 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching {
                 JSObject().put("status", downloader.updateRuntime())
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun ytdlpVersion(invoke: Invoke) {
+        thread {
+            runCatching {
+                JSObject().put("version", downloader.version())
             }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }

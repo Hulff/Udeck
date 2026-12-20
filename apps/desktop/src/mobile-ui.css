@@ -19,21 +19,22 @@
 }
 
 .mobile-lib-collapsible {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition: grid-template-rows 200ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease;
-  opacity: 1;
-}
-
-.mobile-lib-collapsible.is-collapsed {
-  grid-template-rows: 0fr;
-  opacity: 0;
-  pointer-events: none;
+  display: block;
 }
 
 .mobile-lib-collapsible-inner {
-  overflow: hidden;
+  overflow: visible;
   min-height: 0;
+}
+
+.result-card.track-result,
+.result-info {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.result-card.track-result {
+  overflow-x: hidden;
 }
 
 .no-scrollbar {

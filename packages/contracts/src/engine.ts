@@ -95,6 +95,7 @@ export interface UdeckEngine {
   deleteModel(): Promise<ModelStatus>;
   unloadModel(): Promise<void>;
   updateYtdlp(): Promise<CommandStepLog>;
+  getYtdlpVersion?(): Promise<string>;
   listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse>;
   createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession>;
   getChat(id: string): Promise<ChatDetail | null>;

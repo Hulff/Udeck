@@ -193,7 +193,7 @@ class SafStorage(private val context: Context) {
         retriever.setDataSource(context, uri)
     }
 
-    fun extractMetadata(fileUriString: String): SafTrackMetadata {
+    fun extractMetadata(fileUriString: String, coverCachePath: String? = null): SafTrackMetadata {
         val retriever = MediaMetadataRetriever()
         return try {
             setRetrieverDataSource(retriever, fileUriString)
@@ -210,6 +210,15 @@ class SafStorage(private val context: Context) {
             val bitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
             val picBytes = runCatching { retriever.embeddedPicture }.getOrNull()
             val hasCover = picBytes != null && picBytes.isNotEmpty()
+            if (hasCover && !coverCachePath.isNullOrBlank()) {
+                runCatching {
+                    val outFile = java.io.File(coverCachePath)
+                    outFile.parentFile?.mkdirs()
+                    outFile.writeBytes(picBytes!!)
+                }.onFailure { err ->
+                    Log.w("UdeckSaf", "Failed to write cover cache to $coverCachePath: ${err.message}")
+                }
+            }
             Log.d("UdeckSaf", "extractMetadata uri=$fileUriString hasCover=$hasCover picBytes=${picBytes?.size ?: 0}")
             SafTrackMetadata(
                 title = title,
