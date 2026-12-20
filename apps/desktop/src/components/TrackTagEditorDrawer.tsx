@@ -475,7 +475,20 @@ export function TrackTagEditorDrawer({
                 setNewCoverDimensions(null);
                 setSubmitError(null);
                 try {
-                  const result = await suggestMusicBrainzMetadata(single.id);
+                  const timeoutPromise = new Promise<never>((_, reject) => {
+                    window.setTimeout(() => reject(new Error("Tempo esgotado ao consultar o MusicBrainz.")), 20_000);
+                  });
+                  const result = await Promise.race([
+                    (suggestMusicBrainzMetadata as (
+                      id: string,
+                      overrides?: { title?: string; artist?: string; album?: string },
+                    ) => Promise<MusicBrainzMetadataSuggestion>)(single.id, {
+                      title: title.trim() || undefined,
+                      artist: artist.trim() || undefined,
+                      album: album.trim() || undefined,
+                    }),
+                    timeoutPromise,
+                  ]);
                   setMusicBrainzSuggestion(result);
                   const changes = getMusicBrainzFieldChanges(result);
                   setMusicBrainzSelected(Object.fromEntries(changes.map(({ key, before }) => [

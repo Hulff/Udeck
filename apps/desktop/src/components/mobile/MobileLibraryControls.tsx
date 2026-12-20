@@ -3,7 +3,6 @@ import {
   Album,
   ArrowUpDown,
   CheckSquare,
-  Disc3,
   LayoutGrid,
   List,
   ListPlus,
@@ -18,7 +17,7 @@ import {
 } from "lucide-react";
 import { cn } from "../../lib/cn";
 
-export type MobileLibraryViewMode = "list" | "albums" | "crate" | "grid";
+export type MobileLibraryViewMode = "list" | "albums" | "grid";
 
 export interface MobileLibraryControlsProps {
   searchDraft: string;
@@ -132,7 +131,6 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
           [
             { id: "list", label: "Lista", icon: List },
             { id: "albums", label: "Álbuns", icon: Album },
-            { id: "crate", label: "Caixa", icon: Disc3 },
             { id: "grid", label: "Grade", icon: LayoutGrid },
           ] as const
         ).map((opt) => {

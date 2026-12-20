@@ -50,7 +50,6 @@ import { CoverImage } from "./CoverImage";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
-import { MobileCrateView } from "./mobile/MobileCrateView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
 import { MobileSheet } from "./mobile/MobileSheet";
 import { MobileTrackRow } from "./mobile/MobileTrackRow";
@@ -219,9 +218,9 @@ export function LibraryViewImpl({
   onEnqueueTracks,
   onNavigateNewDownload,
   activeTrackId = null,
-  isPlaying = false,
-  onTogglePlayPause,
-  onOpenFullPlayer,
+  isPlaying: _isPlaying = false,
+  onTogglePlayPause: _onTogglePlayPause,
+  onOpenFullPlayer: _onOpenFullPlayer,
   onScrollActivity,
 }: LibraryViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>(() => loadPersistedLibraryFilters());
@@ -248,7 +247,6 @@ export function LibraryViewImpl({
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
-  const [mobileCrateMode, setMobileCrateMode] = useState<boolean>(false);
   const [mobileSelectionMode, setMobileSelectionMode] = useState<boolean>(false);
   const isMobile = useIsMobile();
   const { isFavorite, toggleFavorite } = useFavorites();
@@ -321,7 +319,7 @@ export function LibraryViewImpl({
 
   // Close popover on Escape (returning focus to Filtros button) or outside click.
   useEffect(() => {
-    if (!popoverOpen) return;
+    if (!popoverOpen || isMobile) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -343,7 +341,7 @@ export function LibraryViewImpl({
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onPointerDown);
     };
-  }, [popoverOpen]);
+  }, [popoverOpen, isMobile]);
 
   const clearAllFilters = () => {
     setSearchDraft("");
@@ -1245,20 +1243,10 @@ export function LibraryViewImpl({
                   : "Duração"
           }
           onOpenSort={() => setSortSheetOpen(true)}
-          viewMode={
-            viewMode === "albums" && mobileCrateMode
-              ? "crate"
-              : (viewMode as MobileLibraryViewMode)
-          }
+          viewMode={viewMode as MobileLibraryViewMode}
           onViewModeChange={(next) => {
             setControlsCollapsed(false);
-            if (next === "crate") {
-              setMobileCrateMode(true);
-              onViewModeChange?.("albums");
-            } else {
-              setMobileCrateMode(false);
-              onViewModeChange?.(next);
-            }
+            onViewModeChange?.(next);
           }}
           incompleteCount={incompleteCount}
           onClickIncompleteTags={() => {
@@ -1667,23 +1655,7 @@ export function LibraryViewImpl({
           </div>
         )}
 
-        {result.items.length > 0 && viewMode === "albums" && isMobile && mobileCrateMode && (
-          <MobileCrateView
-            tracks={result.items}
-            activeTrackId={activeTrackId}
-            isPlaying={isPlaying}
-            isFavorite={isFavorite}
-            onToggleFavorite={toggleFavorite}
-            onPlayTrack={handlePlaySingleTrack}
-            onTogglePlayPause={onTogglePlayPause}
-            onEnqueueTrack={(t) => onEnqueueTracks?.([t.id], "end")}
-            onOpenActions={handleOpenTrackActions}
-            onOpenFullPlayer={onOpenFullPlayer}
-            onNearEnd={loadMore}
-          />
-        )}
-
-        {result.items.length > 0 && viewMode === "albums" && isMobile && !mobileCrateMode && (
+        {result.items.length > 0 && viewMode === "albums" && isMobile && (
           <MobileAlbumsView
             tracks={result.items}
             activeTrackId={activeTrackId}
@@ -1694,6 +1666,7 @@ export function LibraryViewImpl({
             onEnqueueTracks={onEnqueueTracks}
             onOpenActions={handleOpenTrackActions}
             onEditTracks={(ts) => setEditingTracks(ts)}
+            onRefreshLibrary={() => void reload()}
           />
         )}
 
@@ -1827,7 +1800,8 @@ export function LibraryViewImpl({
                     <button
                       type="button"
                       className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         onEnqueueTracks([actionTrack.id], "next");
                         setActionTrack(null);
                       }}
@@ -1838,7 +1812,8 @@ export function LibraryViewImpl({
                     <button
                       type="button"
                       className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         onEnqueueTracks([actionTrack.id], "end");
                         setActionTrack(null);
                       }}
@@ -1851,7 +1826,8 @@ export function LibraryViewImpl({
                 <button
                   type="button"
                   className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     toggleFavorite(actionTrack.id);
                     setActionTrack(null);
                   }}
@@ -1866,7 +1842,8 @@ export function LibraryViewImpl({
                 <button
                   type="button"
                   className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     const target = actionTrack;
                     setActionTrack(null);
                     setEditingTracks([target]);
@@ -1879,7 +1856,8 @@ export function LibraryViewImpl({
                   <button
                     type="button"
                     className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       const target = actionTrack;
                       setActionTrack(null);
                       onReplaceTrack(target);
@@ -1893,7 +1871,8 @@ export function LibraryViewImpl({
                   <button
                     type="button"
                     className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       const target = actionTrack;
                       setActionTrack(null);
                       if (target.status === "missing") {

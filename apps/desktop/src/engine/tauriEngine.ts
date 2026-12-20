@@ -41,6 +41,72 @@ import type {
 import type { PrototypePlaybackEngine } from "../mockEngine";
 import { getRuntimeCapabilities, isTauriRuntime, tauriInvoke, tauriListen } from "../lib/tauriBridge";
 
+function formatTrackLabel(rec: Record<string, unknown>): string | null {
+  const title = typeof rec.title === "string" ? rec.title.trim() : "";
+  const artist = typeof rec.artist === "string" ? rec.artist.trim() : "";
+  if (artist && title) return `${artist} - ${title}`;
+  if (title) return title;
+  return null;
+}
+
+function mapActivityEntry(raw: Record<string, unknown>): ActivityLogEntry {
+  let targets: string[] = Array.isArray(raw.targets)
+    ? raw.targets.map((v) => String(v))
+    : [];
+
+  if (targets.length === 0 && typeof raw.targets_json === "string") {
+    try {
+      const parsed = JSON.parse(raw.targets_json);
+      if (Array.isArray(parsed)) {
+        targets = parsed.map((v) => String(v));
+      }
+    } catch {
+      // ignore malformed targets_json
+    }
+  }
+
+  if (typeof raw.before_state_json === "string" && raw.before_state_json.trim()) {
+    try {
+      const before = JSON.parse(raw.before_state_json);
+      const labels: string[] = [];
+      if (Array.isArray(before)) {
+        for (const item of before) {
+          if (item && typeof item === "object") {
+            const obj = item as Record<string, unknown>;
+            const tr =
+              obj.track && typeof obj.track === "object"
+                ? (obj.track as Record<string, unknown>)
+                : obj;
+            const label = formatTrackLabel(tr);
+            if (label) labels.push(label);
+          }
+        }
+      } else if (before && typeof before === "object") {
+        const label = formatTrackLabel(before as Record<string, unknown>);
+        if (label) labels.push(label);
+      }
+      if (labels.length > 0) {
+        targets = labels;
+      }
+    } catch {
+      // keep targets_json fallback
+    }
+  }
+
+  return {
+    id: String(raw.id ?? ""),
+    action: (raw.action as ActivityLogEntry["action"]) ?? "move_to_trash",
+    targets,
+    before_state:
+      raw.before_state && typeof raw.before_state === "object"
+        ? (raw.before_state as Record<string, unknown>)
+        : {},
+    created_at: (raw.created_at as number | string) ?? 0,
+    expires_at: (raw.expires_at as number | string) ?? 0,
+    undone: Boolean(raw.undone),
+  };
+}
+
 function mapTrackWithCover(raw: Record<string, unknown>): Track {
   const id = String(raw.id ?? "");
   const hasCover = Boolean(raw.has_cover ?? raw.hasCover ?? false);
@@ -347,12 +413,16 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           q: filters?.q,
           artists: filters?.artists,
           albums: filters?.albums,
+          genres: filters?.genres,
+          labels: filters?.labels,
           formats: filters?.formats,
           status: filters?.status,
           addedFrom: filters?.addedFrom,
           addedTo: filters?.addedTo,
           durationMin: filters?.durationMin,
           durationMax: filters?.durationMax,
+          yearMin: filters?.yearMin,
+          yearMax: filters?.yearMax,
           sort: filters?.sort,
           order: filters?.order,
           limit: options?.limit,
@@ -368,12 +438,16 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           q: filters?.q,
           artists: filters?.artists,
           albums: filters?.albums,
+          genres: filters?.genres,
+          labels: filters?.labels,
           formats: filters?.formats,
           status: filters?.status,
           addedFrom: filters?.addedFrom,
           addedTo: filters?.addedTo,
           durationMin: filters?.durationMin,
           durationMax: filters?.durationMax,
+          yearMin: filters?.yearMin,
+          yearMax: filters?.yearMax,
           sort: filters?.sort,
           order: filters?.order,
         },
@@ -411,7 +485,8 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async executeTrashTracks(planId: string) {
-      return tauriInvoke<ActivityLogEntry>("trash_execute", { planId });
+      const raw = await tauriInvoke<Record<string, unknown>>("trash_execute", { planId });
+      return mapActivityEntry(raw);
     },
 
     async listDuplicates(): Promise<DuplicateGroup[]> {
@@ -460,12 +535,16 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return tauriInvoke<ActivityLogEntry>("duplicates_apply", { planId });
     },
 
-    listActivity() {
-      return tauriInvoke<ActivityLogEntry[]>("activity_list");
+    async listActivity() {
+      const rows = await tauriInvoke<Array<Record<string, unknown>>>("activity_list");
+      return (Array.isArray(rows) ? rows : []).map(mapActivityEntry);
     },
 
-    undoActivity(activityId?: string) {
-      return tauriInvoke<ActivityLogEntry>("activity_undo", { activityId: activityId ?? null });
+    async undoActivity(activityId?: string) {
+      const raw = await tauriInvoke<Record<string, unknown>>("activity_undo", {
+        activityId: activityId ?? null,
+      });
+      return mapActivityEntry(raw);
     },
 
     async clearActivity() {
@@ -710,9 +789,15 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return mapTrackWithCover(updated);
     },
 
-    async suggestMusicBrainzMetadata(id: string): Promise<MusicBrainzMetadataSuggestion> {
+    async suggestMusicBrainzMetadata(
+      id: string,
+      overrides?: { title?: string; artist?: string; album?: string },
+    ): Promise<MusicBrainzMetadataSuggestion> {
       return tauriInvoke<MusicBrainzMetadataSuggestion>("suggest_musicbrainz_metadata", {
         trackId: id,
+        title: overrides?.title ?? null,
+        artist: overrides?.artist ?? null,
+        album: overrides?.album ?? null,
       });
     },
 

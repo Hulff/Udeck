@@ -1388,7 +1388,7 @@ html {
   position: fixed;
   inset: 0;
   background: #0009;
-  z-index: 10;
+  z-index: 90;
   display: grid;
   place-items: center;
   padding: 20px;

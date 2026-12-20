@@ -269,11 +269,11 @@ export const PlayerPod = memo(function PlayerPod({
               className="flex min-w-0 flex-1 items-center gap-3 text-left"
               aria-label="Expandir player"
             >
-              <span className="grid h-[44px] w-[44px] shrink-0 place-items-center overflow-hidden rounded-[10px] border border-border bg-bg">
+              <span className="relative grid h-[44px] w-[44px] shrink-0 place-items-center overflow-hidden rounded-[10px] border border-border bg-bg">
                 <CoverImage
                   src={coverRef}
                   alt=""
-                  className="h-full w-full object-cover"
+                  className="absolute inset-0 h-full w-full object-cover"
                   fallback={<Disc3 size={18} className="text-text-muted" aria-hidden="true" />}
                 />
               </span>
@@ -362,13 +362,13 @@ export const PlayerPod = memo(function PlayerPod({
         >
           <PodProgressRing fallbackDurationSec={durationSec} />
           <span
-            className="mobile-vinyl-spin grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full bg-surface-raised"
+            className="mobile-vinyl-spin relative grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full bg-surface-raised"
             style={{ animationPlayState: isPlaying ? "running" : "paused" }}
           >
             <CoverImage
               src={coverRef}
               alt=""
-              className="h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover"
               fallback={<Disc3 size={20} className="text-text-muted" aria-hidden="true" />}
             />
           </span>

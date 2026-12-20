@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { cn } from "../lib/cn";
+import { logCoverDiag } from "../lib/debugDiag";
 import {
   getCachedCoverObjectUrl,
   loadCoverObjectUrl,
@@ -19,11 +21,48 @@ interface AuthLoadState {
   status: "loading" | "ready" | "error";
 }
 
-let coverDiagCount = 0;
-function logCoverDiag(event: "load" | "error", src: string) {
-  if (coverDiagCount >= 3) return;
-  coverDiagCount += 1;
-  console.debug(`[CoverImage:${event}]`, { src });
+const letterboxScaleCache = new Map<string, number>();
+
+function detectLetterboxScale(img: HTMLImageElement, cacheKey: string): number {
+  const cached = letterboxScaleCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  if (typeof document === "undefined") return 1;
+  try {
+    const size = 32;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return 1;
+    ctx.drawImage(img, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+
+    const isDarkRow = (y: number) => {
+      for (let x = 2; x < size - 2; x += 2) {
+        const idx = (y * size + x) * 4;
+        if (data[idx] > 22 || data[idx + 1] > 22 || data[idx + 2] > 22) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    let topBars = 0;
+    while (topBars < 10 && isDarkRow(topBars)) topBars += 1;
+    let bottomBars = 0;
+    while (bottomBars < 10 && isDarkRow(size - 1 - bottomBars)) bottomBars += 1;
+
+    const minBar = Math.min(topBars, bottomBars);
+    const scale =
+      topBars >= 2 && bottomBars >= 2 && topBars + bottomBars <= 16
+        ? Math.min(1.65, Number((size / (size - 2 * minBar) + 0.05).toFixed(3)))
+        : 1;
+    letterboxScaleCache.set(cacheKey, scale);
+    return scale;
+  } catch {
+    letterboxScaleCache.set(cacheKey, 1);
+    return 1;
+  }
 }
 
 /** Render cover artwork safely, fetching authenticated loopback covers as cached `blob:` URLs and falling back cleanly on error. */
@@ -32,6 +71,9 @@ export function CoverImage({ src, alt = "", className, fallback }: CoverImagePro
   const requiresAuth = safeSrc ? needsAuthenticatedCoverFetch(safeSrc) : false;
 
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [zoomScale, setZoomScale] = useState<number>(() =>
+    safeSrc ? (letterboxScaleCache.get(safeSrc) ?? 1) : 1,
+  );
   const [authState, setAuthState] = useState<AuthLoadState | null>(() => {
     if (!safeSrc || !requiresAuth) return null;
     const cached = getCachedCoverObjectUrl(safeSrc);
@@ -85,10 +127,22 @@ export function CoverImage({ src, alt = "", className, fallback }: CoverImagePro
     <img
       src={displaySrc}
       alt={alt}
-      className={className}
-      onLoad={() => logCoverDiag("load", safeSrc)}
+      crossOrigin="anonymous"
+      className={cn("block h-full w-full min-h-full min-w-full object-cover object-center", className)}
+      style={{
+        objectFit: "cover",
+        objectPosition: "center",
+        transform: zoomScale > 1 ? `scale(${zoomScale})` : undefined,
+      }}
+      onLoad={(e) => {
+        logCoverDiag("load", displaySrc);
+        if (safeSrc) {
+          const detected = detectLetterboxScale(e.currentTarget, safeSrc);
+          if (detected !== zoomScale) setZoomScale(detected);
+        }
+      }}
       onError={() => {
-        logCoverDiag("error", safeSrc);
+        logCoverDiag("error", displaySrc);
         setFailedSrc(safeSrc);
       }}
     />

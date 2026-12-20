@@ -258,7 +258,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
           <CoverImage
             src={track.coverRef}
             alt=""
-            className="h-full w-full object-cover"
+            className="absolute inset-0 h-full w-full object-cover"
             fallback={
               isMissing ? (
                 <TriangleAlert size={18} className="text-text-muted" aria-hidden="true" />

@@ -1,11 +1,81 @@
 import { memo, useMemo, useRef, useState } from "react";
-import type { Track } from "@udeck/contracts";
-import { Check, CheckSquare, Disc3, ListPlus, MoreVertical, Pencil, Play, X } from "lucide-react";
+import type { AlbumCandidate, AlbumTrackItem, Track } from "@udeck/contracts";
+import { Check, CheckSquare, Disc3, ListPlus, Loader2, MoreVertical, Pencil, Play, Search, X } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { groupTracksByAlbum, type AlbumGroup } from "../../lib/libraryViews";
 import { formatClock } from "../../lib/media";
+import { notify } from "../../lib/notify";
+import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
 import { CoverImage } from "../CoverImage";
 import { MobileSheet } from "./MobileSheet";
+
+const VIDEO_AFFIX_RE =
+  /\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|visualizer|visualiser|lyric\s*video|lyrics)?|lyric\s*video|lyrics|audio(?:\s*only)?|visualizer|visualiser|video|mv|hd|4k|1080p|hq|clipe\s*oficial|video\s*oficial|letra|mp3_\d+k?|m4a_\d+k?|explicit|clean|remaster(?:ed)?(?:\s*\d{4})?|(?:feat\.?|ft\.?|prod\.?)\s+[^\)\]]+)[\)\]]|\s*[\|｜]\s*.*$|\s*-yt\.savetube\.me\b|\s+(?:official\s*(?:music\s*)?(?:audio|video|visualizer|visualiser|lyric\s*video)|lyric\s*video|visualizer|visualiser)\b|\s+(?:feat\.?|ft\.?)\s+[^-|]+$/gi;
+
+function stripVideoAffixes(raw: string): string {
+  return raw.replace(VIDEO_AFFIX_RE, " ").replace(/\s+/g, " ").trim();
+}
+
+function normalizeMatchText(raw: string): string {
+  return stripVideoAffixes(raw)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchAlbumTrack(localTitle: string, items: AlbumTrackItem[]): AlbumTrackItem | undefined {
+  const normLocal = normalizeMatchText(localTitle);
+  if (!normLocal) return undefined;
+
+  for (const item of items) {
+    if (normalizeMatchText(item.title) === normLocal) return item;
+  }
+
+  if (normLocal.length >= 3) {
+    for (const item of items) {
+      const normItem = normalizeMatchText(item.title);
+      if (normItem.length >= 3 && (normItem.includes(normLocal) || normLocal.includes(normItem))) {
+        return item;
+      }
+    }
+  }
+
+  const localTokens = new Set(normLocal.split(" ").filter((t) => t.length >= 2));
+  if (localTokens.size > 0) {
+    let bestItem: AlbumTrackItem | undefined;
+    let bestScore = 0;
+    for (const item of items) {
+      const itemTokens = new Set(
+        normalizeMatchText(item.title)
+          .split(" ")
+          .filter((t) => t.length >= 2),
+      );
+      if (itemTokens.size === 0) continue;
+      let overlap = 0;
+      for (const tok of localTokens) {
+        if (itemTokens.has(tok)) overlap += 1;
+      }
+      const minLen = Math.min(localTokens.size, itemTokens.size);
+      const ratio = overlap / minLen;
+      if (ratio >= 0.6 && ratio > bestScore) {
+        bestScore = ratio;
+        bestItem = item;
+      }
+    }
+    if (bestItem) return bestItem;
+  }
+
+  return undefined;
+}
+
+type MbAlbumCandidate = AlbumCandidate & { release_group_id?: string; id?: string };
+
+function getCandidateReleaseGroupId(cand: MbAlbumCandidate): string {
+  return (cand.release_group_id || cand.id || "").trim();
+}
 
 export interface MobileAlbumsViewProps {
   tracks: Track[];
@@ -17,6 +87,7 @@ export interface MobileAlbumsViewProps {
   onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
   onOpenActions: (track: Track) => void;
   onEditTracks?: (tracks: Track[]) => void;
+  onRefreshLibrary?: () => void;
 }
 
 export const MobileAlbumsView = memo(function MobileAlbumsView({
@@ -29,13 +100,23 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
   onEnqueueTracks,
   onOpenActions,
   onEditTracks,
+  onRefreshLibrary,
 }: MobileAlbumsViewProps) {
   const groups = useMemo(() => groupTracksByAlbum(tracks), [tracks]);
   const [openAlbumKey, setOpenAlbumKey] = useState<string | null>(null);
   const [sheetSelectionMode, setSheetSelectionMode] = useState(false);
   const [sheetSelectedIds, setSheetSelectedIds] = useState<string[]>([]);
+  const [mbOpen, setMbOpen] = useState(false);
+  const [mbBusy, setMbBusy] = useState(false);
+  const [mbApplying, setMbApplying] = useState(false);
+  const [mbError, setMbError] = useState<string | null>(null);
+  const [mbCandidates, setMbCandidates] = useState<MbAlbumCandidate[]>([]);
+  const [mbSelectedCand, setMbSelectedCand] = useState<MbAlbumCandidate | null>(null);
+  const [mbTracks, setMbTracks] = useState<AlbumTrackItem[]>([]);
+  const [mbUpdateTitles, setMbUpdateTitles] = useState(true);
   const longPressTimerRef = useRef<number | null>(null);
   const didLongPressRef = useRef(false);
+  const closedAtRef = useRef(0);
 
   const selectedSet = useMemo(() => new Set(selectedTrackIds), [selectedTrackIds]);
   const sheetSelectedSet = useMemo(() => new Set(sheetSelectedIds), [sheetSelectedIds]);
@@ -75,9 +156,108 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
   };
 
   const closeAlbumSheet = () => {
+    closedAtRef.current = Date.now();
     setOpenAlbumKey(null);
     setSheetSelectionMode(false);
     setSheetSelectedIds([]);
+    setMbOpen(false);
+    setMbError(null);
+    setMbCandidates([]);
+    setMbSelectedCand(null);
+    setMbTracks([]);
+    setMbUpdateTitles(true);
+  };
+
+  const runAlbumSearch = async (album: AlbumGroup) => {
+    if (!isTauriRuntime()) {
+      setMbError("Busca do MusicBrainz disponível apenas no app.");
+      return;
+    }
+    setMbOpen(true);
+    setMbBusy(true);
+    setMbError(null);
+    setMbCandidates([]);
+    setMbSelectedCand(null);
+    setMbTracks([]);
+    try {
+      const artistParam =
+        album.artist && album.artist !== "Vários artistas" && album.artist !== "Artista desconhecido"
+          ? album.artist
+          : null;
+      const results = await tauriInvoke<MbAlbumCandidate[]>("albums_search", {
+        album: album.title,
+        artist: artistParam,
+        limit: 6,
+      });
+      setMbCandidates(Array.isArray(results) ? results : []);
+      if (!results || results.length === 0) {
+        setMbError("Nenhum álbum correspondente encontrado no MusicBrainz.");
+      }
+    } catch (err) {
+      setMbError(err instanceof Error ? err.message : "Erro ao buscar álbum no MusicBrainz.");
+    } finally {
+      setMbBusy(false);
+    }
+  };
+
+  const loadCandidateTracks = async (cand: MbAlbumCandidate) => {
+    const rgId = getCandidateReleaseGroupId(cand);
+    if (!rgId) {
+      setMbError("Álbum sem releaseGroupId válido.");
+      return;
+    }
+    setMbBusy(true);
+    setMbError(null);
+    setMbSelectedCand(cand);
+    setMbTracks([]);
+    try {
+      const items = await tauriInvoke<AlbumTrackItem[]>("album_tracks", {
+        releaseGroupId: rgId,
+      });
+      setMbTracks(Array.isArray(items) ? items : []);
+    } catch (err) {
+      setMbError(err instanceof Error ? err.message : "Erro ao carregar faixas do álbum.");
+    } finally {
+      setMbBusy(false);
+    }
+  };
+
+  const applyCandidateToAlbum = async (album: AlbumGroup, cand: MbAlbumCandidate, items: AlbumTrackItem[]) => {
+    setMbApplying(true);
+    setMbError(null);
+    const parsedYear = cand.first_release_date
+      ? Number.parseInt(cand.first_release_date.slice(0, 4), 10)
+      : NaN;
+    const yearVal = Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100 ? parsedYear : null;
+
+    let updatedCount = 0;
+    try {
+      for (const tr of album.tracks) {
+        const matched = matchAlbumTrack(tr.title, items);
+        const patch: Record<string, unknown> = {
+          album: cand.title || album.title,
+        };
+        if (cand.artist) patch.albumArtist = cand.artist;
+        if (yearVal !== null) patch.year = yearVal;
+        if (matched && matched.position > 0) patch.trackNumber = matched.position;
+        if (mbUpdateTitles && matched?.title?.trim()) patch.title = matched.title.trim();
+        await tauriInvoke("track_update_tags", {
+          trackId: tr.id,
+          patch,
+        });
+        updatedCount += 1;
+      }
+      notify.success({
+        title: "Álbum atualizado",
+        description: `${updatedCount} faixa(s) atualizada(s) com dados de "${cand.title}".`,
+      });
+      setMbOpen(false);
+      onRefreshLibrary?.();
+    } catch (err) {
+      setMbError(err instanceof Error ? err.message : "Falha ao aplicar tags do álbum.");
+    } finally {
+      setMbApplying(false);
+    }
   };
 
   return (
@@ -118,6 +298,9 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   didLongPressRef.current = false;
                   return;
                 }
+                if (Date.now() - closedAtRef.current < 350) {
+                  return;
+                }
                 if (isGridSelecting) {
                   toggleAlbumSelection(group);
                 } else {
@@ -140,7 +323,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                 <CoverImage
                   src={group.coverRef}
                   alt={group.title}
-                  className="h-full w-full object-cover"
+                  className="absolute inset-0 h-full w-full object-cover"
                   fallback={
                     <div className="grid h-full w-full place-items-center text-text-muted">
                       <Disc3 size={28} aria-hidden="true" />
@@ -284,7 +467,10 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   <button
                     type="button"
                     className="primary-button inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 px-4 text-[13px]"
-                    onClick={() => onPlayTracks(activeAlbum.playableTrackIds, 0)}
+                    onClick={() => {
+                      onPlayTracks(activeAlbum.playableTrackIds, 0);
+                      closeAlbumSheet();
+                    }}
                   >
                     <Play size={16} aria-hidden="true" />
                     <span>Tocar álbum</span>
@@ -294,7 +480,10 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   <button
                     type="button"
                     className="secondary-button inline-flex min-h-[44px] items-center justify-center gap-1.5 px-3.5 text-[13px]"
-                    onClick={() => onEnqueueTracks(activeAlbum.playableTrackIds, "end")}
+                    onClick={() => {
+                      onEnqueueTracks(activeAlbum.playableTrackIds, "end");
+                      closeAlbumSheet();
+                    }}
                   >
                     <ListPlus size={16} aria-hidden="true" />
                     <span>Adicionar à fila</span>
@@ -314,6 +503,17 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                     <span>Editar álbum</span>
                   </button>
                 )}
+                {!activeAlbum.isNoAlbum && (
+                  <button
+                    type="button"
+                    disabled={mbBusy || mbApplying}
+                    className="secondary-button inline-flex min-h-[44px] items-center justify-center gap-1.5 px-3.5 text-[13px] disabled:opacity-45"
+                    onClick={() => void runAlbumSearch(activeAlbum)}
+                  >
+                    <Search size={15} aria-hidden="true" />
+                    <span>MusicBrainz</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="secondary-button inline-flex min-h-[44px] items-center justify-center gap-1.5 px-3 text-[13px]"
@@ -322,6 +522,157 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   <CheckSquare size={15} aria-hidden="true" />
                   <span>Selecionar</span>
                 </button>
+              </div>
+            )}
+
+            {mbOpen && !activeAlbum.isNoAlbum && (
+              <div className="flex flex-col gap-2.5 rounded-[12px] border border-border bg-bg p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-text">
+                    Buscar álbum no MusicBrainz
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMbOpen(false)}
+                    className="inline-grid h-[28px] w-[28px] place-items-center rounded-[8px] text-text-muted hover:bg-surface-raised"
+                    aria-label="Fechar busca MusicBrainz"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {mbBusy && (
+                  <div className="flex items-center gap-2 text-[12px] text-text-muted">
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                    <span>Consultando MusicBrainz…</span>
+                  </div>
+                )}
+
+                {mbError && <p className="m-0 text-[12px] text-red-400">{mbError}</p>}
+
+                {!mbBusy && !mbSelectedCand && mbCandidates.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    {mbCandidates.map((cand, idx) => (
+                      <button
+                        key={getCandidateReleaseGroupId(cand) || `mb-cand-${idx}`}
+                        type="button"
+                        onClick={() => void loadCandidateTracks(cand)}
+                        className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface px-3 py-2 text-left hover:bg-surface-raised"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-medium text-text">{cand.title}</div>
+                          <div className="truncate text-[11.5px] text-text-muted">
+                            {[cand.artist, cand.first_release_date?.slice(0, 4), cand.primary_type]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {!mbBusy && mbSelectedCand && (() => {
+                  const parsedYear = mbSelectedCand.first_release_date
+                    ? Number.parseInt(mbSelectedCand.first_release_date.slice(0, 4), 10)
+                    : NaN;
+                  const nextYear = Number.isInteger(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100 ? parsedYear : null;
+                  const trackDiffs = activeAlbum.tracks.map((tr) => {
+                    const matched = matchAlbumTrack(tr.title, mbTracks);
+                    return {
+                      id: tr.id,
+                      title: tr.title,
+                      afterTitle: matched?.title?.trim() || null,
+                      beforeNum: tr.track_number ?? null,
+                      afterNum: matched && matched.position > 0 ? matched.position : null,
+                    };
+                  });
+                  return (
+                  <div className="flex flex-col gap-2">
+                    <div className="text-[12.5px] font-medium text-text">
+                      {mbSelectedCand.title} · {mbSelectedCand.artist}
+                      {nextYear ? ` (${nextYear})` : ""}
+                    </div>
+                    <label className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-[10px] border border-border bg-surface px-2.5 py-1.5 text-[12px] text-text">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
+                        checked={mbUpdateTitles}
+                        onChange={(e) => setMbUpdateTitles(e.target.checked)}
+                      />
+                      <span>Atualizar/corrigir nomes das faixas</span>
+                    </label>
+                    <div className="flex flex-col gap-1 rounded-[10px] border border-border bg-surface p-2 text-[11.5px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-text-muted">Álbum</span>
+                        <span className="truncate text-text">
+                          {activeAlbum.title} → <strong>{mbSelectedCand.title || activeAlbum.title}</strong>
+                        </span>
+                      </div>
+                      {mbSelectedCand.artist && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-text-muted">Artista</span>
+                          <span className="truncate text-text">
+                            {activeAlbum.artist || "—"} → <strong>{mbSelectedCand.artist}</strong>
+                          </span>
+                        </div>
+                      )}
+                      {nextYear !== null && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-text-muted">Ano</span>
+                          <span className="tabular-nums text-text">
+                            {activeAlbum.year ?? "—"} → <strong>{nextYear}</strong>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="max-h-[140px] overflow-y-auto rounded-[10px] border border-border bg-surface p-2 text-[11px]">
+                      {trackDiffs.map((td) => {
+                        const titleChanged = Boolean(mbUpdateTitles && td.afterTitle && td.afterTitle !== td.title);
+                        return (
+                          <div key={td.id} className="flex flex-col gap-0.5 py-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 flex-1 truncate text-text">{td.title}</span>
+                              <span className="shrink-0 tabular-nums text-text-muted">
+                                {td.beforeNum ?? "—"} →{" "}
+                                <strong className={td.afterNum ? "text-accent" : "text-text-muted"}>
+                                  {td.afterNum ?? "sem match"}
+                                </strong>
+                              </span>
+                            </div>
+                            {titleChanged && (
+                              <div className="truncate pl-2 text-[10.5px] text-text-muted">
+                                → <strong className="text-accent">{td.afterTitle}</strong>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={mbApplying}
+                        onClick={() => void applyCandidateToAlbum(activeAlbum, mbSelectedCand, mbTracks)}
+                        className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-3 text-[12.5px] font-semibold text-on-accent disabled:opacity-45"
+                      >
+                        {mbApplying ? "Aplicando…" : "Aplicar ao álbum"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mbApplying}
+                        onClick={() => {
+                          setMbSelectedCand(null);
+                          setMbTracks([]);
+                        }}
+                        className="inline-flex min-h-[40px] items-center justify-center rounded-[10px] border border-border bg-surface px-3 text-[12.5px] text-text"
+                      >
+                        Voltar
+                      </button>
+                    </div>
+                  </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -348,6 +699,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                         } else {
                           onPlayTracks([track.id], 0);
                         }
+                        closeAlbumSheet();
                       }}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-50"
                     >

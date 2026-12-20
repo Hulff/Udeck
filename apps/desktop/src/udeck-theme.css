@@ -730,6 +730,8 @@
   border-radius: 20px;
   overflow: hidden;
   margin-top: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .results-panel .result-list {
@@ -823,20 +825,32 @@
 }
 
 .track-result .result-info,
-.results-panel .result-info {
+.results-panel .result-info,
+.album-opt .result-info {
   flex: 1 1 0%;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
 }
 
 .track-result .result-title,
 .album-opt .result-title {
+  display: block;
+  width: 100%;
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text);
+  max-width: 100%;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.track-result .result-title::-webkit-scrollbar,
+.album-opt .result-title::-webkit-scrollbar {
+  display: none;
 }
 
 .track-result .result-meta,
@@ -846,8 +860,20 @@
   color: var(--color-text-muted);
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   gap: 6px;
+}
+
+.track-result .result-meta::-webkit-scrollbar,
+.album-opt .result-meta::-webkit-scrollbar {
+  display: none;
 }
 
 .result-actions {
@@ -1054,6 +1080,8 @@
   align-items: center;
   gap: 14px;
   padding: 13px 20px;
+  min-width: 0;
+  max-width: 100%;
   border-bottom: 1px solid rgb(255 255 255 / 5%);
   transition: background 0.15s ease;
 }

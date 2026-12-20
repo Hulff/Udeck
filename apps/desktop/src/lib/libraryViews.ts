@@ -82,7 +82,6 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
     const rawAlbumArtist = stripTopicSuffix(
       (track.albumArtist || track.album_artist || "").trim(),
     );
-    const cleanArtist = rawAlbumArtist || rawArtist;
     const rawAlbum = (track.album || "").trim();
     const cleanAlbum = stripTopicSuffix(rawAlbum);
     const hasLegitAlbumSignals =
@@ -101,8 +100,7 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
       noAlbumTracks.push(track);
       continue;
     }
-    const artistKey = cleanArtist.toLowerCase();
-    const key = `${artistKey}::${cleanAlbum.toLowerCase()}`;
+    const key = cleanAlbum.toLowerCase();
     const existing = groups.get(key);
     if (existing) {
       existing.push(track);
@@ -115,10 +113,26 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
     const sortedTracks = [...rawTracks].sort(compareAlbumTracks);
     const first = sortedTracks[0];
     const title = isNoAlbum ? "Sem álbum" : stripTopicSuffix((first.album || "").trim());
-    const artist = isNoAlbum
-      ? ""
-      : stripTopicSuffix((first.albumArtist || first.album_artist || first.artist || "").trim()) ||
-        "Artista desconhecido";
+    let artist = "";
+    if (!isNoAlbum) {
+      const albumArtists = new Set<string>();
+      const trackArtists = new Set<string>();
+      for (const t of sortedTracks) {
+        const aa = stripTopicSuffix((t.albumArtist || t.album_artist || "").trim());
+        const ta = stripTopicSuffix((t.artist || "").trim());
+        if (aa) albumArtists.add(aa);
+        if (ta) trackArtists.add(ta);
+      }
+      if (albumArtists.size === 1) {
+        artist = Array.from(albumArtists)[0];
+      } else if (trackArtists.size === 1) {
+        artist = Array.from(trackArtists)[0];
+      } else if (trackArtists.size > 1 || albumArtists.size > 1) {
+        artist = "Vários artistas";
+      } else {
+        artist = "Artista desconhecido";
+      }
+    }
 
     let year: number | null = null;
     let coverRef: string | null = null;

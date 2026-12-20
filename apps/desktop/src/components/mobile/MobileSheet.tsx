@@ -27,12 +27,14 @@ export function MobileSheet({
   const [expanded, setExpanded] = useState(false);
   const [dragDeltaY, setDragDeltaY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
+  const didDragRef = useRef(false);
 
   useEffect(() => {
     if (!open) {
       setExpanded(false);
       setDragDeltaY(0);
       dragStartYRef.current = null;
+      didDragRef.current = false;
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -40,10 +42,15 @@ export function MobileSheet({
         onClose();
       }
     };
+    const onForceClose = () => {
+      onClose();
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("udeck:close-sheets", onForceClose);
     acquireOverlay();
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("udeck:close-sheets", onForceClose);
       releaseOverlay();
     };
   }, [open, onClose]);
@@ -54,11 +61,15 @@ export function MobileSheet({
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     dragStartYRef.current = e.clientY;
+    didDragRef.current = false;
   };
 
   const handleDragMove = (e: PointerEvent<HTMLDivElement>) => {
     if (dragStartYRef.current === null) return;
     const dy = e.clientY - dragStartYRef.current;
+    if (Math.abs(dy) > 6) {
+      didDragRef.current = true;
+    }
     setDragDeltaY(dy);
   };
 
@@ -74,7 +85,9 @@ export function MobileSheet({
       if (expanded) {
         setExpanded(false);
       } else {
-        onClose();
+        e.preventDefault();
+        e.stopPropagation();
+        window.setTimeout(onClose, 0);
       }
     }
   };
@@ -87,6 +100,8 @@ export function MobileSheet({
       role="presentation"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
+          e.preventDefault();
+          e.stopPropagation();
           onClose();
         }
       }}
@@ -96,6 +111,7 @@ export function MobileSheet({
         aria-modal="true"
         aria-label={title ?? "Opções"}
         data-testid={testId}
+        onClick={(e) => e.stopPropagation()}
         className="mobile-sheet flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text"
         style={{
           height: targetHeight,
@@ -111,7 +127,13 @@ export function MobileSheet({
           onPointerMove={handleDragMove}
           onPointerUp={handleDragEnd}
           onPointerCancel={handleDragEnd}
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => {
+            if (didDragRef.current) {
+              didDragRef.current = false;
+              return;
+            }
+            setExpanded((prev) => !prev);
+          }}
           role="button"
           tabIndex={0}
           aria-label={expanded ? "Reduzir altura" : "Expandir painel"}
@@ -137,7 +159,11 @@ export function MobileSheet({
                 type="button"
                 className="inline-grid h-[44px] w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
                 aria-label="Fechar"
-                onClick={onClose}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onClose();
+                }}
               >
                 <X size={18} aria-hidden="true" />
               </button>
