@@ -7,6 +7,7 @@ import { Toaster } from "./components/Toaster";
 import { notify } from "./lib/notify";
 import { createTauriEngine } from "./engine/tauriEngine";
 import { isTauriRuntime, type TauriApiConnection } from "./lib/tauriBridge";
+import { seedMockPreviewLibrary } from "./mockEngine";
 import "./styles.css";
 import "./udeck-theme.css";
 import "./player-view.css";
@@ -173,5 +174,8 @@ function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = f
 if (isTauriRuntime()) {
   renderApp(null, true);
 } else {
+  if (import.meta.env.DEV) {
+    seedMockPreviewLibrary(768);
+  }
   renderApp();
 }

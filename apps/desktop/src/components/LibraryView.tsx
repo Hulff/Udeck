@@ -23,8 +23,8 @@ import {
 import {
   ArrowUpDown,
   Check,
-  ChevronDown,
   Disc3,
+  Heart,
   Library,
   ListPlus,
   Music2,
@@ -43,21 +43,17 @@ import {
   getMissingTagFields,
   type LibraryViewMode,
 } from "../lib/libraryViews";
+import { useFavorites } from "../hooks/useFavorites";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { LIBRARY_PAGE_SIZE, usePaginatedLibrary } from "../hooks/usePaginatedLibrary";
 import { CoverImage } from "./CoverImage";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
+import { MobileCrateView } from "./mobile/MobileCrateView";
+import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
+import { MobileSheet } from "./mobile/MobileSheet";
 import { MobileTrackRow } from "./mobile/MobileTrackRow";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
-import {
-  Drawer,
-  DrawerContent,
-  DrawerDescription,
-  DrawerFooter,
-  DrawerHeader,
-  DrawerTitle,
-} from "./ui/drawer";
 
 const STORAGE_KEY = "udeck.library.filters.v1";
 
@@ -193,6 +189,9 @@ export interface LibraryViewProps {
   onNavigateNewDownload?: () => void;
   activeTrackId?: string | null;
   isPlaying?: boolean;
+  onTogglePlayPause?: () => void;
+  onOpenFullPlayer?: () => void;
+  onScrollActivity?: (scrolling: boolean) => void;
 }
 
 export function LibraryViewImpl({
@@ -219,7 +218,10 @@ export function LibraryViewImpl({
   onEnqueueTracks,
   onNavigateNewDownload,
   activeTrackId = null,
-  isPlaying: _isPlaying = false,
+  isPlaying = false,
+  onTogglePlayPause,
+  onOpenFullPlayer,
+  onScrollActivity,
 }: LibraryViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>(() => loadPersistedLibraryFilters());
   const [searchDraft, setSearchDraft] = useState<string>(() => loadPersistedLibraryFilters().q);
@@ -244,7 +246,11 @@ export function LibraryViewImpl({
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
+  const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
   const isMobile = useIsMobile();
+  const { isFavorite, toggleFavorite } = useFavorites();
+  const lastScrollTopRef = useRef(0);
+  const scrollIdleTimerRef = useRef<number | null>(null);
 
   const filterButtonRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -625,6 +631,44 @@ export function LibraryViewImpl({
       void loadMore();
     }
   }, [viewMode, hasMore, loadingMore, loading, lastVirtualListIndex, result.items.length, loadMore]);
+
+  useEffect(() => {
+    setControlsCollapsed(false);
+    lastScrollTopRef.current = 0;
+  }, [viewMode, isMobile]);
+
+  useEffect(() => {
+    if (!isMobile) return;
+    const el = scrollRegionRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const top = el.scrollTop;
+      const prev = lastScrollTopRef.current;
+      lastScrollTopRef.current = top;
+      if (top > 70 && top > prev + 4) {
+        setControlsCollapsed(true);
+      } else if (top < prev - 6 || top <= 30) {
+        setControlsCollapsed(false);
+      }
+      if (onScrollActivity) {
+        onScrollActivity(true);
+        if (scrollIdleTimerRef.current !== null) {
+          window.clearTimeout(scrollIdleTimerRef.current);
+        }
+        scrollIdleTimerRef.current = window.setTimeout(() => {
+          onScrollActivity(false);
+          scrollIdleTimerRef.current = null;
+        }, 240);
+      }
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (scrollIdleTimerRef.current !== null) {
+        window.clearTimeout(scrollIdleTimerRef.current);
+      }
+    };
+  }, [isMobile, onScrollActivity]);
 
   const incompleteCount = useMemo(() => {
     const facetIncomplete = result.facets.statuses.find((s) => s.value === "incomplete_tags")?.count;
@@ -1181,191 +1225,73 @@ export function LibraryViewImpl({
           </div>
         </>
       ) : (
-        <div className="mobile-library-top flex shrink-0 flex-col gap-2.5 px-3 pt-2" data-testid="mobile-library-top">
-          <input
-            type="search"
-            enterKeyHint="search"
-            value={searchDraft}
-            onChange={(e) => setSearchDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder="Buscar título, artista ou álbum"
-            aria-label="Buscar na biblioteca"
-            className="h-[44px] w-full rounded-[10px] border border-border bg-surface px-3 text-[14px] text-text placeholder:text-text-muted outline-none focus:border-accent"
-          />
-
-          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap py-0.5">
-            <button
-              ref={filterButtonRef}
-              type="button"
-              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium ${
-                activeGroupCount > 0
-                  ? "border-accent bg-surface-raised text-accent"
-                  : "border-border bg-surface text-text-muted"
-              }`}
-              onClick={() => setPopoverOpen(true)}
-            >
-              <SlidersHorizontal size={14} aria-hidden="true" />
-              <span>Filtros{activeGroupCount > 0 ? ` (${activeGroupCount})` : ""}</span>
-            </button>
-
-            <button
-              type="button"
-              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted"
-              onClick={() => setSortSheetOpen(true)}
-            >
-              <ArrowUpDown size={14} aria-hidden="true" />
-              <span>Ordenar</span>
-              <ChevronDown size={14} aria-hidden="true" />
-            </button>
-
-            {(
-              [
-                { id: "list", label: "Lista" },
-                { id: "albums", label: "Álbuns" },
-                { id: "grid", label: "Grade" },
-              ] as const
-            ).map((opt) => {
-              const active = viewMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onViewModeChange?.(opt.id)}
-                  className={`inline-flex min-h-[36px] shrink-0 items-center rounded-[12px] border px-3 text-[12.5px] font-medium ${
-                    active
-                      ? "border-accent bg-surface-raised text-accent"
-                      : "border-border bg-surface text-text-muted"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-
-            {incompleteCount > 0 && (
-              <button
-                type="button"
-                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-warning bg-surface px-3 text-[12.5px] font-medium text-warning"
-                onClick={() => {
-                  if (onNavigateOrganizeTags) {
-                    onNavigateOrganizeTags();
-                  } else {
-                    setFilters((prev) => ({
-                      ...prev,
-                      status: prev.status === "incomplete_tags" ? "all" : "incomplete_tags",
-                    }));
-                  }
-                }}
-              >
-                <TriangleAlert size={14} aria-hidden="true" />
-                <span>{incompleteCount} tags</span>
-              </button>
-            )}
-          </div>
-
-          <div aria-live="polite" aria-busy={loading}>
-            {selectedIds.length === 0 ? (
-              <div className="flex items-center justify-between gap-2 pb-1">
-                <strong className="text-[13px] font-medium text-text-muted tabular-nums">
-                  {anyFilterActive ? `${result.filtered_count} de ${result.total_count}` : result.filtered_count}{" "}
-                  {result.filtered_count === 1 ? "faixa" : "faixas"}
-                </strong>
-                {onPlayTracks && canPlayFiltered && (
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      className="primary-button inline-flex min-h-[44px] items-center gap-1.5 px-3.5 text-[12.5px]"
-                      onClick={() => void handlePlayAllFiltered()}
-                    >
-                      <Play size={14} aria-hidden="true" />
-                      <span>Tocar todas</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-button inline-grid min-h-[44px] min-w-[44px] place-items-center"
-                      aria-label="Embaralhar"
-                      title="Embaralhar"
-                      onClick={() => void handleShuffleAllFiltered()}
-                    >
-                      <Shuffle size={16} aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div
-                className="flex items-center justify-between gap-1 rounded-[12px] border border-border bg-surface px-2.5 py-1"
-                role="region"
-                aria-label="Ações em lote"
-              >
-                <strong className="truncate text-[13px] font-semibold text-text tabular-nums">
-                  {selectedIds.length} selecionadas
-                </strong>
-                <div className="flex shrink-0 items-center gap-1">
-                  {onEnqueueTracks && (
-                    <button
-                      type="button"
-                      className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface-raised"
-                      aria-label="Adicionar selecionadas à fila"
-                      title="Adicionar à fila"
-                      onClick={() => {
-                        const ids = result.items
-                          .filter((t) => selectedIdSet.has(t.id) && t.status !== "missing")
-                          .map((t) => t.id);
-                        if (ids.length > 0) onEnqueueTracks(ids, "end");
-                        setSelectedIds([]);
-                      }}
-                    >
-                      <ListPlus size={18} aria-hidden="true" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface-raised"
-                    aria-label="Editar tags das selecionadas"
-                    title="Editar tags"
-                    onClick={() => {
-                      const chosen = result.items.filter((t) => selectedIdSet.has(t.id));
-                      if (chosen.length > 0) setEditingTracks(chosen);
-                    }}
-                  >
-                    <Pencil size={18} aria-hidden="true" />
-                  </button>
-                  {onRequestTrashTracks && (
-                    <button
-                      type="button"
-                      className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-[var(--color-error)] hover:bg-surface-raised"
-                      aria-label="Excluir selecionadas"
-                      title="Excluir"
-                      onClick={() => {
-                        const trashable = result.items.filter(
-                          (t) => selectedIdSet.has(t.id) && t.status !== "missing",
-                        );
-                        if (trashable.length > 0) onRequestTrashTracks(trashable);
-                      }}
-                    >
-                      <Trash2 size={18} aria-hidden="true" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
-                    aria-label="Cancelar seleção"
-                    title="Cancelar"
-                    onClick={() => setSelectedIds([])}
-                  >
-                    <X size={18} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <MobileLibraryControls
+          searchDraft={searchDraft}
+          onSearchChange={setSearchDraft}
+          activeGroupCount={activeGroupCount}
+          onOpenFilters={() => setPopoverOpen(true)}
+          sortLabel={
+            filters.sort === "recent"
+              ? filters.order === "asc"
+                ? "Mais antigas"
+                : "Mais recentes"
+              : filters.sort === "title"
+                ? "A–Z"
+                : filters.sort === "artist"
+                  ? "Artista"
+                  : "Duração"
+          }
+          onOpenSort={() => setSortSheetOpen(true)}
+          viewMode={viewMode === "albums" ? "crate" : (viewMode as MobileLibraryViewMode)}
+          onViewModeChange={(next) => {
+            setControlsCollapsed(false);
+            onViewModeChange?.(next === "crate" ? "albums" : next);
+          }}
+          incompleteCount={incompleteCount}
+          onClickIncompleteTags={() => {
+            if (onNavigateOrganizeTags) {
+              onNavigateOrganizeTags();
+            } else {
+              setFilters((prev) => ({
+                ...prev,
+                status: prev.status === "incomplete_tags" ? "all" : "incomplete_tags",
+              }));
+            }
+          }}
+          summaryText={`${anyFilterActive ? `${result.filtered_count} de ${result.total_count}` : result.filtered_count} ${result.filtered_count === 1 ? "faixa" : "faixas"}`}
+          loading={loading}
+          canPlayFiltered={Boolean(onPlayTracks && canPlayFiltered)}
+          onPlayAll={() => void handlePlayAllFiltered()}
+          onShuffleAll={() => void handleShuffleAllFiltered()}
+          collapsed={controlsCollapsed}
+          selectedCount={selectedIds.length}
+          onEnqueueSelected={
+            onEnqueueTracks
+              ? () => {
+                  const ids = result.items
+                    .filter((t) => selectedIdSet.has(t.id) && t.status !== "missing")
+                    .map((t) => t.id);
+                  if (ids.length > 0) onEnqueueTracks(ids, "end");
+                  setSelectedIds([]);
+                }
+              : undefined
+          }
+          onEditSelected={() => {
+            const chosen = result.items.filter((t) => selectedIdSet.has(t.id));
+            if (chosen.length > 0) setEditingTracks(chosen);
+          }}
+          onTrashSelected={
+            onRequestTrashTracks
+              ? () => {
+                  const trashable = result.items.filter(
+                    (t) => selectedIdSet.has(t.id) && t.status !== "missing",
+                  );
+                  if (trashable.length > 0) onRequestTrashTracks(trashable);
+                }
+              : undefined
+          }
+          onClearSelected={() => setSelectedIds([])}
+        />
       )}
 
       <div
@@ -1425,6 +1351,7 @@ export function LibraryViewImpl({
                     onToggleSelect={toggleSelectTrack}
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
+                    onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
                   />
                 ));
               }
@@ -1444,6 +1371,7 @@ export function LibraryViewImpl({
                     onToggleSelect={toggleSelectTrack}
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
+                    onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
                   />
                 );
               });
@@ -1711,7 +1639,23 @@ export function LibraryViewImpl({
           </div>
         )}
 
-        {result.items.length > 0 && viewMode === "albums" && (
+        {result.items.length > 0 && viewMode === "albums" && isMobile && (
+          <MobileCrateView
+            tracks={result.items}
+            activeTrackId={activeTrackId}
+            isPlaying={isPlaying}
+            isFavorite={isFavorite}
+            onToggleFavorite={toggleFavorite}
+            onPlayTrack={handlePlaySingleTrack}
+            onTogglePlayPause={onTogglePlayPause}
+            onEnqueueTrack={(t) => onEnqueueTracks?.([t.id], "end")}
+            onOpenActions={handleOpenTrackActions}
+            onOpenFullPlayer={onOpenFullPlayer}
+            onNearEnd={loadMore}
+          />
+        )}
+
+        {result.items.length > 0 && viewMode === "albums" && !isMobile && (
           <LibraryAlbumsView
             tracks={result.items}
             selectedIds={selectedIds}
@@ -1774,155 +1718,156 @@ export function LibraryViewImpl({
 
       {isMobile && (
         <>
-          <Drawer direction="bottom" open={popoverOpen} onOpenChange={setPopoverOpen}>
-            <DrawerContent>
-              <DrawerHeader>
-                <DrawerTitle>Filtros</DrawerTitle>
-                <DrawerDescription>Refine as faixas exibidas na biblioteca</DrawerDescription>
-              </DrawerHeader>
-              <div className="popover-body max-h-[60vh] overflow-y-auto px-4 py-3">
-                {filterSectionsContent}
-              </div>
-              <DrawerFooter>
-                <button
-                  type="button"
-                  className="secondary-button min-h-[44px] px-4"
-                  onClick={clearAllFilters}
-                  disabled={!anyFilterActive}
-                >
-                  Limpar filtros
-                </button>
-                <button
-                  type="button"
-                  className="primary-button min-h-[44px] px-4"
-                  onClick={() => setPopoverOpen(false)}
-                >
-                  Aplicar
-                </button>
-              </DrawerFooter>
-            </DrawerContent>
-          </Drawer>
-
-          <Drawer direction="bottom" open={sortSheetOpen} onOpenChange={setSortSheetOpen}>
-            <DrawerContent>
-              <DrawerHeader>
-                <DrawerTitle>Ordenar por</DrawerTitle>
-              </DrawerHeader>
-              <div className="flex flex-col divide-y divide-border px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
-                {SORT_OPTIONS.map((opt) => {
-                  const active = opt.sort === filters.sort && opt.order === filters.order;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      className={`flex min-h-[48px] w-full items-center justify-between px-3 text-left text-[14px] ${
-                        active ? "font-semibold text-accent" : "text-text"
-                      }`}
-                      onClick={() => {
-                        setFilters((prev) => ({ ...prev, sort: opt.sort, order: opt.order }));
-                        setSortSheetOpen(false);
-                      }}
-                    >
-                      <span>{opt.label}</span>
-                      {active && <Check size={16} aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </DrawerContent>
-          </Drawer>
-
-          <Drawer
-            direction="bottom"
-            open={Boolean(actionTrack)}
-            onOpenChange={(open) => {
-              if (!open) setActionTrack(null);
-            }}
+          <MobileSheet
+            open={popoverOpen}
+            onClose={() => setPopoverOpen(false)}
+            title="Filtros"
+            subtitle="Refine as faixas exibidas na biblioteca"
           >
-            <DrawerContent>
-              {actionTrack && (
-                <>
-                  <DrawerHeader>
-                    <div className="flex items-center gap-3">
-                      <span className="grid h-[40px] w-[40px] shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-bg">
-                        <CoverImage
-                          src={actionTrack.coverRef}
-                          alt=""
-                          className="h-full w-full object-cover"
-                          fallback={<Music2 size={16} className="text-text-muted" aria-hidden="true" />}
-                        />
-                      </span>
-                      <div className="min-w-0 flex-1 text-left">
-                        <DrawerTitle className="truncate text-[15px]">{actionTrack.title}</DrawerTitle>
-                        <DrawerDescription className="truncate">
-                          {actionTrack.artist || "Artista desconhecido"}
-                        </DrawerDescription>
-                      </div>
-                    </div>
-                  </DrawerHeader>
-                  <div className="flex flex-col py-1 pb-[max(1rem,env(safe-area-inset-bottom))]">
-                    {onEnqueueTracks && actionTrack.status !== "missing" && (
-                      <button
-                        type="button"
-                        className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                        onClick={() => {
-                          onEnqueueTracks([actionTrack.id], "end");
-                          setActionTrack(null);
-                        }}
-                      >
-                        <ListPlus size={18} aria-hidden="true" />
-                        <span>Adicionar à fila</span>
-                      </button>
-                    )}
+            <div className="popover-body px-4 py-3">{filterSectionsContent}</div>
+            <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+              <button
+                type="button"
+                className="secondary-button min-h-[44px] px-4"
+                onClick={clearAllFilters}
+                disabled={!anyFilterActive}
+              >
+                Limpar filtros
+              </button>
+              <button
+                type="button"
+                className="primary-button min-h-[44px] px-4"
+                onClick={() => setPopoverOpen(false)}
+              >
+                Aplicar
+              </button>
+            </div>
+          </MobileSheet>
+
+          <MobileSheet
+            open={sortSheetOpen}
+            onClose={() => setSortSheetOpen(false)}
+            title="Ordenar por"
+          >
+            <div className="flex flex-col divide-y divide-border px-2 pb-2">
+              {SORT_OPTIONS.map((opt) => {
+                const active = opt.sort === filters.sort && opt.order === filters.order;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`flex min-h-[48px] w-full items-center justify-between px-3 text-left text-[14px] ${
+                      active ? "font-semibold text-accent" : "text-text"
+                    }`}
+                    onClick={() => {
+                      setFilters((prev) => ({ ...prev, sort: opt.sort, order: opt.order }));
+                      setSortSheetOpen(false);
+                    }}
+                  >
+                    <span>{opt.label}</span>
+                    {active && <Check size={16} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          </MobileSheet>
+
+          <MobileSheet
+            open={Boolean(actionTrack)}
+            onClose={() => setActionTrack(null)}
+            title={actionTrack?.title}
+            subtitle={actionTrack?.artist || "Artista desconhecido"}
+          >
+            {actionTrack && (
+              <div className="flex flex-col py-1 pb-2">
+                {onEnqueueTracks && actionTrack.status !== "missing" && (
+                  <>
                     <button
                       type="button"
                       className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
                       onClick={() => {
-                        const target = actionTrack;
+                        onEnqueueTracks([actionTrack.id], "next");
                         setActionTrack(null);
-                        setEditingTracks([target]);
                       }}
                     >
-                      <Pencil size={18} aria-hidden="true" />
-                      <span>Editar tags</span>
+                      <Play size={18} aria-hidden="true" />
+                      <span>Tocar a seguir</span>
                     </button>
-                    {onReplaceTrack && actionTrack.status !== "missing" && (
-                      <button
-                        type="button"
-                        className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                        onClick={() => {
-                          const target = actionTrack;
-                          setActionTrack(null);
-                          onReplaceTrack(target);
-                        }}
-                      >
-                        <RefreshCw size={18} aria-hidden="true" />
-                        <span>Sincronizar</span>
-                      </button>
-                    )}
-                    {(actionTrack.status === "missing" || onRequestTrashTracks) && (
-                      <button
-                        type="button"
-                        className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-[var(--color-error)] hover:bg-surface-raised"
-                        onClick={() => {
-                          const target = actionTrack;
-                          setActionTrack(null);
-                          if (target.status === "missing") {
-                            onRequestRemoveMissing(target);
-                          } else {
-                            onRequestTrashTracks?.([target]);
-                          }
-                        }}
-                      >
-                        <Trash2 size={18} aria-hidden="true" />
-                        <span>Excluir</span>
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-            </DrawerContent>
-          </Drawer>
+                    <button
+                      type="button"
+                      className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                      onClick={() => {
+                        onEnqueueTracks([actionTrack.id], "end");
+                        setActionTrack(null);
+                      }}
+                    >
+                      <ListPlus size={18} aria-hidden="true" />
+                      <span>Adicionar ao fim da fila</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                  onClick={() => {
+                    toggleFavorite(actionTrack.id);
+                    setActionTrack(null);
+                  }}
+                >
+                  <Heart
+                    size={18}
+                    className={isFavorite(actionTrack.id) ? "fill-current" : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{isFavorite(actionTrack.id) ? "Desfavoritar" : "Favoritar"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                  onClick={() => {
+                    const target = actionTrack;
+                    setActionTrack(null);
+                    setEditingTracks([target]);
+                  }}
+                >
+                  <Pencil size={18} aria-hidden="true" />
+                  <span>Editar tags</span>
+                </button>
+                {onReplaceTrack && actionTrack.status !== "missing" && (
+                  <button
+                    type="button"
+                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                    onClick={() => {
+                      const target = actionTrack;
+                      setActionTrack(null);
+                      onReplaceTrack(target);
+                    }}
+                  >
+                    <RefreshCw size={18} aria-hidden="true" />
+                    <span>Sincronizar</span>
+                  </button>
+                )}
+                {(actionTrack.status === "missing" || onRequestTrashTracks) && (
+                  <button
+                    type="button"
+                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                    onClick={() => {
+                      const target = actionTrack;
+                      setActionTrack(null);
+                      if (target.status === "missing") {
+                        onRequestRemoveMissing(target);
+                      } else {
+                        onRequestTrashTracks?.([target]);
+                      }
+                    }}
+                  >
+                    <Trash2 size={18} aria-hidden="true" />
+                    <span>Excluir</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </MobileSheet>
         </>
       )}
     </div>

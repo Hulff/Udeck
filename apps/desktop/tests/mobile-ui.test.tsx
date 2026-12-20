@@ -3,9 +3,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@udeck/contracts";
 import { App } from "../src/App";
 import { MobileBottomNav } from "../src/components/mobile/MobileBottomNav";
+import { MobileCrateView } from "../src/components/mobile/MobileCrateView";
+import { MobileFullPlayer } from "../src/components/mobile/MobileFullPlayer";
+import { MobileQueueSheet } from "../src/components/mobile/MobileQueueSheet";
 import { MobileTrackRow } from "../src/components/mobile/MobileTrackRow";
+import { PlayerPod } from "../src/components/mobile/PlayerPod";
 import { playbackClockStore, resetPlaybackClockStore, usePlaybackMeta } from "../src/lib/playbackClock";
 import { mockEngine } from "../src/mockEngine";
+
+function mockMobileMatchMedia() {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("767px"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
 
 function makeTrack(id = "track-1"): Track {
   return {
@@ -202,5 +222,219 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     });
     expect(searchSpy).toHaveBeenCalledWith("Under Pressure Queen", 5, expect.anything(), undefined, expect.anything());
     expect(parseIntentSpy).not.toHaveBeenCalled();
+  });
+
+  it("Quick mode surfaces backend error message and step when search rejects with raw string", async () => {
+    const engine = {
+      ...mockEngine,
+      search: vi.fn(async () => {
+        throw "yt-dlp falhou: network timeout";
+      }),
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} enableMediaSession={false} />);
+
+    const input = await screen.findByLabelText("Mensagem");
+    fireEvent.change(input, { target: { value: "Queen" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("yt-dlp falhou: network timeout")).toBeInTheDocument();
+  });
+
+  it("Mobile Downloads tab renders .mobile-downloads-page container", async () => {
+    mockMobileMatchMedia();
+    render(<App initialEngineMode="demo" engineOverride={mockEngine} enableMediaSession={false} />);
+
+    const downloadsBtn = await screen.findByRole("button", { name: "Downloads" });
+    fireEvent.click(downloadsBtn);
+
+    await waitFor(() => {
+      expect(document.querySelector(".mobile-downloads-page")).not.toBeNull();
+    });
+  });
+
+  it("MobileTrackRow triggers swipe-right enqueue and swipe-left actions", () => {
+    const onSwipeEnqueue = vi.fn();
+    const onOpenActions = vi.fn();
+    const track = makeTrack();
+
+    render(
+      <MobileTrackRow
+        track={track}
+        offsetY={0}
+        isSelected={false}
+        isCurrentTrack={false}
+        selectionMode={false}
+        durationLabel="3:30"
+        onPlay={vi.fn()}
+        onToggleSelect={vi.fn()}
+        onLongPressSelect={vi.fn()}
+        onOpenActions={onOpenActions}
+        onSwipeEnqueue={onSwipeEnqueue}
+      />,
+    );
+
+    const row = screen.getByTestId("mobile-track-row");
+    fireEvent.pointerDown(row, { clientX: 20, clientY: 20, button: 0, pointerType: "touch" });
+    fireEvent.pointerMove(row, { clientX: 120, clientY: 22 });
+    fireEvent.pointerUp(row, { clientX: 120, clientY: 22 });
+    expect(onSwipeEnqueue).toHaveBeenCalledWith(track);
+
+    fireEvent.pointerDown(row, { clientX: 200, clientY: 20, button: 0, pointerType: "touch" });
+    fireEvent.pointerMove(row, { clientX: 90, clientY: 22 });
+    fireEvent.pointerUp(row, { clientX: 90, clientY: 22 });
+    expect(onOpenActions).toHaveBeenCalledWith(track);
+  });
+
+  it("MobileCrateView renders front cover controls and toggles favorite", () => {
+    const tracks = [makeTrack("c-1"), makeTrack("c-2")];
+    const onToggleFavorite = vi.fn();
+    const onEnqueueTrack = vi.fn();
+    const onPlayTrack = vi.fn();
+
+    render(
+      <MobileCrateView
+        tracks={tracks}
+        activeTrackId={null}
+        isPlaying={false}
+        isFavorite={() => false}
+        onToggleFavorite={onToggleFavorite}
+        onPlayTrack={onPlayTrack}
+        onEnqueueTrack={onEnqueueTrack}
+        onOpenActions={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Favoritar" }));
+    expect(onToggleFavorite).toHaveBeenCalledWith("c-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Adicionar à fila" }));
+    expect(onEnqueueTrack).toHaveBeenCalledWith(tracks[0]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Tocar" }));
+    expect(onPlayTrack).toHaveBeenCalledWith("c-1");
+  });
+
+  it("PlayerPod opens PodCard on 450ms long-press and expands FullPlayer on tap", () => {
+    vi.useFakeTimers();
+    const onExpand = vi.fn();
+    const onOpenQueue = vi.fn();
+
+    render(
+      <PlayerPod
+        title="Test Track"
+        artist="Test Artist"
+        durationSec={210}
+        isPlaying={true}
+        queueCount={3}
+        onTogglePlayPause={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        onExpand={onExpand}
+        onOpenQueue={onOpenQueue}
+      />,
+    );
+
+    const bubble = screen.getByTestId("pod-bubble");
+    fireEvent.pointerDown(bubble, { clientX: 350, clientY: 700, button: 0, pointerType: "touch" });
+    act(() => {
+      vi.advanceTimersByTime(460);
+    });
+    expect(screen.getByTestId("pod-card")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Abrir fila (3)" }));
+    expect(onOpenQueue).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("pod-card")).toBeNull();
+
+    const bubbleAgain = screen.getByTestId("pod-bubble");
+    fireEvent.pointerDown(bubbleAgain, { clientX: 350, clientY: 700, button: 0, pointerType: "touch" });
+    fireEvent.pointerUp(bubbleAgain, { clientX: 350, clientY: 700 });
+    expect(onExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it("MobileFullPlayer enters Focus Mode via Maximize2 or 4000ms timer and WakeShield absorbs first tap", () => {
+    vi.useFakeTimers();
+    const onPrev = vi.fn();
+
+    render(
+      <MobileFullPlayer
+        open={true}
+        onClose={vi.fn()}
+        title="Test Track"
+        artist="Test Artist"
+        durationSec={210}
+        isPlaying={true}
+        status="play"
+        random={false}
+        repeatMode="off"
+        consume={false}
+        queue={[{ trackId: "t1", title: "Test Track", artist: "Test Artist", durationSec: 210 }]}
+        activeTrackId="t1"
+        onTogglePlayPause={vi.fn()}
+        onPrev={onPrev}
+        onNext={vi.fn()}
+        onSeek={vi.fn()}
+        onToggleRandom={vi.fn()}
+        onToggleRepeat={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onMoveQueueItem={vi.fn()}
+        onRemoveQueueItem={vi.fn()}
+        onClearQueue={vi.fn()}
+      />,
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(4050);
+    });
+
+    const shield = screen.getByTestId("wake-shield");
+    expect(screen.getByTestId("idle-progress-bar")).toBeInTheDocument();
+
+    fireEvent.pointerDown(shield);
+    expect(screen.queryByTestId("wake-shield")).toBeNull();
+    expect(onPrev).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Modo foco" }));
+    expect(screen.getByTestId("wake-shield")).toBeInTheDocument();
+  });
+
+  it("MobileQueueSheet supports consume toggle, reorder, remove, and clear", () => {
+    const onToggleConsume = vi.fn();
+    const onMoveItem = vi.fn();
+    const onRemoveItem = vi.fn();
+    const onClearQueue = vi.fn();
+
+    render(
+      <MobileQueueSheet
+        open={true}
+        onClose={vi.fn()}
+        queue={[
+          { trackId: "t1", title: "One", artist: "A", durationSec: 120 },
+          { trackId: "t2", title: "Two", artist: "B", durationSec: 180 },
+        ]}
+        activeTrackId="t1"
+        consume={false}
+        onToggleConsume={onToggleConsume}
+        onPlayIndex={vi.fn()}
+        onMoveItem={onMoveItem}
+        onRemoveItem={onRemoveItem}
+        onClearQueue={onClearQueue}
+      />,
+    );
+
+    expect(screen.getByText("Tocando a seguir")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Consumir" }));
+    expect(onToggleConsume).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mover Two para cima" }));
+    expect(onMoveItem).toHaveBeenCalledWith(1, 0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remover Two da fila" }));
+    expect(onRemoveItem).toHaveBeenCalledWith(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Limpar fila" }));
+    expect(onClearQueue).toHaveBeenCalledTimes(1);
   });
 });

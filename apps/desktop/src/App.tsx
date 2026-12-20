@@ -102,7 +102,8 @@ import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
 import { MobileFullPlayer } from "./components/mobile/MobileFullPlayer";
 import { MobileHeader, type MobileHeaderAction } from "./components/mobile/MobileHeader";
-import { MobileMiniPlayer } from "./components/mobile/MobileMiniPlayer";
+import { MobileQueueSheet } from "./components/mobile/MobileQueueSheet";
+import { PlayerPod } from "./components/mobile/PlayerPod";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
 import { useMediaSession } from "./hooks/useMediaSession";
@@ -527,6 +528,8 @@ export function App({
   const dialogTitleRef = useRef<HTMLHeadingElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
+  const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
+  const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
   const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags">("duplicates");
   const [organizeEditingTracks, setOrganizeEditingTracks] = useState<Track[] | null>(null);
   const previousMobilePageRef = useRef<MobileNavTab>("chat");
@@ -1465,6 +1468,17 @@ export function App({
   function chooseDemo() {
     demoChosenRef.current = true;
     setEngineMode("demo");
+  }
+
+  function extractErrorMessage(error: unknown, fallback: string): string {
+    if (error instanceof Error && error.message.trim()) return error.message.trim();
+    if (typeof error === "string" && error.trim()) return error.trim();
+    if (error && typeof error === "object") {
+      const rec = error as Record<string, unknown>;
+      if (typeof rec.message === "string" && rec.message.trim()) return rec.message.trim();
+      if (typeof rec.error === "string" && rec.error.trim()) return rec.error.trim();
+    }
+    return fallback;
   }
 
   function reportFailure(action: string, error: unknown, onRetry?: () => void) {
@@ -2664,7 +2678,7 @@ export function App({
       }));
     } catch (error) {
       if (isAbortError(error) || isStaleTurn(requestId, opts?.signal)) return;
-      const msgText = error instanceof Error ? error.message : "A busca falhou.";
+      const msgText = extractErrorMessage(error, "A busca falhou.");
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -2994,6 +3008,11 @@ export function App({
     }
 
     if (activeIntentMode === "quick" && activeMode !== "album" && activeMode !== "latest") {
+      recordActionStep(appMsgId, requestId, {
+        key: "intent",
+        label: "Busca direta (modo Quick)",
+        durationMs: 0,
+      });
       await runTrackSearchForMessage(appMsgId, requestId, stripped, {
         refresh: opts?.refresh,
         signal: opts?.signal,
@@ -3351,8 +3370,10 @@ export function App({
       pendingAppMsg,
     ]);
 
-    composerInputRef.current?.focus();
-    window.requestAnimationFrame(() => composerInputRef.current?.focus());
+    if (!isMobileViewport) {
+      composerInputRef.current?.focus();
+      window.requestAnimationFrame(() => composerInputRef.current?.focus());
+    }
 
     if (!activeChatIdRef.current && !creatingChatPromiseRef.current) {
       const generatedTitle = generateChatTitle(raw);
@@ -4484,6 +4505,7 @@ export function App({
   useEffect(() => {
     if (!isMobileViewport) {
       setMobileFullPlayerOpen(false);
+      setMobileQueueSheetOpen(false);
       if (page === "downloads") {
         setPage("chat");
       }
@@ -5467,6 +5489,9 @@ export function App({
                       onNavigateNewDownload={handleNavigateNewDownload}
                       activeTrackId={activeTrackId}
                       isPlaying={clock.isPlaying}
+                      onTogglePlayPause={() => void handleTogglePlayPause()}
+                      onOpenFullPlayer={() => setMobileFullPlayerOpen(true)}
+                      onScrollActivity={setMobileLibraryScrolling}
                     />
                   </section>
                 )}
@@ -6542,17 +6567,21 @@ export function App({
         )}
       </main>
 
-      {showMobileMiniPlayer && (
-        <MobileMiniPlayer
+      {showMobileMiniPlayer && !mobileFullPlayerOpen && (
+        <PlayerPod
           title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
           artist={currentPlayingTrack?.artist || "Artista desconhecido"}
           coverRef={currentPlayingTrack?.coverRef}
           durationSec={currentPlayingTrack?.durationSec ?? playerState.durationSec}
           isPlaying={clock.isPlaying}
           disabled={queue.length === 0 || clock.state === "offline"}
+          queueCount={queue.length}
+          isScrolling={mobileLibraryScrolling}
           onTogglePlayPause={() => void handleTogglePlayPause()}
+          onPrev={() => void handlePrevTrack()}
           onNext={() => void handleNextTrack()}
           onExpand={() => setMobileFullPlayerOpen(true)}
+          onOpenQueue={() => setMobileQueueSheetOpen(true)}
         />
       )}
 
@@ -6566,29 +6595,48 @@ export function App({
       )}
 
       {isMobileViewport && playbackEngine && (
-        <MobileFullPlayer
-          open={mobileFullPlayerOpen}
-          onClose={() => setMobileFullPlayerOpen(false)}
-          title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
-          artist={currentPlayingTrack?.artist || "Artista desconhecido"}
-          album={matchedLibraryTrack?.album ?? null}
-          coverRef={currentPlayingTrack?.coverRef}
-          durationSec={currentPlayingTrack?.durationSec ?? playerState.durationSec}
-          isPlaying={clock.isPlaying}
-          status={clock.state}
-          random={playerState.random}
-          repeatMode={playerState.repeat ? (playerState.single ? "track" : "queue") : "off"}
-          queue={queue}
-          activeTrackId={activeTrackId}
-          onTogglePlayPause={() => void handleTogglePlayPause()}
-          onPrev={() => void handlePrevTrack()}
-          onNext={() => void handleNextTrack()}
-          onSeek={(sec) => void handleSeekTrack(sec)}
-          onToggleRandom={() => void handleToggleRandom()}
-          onToggleRepeat={() => void handleToggleRepeat()}
-          onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
-          onClearQueue={() => void handleClearQueue()}
-        />
+        <>
+          <MobileFullPlayer
+            open={mobileFullPlayerOpen}
+            onClose={() => setMobileFullPlayerOpen(false)}
+            title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
+            artist={currentPlayingTrack?.artist || "Artista desconhecido"}
+            album={matchedLibraryTrack?.album ?? null}
+            coverRef={currentPlayingTrack?.coverRef}
+            durationSec={currentPlayingTrack?.durationSec ?? playerState.durationSec}
+            isPlaying={clock.isPlaying}
+            status={clock.state}
+            random={playerState.random}
+            repeatMode={playerState.repeat ? (playerState.single ? "track" : "queue") : "off"}
+            consume={playerState.consume}
+            queue={queue}
+            activeTrackId={activeTrackId}
+            onTogglePlayPause={() => void handleTogglePlayPause()}
+            onPrev={() => void handlePrevTrack()}
+            onNext={() => void handleNextTrack()}
+            onSeek={(sec) => void handleSeekTrack(sec)}
+            onToggleRandom={() => void handleToggleRandom()}
+            onToggleRepeat={() => void handleToggleRepeat()}
+            onToggleConsume={() => void handleToggleConsume()}
+            onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
+            onMoveQueueItem={(fromPos, toPos) => void handleMoveQueueItem(fromPos, toPos)}
+            onRemoveQueueItem={(pos) => void handleRemoveQueueItem(pos)}
+            onClearQueue={() => void handleClearQueue()}
+          />
+
+          <MobileQueueSheet
+            open={mobileQueueSheetOpen}
+            onClose={() => setMobileQueueSheetOpen(false)}
+            queue={queue}
+            activeTrackId={activeTrackId}
+            consume={playerState.consume}
+            onToggleConsume={() => void handleToggleConsume()}
+            onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
+            onMoveItem={(fromPos, toPos) => void handleMoveQueueItem(fromPos, toPos)}
+            onRemoveItem={(pos) => void handleRemoveQueueItem(pos)}
+            onClearQueue={() => void handleClearQueue()}
+          />
+        </>
       )}
 
       {!isMobileViewport && playbackEngine && page !== "player" && (

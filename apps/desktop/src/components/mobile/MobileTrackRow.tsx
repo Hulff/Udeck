@@ -1,11 +1,13 @@
-import { memo, useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import type { Track } from "@udeck/contracts";
-import { Check, MoreVertical, Music2, TriangleAlert } from "lucide-react";
+import { Check, Disc3, ListPlus, MoreVertical, TriangleAlert } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { CoverImage } from "../CoverImage";
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 10;
+const SWIPE_THRESHOLD_PX = 84;
+const SWIPE_MAX_PX = 112;
 
 export interface MobileTrackRowProps {
   track: Track;
@@ -18,6 +20,7 @@ export interface MobileTrackRowProps {
   onToggleSelect: (trackId: string) => void;
   onLongPressSelect: (trackId: string) => void;
   onOpenActions: (track: Track) => void;
+  onSwipeEnqueue?: (track: Track) => void;
 }
 
 export const MobileTrackRow = memo(function MobileTrackRow({
@@ -31,10 +34,14 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   onToggleSelect,
   onLongPressSelect,
   onOpenActions,
+  onSwipeEnqueue,
 }: MobileTrackRowProps) {
   const timerRef = useRef<number | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const didLongPressRef = useRef(false);
+  const swipingRef = useRef(false);
+  const swipeOffsetRef = useRef(0);
+  const [swipeOffset, setSwipeOffset] = useState(0);
   const isMissing = track.status === "missing";
 
   const clearTimer = () => {
@@ -42,7 +49,6 @@ export const MobileTrackRow = memo(function MobileTrackRow({
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    startPosRef.current = null;
   };
 
   useEffect(() => {
@@ -56,23 +62,57 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   const handlePointerDown = (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     didLongPressRef.current = false;
-    if (selectionMode) return;
+    swipingRef.current = false;
+    swipeOffsetRef.current = 0;
     startPosRef.current = { x: e.clientX, y: e.clientY };
-    clearTimer();
-    startPosRef.current = { x: e.clientX, y: e.clientY };
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      startPosRef.current = null;
-      didLongPressRef.current = true;
-      onLongPressSelect(track.id);
-    }, LONG_PRESS_MS);
+
+    if (!selectionMode) {
+      clearTimer();
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        startPosRef.current = null;
+        didLongPressRef.current = true;
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(12);
+        }
+        onLongPressSelect(track.id);
+      }, LONG_PRESS_MS);
+    }
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLElement>) => {
     const start = startPosRef.current;
-    if (!start || timerRef.current === null) return;
-    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > MOVE_CANCEL_PX) {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (Math.hypot(dx, dy) > MOVE_CANCEL_PX) {
       clearTimer();
+    }
+    if (!selectionMode && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      swipingRef.current = true;
+      const clamped = Math.max(-SWIPE_MAX_PX, Math.min(SWIPE_MAX_PX, dx));
+      swipeOffsetRef.current = clamped;
+      setSwipeOffset(clamped);
+    }
+  };
+
+  const finishPointer = () => {
+    clearTimer();
+    startPosRef.current = null;
+    if (swipingRef.current) {
+      const offset = swipeOffsetRef.current;
+      swipingRef.current = false;
+      swipeOffsetRef.current = 0;
+      setSwipeOffset(0);
+      if (offset >= SWIPE_THRESHOLD_PX && !isMissing && onSwipeEnqueue) {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(12);
+        }
+        onSwipeEnqueue(track);
+      } else if (offset <= -SWIPE_THRESHOLD_PX) {
+        onOpenActions(track);
+      }
+      didLongPressRef.current = true;
     }
   };
 
@@ -97,13 +137,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   };
 
   return (
-    <article
-      data-testid="mobile-track-row"
-      className={cn(
-        "mobile-track-row flex items-center gap-3 border-b border-border px-3 text-text select-none",
-        isMissing && "opacity-60",
-        isSelected && "bg-surface-raised",
-      )}
+    <div
       style={{
         position: "absolute",
         top: 0,
@@ -112,61 +146,86 @@ export const MobileTrackRow = memo(function MobileTrackRow({
         height: 68,
         transform: `translateY(${offsetY}px)`,
       }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={clearTimer}
-      onPointerCancel={clearTimer}
-      onPointerLeave={clearTimer}
-      onClick={handleClick}
+      className="overflow-hidden border-b border-border"
     >
-      <div className="relative grid h-[48px] w-[48px] shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface">
-        <CoverImage
-          src={track.coverRef}
-          alt=""
-          className="h-full w-full object-cover"
-          fallback={
-            isMissing ? (
-              <TriangleAlert size={18} className="text-warning" aria-hidden="true" />
-            ) : (
-              <Music2 size={18} className="text-text-muted" aria-hidden="true" />
-            )
-          }
-        />
-        {isSelected && (
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 grid place-items-center bg-accent text-on-accent"
-          >
-            <Check size={18} />
-          </span>
-        )}
-      </div>
-
-      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-        <strong
+      {swipeOffset !== 0 && (
+        <div
+          aria-hidden="true"
           className={cn(
-            "truncate text-[14px] font-medium leading-tight",
-            isCurrentTrack ? "text-accent" : "text-text",
+            "absolute inset-0 flex items-center px-5",
+            swipeOffset > 0 ? "justify-start bg-accent/15 text-accent" : "justify-end bg-surface-raised text-text",
           )}
         >
-          {track.title}
-        </strong>
-        <span className="truncate text-[12.5px] leading-tight text-text-muted">
-          {isMissing ? "Arquivo não encontrado" : track.artist || "Artista desconhecido"}
-        </span>
-      </div>
+          {swipeOffset > 0 ? <ListPlus size={18} /> : <MoreVertical size={18} />}
+        </div>
+      )}
 
-      <span className="shrink-0 text-[12px] text-text-muted tabular-nums">{durationLabel}</span>
-
-      <button
-        type="button"
-        className="inline-grid h-[48px] w-[48px] shrink-0 place-items-center rounded-[10px] text-text-muted hover:bg-surface hover:text-text"
-        aria-label={`Ações para ${track.title}`}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={handleActionsClick}
+      <article
+        data-testid="mobile-track-row"
+        className={cn(
+          "mobile-track-row relative flex h-full w-full items-center gap-3 bg-bg pl-4 pr-2 text-text select-none",
+          isMissing && "opacity-60",
+          isSelected && "bg-surface-raised",
+        )}
+        style={{
+          transform: swipeOffset !== 0 ? `translateX(${swipeOffset}px)` : undefined,
+          transition: swipingRef.current ? "none" : "transform 160ms ease-out",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishPointer}
+        onPointerCancel={finishPointer}
+        onClick={handleClick}
       >
-        <MoreVertical size={18} aria-hidden="true" />
-      </button>
-    </article>
+        <div className="relative grid h-[48px] w-[48px] shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface">
+          <CoverImage
+            src={track.coverRef}
+            alt=""
+            className="h-full w-full object-cover"
+            fallback={
+              isMissing ? (
+                <TriangleAlert size={18} className="text-text-muted" aria-hidden="true" />
+              ) : (
+                <Disc3 size={18} className="text-text-muted" aria-hidden="true" />
+              )
+            }
+          />
+          {isSelected && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 grid place-items-center bg-accent text-on-accent"
+            >
+              <Check size={18} />
+            </span>
+          )}
+        </div>
+
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+          <strong
+            className={cn(
+              "truncate text-[14px] font-medium leading-tight",
+              isCurrentTrack ? "text-accent" : "text-text",
+            )}
+          >
+            {track.title}
+          </strong>
+          <span className="truncate text-[12.5px] leading-tight text-text-muted">
+            {isMissing ? "Arquivo não encontrado" : track.artist || "Artista desconhecido"}
+          </span>
+        </div>
+
+        <span className="shrink-0 text-[12px] text-text-muted tabular-nums">{durationLabel}</span>
+
+        <button
+          type="button"
+          className="inline-grid h-[48px] w-[48px] shrink-0 place-items-center rounded-[10px] text-text-muted hover:bg-surface hover:text-text"
+          aria-label={`Ações para ${track.title}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={handleActionsClick}
+        >
+          <MoreVertical size={18} aria-hidden="true" />
+        </button>
+      </article>
+    </div>
   );
 });

@@ -34,21 +34,21 @@ export const MobileHeader = memo(function MobileHeader({
 }: MobileHeaderProps) {
   return (
     <header
-      className="mobile-header flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-2 text-text"
+      className="mobile-header flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface pl-4 pr-2 text-text"
       data-testid="mobile-header"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
         {showBack ? (
           <button
             type="button"
-            className="inline-grid min-h-[48px] min-w-[48px] shrink-0 place-items-center rounded-[10px] text-text hover:bg-surface-raised"
+            className="inline-grid min-h-[44px] min-w-[44px] -ml-2 shrink-0 place-items-center rounded-[10px] text-text hover:bg-surface-raised"
             aria-label="Voltar"
             onClick={onBack}
           >
             <ArrowLeft size={20} aria-hidden="true" />
           </button>
         ) : (
-          <span className="inline-flex h-[48px] w-[40px] shrink-0 items-center justify-center pl-1">
+          <span className="inline-flex h-[44px] w-[28px] shrink-0 items-center justify-start">
             <UdeckLogo size={22} showWordmark={false} playing={false} />
           </span>
         )}
@@ -59,7 +59,7 @@ export const MobileHeader = memo(function MobileHeader({
         {action && (
           <button
             type="button"
-            className="inline-grid min-h-[48px] min-w-[48px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+            className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
             aria-label={action.label}
             title={action.label}
             disabled={action.busy}
@@ -75,14 +75,14 @@ export const MobileHeader = memo(function MobileHeader({
         {showNotifications && onOpenNotifications && (
           <button
             type="button"
-            className="relative inline-grid min-h-[48px] min-w-[48px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+            className="relative inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
             aria-label="Notificações"
             title="Notificações"
             onClick={onOpenNotifications}
           >
             <Bell size={20} aria-hidden="true" />
             {unreadNotifications > 0 && (
-              <span className="absolute right-2 top-2 rounded-full bg-warning px-1 text-[9px] font-bold leading-[14px] text-on-accent tabular-nums">
+              <span className="absolute right-1.5 top-1.5 rounded-full border border-border-strong bg-surface-raised px-1 text-[9px] font-bold leading-[14px] text-text tabular-nums">
                 {unreadNotifications > 99 ? "99+" : unreadNotifications}
               </span>
             )}
@@ -91,7 +91,7 @@ export const MobileHeader = memo(function MobileHeader({
         {showSettings && onOpenSettings && (
           <button
             type="button"
-            className="inline-grid min-h-[48px] min-w-[48px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+            className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
             aria-label="Configurações"
             title="Configurações"
             onClick={onOpenSettings}

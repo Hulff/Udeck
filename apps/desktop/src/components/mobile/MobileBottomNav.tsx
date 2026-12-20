@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { Clock, Copy, Download, Library, MessageSquare } from "lucide-react";
+import { Download, History, Layers, Library, MessageSquare } from "lucide-react";
 import { cn } from "../../lib/cn";
 
 export type MobileNavTab = "chat" | "library" | "downloads" | "duplicates" | "history";
@@ -15,8 +15,8 @@ const TABS: Array<{ id: MobileNavTab; label: string; icon: typeof MessageSquare 
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "library", label: "Biblioteca", icon: Library },
   { id: "downloads", label: "Downloads", icon: Download },
-  { id: "duplicates", label: "Organizar", icon: Copy },
-  { id: "history", label: "Histórico", icon: Clock },
+  { id: "duplicates", label: "Organizar", icon: Layers },
+  { id: "history", label: "Histórico", icon: History },
 ];
 
 export const MobileBottomNav = memo(function MobileBottomNav({
@@ -44,20 +44,20 @@ export const MobileBottomNav = memo(function MobileBottomNav({
             onClick={() => onSelect(tab.id)}
             className={cn(
               "relative flex min-h-[48px] flex-col items-center justify-center gap-1 px-1 py-1.5 transition-colors",
-              active ? "text-accent" : "text-text-muted hover:text-text",
+              active ? "text-text" : "text-text-muted hover:text-text",
             )}
           >
-            {active && <span aria-hidden="true" className="absolute inset-x-4 top-0 h-[2px] rounded-full bg-accent" />}
+            {active && <span aria-hidden="true" className="absolute inset-x-4 top-0 h-[2px] rounded-full bg-text" />}
             <span className="relative inline-flex items-center justify-center">
               <Icon size={20} aria-hidden="true" />
               {showDownloadDot && (
                 <span
                   aria-label={`${activeDownloadCount} downloads em andamento`}
-                  className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full bg-accent"
+                  className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full bg-text"
                 />
               )}
               {showOrganizeBadge && (
-                <span className="absolute -right-3 -top-1.5 rounded-full bg-warning px-1 text-[9px] font-bold leading-[14px] text-on-accent tabular-nums">
+                <span className="absolute -right-3 -top-1.5 rounded-full border border-border-strong bg-surface-raised px-1 text-[9px] font-bold leading-[14px] text-text tabular-nums">
                   {organizeCount > 99 ? "99+" : organizeCount}
                 </span>
               )}

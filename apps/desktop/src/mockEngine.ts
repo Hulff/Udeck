@@ -3659,3 +3659,65 @@ export const mockEngine: PrototypePlaybackEngine = {
     };
   },
 };
+
+export function seedMockPreviewLibrary(targetCount = 768): void {
+  if (library.length >= targetCount) return;
+  const artists = [
+    "Polyphia",
+    "Fleetwood Mac",
+    "Queen",
+    "Tame Impala",
+    "Daft Punk",
+    "Pink Floyd",
+    "Radiohead",
+    "Chon",
+    "Intervals",
+    "Plini",
+  ];
+  const albums = [
+    "Remember That You Will Die",
+    "Rumours",
+    "Hot Space",
+    "Currents",
+    "Discovery",
+    "Animals",
+    "In Rainbows",
+    "Homey",
+    "Circadian",
+    "Impulse Voices",
+  ];
+  const codecs = ["AAC", "Opus", "MP3"] as const;
+  const baseTs = Date.UTC(2026, 11, 1, 12, 0, 0);
+  while (library.length < targetCount) {
+    const idx = library.length;
+    const artist = artists[idx % artists.length];
+    const album = albums[idx % albums.length];
+    const codec = codecs[idx % codecs.length];
+    const ext = codec === "Opus" ? "opus" : codec === "MP3" ? "mp3" : "m4a";
+    const incomplete = idx < 16 && idx >= 2;
+    const createdAt = new Date(baseTs - idx * 60_000).toISOString();
+    library.push({
+      id: `preview-track-${idx + 1}`,
+      path: `Music/${artist}/${album}/Track ${idx + 1}.${ext}`,
+      title: `Faixa ${idx + 1} (${album})`,
+      artist,
+      album: incomplete ? "" : album,
+      album_artist: artist,
+      albumArtist: artist,
+      track_number: (idx % 12) + 1,
+      trackNumber: (idx % 12) + 1,
+      year: incomplete ? null : 2015 + (idx % 11),
+      genre: incomplete ? "" : "Instrumental",
+      labels: idx % 5 === 0 ? ["Favoritas"] : [],
+      tagsComplete: !incomplete,
+      duration_sec: 145 + ((idx * 17) % 190),
+      bitrate_kbps: codec === "Opus" ? 160 : 256,
+      codec,
+      file_size_bytes: 5_000_000 + (idx % 5) * 800_000,
+      has_cover: false,
+      fingerprint: `mock-fp-${idx + 1}`,
+      is_live: false,
+      created_at: createdAt,
+    });
+  }
+}
