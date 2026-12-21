@@ -622,12 +622,12 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       } as unknown as ArtistSearchResponse;
     },
 
-    async planAlbum(): Promise<AlbumPlanResponse> {
-      throw new Error("Album plan command pending");
+    async planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse> {
+      return tauriInvoke<AlbumPlanResponse>("plan_album", { input });
     },
 
-    async confirmAlbum(): Promise<AlbumConfirmResponse> {
-      throw new Error("Album confirm command pending");
+    async confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: string; chat_id?: string | null }): Promise<AlbumConfirmResponse> {
+      return tauriInvoke<AlbumConfirmResponse>("confirm_album", { input });
     },
 
     async cancelBatch() {

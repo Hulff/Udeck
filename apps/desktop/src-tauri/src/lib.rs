@@ -188,6 +188,8 @@ pub fn run() {
             commands::albums_search,
             commands::artists_search,
             commands::album_tracks,
+            commands::plan_album,
+            commands::confirm_album,
             commands::artist_latest,
             commands::suggest_musicbrainz_metadata,
             commands::duplicates_list,

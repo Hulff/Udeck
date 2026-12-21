@@ -28,8 +28,18 @@ impl JobManager {
         format: &str,
         chat_id: Option<&str>,
     ) -> CoreResult<DownloadJobRecord> {
+        self.create_job_with_id(Uuid::new_v4().simple().to_string(), query, format, chat_id)
+    }
+
+    pub fn create_job_with_id(
+        &self,
+        job_id: String,
+        query: &str,
+        format: &str,
+        chat_id: Option<&str>,
+    ) -> CoreResult<DownloadJobRecord> {
         let job = DownloadJobRecord {
-            job_id: Uuid::new_v4().simple().to_string(),
+            job_id,
             query: query.to_string(),
             // Never persist YouTube URLs in DB
             source_url: String::new(),

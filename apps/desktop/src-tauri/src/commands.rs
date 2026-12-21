@@ -1622,6 +1622,160 @@ pub async fn album_tracks(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+pub struct AlbumPlanInput {
+    pub release_group_id: Option<String>,
+    pub release_id: Option<String>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub tracks: Option<Vec<Value>>,
+    pub include: Option<Vec<usize>>,
+    pub exclude: Option<Vec<usize>>,
+    pub range: Option<(usize, usize)>,
+    pub allow_live: Option<bool>,
+    pub audio_format: Option<DownloadFormat>,
+}
+
+#[tauri::command]
+pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> Result<Value, String> {
+    use udeck_core::albums::AlbumTrackItem;
+    use udeck_core::db::PlanConfirmationRecord;
+    use uuid::Uuid;
+
+    let rg_id = input.release_group_id.clone().unwrap_or_default();
+    let source_tracks = if let Some(rows) = input.tracks {
+        rows.into_iter().filter_map(|v| {
+            Some(AlbumTrackItem {
+                position: v.get("position")?.as_u64()? as usize,
+                title: v.get("title")?.as_str()?.to_string(),
+                artist: v.get("artist").and_then(Value::as_str).unwrap_or(input.artist.as_deref().unwrap_or("")).to_string(),
+                duration_sec: v.get("duration_ms").and_then(Value::as_i64).map(|ms| ms / 1000)
+                    .or_else(|| v.get("duration_sec").and_then(Value::as_i64)),
+                recording_id: v.get("recording_id").and_then(Value::as_str).map(str::to_string),
+            })
+        }).collect::<Vec<_>>()
+    } else {
+        state.musicbrainz.get_album_tracks(Some(&state.db), &rg_id).await.map_err(|e| e.to_string())?
+    };
+    if source_tracks.is_empty() { return Err("Álbum sem faixas para planejar".into()); }
+    let allow_live = input.allow_live.unwrap_or(false);
+    let mut tracks = Vec::with_capacity(source_tracks.len());
+    for track in source_tracks {
+        let query = format!("{} {}", track.artist, track.title).trim().to_string();
+        let candidates = match state.downloader.search(&query, 8).await {
+            Ok(c) => c,
+            Err(e) if e.to_string().to_uppercase().contains("AUTH") || e.to_string().contains("Sign in") => return Err("YOUTUBE_AUTH_REQUIRED".into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let scored = candidates.into_iter().map(|c| {
+            let title_score = udeck_core::albums::title_similarity(&track.title, &c.title);
+            let artist_score = udeck_core::albums::title_similarity(&track.artist, &c.artist);
+            let duration_delta = track.duration_sec.zip(c.duration_sec.map(i64::from)).map(|(a,b)| (a-b).abs());
+            let mut score = title_score * 0.65 + artist_score * 0.35;
+            if c.title.to_lowercase().contains("official") || c.title.to_lowercase().contains("topic") { score += 8.0; }
+            let lower = c.title.to_lowercase();
+            if !track.title.to_lowercase().contains("live") && !allow_live && ["live", "cover", "remix", "lyrics", "lyric", "karaoke"].iter().any(|x| lower.contains(x)) { score -= 30.0; }
+            if duration_delta.is_some_and(|d| d > 3) { score -= (duration_delta.unwrap_or(0) as f64 * 3.0).min(35.0); }
+            (c, score, duration_delta)
+        }).collect::<Vec<_>>();
+        let mut ranked = scored;
+        ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
+        let best = ranked.first().filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
+        let requested = (if let Some((a, b)) = input.range {
+            track.position >= a.min(b) && track.position <= a.max(b)
+        } else if let Some(include) = input.include.as_ref() {
+            include.contains(&track.position)
+        } else { true }) && !input.exclude.as_ref().is_some_and(|exclude| exclude.contains(&track.position));
+        tracks.push(serde_json::json!({
+            "position": track.position, "track_number": track.position, "disc": 1,
+            "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
+            "recording_id": track.recording_id, "selected": best.is_some() && requested,
+            "match_status": if best.is_some() { "found" } else { "not_found" },
+            "chosen": best.map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})),
+            "alternatives": ranked.iter().skip(usize::from(best.is_some())).take(5).map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})).collect::<Vec<_>>(),
+        }));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let expires_at = now + 1800;
+    let plan_id = Uuid::new_v4().simple().to_string();
+    let selected_count = tracks.iter().filter(|t| t["selected"] == true).count();
+    let selected_duration_ms: i64 = tracks.iter().filter(|t| t["selected"] == true).filter_map(|t| t["duration_ms"].as_i64()).sum();
+    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":null,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"selected_duration_ms":selected_duration_ms});
+    state.db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmAlbumInput {
+    pub plan_id: String,
+    pub selected_positions: Option<Vec<usize>>,
+    pub audio_format: Option<DownloadFormat>,
+    pub chat_id: Option<String>,
+}
+
+#[tauri::command]
+pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput) -> Result<Value, String> {
+    let _confirmation_guard = state.album_plan_lock.lock().await;
+    let plan_id = input.plan_id.trim();
+    if plan_id.is_empty() { return Err("PLAN_EXPIRED".into()); }
+    let mut plan = state.db.get_plan(plan_id, "album").map_err(|e| e.to_string())?.ok_or_else(|| "PLAN_EXPIRED".to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    let mut payload: Value = serde_json::from_str(&plan.payload_json).map_err(|e| e.to_string())?;
+    if let Some(saved) = payload.get("confirmation").filter(|v| v.is_object()) {
+        return Ok(saved.clone());
+    }
+    if plan.expires_at < now { return Err("PLAN_EXPIRED".into()); }
+
+    let tracks = payload.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+    let default_positions: Vec<usize> = tracks.iter().filter(|t| t["selected"] == true)
+        .filter_map(|t| t["position"].as_u64().map(|n| n as usize)).collect();
+    let selected_positions = input.selected_positions.unwrap_or(default_positions);
+    let selected: std::collections::HashSet<usize> = selected_positions.into_iter().collect();
+    let batch_id = format!("album-{plan_id}");
+    let album_title = payload["title"].as_str().unwrap_or_default().to_string();
+    let artist = payload["artist"].as_str().unwrap_or_default().to_string();
+    let format = input.audio_format.unwrap_or_else(|| serde_json::from_value(payload["audio_format"].clone()).unwrap_or(DownloadFormat::M4a));
+    let format_name = match format { DownloadFormat::M4a => "m4a", DownloadFormat::Opus => "opus", DownloadFormat::Mp3 => "mp3" };
+    let mut jobs = Vec::new();
+    for track in tracks.iter().filter(|t| t["position"].as_u64().is_some_and(|p| selected.contains(&(p as usize)))) {
+        let Some(candidate_id) = track["chosen"]["candidate_id"].as_str() else { continue; };
+        let pos = track["position"].as_u64().unwrap_or(0) as usize;
+        let job_id = format!("{plan_id}-{pos}");
+        if let Some(existing) = state.db.get_job(&job_id).map_err(|e| e.to_string())? {
+            jobs.push(existing);
+            continue;
+        }
+        let title = track["title"].as_str().unwrap_or_default().to_string();
+        let track_artist = track["artist"].as_str().unwrap_or(&artist).to_string();
+        let query = format!("{track_artist} - {title}");
+        let mut job = state.jobs.create_job_with_id(job_id.clone(), &query, format_name, input.chat_id.as_deref()).map_err(|e| e.to_string())?;
+        job.album_batch_id = Some(batch_id.clone());
+        job.album_title = Some(album_title.clone());
+        job.album_artist = Some(artist.clone());
+        job.track_number = Some(pos as i64);
+        job.musicbrainz_release_group_id = payload["release_group_id"].as_str().map(str::to_string);
+        job.musicbrainz_release_id = payload["release_id"].as_str().map(str::to_string);
+        job.musicbrainz_recording_id = track["recording_id"].as_str().map(str::to_string);
+        job.musicbrainz_duration_ms = track["duration_ms"].as_i64();
+        job.musicbrainz_duration_match = Some(track["chosen"]["duration_sec"].as_i64().zip(track["duration_ms"].as_i64().map(|ms| ms / 1000)).is_some_and(|(a,b)| (a-b).abs() <= 3));
+        state.db.save_job(&job).map_err(|e| e.to_string())?;
+        let result = state.downloader.download(DownloadRequest {
+            job_id: Some(job_id.clone()), query, candidate_id: candidate_id.to_string(), format,
+            output_dir: active_music_dir(&state), title: Some(title), artist: Some(track_artist),
+        }).await;
+        let final_job = match result {
+            Ok(progress) => state.jobs.update_status(&job_id, if progress.output_path.is_some() { "done" } else { "failed" }, if progress.output_path.is_some() { 100.0 } else { 0.0 }, progress.output_path.as_deref(), None).map_err(|e| e.to_string())?,
+            Err(err) => state.jobs.update_status(&job_id, "failed", 0.0, None, Some(&err.to_string())).map_err(|e| e.to_string())?,
+        };
+        jobs.push(final_job);
+    }
+    let response = serde_json::json!({"album_batch_id":batch_id,"album_title":album_title,"artist":artist,"total_tracks":jobs.len(),"jobs":jobs});
+    payload["confirmation"] = response.clone();
+    plan.payload_json = payload.to_string();
+    state.db.update_plan_payload(plan_id, &plan.payload_json).map_err(|e| e.to_string())?;
+    Ok(response)
+}
+
 #[tauri::command]
 pub async fn artist_latest(
     state: State<'_, CoreState>,
