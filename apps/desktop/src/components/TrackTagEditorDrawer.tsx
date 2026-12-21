@@ -363,7 +363,14 @@ export function TrackTagEditorDrawer({
     setSaving(true);
     try {
       await onSaveSingle(single.id, patch);
-      onClose();
+      if (patch.title !== undefined) setTitle(patch.title);
+      if (patch.artist !== undefined) setArtist(patch.artist);
+      if (patch.album !== undefined) setAlbum(patch.album);
+      if (patch.albumArtist !== undefined) setAlbumArtist(patch.albumArtist);
+      if (patch.year !== undefined) setYearText(patch.year === null ? "" : String(patch.year));
+      if (patch.trackNumber !== undefined) setTrackNumText(patch.trackNumber === null ? "" : String(patch.trackNumber));
+      if (patch.genre !== undefined) setGenre(patch.genre ?? "");
+      setSubmitError("Salvo");
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Não foi possível salvar as tags.");
     } finally {
@@ -927,7 +934,15 @@ export function TrackTagEditorDrawer({
               </div>
             </section>
 
-            {submitError && <p className="field-error m-0">{submitError}</p>}
+            {submitError && (
+              <p
+                className={`${submitError === "Salvo" ? "text-text-muted" : "field-error"} m-0`}
+                role={submitError === "Salvo" ? "status" : "alert"}
+                aria-live="polite"
+              >
+                {submitError}
+              </p>
+            )}
           </>
         )}
           </div>

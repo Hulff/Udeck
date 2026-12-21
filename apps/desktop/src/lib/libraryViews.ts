@@ -73,28 +73,8 @@ export function stripTopicSuffix(raw: string): string {
   return raw.replace(/\s+-\s+topic$/i, "").trim();
 }
 
-const VIDEO_AFFIX_RE =
-  /\s*(?:\((?:official\s+(?:audio|music\s+video|video|lyric\s+video|visualizer)|audio|video|lyric\s+video|lyrics|visualizer|hd|hq)\)|\[(?:official\s+(?:audio|music\s+video|video|lyric\s+video|visualizer)|audio|video|lyric\s+video|lyrics|visualizer|hd|hq)\])\s*/gi;
-
-export function normalizeTitleForCompare(raw: string): string {
-  return stripTopicSuffix(raw)
-    .replace(VIDEO_AFFIX_RE, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-export function isAlbumSameAsTrackTitle(track: Pick<Track, "title" | "album">): boolean {
-  const cleanAlbum = stripTopicSuffix((track.album || "").trim());
-  if (!cleanAlbum) return false;
-  const normAlbum = normalizeTitleForCompare(cleanAlbum);
-  const normTitle = normalizeTitleForCompare(track.title || "");
-  return Boolean(normAlbum && normTitle && normAlbum === normTitle);
-}
-
 export interface InvalidAlbumEntry {
   track: Track;
-  reason: "album_equals_title" | "single_track_album";
 }
 
 export function findInvalidAlbumTracks(tracks: Track[]): InvalidAlbumEntry[] {
@@ -102,8 +82,7 @@ export function findInvalidAlbumTracks(tracks: Track[]): InvalidAlbumEntry[] {
   for (const track of tracks) {
     const cleanAlbum = stripTopicSuffix((track.album || "").trim());
     if (!cleanAlbum) continue;
-    if (isAlbumSameAsTrackTitle(track)) continue;
-    const key = cleanAlbum.toLowerCase();
+    const key = `${(track.albumArtist || track.album_artist || track.artist || "").normalize("NFC").trim().toLocaleLowerCase()}\u0000${cleanAlbum.normalize("NFC").trim().toLocaleLowerCase()}`;
     albumCounts.set(key, (albumCounts.get(key) ?? 0) + 1);
   }
 
@@ -111,10 +90,9 @@ export function findInvalidAlbumTracks(tracks: Track[]): InvalidAlbumEntry[] {
   for (const track of tracks) {
     const cleanAlbum = stripTopicSuffix((track.album || "").trim());
     if (!cleanAlbum) continue;
-    if (isAlbumSameAsTrackTitle(track)) {
-      invalid.push({ track, reason: "album_equals_title" });
-    } else if ((albumCounts.get(cleanAlbum.toLowerCase()) ?? 0) === 1) {
-      invalid.push({ track, reason: "single_track_album" });
+    const key = `${(track.albumArtist || track.album_artist || track.artist || "").normalize("NFC").trim().toLocaleLowerCase()}\u0000${cleanAlbum.normalize("NFC").trim().toLocaleLowerCase()}`;
+    if ((albumCounts.get(key) ?? 0) === 1) {
+      invalid.push({ track });
     }
   }
   return invalid;
@@ -142,13 +120,12 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
     const isFakeArtistAlbum =
       !cleanAlbum ||
       /\s+-\s+topic$/i.test(rawAlbum) ||
-      equalsArtistWithoutAlbumSignals ||
-      isAlbumSameAsTrackTitle(track);
+      equalsArtistWithoutAlbumSignals;
     if (isFakeArtistAlbum) {
       noAlbumTracks.push(track);
       continue;
     }
-    const key = cleanAlbum.toLowerCase();
+    const key = `${(rawAlbumArtist || rawArtist).normalize("NFC").trim().toLocaleLowerCase()}\u0000${cleanAlbum.normalize("NFC").trim().toLocaleLowerCase()}`;
     const existing = groups.get(key);
     if (existing) {
       existing.push(track);

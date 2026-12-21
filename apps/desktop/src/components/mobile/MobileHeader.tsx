@@ -19,6 +19,7 @@ export interface MobileHeaderProps {
   showSettings?: boolean;
   onOpenSettings?: () => void;
   action?: MobileHeaderAction | null;
+  playing?: boolean;
 }
 
 export const MobileHeader = memo(function MobileHeader({
@@ -31,6 +32,7 @@ export const MobileHeader = memo(function MobileHeader({
   showSettings = true,
   onOpenSettings,
   action = null,
+  playing = false,
 }: MobileHeaderProps) {
   return (
     <header
@@ -49,7 +51,7 @@ export const MobileHeader = memo(function MobileHeader({
           </button>
         ) : (
           <span className="inline-flex h-[44px] w-[28px] shrink-0 items-center justify-start">
-            <UdeckLogo size={22} showWordmark={false} playing={false} />
+            <UdeckLogo size={22} showWordmark={false} playing={playing} />
           </span>
         )}
         <h1 className="truncate text-[16px] font-semibold leading-tight text-text">{title}</h1>

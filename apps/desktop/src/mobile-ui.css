@@ -477,10 +477,6 @@
     contain-intrinsic-size: auto 120px;
   }
 
-  .udeck-wave-playing .uwave-bar {
-    animation: none !important;
-  }
-
   .conversation,
   .messages,
   .messages > *,

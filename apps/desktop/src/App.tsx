@@ -403,7 +403,7 @@ export function App({
   initialEngineMode = "api",
   engineOverride,
   apiConnection,
-  implementedModes = ["track", "album", "latest"],
+  implementedModes = ["track", "latest"],
   initialIntentMode = "quick",
   relevanceThreshold = 0.55,
   enableMediaSession = false,
@@ -1681,6 +1681,9 @@ export function App({
             items: valid.map((t) => (t.artist ? `${t.artist} - ${t.title}` : t.title)),
             expires_at: new Date(Date.now() + 900_000).toISOString(),
           };
+      if (valid.length === 0 || details.items.length !== valid.length || details.items.some((item) => !item.trim())) {
+        throw new Error("O plano não identificou todos os arquivos; nada foi movido.");
+      }
       setPlan({ type: "trash_tracks", details, tracks: valid });
     } catch (error) {
       reportFailure("Não foi possível preparar a remoção", error);
@@ -1740,6 +1743,10 @@ export function App({
 
   async function confirmPlan() {
     if (!plan) return;
+    if (plan.type === "trash_tracks" && (plan.tracks.length === 0 || plan.details.items.length !== plan.tracks.length || plan.details.items.some((item) => !item.trim()))) {
+      reportFailure("Plano de limpeza inválido", new Error("O plano não identifica todos os arquivos."));
+      return;
+    }
     if (plan.type === "clear_history") {
       setBusy(true);
       try {
@@ -5033,6 +5040,7 @@ export function App({
             showSettings={page !== "settings"}
             onOpenSettings={() => void navigate("settings")}
             action={mobileHeaderAction}
+            playing={clock.isPlaying}
           />
         ) : (
           <header className="topbar">
@@ -5363,7 +5371,7 @@ export function App({
                         <div className="flex items-center gap-2 flex-wrap pt-2" role="group" aria-label="Modo do pedido">
                           {([
                             { id: "track", label: "Música" },
-                            { id: "album", label: "Álbum" },
+                            ...(implementedModeSet.has("album") ? [{ id: "album" as const, label: "Álbum" }] : []),
                             { id: "latest", label: "Últimas" },
                           ] as const).map((chip) => {
                             const active = inputMode === chip.id;
@@ -5774,7 +5782,7 @@ export function App({
                             </button>
                           </div>
                           <div className="flex flex-col divide-y divide-border rounded-[12px] border border-border bg-surface">
-                            {invalidAlbumEntries.map(({ track, reason }) => (
+                            {invalidAlbumEntries.map(({ track }) => (
                               <div
                                 key={track.id}
                                 className="flex min-h-[58px] items-center justify-between gap-3 px-3 py-2"
@@ -5784,11 +5792,7 @@ export function App({
                                   <p className="truncate text-[12px] text-text-muted">
                                     {track.artist || "Artista desconhecido"} · Álbum: {track.album}
                                   </p>
-                                  <span className="text-[11px] text-accent">
-                                    {reason === "album_equals_title"
-                                      ? "Álbum igual ao título"
-                                      : "Álbum com 1 música"}
-                                  </span>
+                                  <span className="text-[11px] text-accent">Álbum com 1 música</span>
                                 </div>
                                 <button
                                   type="button"
