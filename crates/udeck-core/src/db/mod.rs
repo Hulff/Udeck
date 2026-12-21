@@ -526,6 +526,26 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_expired_plans(&self, now: i64) -> CoreResult<usize> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM plan_confirmations WHERE expires_at < ?1 OR consumed = 1", params![now])
+            .map_err(|e| CoreError::Database(e.to_string()))
+    }
+
+    pub fn get_plan(&self, plan_id: &str, kind: &str) -> CoreResult<Option<PlanConfirmationRecord>> {
+        let conn = self.lock_conn()?;
+        conn.query_row("SELECT plan_id, kind, payload_json, created_at, expires_at, consumed FROM plan_confirmations WHERE plan_id = ?1 AND kind = ?2", params![plan_id, kind], |r| Ok(PlanConfirmationRecord {
+            plan_id: r.get(0)?, kind: r.get(1)?, payload_json: r.get(2)?, created_at: r.get(3)?, expires_at: r.get(4)?, consumed: r.get::<_, i64>(5)? != 0,
+        })).optional().map_err(|e| CoreError::Database(e.to_string()))
+    }
+
+    pub fn update_plan_payload(&self, plan_id: &str, payload_json: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("UPDATE plan_confirmations SET payload_json = ?2 WHERE plan_id = ?1 AND kind = 'album'", params![plan_id, payload_json])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn consume_plan(
         &self,
         plan_id: &str,

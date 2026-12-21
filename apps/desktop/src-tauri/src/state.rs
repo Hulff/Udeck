@@ -85,6 +85,7 @@ pub struct CoreState {
     pub downloader: Arc<dyn Downloader>,
     pub llm: Arc<dyn LlmEngine>,
     pub musicbrainz: Arc<MusicBrainzClient>,
+    pub album_plan_lock: Arc<tokio::sync::Mutex<()>>,
     #[cfg(not(target_os = "android"))]
     pub desktop_llm: Arc<DesktopLlamaEngine>,
 }
@@ -95,6 +96,7 @@ impl CoreState {
         let config = AppConfig::new(data_dir, music_dir);
         config.ensure_dirs().map_err(|e| e.to_string())?;
         let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
+        db.delete_expired_plans(chrono::Utc::now().timestamp()).map_err(|e| e.to_string())?;
         let storage: Arc<dyn Storage> = Arc::new(FsStorage);
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
         let scan_control = Arc::new(ScanControl::new());
@@ -216,6 +218,7 @@ impl CoreState {
             downloader,
             llm,
             musicbrainz,
+            album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
             desktop_llm,
         })
     }
@@ -229,6 +232,7 @@ impl CoreState {
         let config = AppConfig::new(data_dir, music_dir);
         config.ensure_dirs().map_err(|e| e.to_string())?;
         let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
+        db.delete_expired_plans(chrono::Utc::now().timestamp()).map_err(|e| e.to_string())?;
         let storage: Arc<dyn Storage> = Arc::new(AndroidSafStorage::new(app.clone()));
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
         let scan_control = Arc::new(ScanControl::new());
@@ -255,6 +259,7 @@ impl CoreState {
             downloader,
             llm,
             musicbrainz,
+            album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 }
