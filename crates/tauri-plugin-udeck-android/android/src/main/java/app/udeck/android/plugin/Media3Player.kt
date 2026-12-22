@@ -66,7 +66,18 @@ class Media3Player(
         }
         if (shouldBind) {
             val intent = Intent(context, PlaybackService::class.java)
-            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            val accepted = try {
+                context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            } catch (err: Exception) {
+                synchronized(bindLock) { bindingInProgress = false }
+                pendingLatches.remove(latch)
+                throw IllegalStateException("Unable to bind PlaybackService", err)
+            }
+            if (!accepted) {
+                synchronized(bindLock) { bindingInProgress = false }
+                pendingLatches.remove(latch)
+                error("Android rejected PlaybackService binding")
+            }
         }
         if (service == null) {
             latch.await(3, TimeUnit.SECONDS)
@@ -83,6 +94,7 @@ class Media3Player(
             )
         }.onFailure { err ->
             Log.w("UdeckMedia3Player", "Failed to start foreground PlaybackService: ${err.message}")
+            throw IllegalStateException("Unable to start foreground PlaybackService", err)
         }
     }
 

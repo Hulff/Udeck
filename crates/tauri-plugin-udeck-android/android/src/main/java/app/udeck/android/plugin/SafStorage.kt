@@ -187,12 +187,20 @@ class SafStorage(private val context: Context) {
         val name = source.name ?: "track_${System.currentTimeMillis()}"
         val mime = source.type ?: "application/octet-stream"
         val dest = destDir.createFile(mime, name) ?: error("Unable to create destination file")
-        context.contentResolver.openInputStream(source.uri)?.use { input ->
-            context.contentResolver.openOutputStream(dest.uri)?.use { output ->
-                input.copyTo(output)
-            }
+        try {
+            val input = context.contentResolver.openInputStream(source.uri)
+                ?: error("Unable to open source document ${source.uri}")
+            val output = context.contentResolver.openOutputStream(dest.uri)
+                ?: error("Unable to open destination document ${dest.uri}")
+            input.use { src -> output.use { dst -> src.copyTo(dst) } }
+        } catch (err: Exception) {
+            runCatching { dest.delete() }
+            throw err
         }
-        source.delete()
+        if (!source.delete()) {
+            runCatching { dest.delete() }
+            error("Copied document but could not remove source ${source.uri}")
+        }
         return dest.uri.toString()
     }
 
