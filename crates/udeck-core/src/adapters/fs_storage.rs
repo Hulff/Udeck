@@ -45,11 +45,13 @@ impl Storage for FsStorage {
         }
         let mut entries = Vec::new();
         for entry in WalkDir::new(&root_path)
-            .follow_links(true)
+            .follow_links(false)
             .into_iter()
             .filter_entry(|e| e.file_name().to_string_lossy() != ".trash")
-            .filter_map(Result::ok)
         {
+            let entry = entry.map_err(|err| {
+                CoreError::Storage(format!("Failed to traverse {}: {err}", err.path().unwrap_or(&root_path).display()))
+            })?;
             let path = entry.path();
             if !path.is_file() || !is_audio_extension(path) {
                 continue;
@@ -122,5 +124,40 @@ impl Storage for FsStorage {
             fs::write(ignore_file, "*\n")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[tokio::test]
+    async fn list_audio_files_does_not_follow_symlinks_outside_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("music");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("hidden.mp3"), b"audio").unwrap();
+        symlink(&outside, root.join("linked")).unwrap();
+
+        let entries = FsStorage.list_audio_files(root.to_str().unwrap()).await.unwrap();
+        assert!(entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_audio_files_surfaces_traversal_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("music");
+        fs::create_dir_all(&root).unwrap();
+        let unreadable = root.join("unreadable");
+        fs::create_dir(&unreadable).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let result = FsStorage.list_audio_files(root.to_str().unwrap()).await;
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
     }
 }

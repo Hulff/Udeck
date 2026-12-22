@@ -4877,6 +4877,7 @@ dependencies = [
  "strsim",
  "symphonia",
  "sysinfo",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "unicode-normalization",
