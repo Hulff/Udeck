@@ -548,6 +548,38 @@ export const ArtistLatestResponseSchema = z.object({
 });
 export type ArtistLatestResponse = z.infer<typeof ArtistLatestResponseSchema>;
 
+export const AlbumPlanRequestSchema = z.object({
+  release_group_id: z.string().optional(),
+  release_id: z.string().optional(),
+  title: z.string().optional(),
+  artist: z.string().optional(),
+  year: z.number().int().nullable().optional(),
+  include: z.array(z.number().int()).optional(),
+  exclude: z.array(z.number().int()).optional(),
+  range: z.tuple([z.number().int(), z.number().int()]).optional(),
+  tracks: z.array(AlbumTrackItemSchema).optional(),
+  audio_format: DownloadFormatSchema.optional(),
+  allow_live: z.boolean().optional(),
+});
+export type AlbumPlanRequest = z.infer<typeof AlbumPlanRequestSchema>;
+
+export const AlbumSourceCandidateSchema = z.object({
+  source_id: z.string(),
+  title: z.string(),
+  artist: z.string(),
+  url: z.string().optional(),
+  score: z.number(),
+  duration_ms: z.number().nullable().optional(),
+});
+export type AlbumSourceCandidate = z.infer<typeof AlbumSourceCandidateSchema>;
+
+export const AlbumPlannedTrackSchema = AlbumTrackItemSchema.extend({
+  found: z.boolean(),
+  selected_source: AlbumSourceCandidateSchema.nullable(),
+  alternatives: z.array(AlbumSourceCandidateSchema),
+});
+export type AlbumPlannedTrack = z.infer<typeof AlbumPlannedTrackSchema>;
+
 export const AlbumPlanResponseSchema = z.object({
   plan_id: z.string(),
   expires_at: z.union([z.number().int(), z.string()]),
@@ -558,7 +590,7 @@ export const AlbumPlanResponseSchema = z.object({
   year: z.number().int().nullable(),
   allow_live: z.boolean(),
   audio_format: DownloadFormatSchema,
-  tracks: z.array(AlbumTrackItemSchema),
+  tracks: z.array(AlbumPlannedTrackSchema),
   selected_count: z.number().int(),
   total_count: z.number().int(),
   selected_duration_ms: z.number(),

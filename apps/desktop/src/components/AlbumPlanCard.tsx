@@ -142,6 +142,19 @@ export function AlbumPlanCard({
                 </p>
               </div>
             </div>
+            <div className="mt-3 space-y-2">
+              {plan.tracks.map((track) => (
+                <div key={track.position} className="text-xs text-text-muted">
+                  <span>{track.position}. {track.title}</span>
+                  {track.found !== false && track.selected_source ? (
+                    <span className="ml-2">Fonte: {track.selected_source.title} · {track.selected_source.artist} · {Math.round(track.selected_source.score * 100)}%</span>
+                  ) : <span className="ml-2">Nenhuma fonte encontrada</span>}
+                  {(track.alternatives ?? []).length > 0 && (
+                    <span className="ml-2">Alternativas: {track.alternatives.map((source) => source.title).join(", ")}</span>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
           <button
             type="button"

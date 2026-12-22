@@ -2,6 +2,7 @@ import type {
   ActivityLogEntry,
   AlbumConfirmResponse,
   AlbumPlanResponse,
+  AlbumPlanRequest,
   AlbumSearchResponse,
   AlbumTracksResponse,
   ArtistLatestResponse,
@@ -622,11 +623,11 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       } as unknown as ArtistSearchResponse;
     },
 
-    async planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse> {
+    async planAlbum(input: AlbumPlanRequest): Promise<AlbumPlanResponse> {
       return tauriInvoke<AlbumPlanResponse>("plan_album", { input });
     },
 
-    async confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: string; chat_id?: string | null }): Promise<AlbumConfirmResponse> {
+    async confirmAlbum(input): Promise<AlbumConfirmResponse> {
       return tauriInvoke<AlbumConfirmResponse>("confirm_album", { input });
     },
 

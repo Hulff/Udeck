@@ -22,6 +22,7 @@ import {
   type AlbumCandidate,
   type AlbumConfirmResponse,
   type AlbumPlanResponse,
+  type AlbumPlanRequest,
   type AlbumSearchResponse,
   type AlbumTrackItem,
   type AlbumTracksResponse,
@@ -124,7 +125,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   getAlbumTracks(releaseGroupId: string, releaseId?: string, refresh?: boolean, signal?: AbortSignal): Promise<AlbumTracksResponse>;
   searchArtists(q: string, refresh?: boolean, signal?: AbortSignal): Promise<ArtistSearchResponse>;
   getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks" | "albums", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
-  planAlbum(input: Record<string, unknown>): Promise<AlbumPlanResponse>;
+  planAlbum(input: AlbumPlanRequest): Promise<AlbumPlanResponse>;
   confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat; chat_id?: string | null }): Promise<AlbumConfirmResponse>;
   planTrackBatch?: UdeckEngine["planTrackBatch"];
   confirmTrackBatch?: UdeckEngine["confirmTrackBatch"];
@@ -2832,10 +2833,13 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
   async planAlbum(input) {
     const rawTracks = (input.tracks as AlbumTrackItem[] | undefined) ?? (await this.getAlbumTracks(String(input.release_group_id || "mock-rg-1"), input.release_id as string | undefined)).tracks;
-    const tracks: AlbumTrackItem[] = rawTracks.map((t, i) => ({
+    const tracks = rawTracks.map((t, i) => ({
       ...t,
       in_library: i === 0,
       selected: i !== 0 && !t.is_bonus,
+      found: true,
+      selected_source: { source_id: `mock-source-${i}`, title: t.title, artist: t.artist, score: 1 },
+      alternatives: [],
     }));
     const selected = tracks.filter((t) => t.selected);
     const plan: AlbumPlanResponse = {

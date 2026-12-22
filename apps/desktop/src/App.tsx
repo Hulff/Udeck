@@ -3727,7 +3727,14 @@ export function App({
         description: `${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"} · ${res.album_title}`,
       });
     } catch (error) {
-      reportFailure("Não foi possível iniciar o lote", error);
+      const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "";
+      if (code === "PLAN_EXPIRED") {
+        notify.error({ title: "Plano expirado", description: "Refaça o plano do álbum para continuar." });
+      } else if (code === "YOUTUBE_AUTH_REQUIRED") {
+        notify.error({ title: "Autenticação do YouTube necessária", description: "Conclua a autenticação e tente confirmar novamente." });
+      } else {
+        reportFailure("Não foi possível iniciar o lote", error, () => void confirmAlbumPlan());
+      }
     } finally {
       setBusy(false);
     }
