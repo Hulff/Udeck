@@ -370,7 +370,8 @@ export function TrackTagEditorDrawer({
       if (patch.year !== undefined) setYearText(patch.year === null ? "" : String(patch.year));
       if (patch.trackNumber !== undefined) setTrackNumText(patch.trackNumber === null ? "" : String(patch.trackNumber));
       if (patch.genre !== undefined) setGenre(patch.genre ?? "");
-      setSubmitError("Salvo");
+      setSubmitError(null);
+      onClose();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Não foi possível salvar as tags.");
     } finally {
