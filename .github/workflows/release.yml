@@ -142,6 +142,11 @@ jobs:
         working-directory: apps/desktop
         run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
       - name: Sign & Verify Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -path "*arm64*" -name "*.apk" | head -n 1)
           if [ -z "$APK" ]; then
@@ -149,11 +154,16 @@ jobs:
           fi
           test -n "$APK"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          KEYSTORE="/tmp/udeck-release.jks"
-          keytool -genkeypair -v -keystore "$KEYSTORE" -alias udeck -keyalg RSA -keysize 2048 -validity 10000 -storepass udeckpass -keypass udeckpass -dname "CN=Udeck,O=Udeck,C=BR"
+          : "${ANDROID_KEYSTORE_BASE64:?Missing secret ANDROID_KEYSTORE_BASE64 (persistent release keystore, base64 encoded)}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing secret ANDROID_KEYSTORE_PASSWORD}"
+          : "${ANDROID_KEY_ALIAS:?Missing secret ANDROID_KEY_ALIAS}"
+          : "${ANDROID_KEY_PASSWORD:?Missing secret ANDROID_KEY_PASSWORD}"
+          KEYSTORE="$RUNNER_TEMP/udeck-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
           "$BUILD_TOOLS/zipalign" -f -v -p 4 "$APK" /tmp/udeck-aligned.apk
           OUT_APK="udeck-${{ github.ref_name }}-arm64-v8a.apk"
-          "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias udeck --ks-pass pass:udeckpass --key-pass pass:udeckpass --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$OUT_APK" /tmp/udeck-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$OUT_APK" /tmp/udeck-aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
           "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
       - name: Upload signed Android APK artifact
