@@ -438,7 +438,9 @@ impl Database {
             musicbrainz_recording_id: r.get("musicbrainz_recording_id")?,
             musicbrainz_duration_ms: r.get("musicbrainz_duration_ms")?,
             musicbrainz_duration_sec: r.get("musicbrainz_duration_sec")?,
-            musicbrainz_duration_match: r.get::<_, Option<i64>>("musicbrainz_duration_match")?.map(|v| v != 0),
+            musicbrainz_duration_match: r
+                .get::<_, Option<i64>>("musicbrainz_duration_match")?
+                .map(|v| v != 0),
         })
     }
 
@@ -471,7 +473,10 @@ impl Database {
     pub fn delete_job(&self, job_id: &str) -> CoreResult<bool> {
         let conn = self.lock_conn()?;
         let count = conn
-            .execute("DELETE FROM download_jobs WHERE job_id = ?1", params![job_id])
+            .execute(
+                "DELETE FROM download_jobs WHERE job_id = ?1",
+                params![job_id],
+            )
             .map_err(|e| CoreError::Database(e.to_string()))?;
         Ok(count > 0)
     }
@@ -552,8 +557,11 @@ impl Database {
         expected_kind: &str,
         now: i64,
     ) -> CoreResult<Option<PlanConfirmationRecord>> {
-        let conn = self.lock_conn()?;
-        let row = conn
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let row = tx
             .query_row(
                 "SELECT plan_id, kind, payload_json, created_at, expires_at, consumed FROM plan_confirmations WHERE plan_id = ?1 AND kind = ?2",
                 params![plan_id, expected_kind],
@@ -573,14 +581,20 @@ impl Database {
 
         match row {
             Some(p) if !p.consumed && p.expires_at >= now => {
-                conn.execute(
-                    "UPDATE plan_confirmations SET consumed = 1 WHERE plan_id = ?1",
-                    params![plan_id],
+                let updated = tx.execute(
+                    "UPDATE plan_confirmations SET consumed = 1 WHERE plan_id = ?1 AND consumed = 0 AND expires_at >= ?2",
+                    params![plan_id, now],
                 )
                 .map_err(|e| CoreError::Database(e.to_string()))?;
-                Ok(Some(p))
+                tx.commit()
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+                Ok((updated == 1).then_some(p))
             }
-            _ => Ok(None),
+            _ => {
+                tx.commit()
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+                Ok(None)
+            }
         }
     }
 
@@ -737,8 +751,11 @@ impl Database {
 
     pub fn delete_activity(&self, activity_id: &str) -> CoreResult<()> {
         let conn = self.lock_conn()?;
-        conn.execute("DELETE FROM activity_log WHERE id = ?1", params![activity_id])
-            .map_err(|e| CoreError::Database(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM activity_log WHERE id = ?1",
+            params![activity_id],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
         Ok(())
     }
 
@@ -777,7 +794,9 @@ impl Database {
     pub fn list_archived_threads(&self, limit: usize) -> CoreResult<Vec<ChatThreadRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
-            .prepare("SELECT * FROM chat_threads WHERE archived = 1 ORDER BY updated_at DESC LIMIT ?1")
+            .prepare(
+                "SELECT * FROM chat_threads WHERE archived = 1 ORDER BY updated_at DESC LIMIT ?1",
+            )
             .map_err(|e| CoreError::Database(e.to_string()))?;
         let rows = stmt
             .query_map(params![limit as i64], Self::row_to_thread)
@@ -789,7 +808,13 @@ impl Database {
         Ok(out)
     }
 
-    pub fn save_active_thread(&self, id: &str, title: &str, messages_json: &str, now: i64) -> CoreResult<ChatThreadRecord> {
+    pub fn save_active_thread(
+        &self,
+        id: &str,
+        title: &str,
+        messages_json: &str,
+        now: i64,
+    ) -> CoreResult<ChatThreadRecord> {
         let existing_created: Option<i64> = {
             let conn = self.lock_conn()?;
             conn.query_row(
@@ -870,7 +895,11 @@ impl Database {
         Ok(())
     }
 
-    pub fn list_chat_events(&self, chat_id: &str, limit: usize) -> CoreResult<Vec<ChatEventRecord>> {
+    pub fn list_chat_events(
+        &self,
+        chat_id: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<ChatEventRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare("SELECT id, chat_id, ts, type, actor, payload_json, ref_message_id, ref_job_id, created_at FROM chat_events WHERE chat_id = ?1 ORDER BY created_at ASC LIMIT ?2")
@@ -945,7 +974,9 @@ mod tests {
         assert_eq!(tracks[0].title, "Jóga");
         assert_eq!(tracks[0].status, "present");
         assert_eq!(
-            db.get_setting("cover_square_crop").expect("get setting").as_deref(),
+            db.get_setting("cover_square_crop")
+                .expect("get setting")
+                .as_deref(),
             Some("1")
         );
 

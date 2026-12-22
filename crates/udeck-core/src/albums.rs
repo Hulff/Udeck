@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::db::Database;
 use crate::error::{CoreError, CoreResult};
+use crate::ports::SearchCandidate;
 use crate::rules::normalize_text;
 
 const MB_BASE_URL: &str = "https://musicbrainz.org/ws/2";
@@ -39,7 +40,24 @@ pub fn escape_lucene(text: &str) -> String {
     for ch in text.chars() {
         if matches!(
             ch,
-            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '"' | '~' | '*' | '?' | ':' | '\\' | '/'
+            '+' | '-'
+                | '&'
+                | '|'
+                | '!'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '^'
+                | '"'
+                | '~'
+                | '*'
+                | '?'
+                | ':'
+                | '\\'
+                | '/'
         ) {
             out.push('\\');
         }
@@ -78,6 +96,65 @@ pub fn title_similarity(query_title: &str, candidate_title: &str) -> f64 {
 pub fn strip_video_suffixes(text: &str) -> String {
     let cleaned = video_suffix_re().replace_all(text, " ");
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_channel_suffixes(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*(?:-\s*)?(?:official artist channel|topic)\s*$")
+            .expect("valid channel suffix regex")
+    });
+    re.replace(text, "").trim().to_string()
+}
+
+/// Score and rank search results against a MusicBrainz recording. Duration is
+/// required to be within three seconds when both sources provide it.
+pub fn score_search_candidates(
+    expected_title: &str,
+    expected_artist: &str,
+    expected_duration_sec: Option<u32>,
+    candidates: &[SearchCandidate],
+    threshold: f64,
+) -> Option<(SearchCandidate, f64)> {
+    let expected = normalize_text(expected_title);
+    let mut ranked: Vec<(SearchCandidate, f64)> = candidates
+        .iter()
+        .filter_map(|candidate| {
+            if let (Some(a), Some(b)) = (expected_duration_sec, candidate.duration_sec) {
+                if a.abs_diff(b) > 3 {
+                    return None;
+                }
+            }
+            let title = normalize_text(&strip_video_suffixes(&strip_channel_suffixes(
+                &candidate.title,
+            )));
+            let artist = normalize_text(&candidate.artist);
+            let title_score = if expected.is_empty() {
+                0.0
+            } else {
+                normalized_levenshtein(&expected, &title)
+            };
+            let artist_score = normalized_levenshtein(&normalize_text(expected_artist), &artist);
+            let mut score = (title_score * 70.0 + artist_score * 30.0) * 0.01;
+            let hay = normalize_text(&candidate.title);
+            if hay.contains("official") || hay.contains("topic") {
+                score += 0.08;
+            }
+            for bad in ["live", "cover", "remix", "lyrics", "karaoke"] {
+                if hay.split_whitespace().any(|w| w == bad)
+                    && !expected.split_whitespace().any(|w| w == bad)
+                {
+                    score -= 0.20;
+                }
+            }
+            Some((candidate.clone(), score.clamp(0.0, 1.0)))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.candidate_id.cmp(&b.0.candidate_id))
+    });
+    ranked.into_iter().find(|(_, score)| *score >= threshold)
 }
 
 pub fn build_search_query_variants(artist: &str, title: &str) -> Vec<String> {
@@ -230,7 +307,8 @@ impl MusicBrainzClient {
         cache_key: &str,
         url: &str,
     ) -> CoreResult<Value> {
-        self.get_json_cached_with_query(db, cache_key, url, &[]).await
+        self.get_json_cached_with_query(db, cache_key, url, &[])
+            .await
     }
 
     async fn get_json_cached_with_query(
@@ -282,14 +360,13 @@ impl MusicBrainzClient {
                 tokio::time::sleep(Duration::from_secs(retry_after_sec)).await;
                 continue;
             }
-            return Err(CoreError::Download(format!("MusicBrainz HTTP {status_code}")));
+            return Err(CoreError::Download(format!(
+                "MusicBrainz HTTP {status_code}"
+            )));
         }
 
         let resp = resp.ok_or_else(|| {
-            CoreError::Download(format!(
-                "MusicBrainz HTTP {}",
-                last_status.unwrap_or(503)
-            ))
+            CoreError::Download(format!("MusicBrainz HTTP {}", last_status.unwrap_or(503)))
         })?;
 
         let val: Value = resp
@@ -299,12 +376,8 @@ impl MusicBrainzClient {
 
         if let Some(database) = db {
             if let Ok(serialized) = serde_json::to_string(&val) {
-                let _ = database.set_album_cache(
-                    cache_key,
-                    &serialized,
-                    now,
-                    now + self.cache_ttl_sec,
-                );
+                let _ =
+                    database.set_album_cache(cache_key, &serialized, now, now + self.cache_ttl_sec);
             }
         }
         Ok(val)
@@ -317,9 +390,8 @@ impl MusicBrainzClient {
         limit: usize,
     ) -> CoreResult<Vec<ArtistCandidate>> {
         let escaped = escape_lucene(artist_name.trim());
-        let url = format!(
-            "{MB_BASE_URL}/artist?query=artist:%22{escaped}%22&limit={limit}&fmt=json"
-        );
+        let url =
+            format!("{MB_BASE_URL}/artist?query=artist:%22{escaped}%22&limit={limit}&fmt=json");
         let cache_key = format!("mb:artist:{}", normalize_text(artist_name));
         let json = self.get_json_cached(db, &cache_key, &url).await?;
         let artists = json
@@ -370,7 +442,11 @@ impl MusicBrainzClient {
                 db,
                 &cache_key,
                 &base_url,
-                &[("query", q.as_str()), ("limit", limit_str.as_str()), ("fmt", "json")],
+                &[
+                    ("query", q.as_str()),
+                    ("limit", limit_str.as_str()),
+                    ("fmt", "json"),
+                ],
             )
             .await?;
         let mut rgs = json
@@ -593,7 +669,8 @@ impl MusicBrainzClient {
         db: Option<&Database>,
         track: &crate::db::TrackRecord,
     ) -> Value {
-        let (title_clean, artist_clean) = clean_musicbrainz_query_parts(&track.title, &track.artist);
+        let (title_clean, artist_clean) =
+            clean_musicbrainz_query_parts(&track.title, &track.artist);
 
         let before = serde_json::json!({
             "title": track.title,
@@ -647,7 +724,8 @@ impl MusicBrainzClient {
                     .unwrap_or(true);
                 if empty && !title_clean.is_empty() && !artist_clean.is_empty() {
                     let fallback_q = format!("recording:\"{}\"", escape_lucene(&title_clean));
-                    let fallback_key = format!("mb:recording:v2:title:{}", normalize_text(&title_clean));
+                    let fallback_key =
+                        format!("mb:recording:v2:title:{}", normalize_text(&title_clean));
                     self.get_json_cached_with_query(
                         db,
                         &fallback_key,
@@ -683,11 +761,14 @@ impl MusicBrainzClient {
 
 pub fn clean_musicbrainz_query_parts(raw_title: &str, raw_artist: &str) -> (String, String) {
     static TRACK_NUM_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
-    let prefix_re = TRACK_NUM_PREFIX_RE.get_or_init(|| {
-        Regex::new(r"^\d{1,3}\s*[.\-_)]\s+").expect("valid track prefix regex")
-    });
+    let prefix_re = TRACK_NUM_PREFIX_RE
+        .get_or_init(|| Regex::new(r"^\d{1,3}\s*[.\-_)]\s+").expect("valid track prefix regex"));
 
-    let mut artist = raw_artist.trim().trim_matches('\u{feff}').trim().to_string();
+    let mut artist = raw_artist
+        .trim()
+        .trim_matches('\u{feff}')
+        .trim()
+        .to_string();
     if artist.len() > 8 {
         let split_idx = artist.len() - 8;
         if artist.is_char_boundary(split_idx)
@@ -904,6 +985,106 @@ pub fn build_recording_suggestion_from_json(
 mod tests {
     use super::*;
 
+    fn candidate(id: &str, title: &str, artist: &str, duration: Option<u32>) -> SearchCandidate {
+        SearchCandidate {
+            candidate_id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            duration_sec: duration,
+        }
+    }
+
+    #[test]
+    fn candidate_scorer_covers_duration_ties_bonuses_penalties_and_threshold() {
+        assert!(score_search_candidates(
+            "Song",
+            "Artist",
+            Some(100),
+            &[candidate("ok", "Song", "Artist", Some(103))],
+            0.5
+        )
+        .is_some());
+        assert!(score_search_candidates(
+            "Song",
+            "Artist",
+            Some(100),
+            &[candidate("bad", "Song", "Artist", Some(104))],
+            0.0
+        )
+        .is_none());
+        let tied = [
+            candidate("z", "Song", "Artist", None),
+            candidate("a", "Song", "Artist", None),
+        ];
+        assert_eq!(
+            score_search_candidates("Song", "Artist", None, &tied, 0.0)
+                .unwrap()
+                .0
+                .candidate_id,
+            "a"
+        );
+        let plain = score_search_candidates(
+            "Song",
+            "Artist",
+            None,
+            &[candidate("p", "Song", "Artist Band", None)],
+            0.0,
+        )
+        .unwrap()
+        .1;
+        let official = score_search_candidates(
+            "Song",
+            "Artist",
+            None,
+            &[candidate(
+                "o",
+                "Song - Official Artist Channel",
+                "Artist Band",
+                None,
+            )],
+            0.0,
+        )
+        .unwrap()
+        .1;
+        let topic = score_search_candidates(
+            "Song",
+            "Artist",
+            None,
+            &[candidate("t", "Song - Topic", "Artist Band", None)],
+            0.0,
+        )
+        .unwrap()
+        .1;
+        let live = score_search_candidates(
+            "Song Live",
+            "Artist",
+            None,
+            &[candidate("l", "Song Live", "Artist", None)],
+            0.0,
+        )
+        .unwrap()
+        .1;
+        assert!((official - plain - 0.08).abs() < 1e-9 && (topic - plain - 0.08).abs() < 1e-9);
+        let penalized = score_search_candidates(
+            "Song",
+            "Artist",
+            None,
+            &[candidate("e", "Song Live", "Artist", None)],
+            0.0,
+        )
+        .unwrap()
+        .1;
+        assert!(live > penalized);
+        assert!(score_search_candidates(
+            "Song",
+            "Artist",
+            None,
+            &[candidate("x", "Other", "Else", None)],
+            0.99
+        )
+        .is_none());
+    }
+
     #[test]
     fn extracts_youtube_playlist_from_stream_for_free_relations() {
         let rels = vec![
@@ -918,7 +1099,9 @@ mod tests {
         ];
         assert_eq!(
             extract_youtube_playlist_url(&rels).as_deref(),
-            Some("https://music.youtube.com/playlist?list=OLAK5uy_nRoXVbHdkrvEtwwW_jh1LzXAKOaEoseXw")
+            Some(
+                "https://music.youtube.com/playlist?list=OLAK5uy_nRoXVbHdkrvEtwwW_jh1LzXAKOaEoseXw"
+            )
         );
     }
 

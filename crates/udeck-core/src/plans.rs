@@ -15,6 +15,99 @@ pub struct PlanCard {
     pub expires_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlbumSourcePlan {
+    pub source: crate::ports::SearchCandidate,
+    #[serde(default)]
+    pub alternatives: Vec<crate::ports::SearchCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlbumTrackSourcePlan {
+    pub position: usize,
+    pub title: String,
+    pub artist: String,
+    pub duration_sec: Option<u32>,
+    pub selected: crate::ports::SearchCandidate,
+    #[serde(default)]
+    pub alternatives: Vec<crate::ports::SearchCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlbumPlanPayload {
+    pub release_group_id: Option<String>,
+    pub release_id: Option<String>,
+    pub album_title: String,
+    pub album_artist: String,
+    pub year: Option<i64>,
+    pub audio_format: String,
+    pub tracks: Vec<AlbumTrackSourcePlan>,
+}
+
+pub fn create_album_plan(
+    db: &Database,
+    payload: &AlbumPlanPayload,
+    now_opt: Option<i64>,
+) -> CoreResult<PlanCard> {
+    create_plan(
+        db,
+        "album_download",
+        &payload.album_title,
+        payload.tracks.iter().map(|t| t.title.clone()).collect(),
+        &serde_json::to_value(payload).map_err(|e| CoreError::Database(e.to_string()))?,
+        30 * 60,
+        now_opt,
+    )
+}
+
+pub fn consume_album_plan(
+    db: &Database,
+    plan_id: &str,
+    now_opt: Option<i64>,
+) -> CoreResult<AlbumPlanPayload> {
+    serde_json::from_value(consume_confirmed_plan(
+        db,
+        plan_id,
+        "album_download",
+        now_opt,
+    )?)
+    .map_err(|e| CoreError::Database(e.to_string()))
+}
+
+pub fn create_album_source_plan(
+    db: &Database,
+    title: &str,
+    plan: &AlbumSourcePlan,
+    now_opt: Option<i64>,
+) -> CoreResult<PlanCard> {
+    create_plan(
+        db,
+        "album_source",
+        title,
+        std::iter::once(plan.source.title.clone())
+            .chain(plan.alternatives.iter().map(|c| c.title.clone()))
+            .collect(),
+        &serde_json::to_value(plan).map_err(|e| CoreError::Database(e.to_string()))?,
+        30 * 60,
+        now_opt,
+    )
+}
+
+/// Consume the confirmation payload and return its stored source selection; no search is performed.
+pub fn consume_album_source_plan(
+    db: &Database,
+    plan_id: &str,
+    now_opt: Option<i64>,
+) -> CoreResult<AlbumSourcePlan> {
+    serde_json::from_value(consume_confirmed_plan(
+        db,
+        plan_id,
+        "album_source",
+        now_opt,
+    )?)
+    .map_err(|e| CoreError::Database(e.to_string()))
+}
+
 pub fn create_plan(
     db: &Database,
     kind: &str,
@@ -84,8 +177,8 @@ mod tests {
         )
         .expect("create plan");
 
-        let payload = consume_confirmed_plan(&db, &card.plan_id, "trash", Some(1200))
-            .expect("consume plan");
+        let payload =
+            consume_confirmed_plan(&db, &card.plan_id, "trash", Some(1200)).expect("consume plan");
         assert_eq!(payload["ids"][0], "t1");
 
         // Replay must fail
@@ -103,5 +196,66 @@ mod tests {
         )
         .expect("create expired");
         assert!(consume_confirmed_plan(&db, &expired.plan_id, "trash", Some(2000)).is_err());
+    }
+
+    #[test]
+    fn album_source_plan_consumes_stored_selection_and_alternatives() {
+        let db = Database::open_in_memory().expect("db");
+        let source = crate::ports::SearchCandidate {
+            candidate_id: "s1".into(),
+            title: "Song official".into(),
+            artist: "Artist".into(),
+            duration_sec: Some(200),
+        };
+        let plan = AlbumSourcePlan {
+            source: source.clone(),
+            alternatives: vec![crate::ports::SearchCandidate {
+                candidate_id: "s2".into(),
+                title: "Song Topic".into(),
+                artist: "Artist".into(),
+                duration_sec: Some(201),
+            }],
+        };
+        let card = create_album_source_plan(&db, "Choose source", &plan, Some(1000)).unwrap();
+        assert_eq!(card.expires_at, 2800);
+        assert_eq!(
+            consume_album_source_plan(&db, &card.plan_id, Some(1200)).unwrap(),
+            plan
+        );
+        assert!(consume_album_source_plan(&db, &card.plan_id, Some(1200)).is_err());
+    }
+
+    #[test]
+    fn album_download_plan_persists_full_track_selection_until_confirmation() {
+        let db = Database::open_in_memory().expect("db");
+        let candidate = crate::ports::SearchCandidate {
+            candidate_id: "yt-1".into(),
+            title: "Track source".into(),
+            artist: "Album Artist".into(),
+            duration_sec: Some(210),
+        };
+        let payload = AlbumPlanPayload {
+            release_group_id: Some("rg-1".into()),
+            release_id: Some("r-1".into()),
+            album_title: "Album".into(),
+            album_artist: "Album Artist".into(),
+            year: Some(2024),
+            audio_format: "mp3".into(),
+            tracks: vec![AlbumTrackSourcePlan {
+                position: 1,
+                title: "Track".into(),
+                artist: "Album Artist".into(),
+                duration_sec: Some(210),
+                selected: candidate,
+                alternatives: vec![],
+            }],
+        };
+        let card = create_album_plan(&db, &payload, Some(1000)).unwrap();
+        assert_eq!(card.kind, "album_download");
+        assert_eq!(
+            consume_album_plan(&db, &card.plan_id, Some(1001)).unwrap(),
+            payload
+        );
+        assert!(consume_album_plan(&db, &card.plan_id, Some(1001)).is_err());
     }
 }
