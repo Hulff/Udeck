@@ -403,7 +403,7 @@ export function App({
   initialEngineMode = "api",
   engineOverride,
   apiConnection,
-  implementedModes = ["track", "latest"],
+  implementedModes = ["track", "album", "latest"],
   initialIntentMode = "quick",
   relevanceThreshold = 0.55,
   enableMediaSession = false,
