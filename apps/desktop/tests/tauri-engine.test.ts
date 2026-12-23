@@ -211,4 +211,25 @@ describe("TauriEngine & udeck:// cover protocol (UI-01..UI-03)", () => {
       "yt-dlp falhou: HTTP Error 429",
     );
   });
+
+  it("forwards MusicBrainz search overrides and forceRefresh flag to suggest_musicbrainz_metadata", async () => {
+    const invokeMock = vi.fn(async () => ({ matched: false, failure: { reason: "no_track_match" } }));
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: invokeMock,
+    };
+
+    const engine = createTauriEngine();
+    await (engine.suggestMusicBrainzMetadata as (id: string, overrides?: Record<string, unknown>) => Promise<unknown>)(
+      "trk-1",
+      { title: "Joga", artist: "Bjork", forceRefresh: true },
+    );
+
+    expect(invokeMock).toHaveBeenCalledWith("suggest_musicbrainz_metadata", {
+      trackId: "trk-1",
+      title: "Joga",
+      artist: "Bjork",
+      album: null,
+      forceRefresh: true,
+    });
+  });
 });

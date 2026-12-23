@@ -1798,6 +1798,7 @@ pub async fn suggest_musicbrainz_metadata(
     title: Option<String>,
     artist: Option<String>,
     album: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
     let mut track = state
         .db
@@ -1815,9 +1816,11 @@ pub async fn suggest_musicbrainz_metadata(
     }
     match tokio::time::timeout(
         Duration::from_secs(15),
-        state
-            .musicbrainz
-            .suggest_track_metadata(Some(&state.db), &track),
+        state.musicbrainz.suggest_track_metadata_with_options(
+            Some(&state.db),
+            &track,
+            force_refresh.unwrap_or(false),
+        ),
     )
     .await
     {

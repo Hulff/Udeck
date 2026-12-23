@@ -3201,7 +3201,10 @@ export const mockEngine: PrototypePlaybackEngine = {
     });
     return { ...updated };
   },
-  async suggestMusicBrainzMetadata(_id: string): Promise<MusicBrainzMetadataSuggestion> {
+  async suggestMusicBrainzMetadata(
+    _id: string,
+    _overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
+  ): Promise<MusicBrainzMetadataSuggestion> {
     return { matched: false };
   },
   async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {

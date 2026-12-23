@@ -4817,7 +4817,10 @@ export function App({
     [],
   );
   const librarySuggestMbFn = useCallback(
-    (trackId: string) => libraryActionsRef.current.engine.suggestMusicBrainzMetadata(trackId),
+    (
+      trackId: string,
+      overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
+    ) => libraryActionsRef.current.engine.suggestMusicBrainzMetadata(trackId, overrides),
     [],
   );
   const librarySaveTagsFn = useCallback(
@@ -5944,7 +5947,7 @@ export function App({
                       <TrackTagEditorDrawer
                         tracks={organizeEditingTracks}
                         suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
-                        suggestMusicBrainzMetadata={(trackId) => engine.suggestMusicBrainzMetadata(trackId)}
+                        suggestMusicBrainzMetadata={(trackId, overrides) => engine.suggestMusicBrainzMetadata(trackId, overrides)}
                         onClose={() => setOrganizeEditingTracks(null)}
                         onSaveSingle={handleSaveTrackTags}
                         onUndoSingle={handleUndoTrackTags}

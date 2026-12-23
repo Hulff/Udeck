@@ -799,13 +799,14 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async suggestMusicBrainzMetadata(
       id: string,
-      overrides?: { title?: string; artist?: string; album?: string },
+      overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
     ): Promise<MusicBrainzMetadataSuggestion> {
       return tauriInvoke<MusicBrainzMetadataSuggestion>("suggest_musicbrainz_metadata", {
         trackId: id,
         title: overrides?.title ?? null,
         artist: overrides?.artist ?? null,
         album: overrides?.album ?? null,
+        forceRefresh: overrides?.forceRefresh ?? false,
       });
     },
 

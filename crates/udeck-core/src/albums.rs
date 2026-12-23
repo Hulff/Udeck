@@ -283,6 +283,7 @@ pub struct AlbumCandidate {
 pub struct MusicBrainzClient {
     http: Client,
     user_agent: String,
+    base_url: String,
     limiter: Arc<RateLimiter>,
     cache_ttl_sec: i64,
 }
@@ -296,9 +297,24 @@ impl MusicBrainzClient {
         Ok(Self {
             http,
             user_agent,
+            base_url: MB_BASE_URL.to_string(),
             limiter: Arc::new(RateLimiter::new(Duration::from_millis(1150))),
             cache_ttl_sec,
         })
+    }
+
+    #[cfg(test)]
+    fn with_base_url_for_test(base_url: String) -> Self {
+        Self {
+            http: Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("test http client"),
+            user_agent: "UdeckTest/1.0".to_string(),
+            base_url,
+            limiter: Arc::new(RateLimiter::new(Duration::ZERO)),
+            cache_ttl_sec: 3600,
+        }
     }
 
     async fn get_json_cached(
@@ -318,11 +334,25 @@ impl MusicBrainzClient {
         url: &str,
         params: &[(&str, &str)],
     ) -> CoreResult<Value> {
+        self.get_json_cached_with_query_options(db, cache_key, url, params, false)
+            .await
+    }
+
+    async fn get_json_cached_with_query_options(
+        &self,
+        db: Option<&Database>,
+        cache_key: &str,
+        url: &str,
+        params: &[(&str, &str)],
+        force_refresh: bool,
+    ) -> CoreResult<Value> {
         let now = Utc::now().timestamp();
-        if let Some(database) = db {
-            if let Some(cached) = database.get_album_cache(cache_key, now)? {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&cached) {
-                    return Ok(parsed);
+        if !force_refresh {
+            if let Some(database) = db {
+                if let Some(cached) = database.get_album_cache(cache_key, now)? {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&cached) {
+                        return Ok(parsed);
+                    }
                 }
             }
         }
@@ -374,10 +404,12 @@ impl MusicBrainzClient {
             .await
             .map_err(|e| CoreError::Download(format!("MusicBrainz JSON decode failed: {e}")))?;
 
-        if let Some(database) = db {
-            if let Ok(serialized) = serde_json::to_string(&val) {
-                let _ =
-                    database.set_album_cache(cache_key, &serialized, now, now + self.cache_ttl_sec);
+        if !is_empty_catalog_response(&val) {
+            if let Some(database) = db {
+                if let Ok(serialized) = serde_json::to_string(&val) {
+                    let _ =
+                        database.set_album_cache(cache_key, &serialized, now, now + self.cache_ttl_sec);
+                }
             }
         }
         Ok(val)
@@ -669,6 +701,16 @@ impl MusicBrainzClient {
         db: Option<&Database>,
         track: &crate::db::TrackRecord,
     ) -> Value {
+        self.suggest_track_metadata_with_options(db, track, false)
+            .await
+    }
+
+    pub async fn suggest_track_metadata_with_options(
+        &self,
+        db: Option<&Database>,
+        track: &crate::db::TrackRecord,
+        force_refresh: bool,
+    ) -> Value {
         let (title_clean, artist_clean) =
             clean_musicbrainz_query_parts(&track.title, &track.artist);
 
@@ -699,7 +741,7 @@ impl MusicBrainzClient {
             query_parts.push(format!("artist:\"{}\"", escape_lucene(&artist_clean)));
         }
         let lucene_query = query_parts.join(" AND ");
-        let base_url = format!("{MB_BASE_URL}/recording");
+        let base_url = format!("{}/recording", self.base_url);
         let cache_key = format!(
             "mb:recording:v2:{}:{}",
             normalize_text(&title_clean),
@@ -707,11 +749,12 @@ impl MusicBrainzClient {
         );
 
         let primary = self
-            .get_json_cached_with_query(
+            .get_json_cached_with_query_options(
                 db,
                 &cache_key,
                 &base_url,
                 &[("query", &lucene_query), ("limit", "8"), ("fmt", "json")],
+                force_refresh,
             )
             .await;
 
@@ -726,11 +769,12 @@ impl MusicBrainzClient {
                     let fallback_q = format!("recording:\"{}\"", escape_lucene(&title_clean));
                     let fallback_key =
                         format!("mb:recording:v2:title:{}", normalize_text(&title_clean));
-                    self.get_json_cached_with_query(
+                    self.get_json_cached_with_query_options(
                         db,
                         &fallback_key,
                         &base_url,
                         &[("query", &fallback_q), ("limit", "8"), ("fmt", "json")],
+                        force_refresh,
                     )
                     .await
                     .or(Ok(json))
@@ -792,6 +836,15 @@ pub fn clean_musicbrainz_query_parts(raw_title: &str, raw_artist: &str) -> (Stri
         }
     }
     (title, artist)
+}
+
+pub fn is_empty_catalog_response(val: &Value) -> bool {
+    for key in ["recordings", "release-groups", "artists"] {
+        if let Some(arr) = val.get(key).and_then(Value::as_array) {
+            return arr.is_empty();
+        }
+    }
+    false
 }
 
 pub fn parse_http_status_code(err_msg: &str) -> Option<u16> {
@@ -1215,5 +1268,99 @@ mod tests {
         );
         assert_eq!(ct, "Queima Minha Pele");
         assert_eq!(ca, "Baco Exu do Blues");
+    }
+
+    async fn spawn_mock_mb_server(responses: Vec<&'static str>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let idx = hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let body = responses.get(idx).copied().unwrap_or(r#"{"recordings":[]}"#);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        (format!("http://{addr}"), hits)
+    }
+
+    #[tokio::test]
+    async fn suggest_track_metadata_retries_after_empty_response_and_supports_force_refresh() {
+        use std::sync::atomic::Ordering;
+
+        let matched_body = r#"{"recordings":[{"id":"rec-1","score":100,"title":"Let It Happen","length":467000,"artist-credit":[{"name":"Tame Impala"}],"releases":[{"id":"rel-1","title":"Currents","date":"2015-07-17","release-group":{"id":"rg-1"},"media":[{"position":1,"track":[{"number":"1"}]}]}]}]}"#;
+        let mismatch_body = r#"{"recordings":[{"id":"rec-wrong","score":20,"title":"Completely Different","length":100000}]}"#;
+        let empty_body = r#"{"recordings":[]}"#;
+
+        let (base_url, hits) =
+            spawn_mock_mb_server(vec![empty_body, empty_body, matched_body]).await;
+        let client = MusicBrainzClient::with_base_url_for_test(base_url);
+        let db = Database::open_in_memory().expect("in-memory db");
+        let track = crate::db::TrackRecord {
+            id: "t-retry".into(),
+            path: "/m/let_it_happen.m4a".into(),
+            title: "Let It Happen".into(),
+            artist: "Tame Impala".into(),
+            album: "".into(),
+            album_artist: "".into(),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 467,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 1024,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 0,
+        };
+
+        // Call 1 returns empty recordings (primary + title fallback = 2 requests) -> no_track_match
+        let first = client.suggest_track_metadata(Some(&db), &track).await;
+        assert_eq!(first["matched"], false);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // Call 2 MUST NOT replay cached empty response; must hit server again and match
+        let second = client.suggest_track_metadata(Some(&db), &track).await;
+        assert_eq!(second["matched"], true, "retry after empty response should hit API and match");
+        assert!(hits.load(Ordering::SeqCst) >= 3);
+
+        // Force-refresh bypasses cached non-empty mismatch
+        let (base_url2, hits2) =
+            spawn_mock_mb_server(vec![mismatch_body, matched_body]).await;
+        let client2 = MusicBrainzClient::with_base_url_for_test(base_url2);
+        let db2 = Database::open_in_memory().expect("in-memory db 2");
+        let miss = client2
+            .suggest_track_metadata_with_options(Some(&db2), &track, false)
+            .await;
+        assert_eq!(miss["matched"], false);
+        assert_eq!(hits2.load(Ordering::SeqCst), 1);
+
+        let refreshed = client2
+            .suggest_track_metadata_with_options(Some(&db2), &track, true)
+            .await;
+        assert_eq!(refreshed["matched"], true);
+        assert_eq!(hits2.load(Ordering::SeqCst), 2);
     }
 }

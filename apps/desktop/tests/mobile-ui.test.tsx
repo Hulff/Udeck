@@ -919,10 +919,20 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Search MusicBrainz|Buscar dados no MusicBrainz/i }));
     await screen.findByTestId("musicbrainz-no-proposal");
+    expect(suggestMock).toHaveBeenNthCalledWith(
+      1,
+      "t-mb-1",
+      expect.objectContaining({ forceRefresh: false }),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Search again|Buscar de novo/i }));
     await screen.findByTestId("musicbrainz-proposal-headline");
     expect(suggestMock).toHaveBeenCalledTimes(2);
+    expect(suggestMock).toHaveBeenNthCalledWith(
+      2,
+      "t-mb-1",
+      expect.objectContaining({ forceRefresh: true }),
+    );
 
     // Only one Cancel button when MusicBrainz proposal is open (DrawerFooter hidden)
     expect(screen.getAllByRole("button", { name: /^Cancel$|^Cancelar$/i })).toHaveLength(1);

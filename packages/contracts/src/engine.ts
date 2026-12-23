@@ -104,7 +104,10 @@ export interface UdeckEngine {
   listChatEvents(chatId: string, cursor?: string | null): Promise<ChatEventsResponse>;
   setChatContext(chatId: string, ctx: ChatContext): Promise<ChatContext>;
   updateTrackTags(id: string, patch: TrackTagsPatch): Promise<Track>;
-  suggestMusicBrainzMetadata(id: string): Promise<MusicBrainzMetadataSuggestion>;
+  suggestMusicBrainzMetadata(
+    id: string,
+    overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
+  ): Promise<MusicBrainzMetadataSuggestion>;
   bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }>;
   listLabels(): Promise<string[]>;
   suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]>;

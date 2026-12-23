@@ -30,7 +30,10 @@ interface TrackTagEditorDrawerProps {
   onClose: () => void;
   onSaveSingle: (trackId: string, patch: TrackTagsPatch) => Promise<string | null | void>;
   onUndoSingle?: (activityId: string) => Promise<void>;
-  suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
+  suggestMusicBrainzMetadata?: (
+    trackId: string,
+    overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
+  ) => Promise<MusicBrainzMetadataSuggestion>;
   onRequestBulkConfirm: (plan: BulkEditPlan, tracks: Track[]) => void;
 }
 
@@ -475,7 +478,7 @@ export function TrackTagEditorDrawer({
         {!isBulk && suggestMusicBrainzMetadata && (
           <section className="rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
             {(() => {
-              const runMusicBrainzSearch = async () => {
+              const runMusicBrainzSearch = async (forceRefresh = false) => {
                 if (!single || !suggestMusicBrainzMetadata) return;
                 setMusicBrainzBusy(true);
                 setMusicBrainzSuggestion(null);
@@ -487,13 +490,11 @@ export function TrackTagEditorDrawer({
                     window.setTimeout(() => reject(new Error("Tempo esgotado ao consultar o MusicBrainz.")), 20_000);
                   });
                   const result = await Promise.race([
-                    (suggestMusicBrainzMetadata as (
-                      id: string,
-                      overrides?: { title?: string; artist?: string; album?: string },
-                    ) => Promise<MusicBrainzMetadataSuggestion>)(single.id, {
+                    suggestMusicBrainzMetadata(single.id, {
                       title: title.trim() || undefined,
                       artist: artist.trim() || undefined,
                       album: album.trim() || undefined,
+                      forceRefresh,
                     }),
                     timeoutPromise,
                   ]);
@@ -519,7 +520,7 @@ export function TrackTagEditorDrawer({
                     disabled={musicBrainzBusy || saving}
                     onClick={(event) => {
                       event.stopPropagation();
-                      void runMusicBrainzSearch();
+                      void runMusicBrainzSearch(false);
                     }}
                   >
                     {musicBrainzBusy ? (isEnglish ? "Searching MusicBrainz…" : "Consultando MusicBrainz…") : (isEnglish ? "Search MusicBrainz" : "Buscar dados no MusicBrainz")}
@@ -565,7 +566,7 @@ export function TrackTagEditorDrawer({
                           disabled={musicBrainzBusy || saving}
                           onClick={(event) => {
                             event.stopPropagation();
-                            void runMusicBrainzSearch();
+                            void runMusicBrainzSearch(true);
                           }}
                         >
                           {isEnglish ? "Search again" : "Buscar de novo"}

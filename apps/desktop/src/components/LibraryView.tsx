@@ -174,7 +174,10 @@ export interface LibraryViewProps {
     options?: { signal?: AbortSignal }
   ) => Promise<string[]>;
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
-  suggestMusicBrainzMetadata?: (trackId: string) => Promise<MusicBrainzMetadataSuggestion>;
+  suggestMusicBrainzMetadata?: (
+    trackId: string,
+    overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
+  ) => Promise<MusicBrainzMetadataSuggestion>;
   onSaveTrackTags: (trackId: string, patch: TrackTagsPatch) => Promise<string | null | void>;
   onUndoTrackTags?: (activityId: string) => Promise<void>;
   onRequestBulkEditPlan: (plan: BulkEditPlan, tracks: Track[]) => void;
