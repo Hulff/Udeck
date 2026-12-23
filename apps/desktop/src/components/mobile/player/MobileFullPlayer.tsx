@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { PlayerStatus, Track } from "@udeck/contracts";
-import { ChevronDown, Maximize2 } from "lucide-react";
+import { ChevronDown, Maximize2, Pencil } from "lucide-react";
 import { useFavorites } from "../../../hooks/useFavorites";
 import { useIdleFocus } from "../../../hooks/useIdleFocus";
 import { cn } from "../../../lib/cn";
@@ -41,6 +41,7 @@ export interface MobileFullPlayerProps {
   onMoveQueueItem: (fromPosition: number, toPosition: number) => void;
   onRemoveQueueItem: (position: number) => void;
   onClearQueue: () => void;
+  onEditCurrentTrack?: (track: Track) => void;
 }
 
 export const MobileFullPlayer = memo(function MobileFullPlayer({
@@ -68,9 +69,10 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   onToggleRepeat,
   onToggleConsume,
   onPlayIndex,
-  onMoveQueueItem: _onMoveQueueItem,
-  onRemoveQueueItem: _onRemoveQueueItem,
+  onMoveQueueItem,
+  onRemoveQueueItem,
   onClearQueue,
+  onEditCurrentTrack,
 }: MobileFullPlayerProps) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [focusVars, setFocusVars] = useState<{ discDy: number; captionTop: number }>({
@@ -185,15 +187,28 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
             </span>
           </div>
 
-          <button
-            type="button"
-            className="inline-grid h-[44px] w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface hover:text-text"
-            aria-label="Modo foco"
-            title="Modo foco"
-            onClick={handleManualFocus}
-          >
-            <Maximize2 size={19} aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center">
+            {track && onEditCurrentTrack && (
+              <button
+                type="button"
+                className="inline-grid h-[44px] w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface hover:text-text"
+                aria-label="Editar faixa"
+                title="Editar faixa"
+                onClick={() => onEditCurrentTrack(track)}
+              >
+                <Pencil size={18} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="inline-grid h-[44px] w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface hover:text-text"
+              aria-label="Modo foco"
+              title="Modo foco"
+              onClick={handleManualFocus}
+            >
+              <Maximize2 size={19} aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         {/* Scrollable / flex body */}
@@ -248,6 +263,8 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
             onPlayIndex={onPlayIndex}
             onToggleConsume={onToggleConsume}
             onClearQueue={onClearQueue}
+            onMoveQueueItem={onMoveQueueItem}
+            onRemoveQueueItem={onRemoveQueueItem}
           />
         </div>
 

@@ -80,6 +80,7 @@ import {
   type TrackBatchPlanResponse,
   type TrackTagsPatch,
   type UserChatMessage,
+  type YtdlpCookiesStatus,
 } from "@udeck/contracts";
 import { mockEngine, type PrototypeEngine, type PrototypePlaybackEngine } from "./mockEngine";
 import { createTauriEngine } from "./engine/tauriEngine";
@@ -94,6 +95,8 @@ import { ChatSidebarSection } from "./components/ChatSidebarSection";
 import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
+import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
+import { retryAllAuthFailedJobs } from "./lib/youtubeErrors";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
@@ -482,6 +485,11 @@ export function App({
   );
   const [coverSquareCrop, setCoverSquareCrop] = useState(true);
   const [ytdlpVersion, setYtdlpVersion] = useState<string | null>(null);
+  const [ytdlpCookiesStatus, setYtdlpCookiesStatus] = useState<YtdlpCookiesStatus | null>(null);
+  const [ytdlpCookiesBusy, setYtdlpCookiesBusy] = useState(false);
+  const [ytdlpCookiesGuideOpen, setYtdlpCookiesGuideOpen] = useState(false);
+  const [ytdlpCookiesError, setYtdlpCookiesError] = useState<string | null>(null);
+  const ytdlpCookiesSectionRef = useRef<HTMLDivElement>(null);
   const [musicBrainzDebugEnabled, setMusicBrainzDebugEnabled] = useState(false);
   const [musicBrainzDebugBusy, setMusicBrainzDebugBusy] = useState(false);
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
@@ -567,14 +575,26 @@ export function App({
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultTauriEngine);
 
   useEffect(() => {
-    if (page !== "settings" || !engine.getYtdlpVersion) return;
+    if (page !== "settings") return;
     let cancelled = false;
-    void engine
-      .getYtdlpVersion()
-      .then((ver) => {
-        if (!cancelled) setYtdlpVersion(ver);
-      })
-      .catch(() => undefined);
+    if (engine.getYtdlpVersion) {
+      void engine
+        .getYtdlpVersion()
+        .then((ver) => {
+          if (!cancelled) setYtdlpVersion(ver);
+        })
+        .catch(() => undefined);
+    }
+    if (engine.getYtdlpCookiesStatus) {
+      void engine
+        .getYtdlpCookiesStatus()
+        .then((status) => {
+          if (!cancelled) {
+            setYtdlpCookiesStatus(status);
+          }
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
@@ -4056,6 +4076,49 @@ export function App({
       void copyText(label, text, id, setter),
     onGoToChatMessage: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) =>
       void handleGoToChatMessage(chatId, batchId, jobId),
+    onOpenCookiesSettings: () => {
+      setDownloadsDrawerOpen(false);
+      setYtdlpCookiesGuideOpen(true);
+      setPage("settings");
+      window.setTimeout(() => {
+        const el = ytdlpCookiesSectionRef.current;
+        if (el && typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }, 60);
+    },
+    onConnectYoutubeAndRetry: engine.connectYoutubeCookies
+      ? (_job: DownloadJob) => {
+          void (async () => {
+            setYtdlpCookiesBusy(true);
+            setYtdlpCookiesError(null);
+            try {
+              const next = await engine.connectYoutubeCookies!();
+              setYtdlpCookiesStatus(next);
+              if (!next.cancelled && next.configured) {
+                const retriedCount = await retryAllAuthFailedJobs(
+                  downloadJobs,
+                  next,
+                  (jobId) => engine.retryJob(jobId),
+                );
+                notify.success({
+                  title: "YouTube conectado",
+                  description:
+                    retriedCount > 0
+                      ? `Retomando ${retriedCount} download(s) com falha de autenticação.`
+                      : `${next.entryCount} cookies carregados.`,
+                });
+              }
+            } catch (error) {
+              const msg = error instanceof Error ? error.message : String(error);
+              setYtdlpCookiesError(msg);
+              reportFailure("Falha ao conectar conta do YouTube", error);
+            } finally {
+              setYtdlpCookiesBusy(false);
+            }
+          })();
+        }
+      : undefined,
     onReplaceJob: (job: DownloadJob) => {
       if (!job.trackId) return;
       const libTrack = trackCache.get(job.trackId);
@@ -6479,6 +6542,98 @@ export function App({
                         Verificar atualização
                       </button>
                     </div>
+                    <YouTubeCookiesSection
+                      ref={ytdlpCookiesSectionRef}
+                      status={ytdlpCookiesStatus}
+                      busy={ytdlpCookiesBusy}
+                      guideOpen={ytdlpCookiesGuideOpen}
+                      isMobile={capabilities.folderPicker === "saf"}
+                      onToggleGuide={setYtdlpCookiesGuideOpen}
+                      errorMessage={ytdlpCookiesError}
+                      onConnectAuto={
+                        engine.connectYoutubeCookies
+                          ? async (browser?: string) => {
+                              setYtdlpCookiesBusy(true);
+                              setYtdlpCookiesError(null);
+                              try {
+                                const next = await engine.connectYoutubeCookies!(browser);
+                                setYtdlpCookiesStatus(next);
+                                if (!next.cancelled && next.configured) {
+                                  notify.success({
+                                    title: "Cookies do YouTube conectados",
+                                    description: `${next.entryCount} entradas carregadas.`,
+                                  });
+                                }
+                              } catch (error) {
+                                const msg = error instanceof Error ? error.message : String(error);
+                                setYtdlpCookiesError(msg);
+                                reportFailure("Falha ao extrair cookies do YouTube", error);
+                              } finally {
+                                setYtdlpCookiesBusy(false);
+                              }
+                            }
+                          : undefined
+                      }
+                      onPickFile={async () => {
+                        if (!engine.pickYtdlpCookiesFile) return;
+                        setYtdlpCookiesBusy(true);
+                        setYtdlpCookiesError(null);
+                        try {
+                          const next = await engine.pickYtdlpCookiesFile();
+                          setYtdlpCookiesStatus(next);
+                          if (!next.cancelled && next.configured) {
+                            notify.success({
+                              title: "Cookies do YouTube salvos",
+                              description: `${next.entryCount} entradas carregadas.`,
+                            });
+                          }
+                        } catch (error) {
+                          const msg = error instanceof Error ? error.message : String(error);
+                          setYtdlpCookiesError(msg);
+                          reportFailure("Falha ao importar cookies do YouTube", error);
+                        } finally {
+                          setYtdlpCookiesBusy(false);
+                        }
+                      }}
+                      onSaveContent={async (content: string) => {
+                        if (!engine.saveYtdlpCookies) return;
+                        setYtdlpCookiesBusy(true);
+                        setYtdlpCookiesError(null);
+                        try {
+                          const next = await engine.saveYtdlpCookies(content);
+                          setYtdlpCookiesStatus(next);
+                          notify.success({
+                            title: "Cookies do YouTube salvos",
+                            description: `${next.entryCount} entradas carregadas.`,
+                          });
+                        } catch (error) {
+                          const msg = error instanceof Error ? error.message : String(error);
+                          setYtdlpCookiesError(msg);
+                          throw error;
+                        } finally {
+                          setYtdlpCookiesBusy(false);
+                        }
+                      }}
+                      onClear={async () => {
+                        if (!engine.clearYtdlpCookies) return;
+                        setYtdlpCookiesBusy(true);
+                        setYtdlpCookiesError(null);
+                        try {
+                          const next = await engine.clearYtdlpCookies();
+                          setYtdlpCookiesStatus(next);
+                          notify.success({
+                            title: "Cookies do YouTube removidos",
+                            description: "Os downloads voltarão a usar sessões anônimas.",
+                          });
+                        } catch (error) {
+                          const msg = error instanceof Error ? error.message : String(error);
+                          setYtdlpCookiesError(msg);
+                          reportFailure("Falha ao remover cookies do YouTube", error);
+                        } finally {
+                          setYtdlpCookiesBusy(false);
+                        }
+                      }}
+                    />
                     {!isMobileViewport && capabilities.folderPicker !== "saf" && (
                     <div
                       ref={mpdSectionRef}
@@ -6974,6 +7129,12 @@ export function App({
             open={mobileFullPlayerOpen}
             onClose={() => setMobileFullPlayerOpen(false)}
             track={matchedLibraryTrack ?? null}
+            onEditCurrentTrack={(t) => {
+              setMobileFullPlayerOpen(false);
+              setOrganizeSubTab("tags");
+              setOrganizeEditingTracks([t]);
+              setPage("duplicates");
+            }}
             title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
             artist={currentPlayingTrack?.artist || "Artista desconhecido"}
             album={matchedLibraryTrack?.album ?? null}

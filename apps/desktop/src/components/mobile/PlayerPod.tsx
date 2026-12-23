@@ -213,6 +213,8 @@ export const PlayerPod = memo(function PlayerPod({
     }
   };
 
+  const pendingTapExpandRef = useRef(false);
+
   const handlePointerUp = (e: PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current;
     if (!d.active) return;
@@ -221,6 +223,7 @@ export const PlayerPod = memo(function PlayerPod({
     e.currentTarget.releasePointerCapture?.(e.pointerId);
 
     if (d.moved) {
+      pendingTapExpandRef.current = false;
       const w = typeof window !== "undefined" ? window.innerWidth : 390;
       const snapRight = pos.x + BUBBLE_SIZE / 2 >= w / 2;
       setSide(snapRight ? "right" : "left");
@@ -231,11 +234,16 @@ export const PlayerPod = memo(function PlayerPod({
       return;
     }
 
-    if (!d.longPressed) {
-      e.preventDefault();
-      e.stopPropagation();
-      window.setTimeout(onExpand, 0);
-    }
+    pendingTapExpandRef.current = !d.longPressed;
+  };
+
+  const handlePointerCancel = (e: PointerEvent<HTMLButtonElement>) => {
+    dragRef.current.active = false;
+    dragRef.current.moved = false;
+    dragRef.current.longPressed = false;
+    pendingTapExpandRef.current = false;
+    clearTimer();
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
 
   if (hasOpenOverlay) {
@@ -356,10 +364,14 @@ export const PlayerPod = memo(function PlayerPod({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (pendingTapExpandRef.current) {
+              pendingTapExpandRef.current = false;
+              onExpand();
+            }
           }}
           style={{
             width: BUBBLE_SIZE,

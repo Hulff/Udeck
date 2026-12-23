@@ -55,6 +55,7 @@ import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/Mobi
 import { MobileSheet } from "./mobile/MobileSheet";
 import { MobileTrackRow } from "./mobile/MobileTrackRow";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
+import { ClearableInput } from "./ui/ClearableInput";
 
 const STORAGE_KEY = "udeck.library.filters.v1";
 
@@ -247,6 +248,8 @@ export function LibraryViewImpl({
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
   const [artistQuery, setArtistQuery] = useState<string>("");
   const [albumQuery, setAlbumQuery] = useState<string>("");
+  const [showAllArtists, setShowAllArtists] = useState(false);
+  const [showAllAlbums, setShowAllAlbums] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
@@ -695,7 +698,7 @@ export function LibraryViewImpl({
               <button
                 key={fmt}
                 type="button"
-                className={`filter-chip ${selected ? "selected" : ""}`}
+                className={`filter-chip ${selected ? "selected" : ""} ${opt.count === 0 ? "opacity-45" : ""}`}
                 aria-pressed={selected}
                 onClick={() => toggleFormat(fmt)}
               >
@@ -716,7 +719,7 @@ export function LibraryViewImpl({
               <button
                 key={opt.value}
                 type="button"
-                className={`filter-chip ${selected ? "selected" : ""}`}
+                className={`filter-chip ${selected ? "selected" : ""} ${count === 0 ? "opacity-45" : ""}`}
                 aria-pressed={selected}
                 onClick={() => setFilters((prev) => ({ ...prev, status: opt.value }))}
               >
@@ -778,13 +781,14 @@ export function LibraryViewImpl({
         <div className="filter-range-row">
           <label>
             <span>Mínimo (s)</span>
-            <input
+            <ClearableInput
               type="number"
               min={0}
               placeholder="0"
+              ariaLabel="Duração mínima (s)"
               value={filters.durationMin ?? ""}
-              onChange={(e) => {
-                const val = e.target.value.trim();
+              onChange={(raw) => {
+                const val = raw.trim();
                 setFilters((prev) => ({
                   ...prev,
                   durationMin: val === "" ? null : Math.max(0, Number.parseInt(val, 10) || 0),
@@ -794,13 +798,14 @@ export function LibraryViewImpl({
           </label>
           <label>
             <span>Máximo (s)</span>
-            <input
+            <ClearableInput
               type="number"
               min={0}
               placeholder="Sem limite"
+              ariaLabel="Duração máxima (s)"
               value={filters.durationMax ?? ""}
-              onChange={(e) => {
-                const val = e.target.value.trim();
+              onChange={(raw) => {
+                const val = raw.trim();
                 setFilters((prev) => ({
                   ...prev,
                   durationMax: val === "" ? null : Math.max(0, Number.parseInt(val, 10) || 0),
@@ -813,19 +818,19 @@ export function LibraryViewImpl({
 
       <section className="filter-section">
         <span className="filter-section-title">Artista</span>
-        <input
+        <ClearableInput
           type="search"
-          className="facet-search-input"
+          className="mb-1.5"
           value={artistQuery}
-          onChange={(e) => setArtistQuery(e.target.value)}
+          onChange={setArtistQuery}
           placeholder="Filtrar artistas..."
-          aria-label="Filtrar artistas"
+          ariaLabel="Filtrar artistas"
         />
-        <div className="facet-checkbox-list">
-          {filteredArtistOptions.length === 0 ? (
-            <span className="facet-empty">Nenhum artista disponível</span>
-          ) : (
-            filteredArtistOptions.map((opt) => (
+        {filteredArtistOptions.length === 0 ? (
+          <span className="facet-empty">Nenhum disponível</span>
+        ) : isMobile ? (
+          <div className="flex flex-col gap-1">
+            {(showAllArtists ? filteredArtistOptions : filteredArtistOptions.slice(0, 6)).map((opt) => (
               <label key={opt.value} className="facet-checkbox-row">
                 <input
                   type="checkbox"
@@ -835,26 +840,49 @@ export function LibraryViewImpl({
                 <span className="facet-label">{opt.value}</span>
                 <span className="facet-count">{opt.count}</span>
               </label>
-            ))
-          )}
-        </div>
+            ))}
+            {filteredArtistOptions.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllArtists((prev) => !prev)}
+                className="self-start py-1 text-[12px] font-medium text-accent"
+              >
+                {showAllArtists ? "Ver menos" : `Ver mais (${filteredArtistOptions.length - 6})`}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="facet-checkbox-list">
+            {filteredArtistOptions.map((opt) => (
+              <label key={opt.value} className="facet-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={filters.artists.includes(opt.value)}
+                  onChange={() => toggleArtist(opt.value)}
+                />
+                <span className="facet-label">{opt.value}</span>
+                <span className="facet-count">{opt.count}</span>
+              </label>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="filter-section">
         <span className="filter-section-title">Álbum</span>
-        <input
+        <ClearableInput
           type="search"
-          className="facet-search-input"
+          className="mb-1.5"
           value={albumQuery}
-          onChange={(e) => setAlbumQuery(e.target.value)}
+          onChange={setAlbumQuery}
           placeholder="Filtrar álbuns..."
-          aria-label="Filtrar álbuns"
+          ariaLabel="Filtrar álbuns"
         />
-        <div className="facet-checkbox-list">
-          {filteredAlbumOptions.length === 0 ? (
-            <span className="facet-empty">Nenhum álbum disponível</span>
-          ) : (
-            filteredAlbumOptions.map((opt) => (
+        {filteredAlbumOptions.length === 0 ? (
+          <span className="facet-empty">Nenhum disponível</span>
+        ) : isMobile ? (
+          <div className="flex flex-col gap-1">
+            {(showAllAlbums ? filteredAlbumOptions : filteredAlbumOptions.slice(0, 6)).map((opt) => (
               <label key={opt.value} className="facet-checkbox-row">
                 <input
                   type="checkbox"
@@ -864,30 +892,58 @@ export function LibraryViewImpl({
                 <span className="facet-label">{opt.value}</span>
                 <span className="facet-count">{opt.count}</span>
               </label>
-            ))
-          )}
-        </div>
-      </section>
-
-      <section className="filter-section">
-        <span className="filter-section-title">Gênero</span>
-        <div className="facet-checkbox-list">
-          {(result.facets.genres ?? []).length === 0 ? (
-            <span className="facet-empty">Nenhum gênero disponível</span>
-          ) : (
-            (result.facets.genres ?? []).map((opt) => (
+            ))}
+            {filteredAlbumOptions.length > 6 && (
+              <button
+                type="button"
+                onClick={() => setShowAllAlbums((prev) => !prev)}
+                className="self-start py-1 text-[12px] font-medium text-accent"
+              >
+                {showAllAlbums ? "Ver menos" : `Ver mais (${filteredAlbumOptions.length - 6})`}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="facet-checkbox-list">
+            {filteredAlbumOptions.map((opt) => (
               <label key={opt.value} className="facet-checkbox-row">
                 <input
                   type="checkbox"
-                  checked={filters.genres.includes(opt.value)}
-                  onChange={() => toggleGenre(opt.value)}
+                  checked={filters.albums.includes(opt.value)}
+                  onChange={() => toggleAlbum(opt.value)}
                 />
                 <span className="facet-label">{opt.value}</span>
                 <span className="facet-count">{opt.count}</span>
               </label>
-            ))
-          )}
-        </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="filter-section">
+        {(result.facets.genres ?? []).length === 0 ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="filter-section-title">Gênero</span>
+            <span className="facet-empty">Nenhum disponível</span>
+          </div>
+        ) : (
+          <>
+            <span className="filter-section-title">Gênero</span>
+            <div className="facet-checkbox-list">
+              {(result.facets.genres ?? []).map((opt) => (
+                <label key={opt.value} className="facet-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={filters.genres.includes(opt.value)}
+                    onChange={() => toggleGenre(opt.value)}
+                  />
+                  <span className="facet-label">{opt.value}</span>
+                  <span className="facet-count">{opt.count}</span>
+                </label>
+              ))}
+            </div>
+          </>
+        )}
       </section>
 
       <section className="filter-section">
@@ -895,14 +951,14 @@ export function LibraryViewImpl({
         <div className="filter-range-row">
           <label>
             <span>Mínimo</span>
-            <input
+            <ClearableInput
               type="number"
               min={1900}
               placeholder="1900"
-              aria-label="Ano mínimo"
+              ariaLabel="Ano mínimo"
               value={filters.yearMin ?? ""}
-              onChange={(e) => {
-                const val = e.target.value.trim();
+              onChange={(raw) => {
+                const val = raw.trim();
                 setFilters((prev) => ({
                   ...prev,
                   yearMin: val === "" ? null : Number.parseInt(val, 10) || null,
@@ -912,14 +968,14 @@ export function LibraryViewImpl({
           </label>
           <label>
             <span>Máximo</span>
-            <input
+            <ClearableInput
               type="number"
               min={1900}
               placeholder="Atual"
-              aria-label="Ano máximo"
+              ariaLabel="Ano máximo"
               value={filters.yearMax ?? ""}
-              onChange={(e) => {
-                const val = e.target.value.trim();
+              onChange={(raw) => {
+                const val = raw.trim();
                 setFilters((prev) => ({
                   ...prev,
                   yearMax: val === "" ? null : Number.parseInt(val, 10) || null,
@@ -931,24 +987,29 @@ export function LibraryViewImpl({
       </section>
 
       <section className="filter-section">
-        <span className="filter-section-title">Etiquetas</span>
-        <div className="facet-checkbox-list">
-          {(result.facets.labels ?? []).length === 0 ? (
-            <span className="facet-empty">Nenhuma etiqueta disponível</span>
-          ) : (
-            (result.facets.labels ?? []).map((opt) => (
-              <label key={opt.value} className="facet-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={filters.labels.includes(opt.value)}
-                  onChange={() => toggleLabel(opt.value)}
-                />
-                <span className="facet-label">{opt.value}</span>
-                <span className="facet-count">{opt.count}</span>
-              </label>
-            ))
-          )}
-        </div>
+        {(result.facets.labels ?? []).length === 0 ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="filter-section-title">Etiquetas</span>
+            <span className="facet-empty">Nenhuma disponível</span>
+          </div>
+        ) : (
+          <>
+            <span className="filter-section-title">Etiquetas</span>
+            <div className="facet-checkbox-list">
+              {(result.facets.labels ?? []).map((opt) => (
+                <label key={opt.value} className="facet-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={filters.labels.includes(opt.value)}
+                    onChange={() => toggleLabel(opt.value)}
+                  />
+                  <span className="facet-label">{opt.value}</span>
+                  <span className="facet-count">{opt.count}</span>
+                </label>
+              ))}
+            </div>
+          </>
+        )}
       </section>
     </>
   );
@@ -1754,8 +1815,27 @@ export function LibraryViewImpl({
             title="Filtros"
             subtitle="Refine as faixas exibidas na biblioteca"
           >
+            {activeChips.length > 0 && (
+              <div
+                className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2.5"
+                aria-label="Filtros ativos"
+              >
+                {activeChips.map((chip) => (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    aria-label={chip.ariaLabel}
+                    onClick={chip.onRemove}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-accent bg-surface-raised px-2.5 text-[11.5px] font-medium text-text"
+                  >
+                    <span>{chip.label}</span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="popover-body px-4 py-3">{filterSectionsContent}</div>
-            <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+            <div className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t border-border bg-surface px-4 py-3">
               <button
                 type="button"
                 className="secondary-button min-h-[44px] px-4"
@@ -1769,7 +1849,7 @@ export function LibraryViewImpl({
                 className="primary-button min-h-[44px] px-4"
                 onClick={() => setPopoverOpen(false)}
               >
-                Aplicar
+                Aplicar ({result.filtered_count})
               </button>
             </div>
           </MobileSheet>

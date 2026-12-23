@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent, WheelEvent } from "react";
-import { Disc3 } from "lucide-react";
+import { Disc3, ListMusic, ListStart, Pause, Play, Trash2 } from "lucide-react";
 import { cn } from "../../../lib/cn";
+import { formatClock } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { CoverImage } from "../../CoverImage";
 
@@ -17,6 +18,8 @@ export interface VinylQueueShelfProps {
   onPlayIndex: (index: number) => void;
   onToggleConsume: () => void;
   onClearQueue: () => void;
+  onMoveQueueItem?: (fromPosition: number, toPosition: number) => void;
+  onRemoveQueueItem?: (position: number) => void;
 }
 
 export const VinylQueueShelf = memo(function VinylQueueShelf({
@@ -29,6 +32,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   onPlayIndex,
   onToggleConsume,
   onClearQueue,
+  onMoveQueueItem,
+  onRemoveQueueItem,
 }: VinylQueueShelfProps) {
   const safeCurIdx = queue.length === 0 ? -1 : curIdx >= 0 && curIdx < queue.length ? curIdx : 0;
   const [focusedIdx, setFocusedIdx] = useState<number>(() => Math.max(0, safeCurIdx));
@@ -128,6 +133,10 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
 
   const scrollToIndex = useCallback((idx: number, smooth = true) => {
     const rail = railRef.current;
+    if (idx >= 0 && idx < queue.length) {
+      focusedIdxRef.current = idx;
+      setFocusedIdx(idx);
+    }
     if (!rail || idx < 0) return;
     const slot = slotRefs.current[idx];
     const targetLeft = slot
@@ -137,7 +146,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       left: Math.max(0, targetLeft),
       behavior: smooth ? "smooth" : "auto",
     });
-  }, []);
+  }, [queue.length]);
 
   // Clamp focusedIdx when queue shrinks
   useEffect(() => {
@@ -214,9 +223,9 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-text">
-          <Disc3 size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+          <ListMusic size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
           <span className="truncate tabular-nums">
-            {queue.length > 0 ? `${safeCurIdx + 1}/${queue.length}` : "0/0"}
+            {queue.length > 0 ? `Fila · ${safeCurIdx + 1}/${queue.length}` : "Fila · 0/0"}
           </span>
         </div>
 
@@ -268,7 +277,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             onMouseDown={handleMouseDown}
             onWheel={handleWheel}
             className={cn(
-              "vq-rail no-scrollbar flex items-end overflow-x-auto select-none",
+              "vq-rail no-scrollbar flex items-end overflow-x-auto pt-[14px] select-none",
               isMouseDragging && "no-snap cursor-grabbing",
             )}
           >
@@ -371,6 +380,81 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
           <div className="shelf-center-tick" aria-hidden="true" />
         </div>
       )}
+
+      {queue.length > 0 && queue[focusedIdx] && (() => {
+        const selectedItem = queue[focusedIdx];
+        const isSelectedCurrent = focusedIdx === safeCurIdx;
+        const targetNextIdx = safeCurIdx < focusedIdx ? safeCurIdx + 1 : safeCurIdx;
+        const metaLine = [
+          selectedItem.artist || "Artista desconhecido",
+          selectedItem.durationSec ? formatClock(selectedItem.durationSec) : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+
+        return (
+          <div
+            data-testid="selected-disc-action-bar"
+            className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface px-2.5 py-1.5"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[12px] font-semibold leading-tight text-text">
+                {selectedItem.title}
+              </div>
+              <div className="truncate text-[11px] leading-tight text-text-muted tabular-nums">
+                {metaLine}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isSelectedCurrent) {
+                    onTogglePlayPause();
+                  } else {
+                    onPlayIndex(focusedIdx);
+                  }
+                }}
+                aria-label={isSelectedCurrent ? (isPlaying ? "Pausar" : "Tocar") : "Tocar agora"}
+                title={isSelectedCurrent ? (isPlaying ? "Pausar" : "Tocar") : "Tocar agora"}
+                className="inline-flex h-[32px] items-center gap-1 rounded-[8px] border border-border-strong bg-surface-raised px-2 text-[11px] font-medium text-text"
+              >
+                {isSelectedCurrent && isPlaying ? (
+                  <Pause size={13} aria-hidden="true" />
+                ) : (
+                  <Play size={13} aria-hidden="true" />
+                )}
+                <span>{isSelectedCurrent ? (isPlaying ? "Pausar" : "Tocar") : "Tocar agora"}</span>
+              </button>
+
+              {!isSelectedCurrent && onMoveQueueItem && (
+                <button
+                  type="button"
+                  onClick={() => onMoveQueueItem(focusedIdx, targetNextIdx)}
+                  aria-label="Tocar a seguir"
+                  title="Tocar a seguir"
+                  className="inline-grid h-[32px] w-[32px] place-items-center rounded-[8px] border border-border bg-bg text-text-muted hover:text-text"
+                >
+                  <ListStart size={14} aria-hidden="true" />
+                </button>
+              )}
+
+              {onRemoveQueueItem && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveQueueItem(focusedIdx)}
+                  aria-label="Remover da fila"
+                  title="Remover"
+                  className="inline-grid h-[32px] w-[32px] place-items-center rounded-[8px] border border-border bg-bg text-text-muted hover:text-text"
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 });

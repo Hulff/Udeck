@@ -7,6 +7,7 @@ import type {
   ReviewReason,
 } from "@udeck/contracts";
 import { CoverImage } from "./CoverImage";
+import { normalizeScorePercent } from "../lib/score";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 
 interface NormalizedCandidate {
@@ -66,11 +67,13 @@ function normalizeCandidates(
         "durationSec" in item && item.durationSec !== undefined
           ? item.durationSec
           : (item.duration_sec ?? null);
+      const normalizedScore =
+        "score" in item && typeof item.score === "number" ? normalizeScorePercent(item.score) : null;
       const similarity =
         "similarity" in item && typeof item.similarity === "number"
           ? item.similarity
-          : "score" in item && typeof item.score === "number"
-            ? Math.max(0, Math.min(1, item.score > 1 ? item.score / 100 : item.score))
+          : normalizedScore !== null
+            ? normalizedScore / 100
             : null;
       const coverRef =
         "coverRef" in item && typeof item.coverRef === "string" && item.coverRef.trim()

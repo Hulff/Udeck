@@ -346,6 +346,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     const bubbleAgain = screen.getByTestId("pod-bubble");
     fireEvent.pointerDown(bubbleAgain, { clientX: 350, clientY: 700, button: 0, pointerType: "touch" });
     fireEvent.pointerUp(bubbleAgain, { clientX: 350, clientY: 700 });
+    fireEvent.click(bubbleAgain);
     act(() => {
       vi.advanceTimersByTime(0);
     });
@@ -588,7 +589,8 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     );
 
     fireEvent.click(screen.getByTestId("mobile-album-card"));
-    fireEvent.click(screen.getByRole("button", { name: "Editar álbum" }));
+    fireEvent.click(screen.getByRole("button", { name: /^editar$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /editar faixas individualmente/i }));
     expect(onEditTracks).toHaveBeenCalledWith([t1, t2]);
   });
 

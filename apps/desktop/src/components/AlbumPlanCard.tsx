@@ -3,6 +3,7 @@ import { Check, Music2, Sparkles, X } from "lucide-react";
 import type { AlbumEdition, AlbumPlanResponse, AlbumTrackItem, ArtistCandidate } from "@udeck/contracts";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { formatScorePercent } from "../lib/score";
 
 export interface AlbumPlanState {
   mode: "album" | "latest";
@@ -147,7 +148,7 @@ export function AlbumPlanCard({
                 <div key={track.position} className="text-xs text-text-muted">
                   <span>{track.position}. {track.title}</span>
                   {track.found !== false && track.selected_source ? (
-                    <span className="ml-2">Fonte: {track.selected_source.title} · {track.selected_source.artist} · {Math.round(track.selected_source.score * 100)}%</span>
+                    <span className="ml-2">Fonte: {track.selected_source.title} · {track.selected_source.artist} · {formatScorePercent(track.selected_source.score) ?? "0%"}</span>
                   ) : <span className="ml-2">Nenhuma fonte encontrada</span>}
                   {(track.alternatives ?? []).length > 0 && (
                     <span className="ml-2">Alternativas: {track.alternatives.map((source) => source.title).join(", ")}</span>
