@@ -17,7 +17,7 @@ use udeck_core::library_query::{
 };
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
 use udeck_core::ports::{DownloadFormat, DownloadRequest, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
-use udeck_core::rules::normalize_text;
+use udeck_core::rules::duplicate_group_key;
 use udeck_core::scanner::{deterministic_track_id, reconcile_library, ReconcileStats};
 use udeck_core::tags::{write_audio_tags, AudioTagPatch};
 use udeck_core::trash::{move_tracks_to_trash, purge_expired_trash, undo_activity};
@@ -43,7 +43,8 @@ pub fn library_query(
     params: LibraryQueryParams,
 ) -> Result<LibraryQueryResult, String> {
     let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
-    query_library_tracks(&tracks, &params, &HashSet::new()).map_err(|e| e.to_string())
+    let duplicates = state.db.duplicate_track_ids().map_err(|e| e.to_string())?;
+    query_library_tracks(&tracks, &params, &duplicates).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -52,7 +53,8 @@ pub fn library_track_ids(
     params: LibraryQueryParams,
 ) -> Result<Vec<String>, String> {
     let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
-    query_library_track_ids(&tracks, &params, &HashSet::new()).map_err(|e| e.to_string())
+    let duplicates = state.db.duplicate_track_ids().map_err(|e| e.to_string())?;
+    query_library_track_ids(&tracks, &params, &duplicates).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1832,10 +1834,7 @@ pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String
     let tracks = state.db.list_tracks("", false).map_err(|e| e.to_string())?;
     let mut grouped: BTreeMap<String, Vec<TrackRecord>> = BTreeMap::new();
     for tr in tracks {
-        let a = normalize_text(&tr.artist);
-        let t = normalize_text(&tr.title);
-        if !a.is_empty() && !t.is_empty() {
-            let key = format!("{a}::{t}");
+        if let Some(key) = duplicate_group_key(&tr.artist, &tr.title) {
             grouped.entry(key).or_default().push(tr);
         }
     }

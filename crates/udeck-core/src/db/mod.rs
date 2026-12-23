@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension, Row};
 
 use crate::error::{CoreError, CoreResult};
+use crate::rules::duplicate_group_key;
 use crate::security::fold_text;
 pub use models::{
     ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord,
@@ -36,6 +37,16 @@ impl Database {
     }
 
     fn configure_and_init(conn: Connection, db_path: Option<&Path>) -> CoreResult<Self> {
+        conn.create_scalar_function(
+            "fold_text",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let value: Option<String> = ctx.get(0)?;
+                Ok(value.map(|v| fold_text(&v)))
+            },
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
             .map_err(|e| CoreError::Database(e.to_string()))?;
         migrations::init_schema(&conn, db_path)?;
@@ -156,31 +167,59 @@ impl Database {
         })
     }
 
+    pub fn duplicate_track_ids(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let tracks = self.list_tracks("", false)?;
+        let mut groups: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for track in tracks {
+            if let Some(key) = duplicate_group_key(&track.artist, &track.title) {
+                groups.entry(key).or_default().push(track.id);
+            }
+        }
+        Ok(groups
+            .into_values()
+            .filter(|ids| ids.len() >= 2)
+            .flatten()
+            .collect())
+    }
+
     pub fn list_tracks(&self, query: &str, include_missing: bool) -> CoreResult<Vec<TrackRecord>> {
         let conn = self.lock_conn()?;
+        let q = query.trim();
         let mut sql = String::from("SELECT * FROM tracks");
+        let mut conditions = Vec::new();
         if !include_missing {
-            sql.push_str(" WHERE status != 'missing'");
+            conditions.push("status != 'missing'");
+        }
+        if !q.is_empty() {
+            conditions.push(
+                "instr(fold_text(COALESCE(title, '') || ' ' || COALESCE(artist, '') || ' ' || COALESCE(album, '')), ?1) > 0",
+            );
+        }
+        if !conditions.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conditions.join(" AND "));
         }
         sql.push_str(" ORDER BY created_at DESC");
 
         let mut stmt = conn
             .prepare(&sql)
             .map_err(|e| CoreError::Database(e.to_string()))?;
-        let rows = stmt
-            .query_map([], Self::row_to_track)
-            .map_err(|e| CoreError::Database(e.to_string()))?;
-
-        let q = query.trim();
-        let folded_q = fold_text(q);
         let mut out = Vec::new();
-        for row in rows {
-            let track = row.map_err(|e| CoreError::Database(e.to_string()))?;
-            if q.is_empty()
-                || fold_text(&format!("{} {} {}", track.title, track.artist, track.album))
-                    .contains(&folded_q)
-            {
-                out.push(track);
+        if q.is_empty() {
+            let rows = stmt
+                .query_map([], Self::row_to_track)
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for row in rows {
+                out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+            }
+        } else {
+            let folded_q = fold_text(q);
+            let rows = stmt
+                .query_map(params![folded_q], Self::row_to_track)
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for row in rows {
+                out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
             }
         }
         Ok(out)

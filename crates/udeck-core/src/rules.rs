@@ -128,6 +128,17 @@ pub fn normalize_text(text: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Key used by duplicate review and library duplicate filtering.
+pub fn duplicate_group_key(artist: &str, title: &str) -> Option<String> {
+    let artist = normalize_text(artist);
+    let title = normalize_text(title);
+    if artist.is_empty() || title.is_empty() {
+        None
+    } else {
+        Some(format!("{artist}::{title}"))
+    }
+}
+
 /// Fold case and accents only; keep punctuation, spacing, and writing system.
 pub fn normalize_name_for_comparison(text: &str) -> String {
     if text.is_empty() {
