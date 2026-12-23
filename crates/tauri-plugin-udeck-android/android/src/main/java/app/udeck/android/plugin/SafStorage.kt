@@ -190,9 +190,11 @@ class SafStorage(private val context: Context) {
         try {
             val input = context.contentResolver.openInputStream(source.uri)
                 ?: error("Unable to open source document ${source.uri}")
-            val output = context.contentResolver.openOutputStream(dest.uri)
-                ?: error("Unable to open destination document ${dest.uri}")
-            input.use { src -> output.use { dst -> src.copyTo(dst) } }
+            input.use { src ->
+                val output = context.contentResolver.openOutputStream(dest.uri)
+                    ?: error("Unable to open destination document ${dest.uri}")
+                output.use { dst -> src.copyTo(dst) }
+            }
         } catch (err: Exception) {
             runCatching { dest.delete() }
             throw err
