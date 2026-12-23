@@ -68,6 +68,7 @@ Thumbs.db
 .agents
 .codex
 .aws
+.claude
 
 #Graphify
 graphify-out/
