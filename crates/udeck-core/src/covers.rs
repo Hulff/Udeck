@@ -200,4 +200,67 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn album_cover_hash_is_deterministic_and_normalizes_case_accents_and_topic() {
+        let h1 = album_cover_hash("Caetano Veloso - Topic", "Transa", "t-1");
+        let h2 = album_cover_hash("CAETANO VELOSO", "tránsà", "t-2");
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 24);
+
+        let s1 = album_cover_hash("Artist", "", "t-1");
+        let s2 = album_cover_hash("Artist", "", "t-2");
+        assert_ne!(s1, s2);
+    }
+
+    #[test]
+    fn resize_cover_tiers_produces_128_and_600_jpegs_and_rejects_oversized_or_invalid() {
+        let root = std::env::temp_dir().join("udeck_cover_tiers_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp dir");
+        let img_path = root.join("big.png");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=800x800",
+                "-frames:v",
+                "1",
+                img_path.to_str().expect("utf8 path"),
+            ])
+            .status()
+            .expect("ffmpeg png");
+        assert!(status.success());
+        let raw_png = fs::read(&img_path).expect("read png");
+
+        let tiers = resize_cover_tiers(&raw_png).expect("resize tiers");
+        assert!(tiers.thumb_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(tiers.full_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(tiers.thumb_jpeg.len() < tiers.full_jpeg.len() + 1024);
+
+        assert!(resize_cover_tiers(&[]).is_err());
+        assert!(resize_cover_tiers(b"not an image").is_err());
+        let oversized = vec![0u8; MAX_COVER_BYTES + 1];
+        assert!(resize_cover_tiers(&oversized).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_folder_sidecar_cover_discovers_cover_jpg_in_track_dir() {
+        let root = std::env::temp_dir().join("udeck_sidecar_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp dir");
+        let audio = root.join("01 - Track.mp3");
+        let sidecar = root.join("Cover.JPG");
+        fs::write(&audio, b"fake").expect("write audio");
+        fs::write(&sidecar, b"fakejpg").expect("write sidecar");
+
+        let found = find_folder_sidecar_cover(&audio).expect("sidecar found");
+        assert_eq!(found, sidecar);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -233,4 +233,16 @@ mod tests {
         let preview_uri: http::Uri = "udeck://preview/vid_1".parse().unwrap();
         assert_eq!(normalize_udeck_route(&preview_uri), "preview/vid_1");
     }
+
+    #[test]
+    fn parses_cover_size_query_param() {
+        let thumb_uri: http::Uri = "udeck://cover/track/t-1?size=thumb".parse().unwrap();
+        assert_eq!(parse_cover_size(&thumb_uri), CoverTier::Thumb);
+
+        let full_uri: http::Uri = "udeck://cover/track/t-1?size=full".parse().unwrap();
+        assert_eq!(parse_cover_size(&full_uri), CoverTier::Full);
+
+        let default_uri: http::Uri = "udeck://cover/track/t-1".parse().unwrap();
+        assert_eq!(parse_cover_size(&default_uri), CoverTier::Full);
+    }
 }
