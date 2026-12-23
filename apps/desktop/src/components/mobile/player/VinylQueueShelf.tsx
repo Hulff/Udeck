@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent, WheelEvent } from "react";
-import { Disc3, ListMusic } from "lucide-react";
+import { Disc3, ListMusic, Trash2 } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { formatClock } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
@@ -9,7 +9,8 @@ import { CoverImage } from "../../CoverImage";
 const SLOT_W = 68;
 const REORDER_LONG_PRESS_MS = 250;
 const SWIPE_DELETE_THRESHOLD_PX = -56;
-const MOVE_SLOP_PX = 8;
+const MOUSE_MOVE_SLOP_PX = 8;
+const TOUCH_MOVE_SLOP_PX = 14;
 
 export interface VinylQueueShelfProps {
   queue: QueueItemInput[];
@@ -43,6 +44,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   const [isMouseDragging, setIsMouseDragging] = useState(false);
   const [reorderFromIdx, setReorderFromIdx] = useState<number | null>(null);
   const [reorderToIdx, setReorderToIdx] = useState<number | null>(null);
+  const [reorderDeltaX, setReorderDeltaX] = useState(0);
   const [swipeDeleteIdx, setSwipeDeleteIdx] = useState<number | null>(null);
   const [swipeDeleteOffset, setSwipeDeleteOffset] = useState(0);
 
@@ -64,6 +66,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     active: boolean;
     idx: number;
     pointerId: number;
+    pointerType: string;
     startX: number;
     startY: number;
     mode: "pending" | "reorder" | "swipe_up" | "cancelled";
@@ -73,6 +76,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     active: false,
     idx: -1,
     pointerId: -1,
+    pointerType: "mouse",
     startX: 0,
     startY: 0,
     mode: "pending",
@@ -158,6 +162,19 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   }, [apply3DTransforms]);
 
   useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onTouchMove = (e: TouchEvent) => {
+      const mode = slotGestureRef.current.mode;
+      if (mode === "reorder" || mode === "swipe_up") {
+        e.preventDefault();
+      }
+    };
+    rail.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => rail.removeEventListener("touchmove", onTouchMove);
+  }, [queue.length]);
+
+  useEffect(() => {
     return () => {
       clearSlotTimer();
       if (rafRef.current !== null) {
@@ -239,6 +256,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       active: true,
       idx,
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       startX: e.clientX,
       startY: e.clientY,
       mode: "pending",
@@ -249,6 +267,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             if (!slotGestureRef.current.active || slotGestureRef.current.mode !== "pending") return;
             slotGestureRef.current.mode = "reorder";
             slotGestureRef.current.suppressClick = true;
+            setReorderDeltaX(0);
             setReorderFromIdx(idx);
             setReorderToIdx(idx);
             if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
@@ -268,6 +287,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     if (g.mode === "reorder") {
       e.preventDefault();
       e.stopPropagation();
+      setReorderDeltaX(dx);
       const target = resolveDropIndexFromClientX(e.clientX, g.idx);
       setReorderToIdx(target);
       return;
@@ -282,7 +302,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
         setSwipeDeleteOffset(Math.max(-110, dy));
         return;
       }
-      if (Math.hypot(dx, dy) > MOVE_SLOP_PX) {
+      const slop = g.pointerType === "touch" ? TOUCH_MOVE_SLOP_PX : MOUSE_MOVE_SLOP_PX;
+      if (Math.hypot(dx, dy) > slop) {
         clearSlotTimer();
         g.mode = "cancelled";
       }
@@ -305,6 +326,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       const to = resolveDropIndexFromClientX(e.clientX, reorderToIdx ?? from);
       setReorderFromIdx(null);
       setReorderToIdx(null);
+      setReorderDeltaX(0);
       if (to !== from) {
         onMoveQueueItem?.(from, to);
       }
@@ -333,6 +355,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     e.currentTarget.releasePointerCapture?.(e.pointerId);
     setReorderFromIdx(null);
     setReorderToIdx(null);
+    setReorderDeltaX(0);
     setSwipeDeleteIdx(null);
     setSwipeDeleteOffset(0);
   };
@@ -441,7 +464,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             onMouseDown={handleMouseDown}
             onWheel={handleWheel}
             className={cn(
-              "vq-rail no-scrollbar flex items-end overflow-x-auto pt-[14px] select-none",
+              "vq-rail no-scrollbar flex items-end pt-[14px] select-none",
+              reorderFromIdx !== null ? "overflow-x-hidden" : "overflow-x-auto",
               (isMouseDragging || reorderFromIdx !== null) && "no-snap cursor-grabbing",
             )}
           >
@@ -457,7 +481,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                     opacity: Math.max(0.25, 1 + swipeDeleteOffset / 110),
                   }
                 : isReorderingThis
-                  ? { transform: "translate3d(0, -14px, 0) scale(1.12)", zIndex: 35 }
+                  ? { transform: `translate3d(${reorderDeltaX}px, -18px, 0) scale(1.12)`, zIndex: 35 }
                   : undefined;
 
               return (
@@ -468,8 +492,10 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                   }}
                   role="button"
                   tabIndex={0}
+                  draggable={false}
                   aria-label={`${idx + 1}. ${item.title} — ${item.artist}`}
                   style={slotStyle}
+                  onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => handleSlotPointerDown(idx, e)}
                   onPointerMove={handleSlotPointerMove}
                   onPointerUp={finishSlotGesture}
@@ -549,6 +575,25 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                         aria-hidden="true"
                         className="absolute top-1 right-1 h-2 w-2 rounded-full bg-accent"
                       />
+                    )}
+                    {isSwipingThis && (
+                      <span
+                        data-testid="vq-swipe-trash-indicator"
+                        data-ready={swipeDeleteOffset <= SWIPE_DELETE_THRESHOLD_PX ? "true" : "false"}
+                        aria-label={
+                          swipeDeleteOffset <= SWIPE_DELETE_THRESHOLD_PX
+                            ? "Solte para remover da fila"
+                            : "Arraste para cima para remover"
+                        }
+                        className={cn(
+                          "pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[8px] transition-colors",
+                          swipeDeleteOffset <= SWIPE_DELETE_THRESHOLD_PX
+                            ? "bg-red-600/90 text-white"
+                            : "bg-black/65 text-white/90",
+                        )}
+                      >
+                        <Trash2 size={22} aria-hidden="true" />
+                      </span>
                     )}
                   </div>
                 </div>

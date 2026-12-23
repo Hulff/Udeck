@@ -148,6 +148,9 @@
   transform-style: preserve-3d;
   will-change: transform, opacity;
   transition: transform 80ms linear, opacity 80ms linear;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .vq-vinyl {
