@@ -989,4 +989,82 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn make_test_track(id: &str, artist: &str, title: &str, album: &str, status: &str) -> TrackRecord {
+        TrackRecord {
+            id: id.to_string(),
+            path: format!("/music/{id}.m4a"),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            album_artist: artist.to_string(),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: String::new(),
+            labels: Vec::new(),
+            duration_sec: 180,
+            bitrate_kbps: 256,
+            codec: "m4a".to_string(),
+            file_size_bytes: 1024,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: status.to_string(),
+            created_at: 1760000000,
+        }
+    }
+
+    #[test]
+    fn duplicate_track_ids_returns_only_live_normalized_duplicates() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let tracks = [
+            make_test_track("dup1", "Björk", "Jóga", "Homogenic", "present"),
+            make_test_track("dup2", "bjork", "Joga!", "Homogenic", "present"),
+            make_test_track("uniq1", "Radiohead", "Reckoner", "In Rainbows", "present"),
+            make_test_track("miss1", "Radiohead", "Reckoner", "In Rainbows", "missing"),
+            make_test_track("blank1", "", "Untitled", "", "present"),
+            make_test_track("blank2", "", "Untitled", "", "present"),
+        ];
+        for track in &tracks {
+            db.upsert_track(track).expect("upsert track");
+        }
+
+        let duplicates = db.duplicate_track_ids().expect("duplicate_track_ids");
+        let expected: std::collections::HashSet<String> =
+            ["dup1".to_string(), "dup2".to_string()].into_iter().collect();
+        assert_eq!(duplicates, expected);
+    }
+
+    #[test]
+    fn sqlite_fold_text_handles_accents_and_null_and_filters_list_tracks() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        {
+            let conn = db.lock_conn().expect("lock conn");
+            let folded: Option<String> = conn
+                .query_row("SELECT fold_text('Björk - Jóga')", [], |r| r.get(0))
+                .expect("fold_text query");
+            assert_eq!(folded, Some(fold_text("Björk - Jóga")));
+
+            let null_folded: Option<String> = conn
+                .query_row("SELECT fold_text(NULL)", [], |r| r.get(0))
+                .expect("fold_text NULL query");
+            assert_eq!(null_folded, None);
+        }
+
+        db.upsert_track(&make_test_track("live1", "Björk", "Jóga", "Homogenic", "present"))
+            .expect("upsert live");
+        db.upsert_track(&make_test_track("miss1", "Björk", "Jóga Live", "Homogenic", "missing"))
+            .expect("upsert missing");
+
+        let live_matches = db.list_tracks("joga", false).expect("list live");
+        assert_eq!(live_matches.len(), 1);
+        assert_eq!(live_matches[0].title, "Jóga");
+
+        let all_matches = db.list_tracks("joga", true).expect("list all");
+        assert_eq!(all_matches.len(), 2);
+
+        let none_matches = db.list_tracks("nonexistent", true).expect("list none");
+        assert_eq!(none_matches.len(), 0);
+    }
 }

@@ -469,4 +469,18 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn duplicate_group_key_normalizes_case_accents_and_punctuation() {
+        let key = duplicate_group_key("Björk", "Jóga!");
+        assert_eq!(key, Some("bjork::joga".to_string()));
+        assert_eq!(key, duplicate_group_key("  bjork ", "Joga"));
+    }
+
+    #[test]
+    fn duplicate_group_key_returns_none_when_artist_or_title_blank() {
+        assert_eq!(duplicate_group_key("", "Song"), None);
+        assert_eq!(duplicate_group_key("Artist", "   "), None);
+        assert_eq!(duplicate_group_key("!!!", "Song"), None);
+    }
 }
