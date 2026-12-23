@@ -1,15 +1,131 @@
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, GenericImageView};
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Tag, TagExt};
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, CoreResult};
+use crate::rules::normalize_text;
+
+pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
+const THUMB_MAX_DIM: u32 = 128;
+const FULL_MAX_DIM: u32 = 600;
+const JPEG_QUALITY: u8 = 82;
+
+#[derive(Debug, Clone)]
+pub struct CoverTiers {
+    pub thumb_jpeg: Vec<u8>,
+    pub full_jpeg: Vec<u8>,
+}
+
+fn strip_topic_suffix_for_hash(artist: &str) -> String {
+    let trimmed = artist.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.ends_with(" - topic") && trimmed.len() >= 8 {
+        trimmed[..trimmed.len() - 8].trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Deterministic 24-hex-char cache key shared by all tracks of an album (or per-track for singles).
+pub fn album_cover_hash(artist: &str, album: &str, track_id: &str) -> String {
+    let norm_album = normalize_text(album);
+    let key_input = if !norm_album.is_empty() {
+        let norm_artist = normalize_text(&strip_topic_suffix_for_hash(artist));
+        format!("album::{norm_artist}::{norm_album}")
+    } else {
+        format!("track::{track_id}")
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(key_input.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    digest.chars().take(24).collect()
+}
+
+fn encode_resized_jpeg(img: &DynamicImage, max_dim: u32, filter: FilterType) -> CoreResult<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    let resized = if w > max_dim || h > max_dim {
+        img.resize(max_dim, max_dim, filter)
+    } else {
+        img.clone()
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
+    rgb.write_with_encoder(encoder)
+        .map_err(|e| CoreError::Storage(format!("Failed to encode cover JPEG: {e}")))?;
+    Ok(out)
+}
+
+/// Decode JPEG/PNG/WebP cover bytes and produce 128px and 600px JPEG tiers.
+pub fn resize_cover_tiers(raw_bytes: &[u8]) -> CoreResult<CoverTiers> {
+    if raw_bytes.is_empty() {
+        return Err(CoreError::Validation("Empty cover image bytes".into()));
+    }
+    if raw_bytes.len() > MAX_COVER_BYTES {
+        return Err(CoreError::Validation(format!(
+            "Cover image exceeds {} byte limit",
+            MAX_COVER_BYTES
+        )));
+    }
+    let decoded = image::load_from_memory(raw_bytes)
+        .map_err(|e| CoreError::Validation(format!("Unsupported or corrupt cover image: {e}")))?;
+    let thumb_jpeg = encode_resized_jpeg(&decoded, THUMB_MAX_DIM, FilterType::Triangle)?;
+    let full_jpeg = encode_resized_jpeg(&decoded, FULL_MAX_DIM, FilterType::Lanczos3)?;
+    Ok(CoverTiers {
+        thumb_jpeg,
+        full_jpeg,
+    })
+}
+
+/// Discover a folder sidecar cover image (cover.jpg, folder.jpg, front.png, etc.) next to an audio file.
+pub fn find_folder_sidecar_cover(audio_path: &Path) -> Option<PathBuf> {
+    const SIDECAR_NAMES: &[&str] = &[
+        "cover.jpg",
+        "cover.jpeg",
+        "cover.png",
+        "cover.webp",
+        "folder.jpg",
+        "folder.jpeg",
+        "folder.png",
+        "front.jpg",
+        "front.jpeg",
+        "front.png",
+        "album.jpg",
+        "album.jpeg",
+        "album.png",
+    ];
+    let dir = audio_path.parent()?;
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    for target in SIDECAR_NAMES {
+        if let Some(found) = files.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(target))
+                .unwrap_or(false)
+        }) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
 
 fn yt_url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();

@@ -79,7 +79,9 @@ export function CoverImage({ src, alt = "", className, fallback, highQuality = f
 
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(() =>
-    safeSrc ? (letterboxScaleCache.get(`${safeSrc}::${highQuality ? "hq" : "std"}`) ?? 1) : 1,
+    highQuality && safeSrc
+      ? (letterboxScaleCache.get(`${safeSrc}::hq`) ?? 1)
+      : 1,
   );
   const [authState, setAuthState] = useState<AuthLoadState | null>(() => {
     if (!safeSrc || !requiresAuth) return null;
@@ -146,8 +148,8 @@ export function CoverImage({ src, alt = "", className, fallback, highQuality = f
       }}
       onLoad={(e) => {
         logCoverDiag("load", displaySrc);
-        if (safeSrc) {
-          const detected = detectLetterboxScale(e.currentTarget, safeSrc, highQuality);
+        if (highQuality && safeSrc) {
+          const detected = detectLetterboxScale(e.currentTarget, safeSrc, true);
           if (detected !== zoomScale) setZoomScale(detected);
         }
       }}

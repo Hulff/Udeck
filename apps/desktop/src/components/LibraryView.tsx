@@ -48,6 +48,7 @@ import { useFavorites } from "../hooks/useFavorites";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { LIBRARY_PAGE_SIZE, usePaginatedLibrary } from "../hooks/usePaginatedLibrary";
 import { CoverImage } from "./CoverImage";
+import { toCoverSizeUrl } from "../lib/media";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
@@ -1439,6 +1440,7 @@ export function LibraryViewImpl({
                     isSelected={selectedIdSet.has(track.id)}
                     isCurrentTrack={Boolean(activeTrackId) && activeTrackId === track.id}
                     selectionMode={mobileSelectionMode || selectedIds.length > 0}
+                    isScrolling={rowVirtualizer.isScrolling}
                     durationLabel={track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
                     onPlay={handlePlaySingleTrack}
                     onToggleSelect={toggleSelectTrack}
@@ -1459,6 +1461,7 @@ export function LibraryViewImpl({
                     isSelected={selectedIdSet.has(track.id)}
                     isCurrentTrack={Boolean(activeTrackId) && activeTrackId === track.id}
                     selectionMode={mobileSelectionMode || selectedIds.length > 0}
+                    isScrolling={rowVirtualizer.isScrolling}
                     durationLabel={track.duration_sec > 0 ? formatTrackDuration(track.duration_sec) : "—"}
                     onPlay={handlePlaySingleTrack}
                     onToggleSelect={toggleSelectTrack}
@@ -1565,7 +1568,7 @@ export function LibraryViewImpl({
                           onClick={() => onPlayTracks([track.id], 0)}
                         >
                           <CoverImage
-                            src={track.coverRef}
+                            src={toCoverSizeUrl(track.coverRef, "thumb")}
                             alt=""
                             className="h-full w-full rounded-[6px] object-cover"
                             fallback={<Music2 size={16} className="text-text-muted" />}
@@ -1577,7 +1580,7 @@ export function LibraryViewImpl({
                       ) : (
                         <div className="library-cover-40">
                           <CoverImage
-                            src={track.coverRef}
+                            src={toCoverSizeUrl(track.coverRef, "thumb")}
                             alt=""
                             className="h-full w-full rounded-[6px] object-cover"
                             fallback={

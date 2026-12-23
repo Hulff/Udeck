@@ -4,7 +4,9 @@ import type { PlayerStatus, Track } from "@udeck/contracts";
 import { ChevronDown, Maximize2, Pencil } from "lucide-react";
 import { useFavorites } from "../../../hooks/useFavorites";
 import { useIdleFocus } from "../../../hooks/useIdleFocus";
+import { useProgressiveCover } from "../../../hooks/useProgressiveCover";
 import { cn } from "../../../lib/cn";
+import { toCoverSizeUrl } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { WakeShield } from "../WakeShield";
 import { PictureDiscStage } from "./PictureDiscStage";
@@ -83,6 +85,11 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   const containerRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const { isFavorite, toggleFavorite } = useFavorites();
+  const progressiveCover = useProgressiveCover(
+    toCoverSizeUrl(coverRef, "thumb"),
+    toCoverSizeUrl(coverRef, "full"),
+    200,
+  );
 
   useEffect(() => {
     if (!open) {
@@ -216,7 +223,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
           ref={bodyRef}
           className="mobile-full-player-body no-scrollbar relative z-10 flex flex-1 flex-col justify-between gap-2.5 overflow-y-auto px-5 pt-2"
         >
-          <PictureDiscStage coverRef={coverRef} isPlaying={isPlaying} />
+          <PictureDiscStage coverRef={progressiveCover} isPlaying={isPlaying} />
 
           <PlayerMetadata
             track={track}

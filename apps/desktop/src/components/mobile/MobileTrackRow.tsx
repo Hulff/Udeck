@@ -2,7 +2,8 @@ import { memo, useEffect, useRef, useState, type MouseEvent, type PointerEvent }
 import type { Track } from "@udeck/contracts";
 import { Check, Disc3, ListPlus, MoreVertical, TriangleAlert } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { CoverImage } from "../CoverImage";
+import { toCoverSizeUrl } from "../../lib/media";
+import { DeferredCover } from "../DeferredCover";
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 10;
@@ -16,6 +17,7 @@ export interface MobileTrackRowProps {
   isSelected: boolean;
   isCurrentTrack: boolean;
   selectionMode: boolean;
+  isScrolling?: boolean;
   durationLabel: string;
   onPlay: (trackId: string) => void;
   onToggleSelect: (trackId: string) => void;
@@ -30,6 +32,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   isSelected,
   isCurrentTrack,
   selectionMode,
+  isScrolling = false,
   durationLabel,
   onPlay,
   onToggleSelect,
@@ -255,10 +258,12 @@ export const MobileTrackRow = memo(function MobileTrackRow({
           </span>
         )}
         <div className="relative grid h-[48px] w-[48px] shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface">
-          <CoverImage
-            src={track.coverRef}
+          <DeferredCover
+            src={toCoverSizeUrl(track.coverRef, "thumb")}
             alt=""
-            className="absolute inset-0 h-full w-full object-cover"
+            size={48}
+            isScrolling={isScrolling}
+            className="rounded-[8px] border-0"
             fallback={
               isMissing ? (
                 <TriangleAlert size={18} className="text-text-muted" aria-hidden="true" />

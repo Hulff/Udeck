@@ -39,6 +39,22 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
   return null;
 }
 
+export function toCoverSizeUrl(
+  raw?: string | null,
+  size: "thumb" | "full" = "thumb",
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^(?:udeck:\/\/cover\/|https?:\/\/udeck\.localhost\/cover\/)/i.test(trimmed)) {
+    const [base, query = ""] = trimmed.split("?");
+    const params = new URLSearchParams(query);
+    params.set("size", size);
+    return `${base}?${params.toString()}`;
+  }
+  return trimmed;
+}
+
 export function formatClock(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return "0:00";
   const safe = Math.max(0, Math.floor(sec));

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent, WheelEvent } from "react";
 import { Disc3, ListMusic, Trash2 } from "lucide-react";
 import { cn } from "../../../lib/cn";
-import { formatClock } from "../../../lib/media";
+import { formatClock, toCoverSizeUrl } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { CoverImage } from "../../CoverImage";
 
@@ -474,7 +474,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
               const isReorderingThis = reorderFromIdx === idx;
               const isDropTarget = reorderFromIdx !== null && reorderToIdx === idx && reorderToIdx !== reorderFromIdx;
               const isSwipingThis = swipeDeleteIdx === idx;
-              const coverSrc = resolveCoverRef ? resolveCoverRef(item) : null;
+              const rawCoverSrc = resolveCoverRef ? resolveCoverRef(item) : null;
+              const coverSrc = toCoverSizeUrl(rawCoverSrc, "thumb");
               const slotStyle = isSwipingThis
                 ? {
                     transform: `translate3d(0, ${swipeDeleteOffset}px, 0) scale(1.06)`,

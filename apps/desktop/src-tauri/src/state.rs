@@ -86,6 +86,7 @@ pub struct CoreState {
     pub llm: Arc<dyn LlmEngine>,
     pub musicbrainz: Arc<MusicBrainzClient>,
     pub album_plan_lock: Arc<tokio::sync::Mutex<()>>,
+    pub cover_extract_semaphore: Arc<tokio::sync::Semaphore>,
     #[cfg(not(target_os = "android"))]
     pub desktop_llm: Arc<DesktopLlamaEngine>,
 }
@@ -219,6 +220,7 @@ impl CoreState {
             llm,
             musicbrainz,
             album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cover_extract_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
             desktop_llm,
         })
     }
@@ -260,6 +262,7 @@ impl CoreState {
             llm,
             musicbrainz,
             album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cover_extract_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
         })
     }
 }

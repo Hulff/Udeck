@@ -1,11 +1,41 @@
 use std::path::Path;
 
 use http::{header, Request, Response, StatusCode};
-use udeck_core::covers::read_embedded_cover;
+use udeck_core::covers::{
+    album_cover_hash, find_folder_sidecar_cover, read_embedded_cover, resize_cover_tiers,
+};
 #[cfg(target_os = "android")]
 use udeck_core::covers::read_embedded_cover_from_bytes;
 
 use crate::state::CoreState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverTier {
+    Thumb,
+    Full,
+}
+
+impl CoverTier {
+    fn filename(self, album_hash: &str) -> String {
+        match self {
+            CoverTier::Thumb => format!("{album_hash}_128.jpg"),
+            CoverTier::Full => format!("{album_hash}_600.jpg"),
+        }
+    }
+}
+
+pub fn parse_cover_size(uri: &http::Uri) -> CoverTier {
+    if let Some(query) = uri.query() {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "size" && v.eq_ignore_ascii_case("thumb") {
+                    return CoverTier::Thumb;
+                }
+            }
+        }
+    }
+    CoverTier::Full
+}
 
 /// Parse an HTTP `Range: bytes=start-end` header against `total_len`.
 pub fn parse_byte_range(range_header: &str, total_len: usize) -> Option<(usize, usize)> {
@@ -57,7 +87,7 @@ fn respond_bytes_with_range(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, bytes.len())
         .body(bytes.to_vec())
@@ -110,82 +140,128 @@ pub async fn handle_udeck_protocol(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
 
-    // udeck://cover/track/{track_id} or http://udeck.localhost/cover/track/{track_id}
-    if let Some(track_id) = path.strip_prefix("cover/track/") {
-        if track_id.contains("..") || track_id.contains('/') {
+    // udeck://cover/album/{album_hash}/{thumb|full}
+    if let Some(rest) = path.strip_prefix("cover/album/") {
+        if rest.contains("..") {
             return empty_cors_response(StatusCode::BAD_REQUEST);
         }
-        let cache_path = state
+        let (album_hash, tier) = match rest.split_once('/') {
+            Some((h, "thumb")) if !h.is_empty() && !h.contains('/') => (h, CoverTier::Thumb),
+            Some((h, "full")) if !h.is_empty() && !h.contains('/') => (h, CoverTier::Full),
+            _ => return empty_cors_response(StatusCode::BAD_REQUEST),
+        };
+        let covers_dir = state
             .config
             .db_path()
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join("covers")
-            .join(format!("{track_id}.bin"));
+            .join("covers");
+        let cached_path = covers_dir.join(tier.filename(album_hash));
+        if let Ok(cached) = std::fs::read(&cached_path) {
+            if !cached.is_empty() {
+                return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+            }
+        }
+        return empty_cors_response(StatusCode::NOT_FOUND);
+    }
+
+    // udeck://cover/track/{track_id}?size=thumb|full or http://udeck.localhost/cover/track/{track_id}
+    if let Some(track_id) = path.strip_prefix("cover/track/") {
+        if track_id.contains("..") || track_id.contains('/') {
+            return empty_cors_response(StatusCode::BAD_REQUEST);
+        }
+        let tier = parse_cover_size(req.uri());
+        let covers_dir = state
+            .config
+            .db_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("covers");
+        let legacy_cache_path = covers_dir.join(format!("{track_id}.bin"));
         let track_opt = state.db.get_track(track_id).ok().flatten();
         if let Some(ref track) = track_opt {
+            let album_hash = album_cover_hash(&track.artist, &track.album, &track.id);
+            let tier_path = covers_dir.join(tier.filename(&album_hash));
+
+            // 1. Fast disk cache hit (Desktop + Android)
+            if let Ok(cached) = std::fs::read(&tier_path) {
+                if !cached.is_empty() {
+                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                }
+            }
+
+            // 2. Cap concurrent cold extractions
+            let _permit = match state.cover_extract_semaphore.acquire().await {
+                Ok(permit) => permit,
+                Err(_) => return empty_cors_response(StatusCode::SERVICE_UNAVAILABLE),
+            };
+
+            // Re-check disk cache after acquiring permit (another track in the same album may have populated it)
+            if let Ok(cached) = std::fs::read(&tier_path) {
+                if !cached.is_empty() {
+                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                }
+            }
+
+            let mut raw_extracted: Option<(Vec<u8>, String)> = None;
             if track.path.starts_with("content://") {
-                if let Ok(cached) = std::fs::read(&cache_path) {
-                    if !cached.is_empty() {
-                        let mime = detect_image_mime(&cached);
-                        crate::debug_log::log_debug(format!(
-                            "cover.hit source=cache track_id={track_id} bytes={} mime={mime} cache_path={} cache_exists=true",
-                            cached.len(),
-                            cache_path.display()
-                        ));
-                        return respond_bytes_with_range(&cached, mime, range_hdr);
+                if let Ok(legacy) = std::fs::read(&legacy_cache_path) {
+                    if !legacy.is_empty() {
+                        let mime = detect_image_mime(&legacy).to_string();
+                        raw_extracted = Some((legacy, mime));
                     }
                 }
                 #[cfg(target_os = "android")]
-                {
+                if raw_extracted.is_none() {
                     use base64::Engine;
                     use tauri_plugin_udeck_android::UdeckAndroidExt;
-                    let mut extracted: Option<(Vec<u8>, String, &'static str)> = None;
                     if let Ok(res) = app.udeck_android().saf_extract_cover(track.path.clone()).await {
                         if let Some(b64) = res.base64 {
                             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                                 let mime = detect_image_mime(&bytes).to_string();
-                                extracted = Some((bytes, mime, "saf"));
+                                raw_extracted = Some((bytes, mime));
                             }
                         }
                     }
-                    if extracted.is_none() {
+                    if raw_extracted.is_none() {
                         if let Ok(audio_bytes) = state.storage.read_bytes(&track.path).await {
                             if let Ok(Some((bytes, mime))) = read_embedded_cover_from_bytes(&audio_bytes) {
-                                extracted = Some((bytes, mime, "lofty_bytes"));
+                                raw_extracted = Some((bytes, mime));
                             }
                         }
-                    }
-                    if let Some((bytes, mime, source)) = extracted {
-                        if let Some(parent) = cache_path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let _ = std::fs::write(&cache_path, &bytes);
-                        let cache_exists = cache_path.is_file();
-                        crate::debug_log::log_debug(format!(
-                            "cover.hit source={source} track_id={track_id} bytes={} mime={mime} cache_path={} cache_exists={cache_exists}",
-                            bytes.len(),
-                            cache_path.display()
-                        ));
-                        return respond_bytes_with_range(&bytes, &mime, range_hdr);
                     }
                 }
             } else if let Ok(Some((bytes, mime))) = read_embedded_cover(Path::new(&track.path)) {
-                crate::debug_log::log_debug(format!(
-                    "cover.hit source=lofty_file track_id={track_id} bytes={} mime={mime} cache_path={} cache_exists={}",
-                    bytes.len(),
-                    cache_path.display(),
-                    cache_path.is_file()
-                ));
-                return respond_bytes_with_range(&bytes, &mime, range_hdr);
+                raw_extracted = Some((bytes, mime));
+            } else if let Some(sidecar) = find_folder_sidecar_cover(Path::new(&track.path)) {
+                if let Ok(bytes) = std::fs::read(&sidecar) {
+                    if !bytes.is_empty() {
+                        let mime = detect_image_mime(&bytes).to_string();
+                        raw_extracted = Some((bytes, mime));
+                    }
+                }
+            }
+
+            if let Some((raw_bytes, raw_mime)) = raw_extracted {
+                if let Ok(tiers) = resize_cover_tiers(&raw_bytes) {
+                    let _ = std::fs::create_dir_all(&covers_dir);
+                    let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.filename(&album_hash)), &tiers.thumb_jpeg);
+                    let _ = std::fs::write(covers_dir.join(CoverTier::Full.filename(&album_hash)), &tiers.full_jpeg);
+                    let chosen = match tier {
+                        CoverTier::Thumb => tiers.thumb_jpeg,
+                        CoverTier::Full => tiers.full_jpeg,
+                    };
+                    return respond_bytes_with_range(&chosen, "image/jpeg", range_hdr);
+                }
+                return respond_bytes_with_range(&raw_bytes, &raw_mime, range_hdr);
             }
         }
         let db_found = track_opt.is_some();
         let db_has_cover = track_opt.as_ref().map(|t| t.has_cover).unwrap_or(false);
-        let cache_exists = cache_path.is_file();
+        let cache_exists = legacy_cache_path.is_file();
         crate::debug_log::log_debug(format!(
             "cover.miss track_id={track_id} db_found={db_found} db_has_cover={db_has_cover} cache_path={} cache_exists={cache_exists}",
-            cache_path.display()
+            legacy_cache_path.display()
         ));
         eprintln!("[udeck-cover] miss track_id={track_id}");
         return empty_cors_response(StatusCode::NOT_FOUND);
