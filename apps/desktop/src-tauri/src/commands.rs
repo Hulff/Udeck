@@ -2322,3 +2322,232 @@ pub async fn android_open_battery_settings(app: tauri::AppHandle) -> Result<bool
         Ok(false)
     }
 }
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct ApplyAlbumCoverResult {
+    pub album_hash: String,
+    pub updated_tracks: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct BatchCoversProgressEvent {
+    pub done: usize,
+    pub total: usize,
+    pub updated: usize,
+    pub skipped: usize,
+}
+
+#[tauri::command]
+pub async fn search_cover_candidates(
+    state: State<'_, CoreState>,
+    album: String,
+    artist: String,
+    mbid: Option<String>,
+    sources: Option<Vec<udeck_core::cover_search::CoverSource>>,
+) -> Result<Vec<udeck_core::cover_search::CoverCandidate>, String> {
+    let mut candidates = state
+        .cover_search
+        .search_candidates(&artist, &album, mbid.as_deref(), sources.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut cache = state.cover_candidates_cache.write().await;
+    if cache.len() > 500 {
+        cache.clear();
+    }
+    for cand in &mut candidates {
+        cache.insert(cand.id.clone(), cand.preview_url.clone());
+        cand.preview_url = if cfg!(any(target_os = "android", target_os = "windows")) {
+            format!("http://udeck.localhost/cover/candidate/{}", cand.id)
+        } else {
+            format!("udeck://cover/candidate/{}", cand.id)
+        };
+    }
+    Ok(candidates)
+}
+
+#[tauri::command]
+pub async fn apply_album_cover(
+    state: State<'_, CoreState>,
+    track_ids: Vec<String>,
+    artist: String,
+    album: String,
+    source_url: Option<String>,
+    local_path: Option<String>,
+    embed_in_files: bool,
+) -> Result<ApplyAlbumCoverResult, String> {
+    let raw_bytes = if let Some(url) = source_url.filter(|s| !s.trim().is_empty()) {
+        state
+            .cover_search
+            .download_cover_bytes(&url)
+            .await
+            .map_err(|e| e.to_string())?
+            .0
+    } else if let Some(path) = local_path.filter(|s| !s.trim().is_empty()) {
+        std::fs::read(&path).map_err(|e| format!("Failed to read local cover file: {e}"))?
+    } else {
+        return Err("Either sourceUrl or localPath is required".into());
+    };
+
+    let tiers = udeck_core::covers::resize_cover_tiers(&raw_bytes).map_err(|e| e.to_string())?;
+    let first_id = track_ids.first().map(|s| s.as_str()).unwrap_or("");
+    let album_hash = udeck_core::covers::album_cover_hash(&artist, &album, first_id);
+    let covers_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("covers");
+    std::fs::create_dir_all(&covers_dir).map_err(|e| e.to_string())?;
+    std::fs::write(covers_dir.join(format!("{album_hash}_128.jpg")), &tiers.thumb_jpeg)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(covers_dir.join(format!("{album_hash}_600.jpg")), &tiers.full_jpeg)
+        .map_err(|e| e.to_string())?;
+
+    let mut updated_tracks = 0usize;
+    for id in &track_ids {
+        if embed_in_files {
+            if let Ok(Some(tr)) = state.db.get_track(id) {
+                if !tr.path.starts_with("content://") {
+                    let _ = udeck_core::covers::embed_cover_jpeg(
+                        std::path::Path::new(&tr.path),
+                        &tiers.full_jpeg,
+                    );
+                }
+            }
+        }
+        let patch = udeck_core::db::TrackMetadataPatch {
+            has_cover: Some(true),
+            ..Default::default()
+        };
+        if state.db.update_track_metadata(id, &patch).is_ok() {
+            updated_tracks += 1;
+        }
+    }
+
+    Ok(ApplyAlbumCoverResult {
+        album_hash,
+        updated_tracks,
+    })
+}
+
+#[tauri::command]
+pub async fn cancel_batch_fetch_covers(state: State<'_, CoreState>) -> Result<(), String> {
+    state
+        .cover_batch_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn batch_fetch_missing_covers(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    only_missing: bool,
+    embed_in_files: bool,
+) -> Result<BatchCoversProgressEvent, String> {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+
+    state.cover_batch_cancel.store(false, Ordering::SeqCst);
+    let tracks = state
+        .db
+        .list_tracks("", false)
+        .map_err(|e| e.to_string())?;
+
+    let mut groups: HashMap<String, (String, String, Vec<String>)> = HashMap::new();
+    for tr in tracks {
+        if only_missing && tr.has_cover {
+            continue;
+        }
+        let hash = udeck_core::covers::album_cover_hash(&tr.artist, &tr.album, &tr.id);
+        groups
+            .entry(hash)
+            .or_insert_with(|| (tr.artist.clone(), tr.album.clone(), Vec::new()))
+            .2
+            .push(tr.id);
+    }
+
+    let total = groups.len();
+    let mut done = 0usize;
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let covers_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("covers");
+    let _ = std::fs::create_dir_all(&covers_dir);
+
+    for (album_hash, (artist, album, track_ids)) in groups {
+        if state.cover_batch_cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let _permit = sem.acquire().await.map_err(|e| e.to_string())?;
+        let cands = state
+            .cover_search
+            .search_candidates(&artist, &album, None, None)
+            .await
+            .unwrap_or_default();
+        let best = cands
+            .into_iter()
+            .find(|c| c.score >= udeck_core::cover_search::BATCH_AUTO_APPLY_THRESHOLD);
+        if let Some(cand) = best {
+            if let Ok((bytes, _)) = state.cover_search.download_cover_bytes(&cand.full_url).await {
+                if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&bytes) {
+                    let _ = std::fs::write(
+                        covers_dir.join(format!("{album_hash}_128.jpg")),
+                        &tiers.thumb_jpeg,
+                    );
+                    let _ = std::fs::write(
+                        covers_dir.join(format!("{album_hash}_600.jpg")),
+                        &tiers.full_jpeg,
+                    );
+                    for id in &track_ids {
+                        if embed_in_files {
+                            if let Ok(Some(tr)) = state.db.get_track(id) {
+                                if !tr.path.starts_with("content://") {
+                                    let _ = udeck_core::covers::embed_cover_jpeg(
+                                        std::path::Path::new(&tr.path),
+                                        &tiers.full_jpeg,
+                                    );
+                                }
+                            }
+                        }
+                        let patch = udeck_core::db::TrackMetadataPatch {
+                            has_cover: Some(true),
+                            ..Default::default()
+                        };
+                        let _ = state.db.update_track_metadata(id, &patch);
+                    }
+                    updated += 1;
+                } else {
+                    skipped += 1;
+                }
+            } else {
+                skipped += 1;
+            }
+        } else {
+            skipped += 1;
+        }
+        done += 1;
+        let _ = app.emit(
+            "covers:batch_progress",
+            BatchCoversProgressEvent {
+                done,
+                total,
+                updated,
+                skipped,
+            },
+        );
+    }
+
+    Ok(BatchCoversProgressEvent {
+        done,
+        total,
+        updated,
+        skipped,
+    })
+}

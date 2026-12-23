@@ -4,6 +4,7 @@ pub mod capabilities;
 pub mod chat;
 pub mod config;
 pub mod cookies;
+pub mod cover_search;
 pub mod covers;
 pub mod db;
 pub mod duplicates;

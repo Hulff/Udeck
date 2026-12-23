@@ -87,6 +87,9 @@ pub struct CoreState {
     pub musicbrainz: Arc<MusicBrainzClient>,
     pub album_plan_lock: Arc<tokio::sync::Mutex<()>>,
     pub cover_extract_semaphore: Arc<tokio::sync::Semaphore>,
+    pub cover_search: Arc<udeck_core::cover_search::CoverSearchClient>,
+    pub cover_candidates_cache: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
+    pub cover_batch_cancel: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(target_os = "android"))]
     pub desktop_llm: Arc<DesktopLlamaEngine>,
 }
@@ -204,6 +207,11 @@ impl CoreState {
             .map_err(|e| e.to_string())?,
         );
 
+        let cover_search = Arc::new(
+            udeck_core::cover_search::CoverSearchClient::new(&config.musicbrainz_user_agent)
+                .map_err(|e| e.to_string())?,
+        );
+
         Ok(Self {
             config,
             capabilities,
@@ -221,6 +229,9 @@ impl CoreState {
             musicbrainz,
             album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
             cover_extract_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
+            cover_search,
+            cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             desktop_llm,
         })
     }
@@ -250,6 +261,11 @@ impl CoreState {
             .map_err(|e| e.to_string())?,
         );
 
+        let cover_search = Arc::new(
+            udeck_core::cover_search::CoverSearchClient::new(&config.musicbrainz_user_agent)
+                .map_err(|e| e.to_string())?,
+        );
+
         Ok(Self {
             config,
             capabilities,
@@ -263,6 +279,9 @@ impl CoreState {
             musicbrainz,
             album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
             cover_extract_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
+            cover_search,
+            cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 }

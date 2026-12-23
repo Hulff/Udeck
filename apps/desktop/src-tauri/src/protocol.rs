@@ -140,6 +140,23 @@ pub async fn handle_udeck_protocol(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
 
+    // udeck://cover/candidate/{candidate_id}
+    if let Some(candidate_id) = path.strip_prefix("cover/candidate/") {
+        if candidate_id.contains("..") || candidate_id.contains('/') {
+            return empty_cors_response(StatusCode::BAD_REQUEST);
+        }
+        let target_url = {
+            let guard = state.cover_candidates_cache.read().await;
+            guard.get(candidate_id).cloned()
+        };
+        if let Some(url) = target_url {
+            if let Ok((bytes, mime)) = state.cover_search.download_cover_bytes(&url).await {
+                return respond_bytes_with_range(&bytes, &mime, range_hdr);
+            }
+        }
+        return empty_cors_response(StatusCode::NOT_FOUND);
+    }
+
     // udeck://cover/album/{album_hash}/{thumb|full}
     if let Some(rest) = path.strip_prefix("cover/album/") {
         if rest.contains("..") {

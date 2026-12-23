@@ -236,7 +236,7 @@ describe("MobileAlbumsView cover search & MusicBrainz CAA integration", () => {
 
     // 2. MusicBrainz -> Diff -> CAA cover preview
     fireEvent.click(within(sheet).getByRole("button", { name: /^musicbrainz$/i }));
-    const candItem = await within(sheet).findByText(/Bluesman/);
+    const candItem = await within(sheet).findByRole("button", { name: /Bluesman.*100%/i });
     fireEvent.click(candItem);
 
     await waitFor(() => {

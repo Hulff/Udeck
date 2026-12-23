@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from "react";
 import type { AlbumCandidate, AlbumTrackItem, Track } from "@udeck/contracts";
-import { ArrowLeft, Check, CheckSquare, Disc3, ListPlus, Loader2, MoreVertical, Pencil, Play, Search, X } from "lucide-react";
+import { ArrowLeft, Check, CheckSquare, Disc3, ImageIcon, ListPlus, Loader2, MoreVertical, Pencil, Play, Search, X } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { formatScorePercent } from "../../lib/score";
 import { groupTracksByAlbum, type AlbumGroup } from "../../lib/libraryViews";
@@ -9,6 +9,7 @@ import { notify } from "../../lib/notify";
 import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
 import { CoverImage } from "../CoverImage";
 import { ClearableInput } from "../ui/ClearableInput";
+import { CoverSearchPanel, type CoverCandidate } from "./CoverSearchPanel";
 import { MobileSheet } from "./MobileSheet";
 
 const VIDEO_AFFIX_RE =
@@ -106,7 +107,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
 }: MobileAlbumsViewProps) {
   const groups = useMemo(() => groupTracksByAlbum(tracks), [tracks]);
   const [openAlbumKey, setOpenAlbumKey] = useState<string | null>(null);
-  const [sheetView, setSheetView] = useState<"main" | "edit" | "musicbrainz" | "musicbrainz-diff">("main");
+  const [sheetView, setSheetView] = useState<"main" | "edit" | "musicbrainz" | "musicbrainz-diff" | "cover-search">("main");
   const [sheetSelectionMode, setSheetSelectionMode] = useState(false);
   const [sheetSelectedIds, setSheetSelectedIds] = useState<string[]>([]);
   const [editAlbumTitle, setEditAlbumTitle] = useState("");
@@ -121,6 +122,8 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
   const [mbSelectedCand, setMbSelectedCand] = useState<MbAlbumCandidate | null>(null);
   const [mbTracks, setMbTracks] = useState<AlbumTrackItem[]>([]);
   const [mbUpdateTitles, setMbUpdateTitles] = useState(true);
+  const [mbCaaCover, setMbCaaCover] = useState<CoverCandidate | null>(null);
+  const [mbApplyCaaCover, setMbApplyCaaCover] = useState(false);
   const [mbQueryAlbum, setMbQueryAlbum] = useState("");
   const [mbQueryArtist, setMbQueryArtist] = useState("");
   const [mbTrackOverrides, setMbTrackOverrides] = useState<Record<string, number | null>>({});
@@ -286,7 +289,22 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     setMbSelectedCand(cand);
     setMbTracks([]);
     setMbTrackOverrides({});
+    setMbCaaCover(null);
+    setMbApplyCaaCover(false);
     setSheetView("musicbrainz-diff");
+    void tauriInvoke<CoverCandidate[]>("search_cover_candidates", {
+      album: cand.title || activeAlbum?.title || "",
+      artist: cand.artist || activeAlbum?.artist || "",
+      mbid: rgId,
+      sources: ["coverartarchive"],
+    })
+      .then((cands) => {
+        if (Array.isArray(cands) && cands.length > 0) {
+          setMbCaaCover(cands[0]);
+          setMbApplyCaaCover(!activeAlbum?.hasCover);
+        }
+      })
+      .catch(() => undefined);
     try {
       const items = await tauriInvoke<AlbumTrackItem[]>("album_tracks", {
         releaseGroupId: rgId,
@@ -332,6 +350,15 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
           patch,
         });
         updatedCount += 1;
+      }
+      if (mbApplyCaaCover && mbCaaCover) {
+        await tauriInvoke("apply_album_cover", {
+          trackIds: album.tracks.map((t) => t.id),
+          artist: cand.artist || album.artist,
+          album: cand.title || album.title,
+          sourceUrl: mbCaaCover.full_url,
+          embedInFiles: false,
+        });
       }
       notify.success({
         title: "Álbum atualizado",
@@ -471,6 +498,19 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
         maxHeight="82dvh"
         testId="mobile-album-sheet"
       >
+        {activeAlbum && sheetView === "cover-search" && (
+          <CoverSearchPanel
+            album={activeAlbum.title}
+            artist={activeAlbum.artist}
+            trackIds={activeAlbum.tracks.map((t) => t.id)}
+            onBack={() => setSheetView("main")}
+            onApplied={() => {
+              setSheetView("main");
+              onRefreshLibrary?.();
+            }}
+          />
+        )}
+
         {activeAlbum && sheetView === "edit" && (
           <div className="flex flex-col">
             <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
@@ -534,6 +574,15 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   <span>Editar faixas individualmente</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => setSheetView("cover-search")}
+                className="secondary-button inline-flex min-h-[40px] items-center justify-center gap-1.5 text-[12.5px]"
+              >
+                <ImageIcon size={14} aria-hidden="true" />
+                <span>Buscar capa</span>
+              </button>
 
               {editError && <p className="m-0 text-[12px] text-red-400">{editError}</p>}
             </div>
@@ -707,6 +756,22 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   />
                   <span>Atualizar/corrigir nomes das faixas</span>
                 </label>
+                {mbCaaCover && (
+                  <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-[10px] border border-border bg-bg px-2.5 py-1.5 text-[12px] text-text">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
+                      checked={mbApplyCaaCover}
+                      onChange={(e) => setMbApplyCaaCover(e.target.checked)}
+                    />
+                    <img
+                      src={mbCaaCover.preview_url}
+                      alt=""
+                      className="h-8 w-8 shrink-0 rounded-[6px] object-cover"
+                    />
+                    <span>Aplicar capa do Cover Art Archive ({mbCaaCover.width}×{mbCaaCover.height})</span>
+                  </label>
+                )}
                 <div className="flex flex-col gap-1 rounded-[10px] border border-border bg-bg p-2.5 text-[11.5px]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-text-muted">Álbum</span>

@@ -204,6 +204,10 @@ pub fn run() {
             commands::player_remove_queue_item,
             commands::android_battery_optimization_status,
             commands::android_open_battery_settings,
+            commands::search_cover_candidates,
+            commands::apply_album_cover,
+            commands::batch_fetch_missing_covers,
+            commands::cancel_batch_fetch_covers,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")
