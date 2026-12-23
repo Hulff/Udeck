@@ -130,10 +130,11 @@ impl Storage for FsStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn list_audio_files_does_not_follow_symlinks_outside_root() {
+        use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("music");
         let outside = temp.path().join("outside");
@@ -146,6 +147,7 @@ mod tests {
         assert!(entries.is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn list_audio_files_surfaces_traversal_errors() {
         let temp = tempfile::tempdir().unwrap();
