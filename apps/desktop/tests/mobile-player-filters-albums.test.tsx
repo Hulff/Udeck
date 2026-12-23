@@ -170,7 +170,7 @@ describe("Milestone 2 — MobileFullPlayer & VinylQueueShelf", () => {
     vi.useRealTimers();
   });
 
-  it("PictureDiscStage renders enlarged circular cover image without groove, sheen, or spindle overlays", () => {
+  it("PictureDiscStage renders enlarged circular cover image with vinyl grooves and black center spindle", () => {
     const track = makeTrack({ id: "t-1", title: "First Song" });
     render(
       <MobileFullPlayer
@@ -205,7 +205,11 @@ describe("Milestone 2 — MobileFullPlayer & VinylQueueShelf", () => {
 
     const frame = screen.getByTestId("mp-disc-frame");
     expect(frame.style.width).toContain("308px");
-    expect(frame.innerHTML).not.toContain("repeating-radial-gradient");
+    expect(screen.getByTestId("mp-disc-grooves")).toBeInTheDocument();
+    expect(frame.innerHTML).toContain("repeating-radial-gradient");
+    const spindle = screen.getByTestId("mp-disc-spindle");
+    expect(spindle).toBeInTheDocument();
+    expect(spindle.className).toContain("bg-black");
     expect(frame.innerHTML).not.toContain("conic-gradient");
   });
 });

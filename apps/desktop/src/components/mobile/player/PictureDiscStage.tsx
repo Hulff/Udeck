@@ -26,7 +26,7 @@ export const PictureDiscStage = memo(function PictureDiscStage({
           className="absolute inset-0 overflow-hidden rounded-full border border-border-strong bg-surface"
           style={{ clipPath: "circle(50% at 50% 50%)" }}
         >
-          {/* Clean spinning disc image without groove, sheen, or spindle overlays */}
+          {/* Spinning disc: full-bleed cover + vinyl grooves rotate together */}
           <div
             className="mp-disc-spin absolute inset-0"
             style={{ animationPlayState: isPlaying ? "running" : "paused" }}
@@ -42,8 +42,24 @@ export const PictureDiscStage = memo(function PictureDiscStage({
                 </div>
               }
             />
+            <span
+              aria-hidden="true"
+              data-testid="mp-disc-grooves"
+              className="pointer-events-none absolute inset-0 rounded-full"
+              style={{
+                background:
+                  "repeating-radial-gradient(circle at center, rgba(0,0,0,0.16) 0px, rgba(0,0,0,0.16) 1.5px, transparent 2.5px, transparent 5.5px)",
+              }}
+            />
           </div>
         </div>
+
+        {/* Black center spindle dot */}
+        <span
+          aria-hidden="true"
+          data-testid="mp-disc-spindle"
+          className="pointer-events-none absolute top-1/2 left-1/2 z-10 h-[24px] w-[24px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-black"
+        />
 
         {/* Monochrome Tonearm SVG pivoted at top-right of the disc */}
         <svg
