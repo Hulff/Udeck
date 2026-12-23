@@ -1,4 +1,4 @@
-import { getMissingTagFields as getContractMissingTagFields, type Track } from "@udeck/contracts";
+import { getMissingTagFields as getContractMissingTagFields, normalizeLibraryText, type Track } from "@udeck/contracts";
 import { resolveSafeCoverUrl } from "./media";
 
 export type LibraryViewMode = "list" | "albums" | "artists" | "grid";
@@ -298,6 +298,94 @@ export function groupTracksByArtist(tracks: Track[]): ArtistGroup[] {
     result.push(buildArtistGroup("__unknown_artist__", unknownTracks, true));
   }
   return result;
+}
+
+export function trackMatchesLibrarySearch(track: Track, normQuery: string): boolean {
+  if (!normQuery) return true;
+  const hay = normalizeLibraryText(
+    `${track.title} ${track.artist} ${track.albumArtist ?? track.album_artist ?? ""} ${track.album} ${track.genre ?? ""}`,
+  );
+  return hay.includes(normQuery);
+}
+
+export function filterAlbumGroupsByQuery(groups: AlbumGroup[], query: string): AlbumGroup[] {
+  const normQuery = normalizeLibraryText(query);
+  if (!normQuery) return groups;
+
+  const matched: AlbumGroup[] = [];
+  for (const group of groups) {
+    if (!group.isNoAlbum) {
+      const groupHay = normalizeLibraryText(`${group.title} ${group.artist}`);
+      if (groupHay.includes(normQuery) || group.tracks.some((t) => trackMatchesLibrarySearch(t, normQuery))) {
+        matched.push(group);
+      }
+      continue;
+    }
+
+    const matchingTracks = group.tracks.filter((t) => trackMatchesLibrarySearch(t, normQuery));
+    if (matchingTracks.length > 0) {
+      matched.push({
+        ...group,
+        tracks: matchingTracks,
+        playableTrackIds: matchingTracks.filter((t) => t.status !== "missing").map((t) => t.id),
+        totalDurationSec: Math.round(
+          matchingTracks.reduce((sum, t) => sum + Math.max(0, Number(t.duration_sec) || 0), 0),
+        ),
+      });
+    }
+  }
+  return matched;
+}
+
+export function filterArtistGroupsByQuery(groups: ArtistGroup[], query: string): ArtistGroup[] {
+  const normQuery = normalizeLibraryText(query);
+  if (!normQuery) return groups;
+
+  const matched: ArtistGroup[] = [];
+  for (const group of groups) {
+    if (!group.isUnknown) {
+      if (
+        normalizeLibraryText(group.name).includes(normQuery) ||
+        group.tracks.some((t) => trackMatchesLibrarySearch(t, normQuery))
+      ) {
+        matched.push(group);
+      }
+      continue;
+    }
+
+    const matchingTracks = group.tracks.filter((t) => trackMatchesLibrarySearch(t, normQuery));
+    if (matchingTracks.length > 0) {
+      const albums = new Set<string>();
+      for (const t of matchingTracks) {
+        const cleanAlbum = stripTopicSuffix((t.album || "").trim());
+        if (cleanAlbum) albums.add(cleanAlbum.toLowerCase());
+      }
+      matched.push({
+        ...group,
+        albumCount: albums.size,
+        tracks: matchingTracks,
+        playableTrackIds: matchingTracks.filter((t) => t.status !== "missing").map((t) => t.id),
+        totalDurationSec: Math.round(
+          matchingTracks.reduce((sum, t) => sum + Math.max(0, Number(t.duration_sec) || 0), 0),
+        ),
+      });
+    }
+  }
+  return matched;
+}
+
+export function expandSearchTracksForViewMode(
+  allTracks: Track[],
+  query: string,
+  viewMode: LibraryViewMode,
+): Track[] {
+  if (!query.trim() || (viewMode !== "albums" && viewMode !== "artists")) {
+    return allTracks;
+  }
+  if (viewMode === "albums") {
+    return filterAlbumGroupsByQuery(groupTracksByAlbum(allTracks), query).flatMap((g) => g.tracks);
+  }
+  return filterArtistGroupsByQuery(groupTracksByArtist(allTracks), query).flatMap((g) => g.tracks);
 }
 
 export function getGridColumnCount(width: number): 5 | 4 | 3 | 2 {

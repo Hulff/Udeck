@@ -16,6 +16,7 @@ import { mockEngine, resetMockPlayback, type PrototypePlaybackEngine } from "../
 import {
   LIBRARY_VIEW_STORAGE_KEY,
   computeVisibleGridCount,
+  expandSearchTracksForViewMode,
   formatMissingTagsTooltip,
   getGridColumnCount,
   getGridFillerSpan,
@@ -756,5 +757,96 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     });
     expect(screen.getByText("Faixa Três")).toBeInTheDocument();
     expect(getTracks().map((t) => t.id)).toEqual(["del-3"]);
+  });
+
+  it("bug-1: expands search in albums and artists modes to show whole matching albums and artists", async () => {
+    const albumTracks: Track[] = [
+      makeTrack({
+        id: "alb-1",
+        title: "Unique Beacon Song",
+        artist: "Aurora Band",
+        album: "Northern Lights",
+        track_number: 1,
+        trackNumber: 1,
+      }),
+      makeTrack({
+        id: "alb-2",
+        title: "Second Star",
+        artist: "Aurora Band",
+        album: "Northern Lights",
+        track_number: 2,
+        trackNumber: 2,
+      }),
+      makeTrack({
+        id: "alb-3",
+        title: "Third Horizon",
+        artist: "Aurora Band",
+        album: "Northern Lights",
+        track_number: 3,
+        trackNumber: 3,
+      }),
+      makeTrack({
+        id: "alb-4",
+        title: "Solar Flare",
+        artist: "Aurora Band",
+        album: "Eclipse",
+        track_number: 1,
+        trackNumber: 1,
+      }),
+      makeTrack({
+        id: "alb-5",
+        title: "Lunar Tide",
+        artist: "Aurora Band",
+        album: "Eclipse",
+        track_number: 2,
+        trackNumber: 2,
+      }),
+      makeTrack({
+        id: "other-1",
+        title: "Unrelated Track",
+        artist: "Other Artist",
+        album: "Other Album",
+        track_number: 1,
+        trackNumber: 1,
+      }),
+    ];
+
+    const { engine } = makeTestEngine(albumTracks);
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Unique Beacon Song");
+
+    // Switch to Álbuns mode
+    fireEvent.click(screen.getByRole("button", { name: "Álbuns" }));
+    await screen.findByText("Northern Lights");
+
+    // Search for a single song in Northern Lights
+    const searchInput = screen.getByPlaceholderText("Buscar título, artista ou álbum");
+    fireEvent.change(searchInput, { target: { value: "Unique Beacon" } });
+
+    await waitFor(() => {
+      expect(screen.getByText("Northern Lights")).toBeInTheDocument();
+      // The whole album (all 3 tracks) must be shown, NOT demoted to "Sem álbum"
+      expect(screen.getByText("Second Star")).toBeInTheDocument();
+      expect(screen.getByText("Third Horizon")).toBeInTheDocument();
+      expect(screen.queryByText("Sem álbum")).not.toBeInTheDocument();
+      expect(screen.queryByText("Eclipse")).not.toBeInTheDocument();
+    });
+
+    // Also verify expandSearchTracksForViewMode for both albums and artists modes
+    const expandedAlbums = expandSearchTracksForViewMode(albumTracks, "Unique Beacon", "albums");
+    expect(expandedAlbums.map((t) => t.id)).toEqual(["alb-1", "alb-2", "alb-3"]);
+
+    const expandedArtists = expandSearchTracksForViewMode(albumTracks, "Unique Beacon", "artists");
+    expect(expandedArtists.map((t) => t.id)).toEqual([
+      "alb-4",
+      "alb-5",
+      "alb-1",
+      "alb-2",
+      "alb-3",
+    ]);
+
+    expect(expandSearchTracksForViewMode(albumTracks, "NoSuchSongXYZ", "albums")).toEqual([]);
+    expect(expandSearchTracksForViewMode(albumTracks, "NoSuchSongXYZ", "artists")).toEqual([]);
   });
 });

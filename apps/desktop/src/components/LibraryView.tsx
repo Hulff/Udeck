@@ -38,6 +38,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  expandSearchTracksForViewMode,
   formatMissingTagsTooltip,
   getGridColumnCount,
   getMissingTagFields,
@@ -230,6 +231,12 @@ export function LibraryViewImpl({
 }: LibraryViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>(() => loadPersistedLibraryFilters());
   const [searchDraft, setSearchDraft] = useState<string>(() => loadPersistedLibraryFilters().q);
+  const expandGroupedSearch =
+    (viewMode === "albums" || viewMode === "artists") && filters.q.trim().length > 0;
+  const effectiveQueryFilters = useMemo(
+    () => (expandGroupedSearch ? { ...filters, q: "" } : filters),
+    [expandGroupedSearch, filters],
+  );
   const {
     result,
     loading,
@@ -239,12 +246,16 @@ export function LibraryViewImpl({
     loadMore,
     reload,
   } = usePaginatedLibrary({
-    filters,
+    filters: effectiveQueryFilters,
     refreshSignal,
     queryLibrary,
     pageSize: LIBRARY_PAGE_SIZE,
     loadAll: viewMode === "albums" || viewMode === "artists",
   });
+  const displayedItems = useMemo(
+    () => expandSearchTracksForViewMode(result.items, filters.q, viewMode),
+    [result.items, filters.q, viewMode],
+  );
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
   const [artistQuery, setArtistQuery] = useState<string>("");
   const [albumQuery, setAlbumQuery] = useState<string>("");
@@ -1390,7 +1401,7 @@ export function LibraryViewImpl({
           </div>
         )}
 
-        {!errorMsg && result.items.length === 0 && !anyFilterActive && !loading && (
+        {!errorMsg && displayedItems.length === 0 && !anyFilterActive && !loading && (
           <div className="empty-panel">
             <Library />
             <h2>Biblioteca vazia</h2>
@@ -1398,7 +1409,7 @@ export function LibraryViewImpl({
           </div>
         )}
 
-        {!errorMsg && result.items.length === 0 && anyFilterActive && !loading && (
+        {!errorMsg && displayedItems.length === 0 && anyFilterActive && !loading && (
           <div className="empty-panel">
             <Library />
             <h2>Nenhuma faixa com esses filtros.</h2>
@@ -1721,9 +1732,9 @@ export function LibraryViewImpl({
           </div>
         )}
 
-        {result.items.length > 0 && viewMode === "albums" && isMobile && (
+        {displayedItems.length > 0 && viewMode === "albums" && isMobile && (
           <MobileAlbumsView
-            tracks={result.items}
+            tracks={displayedItems}
             activeTrackId={activeTrackId}
             selectionMode={mobileSelectionMode}
             selectedTrackIds={selectedIds}
@@ -1736,9 +1747,9 @@ export function LibraryViewImpl({
           />
         )}
 
-        {result.items.length > 0 && viewMode === "albums" && !isMobile && (
+        {displayedItems.length > 0 && viewMode === "albums" && !isMobile && (
           <LibraryAlbumsView
-            tracks={result.items}
+            tracks={displayedItems}
             selectedIds={selectedIds}
             activeTrackId={activeTrackId}
             scrollElementRef={scrollRegionRef}
@@ -1752,9 +1763,9 @@ export function LibraryViewImpl({
           />
         )}
 
-        {result.items.length > 0 && viewMode === "artists" && (
+        {displayedItems.length > 0 && viewMode === "artists" && (
           <MobileArtistsView
-            tracks={result.items}
+            tracks={displayedItems}
             activeTrackId={activeTrackId}
             onPlayTracks={onPlayTracks}
             onEnqueueTracks={onEnqueueTracks}
