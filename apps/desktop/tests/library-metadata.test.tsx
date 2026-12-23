@@ -829,4 +829,51 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.click(within(banner).getByRole("button", { name: "Cancelar" }));
     await waitFor(() => expect(screen.queryByTestId("replace-target-banner")).not.toBeInTheDocument());
   });
+
+  it("bug-4: commits pending labelDraft when clicking Salvar without pressing Enter or +", async () => {
+    const { engine } = makeMetadataTestEngine([
+      {
+        id: "tag-1",
+        path: "Music/Tag1.m4a",
+        title: "Tag One",
+        artist: "Polyphia",
+        album: "NLND",
+        year: 2018,
+        genre: "Rock",
+        labels: [],
+        duration_sec: 180,
+        bitrate_kbps: 256,
+        codec: "m4a",
+        file_size_bytes: 4_000_000,
+        has_cover: true,
+        fingerprint: null,
+        is_live: false,
+        status: "present",
+        created_at: 1760000004,
+      },
+    ]);
+    const updateSpy = vi.spyOn(engine, "updateTrackTags");
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+    await screen.findByText("Tag One");
+
+    fireEvent.click(screen.getByRole("button", { name: "Editar" }));
+    const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
+    const labelInput = within(drawer).getByLabelText("Nova etiqueta");
+    fireEvent.change(labelInput, { target: { value: "Favorita" } });
+
+    const saveBtn = within(drawer).getByRole("button", { name: "Salvar" });
+    expect(saveBtn).not.toBeDisabled();
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        "tag-1",
+        expect.objectContaining({
+          labels: ["Favorita"],
+        }),
+      );
+    });
+  });
 });

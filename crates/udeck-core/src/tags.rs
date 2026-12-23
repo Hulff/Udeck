@@ -91,6 +91,8 @@ pub fn read_audio_metadata(path: &Path) -> CoreResult<AudioMetadata> {
 pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioMetadata> {
     let mut tagged_file = Probe::open(path)
         .map_err(|e| CoreError::Storage(format!("Failed to open audio file for tagging: {e}")))?
+        .guess_file_type()
+        .map_err(|e| CoreError::Storage(format!("Failed to detect audio file type: {e}")))?
         .read()
         .map_err(|e| CoreError::Storage(format!("Failed to read audio tags: {e}")))?;
 

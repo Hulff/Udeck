@@ -250,9 +250,12 @@ export function TrackTagEditorDrawer({
     return Array.from(new Set([...trackYears, ...defaults])).slice(0, 8);
   }, [tracks]);
 
-  const labelsDirty = isBulk
-    ? addLabels.length > 0
-    : labels.length !== initialLabels.length || labels.some((l, i) => l !== initialLabels[i]);
+  const pendingLabel = normalizeTagText(labelDraft);
+  const labelsDirty =
+    pendingLabel.length > 0 ||
+    (isBulk
+      ? addLabels.length > 0
+      : labels.length !== initialLabels.length || labels.some((l, i) => l !== initialLabels[i]));
 
   const isDirty = useMemo(() => {
     if (coverRef !== null || labelsDirty) return true;
@@ -332,6 +335,13 @@ export function TrackTagEditorDrawer({
       localErrors.trackNumber = "Número da faixa inválido.";
     }
 
+    const effectiveLabels = pendingLabel
+      ? normalizeLabelsList([...labels, pendingLabel])
+      : labels;
+    const effectiveAddLabels = pendingLabel
+      ? normalizeLabelsList([...addLabels, pendingLabel])
+      : addLabels;
+
     const patch: TrackTagsPatch = {};
     if (!isBulk || dirtyFields.has("title")) patch.title = title;
     if (!isBulk || dirtyFields.has("artist")) patch.artist = artist;
@@ -341,7 +351,7 @@ export function TrackTagEditorDrawer({
     if (!isBulk || dirtyFields.has("trackNumber")) patch.trackNumber = parsedTrackNum;
     if (!isBulk || dirtyFields.has("genre")) patch.genre = genre;
     if (coverRef !== null) patch.coverRef = coverRef;
-    if (!isBulk) patch.labels = labels;
+    if (!isBulk) patch.labels = effectiveLabels;
 
     const validation = validateTrackTagsPatch(patch);
     const mergedErrors = { ...validation.errors, ...localErrors };
@@ -356,7 +366,7 @@ export function TrackTagEditorDrawer({
         {
           trackIds: tracks.map((t) => t.id),
           patch,
-          ...(addLabels.length > 0 ? { addLabels } : {}),
+          ...(effectiveAddLabels.length > 0 ? { addLabels: effectiveAddLabels } : {}),
         },
         tracks,
       );
@@ -366,6 +376,10 @@ export function TrackTagEditorDrawer({
     setSaving(true);
     try {
       await onSaveSingle(single.id, patch);
+      if (pendingLabel) {
+        setLabels(effectiveLabels);
+        setLabelDraft("");
+      }
       if (patch.title !== undefined) setTitle(patch.title);
       if (patch.artist !== undefined) setArtist(patch.artist);
       if (patch.album !== undefined) setAlbum(patch.album);

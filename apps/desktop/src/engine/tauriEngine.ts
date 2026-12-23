@@ -835,16 +835,24 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async bulkUpdateTags(plan: BulkEditPlan) {
       const updated: Track[] = [];
+      let lastError: unknown = null;
+      const patchPayload =
+        plan.addLabels && plan.addLabels.length > 0
+          ? { ...plan.patch, addLabels: plan.addLabels }
+          : plan.patch;
       for (const trackId of plan.trackIds) {
         try {
           const res = await tauriInvoke<Record<string, unknown>>("track_update_tags", {
             trackId,
-            patch: plan.patch,
+            patch: patchPayload,
           });
           updated.push(mapTrackWithCover(res));
-        } catch {
-          // Continue processing remaining tracks in the batch if one file fails.
+        } catch (err) {
+          lastError = err;
         }
+      }
+      if (updated.length === 0 && plan.trackIds.length > 0 && lastError) {
+        throw lastError instanceof Error ? lastError : new Error(String(lastError));
       }
       return { updated, activityId: `bulk-${Date.now()}` };
     },
