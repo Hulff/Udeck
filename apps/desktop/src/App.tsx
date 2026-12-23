@@ -123,6 +123,8 @@ import {
   savePersistedLibraryView,
   type LibraryViewMode,
 } from "./lib/libraryViews";
+import { findNormalizableTracks } from "./lib/titleNormalizer";
+import { OrganizeNormalizeView } from "./components/OrganizeNormalizeView";
 
 type Page = "chat" | "library" | "player" | "duplicates" | "history" | "settings" | "downloads" | "notifications";
 type EngineMode = "demo" | "api";
@@ -547,10 +549,11 @@ export function App({
   const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
   const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
   const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
-  const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags" | "albums">("duplicates");
+  const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags" | "albums" | "normalize">("duplicates");
   const [organizeEditingTracks, setOrganizeEditingTracks] = useState<Track[] | null>(null);
   const [organizeAlbumTracks, setOrganizeAlbumTracks] = useState<Track[]>([]);
   const [cleaningInvalidAlbums, setCleaningInvalidAlbums] = useState(false);
+  const [normalizingTitles, setNormalizingTitles] = useState(false);
   const previousMobilePageRef = useRef<MobileNavTab>("chat");
   const composerInputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const isComposingRef = useRef(false);
@@ -1686,6 +1689,30 @@ export function App({
       reportFailure("Não foi possível limpar os álbuns", error);
     } finally {
       setCleaningInvalidAlbums(false);
+    }
+  }
+
+  async function handleNormalizeTitles(updates: Array<{ track: Track; title: string }>) {
+    if (updates.length === 0 || normalizingTitles) return;
+    setNormalizingTitles(true);
+    try {
+      const updatedMap = new Map<string, Track>();
+      for (const { track, title } of updates) {
+        const updated = await engine.updateTrackTags(track.id, { title });
+        updatedMap.set(track.id, updated);
+      }
+      setOrganizeAlbumTracks((prev) =>
+        prev.map((t) => updatedMap.get(t.id) ?? t),
+      );
+      setLibraryRefreshSignal((n) => n + 1);
+      notify.success({
+        title: "Títulos normalizados",
+        description: `${updatedMap.size} ${updatedMap.size === 1 ? "título atualizado" : "títulos atualizados"}.`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível normalizar os títulos", error);
+    } finally {
+      setNormalizingTitles(false);
     }
   }
 
@@ -4787,6 +4814,10 @@ export function App({
     () => findInvalidAlbumTracks(organizeAlbumTracks),
     [organizeAlbumTracks],
   );
+  const normalizableEntries = useMemo(
+    () => findNormalizableTracks(organizeAlbumTracks),
+    [organizeAlbumTracks],
+  );
 
   const mobileHeaderTitle =
     page === "chat"
@@ -5789,8 +5820,8 @@ export function App({
                     <div
                       className={
                         isMobileViewport
-                          ? "mb-3 grid grid-cols-3 gap-1 rounded-[12px] border border-border bg-surface p-1"
-                          : "mb-4 inline-grid grid-cols-2 gap-1 rounded-[12px] border border-border bg-surface p-1"
+                          ? "mb-3 grid grid-cols-2 gap-1 rounded-[12px] border border-border bg-surface p-1 sm:grid-cols-4"
+                          : "mb-4 inline-grid grid-cols-3 gap-1 rounded-[12px] border border-border bg-surface p-1"
                       }
                       role="tablist"
                       aria-label="Organizar biblioteca"
@@ -5836,8 +5867,27 @@ export function App({
                       >
                         Álbuns ({invalidAlbumEntries.length})
                       </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={organizeSubTab === "normalize"}
+                        onClick={() => setOrganizeSubTab("normalize")}
+                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                          organizeSubTab === "normalize"
+                            ? "bg-surface-raised text-accent"
+                            : "text-text-muted"
+                        }`}
+                      >
+                        Normalizar ({normalizableEntries.length})
+                      </button>
                     </div>
-                    {organizeSubTab === "albums" ? (
+                    {organizeSubTab === "normalize" ? (
+                      <OrganizeNormalizeView
+                        entries={normalizableEntries}
+                        applying={normalizingTitles}
+                        onApply={handleNormalizeTitles}
+                      />
+                    ) : organizeSubTab === "albums" ? (
                       invalidAlbumEntries.length === 0 ? (
                         <div className="empty-panel">
                           <Check />

@@ -84,8 +84,7 @@ describe("OrganizeNormalizeView", () => {
     expect(featApplyBtn).toBeEnabled();
     expect(screen.getByRole("button", { name: /Aplicar selecionados \(2\)/i })).toBeEnabled();
 
-    // Toggle global feat off -> unchecks all feat items
-    fireEvent.click(featGlobalCheckbox);
+    // Since the only feat item was checked on the track, global feat is now checked; clicking it unchecks all feat items
     expect(featGlobalCheckbox).toBeChecked();
     fireEvent.click(featGlobalCheckbox);
     expect(featGlobalCheckbox).not.toBeChecked();
