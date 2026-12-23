@@ -1,12 +1,15 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import type { MouseEvent, WheelEvent } from "react";
-import { Disc3, ListMusic, ListStart, Pause, Play, Trash2 } from "lucide-react";
+import type { MouseEvent, PointerEvent, WheelEvent } from "react";
+import { Disc3, ListMusic } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { formatClock } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { CoverImage } from "../../CoverImage";
 
 const SLOT_W = 68;
+const REORDER_LONG_PRESS_MS = 250;
+const SWIPE_DELETE_THRESHOLD_PX = -56;
+const MOVE_SLOP_PX = 8;
 
 export interface VinylQueueShelfProps {
   queue: QueueItemInput[];
@@ -38,6 +41,10 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   const safeCurIdx = queue.length === 0 ? -1 : curIdx >= 0 && curIdx < queue.length ? curIdx : 0;
   const [focusedIdx, setFocusedIdx] = useState<number>(() => Math.max(0, safeCurIdx));
   const [isMouseDragging, setIsMouseDragging] = useState(false);
+  const [reorderFromIdx, setReorderFromIdx] = useState<number | null>(null);
+  const [reorderToIdx, setReorderToIdx] = useState<number | null>(null);
+  const [swipeDeleteIdx, setSwipeDeleteIdx] = useState<number | null>(null);
+  const [swipeDeleteOffset, setSwipeDeleteOffset] = useState(0);
 
   const railRef = useRef<HTMLDivElement | null>(null);
   const slotRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -52,6 +59,33 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     startScrollLeft: number;
     moved: boolean;
   }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+
+  const slotGestureRef = useRef<{
+    active: boolean;
+    idx: number;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    mode: "pending" | "reorder" | "swipe_up" | "cancelled";
+    suppressClick: boolean;
+    timer: number | null;
+  }>({
+    active: false,
+    idx: -1,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    mode: "pending",
+    suppressClick: false,
+    timer: null,
+  });
+
+  const clearSlotTimer = useCallback(() => {
+    if (slotGestureRef.current.timer !== null) {
+      window.clearTimeout(slotGestureRef.current.timer);
+      slotGestureRef.current.timer = null;
+    }
+  }, []);
 
   const apply3DTransforms = useCallback(() => {
     const rail = railRef.current;
@@ -125,11 +159,12 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
 
   useEffect(() => {
     return () => {
+      clearSlotTimer();
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
       }
     };
-  }, []);
+  }, [clearSlotTimer]);
 
   const scrollToIndex = useCallback((idx: number, smooth = true) => {
     const rail = railRef.current;
@@ -173,8 +208,137 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     apply3DTransforms();
   }, [queue, apply3DTransforms]);
 
+  const resolveDropIndexFromClientX = (clientX: number, fallbackIdx: number): number => {
+    let bestIdx = fallbackIdx;
+    let bestDist = Infinity;
+    for (let i = 0; i < queue.length; i += 1) {
+      const el = slotRefs.current[i];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) continue;
+      const center = rect.left + rect.width / 2;
+      const dist = Math.abs(clientX - center);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    if (bestDist === Infinity) {
+      const dx = clientX - slotGestureRef.current.startX;
+      const stepDelta = Math.round(dx / SLOT_W);
+      return Math.max(0, Math.min(queue.length - 1, fallbackIdx + stepDelta));
+    }
+    return bestIdx;
+  };
+
+  const handleSlotPointerDown = (idx: number, e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    clearSlotTimer();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    slotGestureRef.current = {
+      active: true,
+      idx,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      mode: "pending",
+      suppressClick: false,
+      timer: onMoveQueueItem
+        ? window.setTimeout(() => {
+            slotGestureRef.current.timer = null;
+            if (!slotGestureRef.current.active || slotGestureRef.current.mode !== "pending") return;
+            slotGestureRef.current.mode = "reorder";
+            slotGestureRef.current.suppressClick = true;
+            setReorderFromIdx(idx);
+            setReorderToIdx(idx);
+            if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              navigator.vibrate(10);
+            }
+          }, REORDER_LONG_PRESS_MS)
+        : null,
+    };
+  };
+
+  const handleSlotPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const g = slotGestureRef.current;
+    if (!g.active) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+
+    if (g.mode === "reorder") {
+      e.preventDefault();
+      e.stopPropagation();
+      const target = resolveDropIndexFromClientX(e.clientX, g.idx);
+      setReorderToIdx(target);
+      return;
+    }
+
+    if (g.mode === "pending") {
+      if (dy < -12 && Math.abs(dy) > Math.abs(dx) * 1.25 && onRemoveQueueItem) {
+        clearSlotTimer();
+        g.mode = "swipe_up";
+        g.suppressClick = true;
+        setSwipeDeleteIdx(g.idx);
+        setSwipeDeleteOffset(Math.max(-110, dy));
+        return;
+      }
+      if (Math.hypot(dx, dy) > MOVE_SLOP_PX) {
+        clearSlotTimer();
+        g.mode = "cancelled";
+      }
+    } else if (g.mode === "swipe_up") {
+      e.preventDefault();
+      e.stopPropagation();
+      setSwipeDeleteOffset(Math.min(0, Math.max(-110, dy)));
+    }
+  };
+
+  const finishSlotGesture = (e: PointerEvent<HTMLDivElement>) => {
+    const g = slotGestureRef.current;
+    if (!g.active) return;
+    g.active = false;
+    clearSlotTimer();
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+
+    if (g.mode === "reorder") {
+      const from = reorderFromIdx ?? g.idx;
+      const to = resolveDropIndexFromClientX(e.clientX, reorderToIdx ?? from);
+      setReorderFromIdx(null);
+      setReorderToIdx(null);
+      if (to !== from) {
+        onMoveQueueItem?.(from, to);
+      }
+      return;
+    }
+
+    if (g.mode === "swipe_up") {
+      const dy = e.clientY - g.startY;
+      const shouldDelete = dy <= SWIPE_DELETE_THRESHOLD_PX || swipeDeleteOffset <= SWIPE_DELETE_THRESHOLD_PX;
+      setSwipeDeleteIdx(null);
+      setSwipeDeleteOffset(0);
+      if (shouldDelete) {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(10);
+        }
+        onRemoveQueueItem?.(g.idx);
+      }
+    }
+  };
+
+  const cancelSlotGesture = (e: PointerEvent<HTMLDivElement>) => {
+    const g = slotGestureRef.current;
+    if (!g.active) return;
+    g.active = false;
+    clearSlotTimer();
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    setReorderFromIdx(null);
+    setReorderToIdx(null);
+    setSwipeDeleteIdx(null);
+    setSwipeDeleteOffset(0);
+  };
+
   const handleMouseDown = (e: MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !railRef.current) return;
+    if (e.button !== 0 || !railRef.current || reorderFromIdx !== null) return;
     dragStateRef.current = {
       active: true,
       startX: e.clientX,
@@ -278,12 +442,24 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             onWheel={handleWheel}
             className={cn(
               "vq-rail no-scrollbar flex items-end overflow-x-auto pt-[14px] select-none",
-              isMouseDragging && "no-snap cursor-grabbing",
+              (isMouseDragging || reorderFromIdx !== null) && "no-snap cursor-grabbing",
             )}
           >
             {queue.map((item, idx) => {
               const isCurrent = idx === safeCurIdx;
+              const isReorderingThis = reorderFromIdx === idx;
+              const isDropTarget = reorderFromIdx !== null && reorderToIdx === idx && reorderToIdx !== reorderFromIdx;
+              const isSwipingThis = swipeDeleteIdx === idx;
               const coverSrc = resolveCoverRef ? resolveCoverRef(item) : null;
+              const slotStyle = isSwipingThis
+                ? {
+                    transform: `translate3d(0, ${swipeDeleteOffset}px, 0) scale(1.06)`,
+                    opacity: Math.max(0.25, 1 + swipeDeleteOffset / 110),
+                  }
+                : isReorderingThis
+                  ? { transform: "translate3d(0, -14px, 0) scale(1.12)", zIndex: 35 }
+                  : undefined;
+
               return (
                 <div
                   key={`${item.trackId ?? item.title}-${idx}`}
@@ -293,7 +469,16 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                   role="button"
                   tabIndex={0}
                   aria-label={`${idx + 1}. ${item.title} — ${item.artist}`}
+                  style={slotStyle}
+                  onPointerDown={(e) => handleSlotPointerDown(idx, e)}
+                  onPointerMove={handleSlotPointerMove}
+                  onPointerUp={finishSlotGesture}
+                  onPointerCancel={cancelSlotGesture}
                   onClick={() => {
+                    if (slotGestureRef.current.suppressClick) {
+                      slotGestureRef.current.suppressClick = false;
+                      return;
+                    }
                     if (dragStateRef.current.moved) {
                       dragStateRef.current.moved = false;
                       return;
@@ -313,9 +498,12 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                       else onPlayIndex(idx);
                     }
                   }}
-                  className="vq-slot relative flex h-[64px] w-[68px] shrink-0 cursor-pointer items-center justify-center"
+                  className={cn(
+                    "vq-slot relative flex h-[64px] w-[68px] shrink-0 cursor-pointer items-center justify-center touch-pan-x",
+                    isDropTarget && "ring-2 ring-accent rounded-[10px]",
+                  )}
                 >
-                  {/* Peeking inner vinyl disc with full-bleed cover */}
+                  {/* Peeking inner vinyl disc with clean cover */}
                   <span
                     ref={(el) => {
                       vinylRefs.current[idx] = el;
@@ -333,18 +521,10 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                       <CoverImage
                         src={coverSrc}
                         alt=""
-                        className="absolute inset-0 h-full w-full scale-[1.03] object-cover"
+                        className="absolute inset-0 h-full w-full object-cover"
                         fallback={null}
                       />
-                      <span
-                        className="pointer-events-none absolute inset-0 rounded-full"
-                        style={{
-                          background:
-                            "repeating-radial-gradient(circle at center, rgba(0,0,0,0.16) 0px, rgba(0,0,0,0.16) 1.5px, transparent 2.5px, transparent 4.5px)",
-                        }}
-                      />
                     </span>
-                    <span className="pointer-events-none absolute top-1/2 left-1/2 z-10 h-[8px] w-[8px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-bg" />
                   </span>
 
                   {/* Album sleeve */}
@@ -383,8 +563,6 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
 
       {queue.length > 0 && queue[focusedIdx] && (() => {
         const selectedItem = queue[focusedIdx];
-        const isSelectedCurrent = focusedIdx === safeCurIdx;
-        const targetNextIdx = safeCurIdx < focusedIdx ? safeCurIdx + 1 : safeCurIdx;
         const metaLine = [
           selectedItem.artist || "Artista desconhecido",
           selectedItem.durationSec ? formatClock(selectedItem.durationSec) : null,
@@ -404,53 +582,6 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
               <div className="truncate text-[11px] leading-tight text-text-muted tabular-nums">
                 {metaLine}
               </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isSelectedCurrent) {
-                    onTogglePlayPause();
-                  } else {
-                    onPlayIndex(focusedIdx);
-                  }
-                }}
-                aria-label={isSelectedCurrent ? (isPlaying ? "Pausar" : "Tocar") : "Tocar agora"}
-                title={isSelectedCurrent ? (isPlaying ? "Pausar" : "Tocar") : "Tocar agora"}
-                className="inline-flex h-[32px] items-center gap-1 rounded-[8px] border border-border-strong bg-surface-raised px-2 text-[11px] font-medium text-text"
-              >
-                {isSelectedCurrent && isPlaying ? (
-                  <Pause size={13} aria-hidden="true" />
-                ) : (
-                  <Play size={13} aria-hidden="true" />
-                )}
-                <span>{isSelectedCurrent ? (isPlaying ? "Pausar" : "Tocar") : "Tocar agora"}</span>
-              </button>
-
-              {!isSelectedCurrent && onMoveQueueItem && (
-                <button
-                  type="button"
-                  onClick={() => onMoveQueueItem(focusedIdx, targetNextIdx)}
-                  aria-label="Tocar a seguir"
-                  title="Tocar a seguir"
-                  className="inline-grid h-[32px] w-[32px] place-items-center rounded-[8px] border border-border bg-bg text-text-muted hover:text-text"
-                >
-                  <ListStart size={14} aria-hidden="true" />
-                </button>
-              )}
-
-              {onRemoveQueueItem && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveQueueItem(focusedIdx)}
-                  aria-label="Remover da fila"
-                  title="Remover"
-                  className="inline-grid h-[32px] w-[32px] place-items-center rounded-[8px] border border-border bg-bg text-text-muted hover:text-text"
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
-              )}
             </div>
           </div>
         );

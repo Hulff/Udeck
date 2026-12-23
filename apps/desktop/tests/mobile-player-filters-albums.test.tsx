@@ -122,7 +122,8 @@ describe("Milestone 2 — MobileFullPlayer & VinylQueueShelf", () => {
     expect(onEditCurrentTrack).toHaveBeenCalledWith(track);
   });
 
-  it("SelectedDiscActionBar syncs to selected disc with Tocar/Pausar, Tocar a seguir (hidden when active), and Remover", () => {
+  it("SelectedDiscActionBar displays only the focused song name & metadata without control buttons, supports swipe-up delete and drag-to-reorder", () => {
+    vi.useFakeTimers();
     const onTogglePlayPause = vi.fn();
     const onPlayIndex = vi.fn();
     const onMoveQueueItem = vi.fn();
@@ -145,26 +146,67 @@ describe("Milestone 2 — MobileFullPlayer & VinylQueueShelf", () => {
 
     const actionBar = screen.getByTestId("selected-disc-action-bar");
     expect(within(actionBar).getByText("First Song")).toBeInTheDocument();
-    // When selected == current and playing, shows Pausar and hides Tocar a seguir
-    expect(within(actionBar).getByRole("button", { name: /pausar/i })).toBeInTheDocument();
-    expect(within(actionBar).queryByRole("button", { name: /tocar a seguir/i })).toBeNull();
+    expect(within(actionBar).queryAllByRole("button")).toHaveLength(0);
 
-    // Click slot 3 (index 2) to focus it
+    // Click slot 3 (index 2) to focus it -> lower bar shows Third Song, still zero buttons
     const slot3 = screen.getByRole("button", { name: "3. Third Song — Artist C" });
     fireEvent.click(slot3);
-
     expect(within(actionBar).getByText("Third Song")).toBeInTheDocument();
-    const playNowBtn = within(actionBar).getByRole("button", { name: /tocar agora/i });
-    fireEvent.click(playNowBtn);
-    expect(onPlayIndex).toHaveBeenCalledWith(2);
+    expect(within(actionBar).queryAllByRole("button")).toHaveLength(0);
 
-    const playNextBtn = within(actionBar).getByRole("button", { name: /tocar a seguir/i });
-    fireEvent.click(playNextBtn);
-    expect(onMoveQueueItem).toHaveBeenCalledWith(2, 1);
-
-    const removeBtn = within(actionBar).getByRole("button", { name: /remover/i });
-    fireEvent.click(removeBtn);
+    // Swipe up on slot 3 -> deletes index 2
+    fireEvent.pointerDown(slot3, { pointerId: 1, button: 0, clientX: 100, clientY: 200 });
+    fireEvent.pointerMove(slot3, { pointerId: 1, clientX: 102, clientY: 120 });
+    fireEvent.pointerUp(slot3, { pointerId: 1, clientX: 102, clientY: 120 });
     expect(onRemoveQueueItem).toHaveBeenCalledWith(2);
+
+    // Long-press + drag horizontally on slot 1 (index 0) -> reorders
+    const slot1 = screen.getByRole("button", { name: "1. First Song — Artist A" });
+    fireEvent.pointerDown(slot1, { pointerId: 2, button: 0, clientX: 50, clientY: 200 });
+    vi.advanceTimersByTime(260);
+    fireEvent.pointerMove(slot1, { pointerId: 2, clientX: 190, clientY: 200 });
+    fireEvent.pointerUp(slot1, { pointerId: 2, clientX: 190, clientY: 200 });
+    expect(onMoveQueueItem).toHaveBeenCalledWith(0, 2);
+    vi.useRealTimers();
+  });
+
+  it("PictureDiscStage renders enlarged circular cover image without groove, sheen, or spindle overlays", () => {
+    const track = makeTrack({ id: "t-1", title: "First Song" });
+    render(
+      <MobileFullPlayer
+        open={true}
+        onClose={vi.fn()}
+        track={track}
+        title={track.title}
+        artist={track.artist}
+        album={track.album}
+        coverRef="https://example.com/cover.jpg"
+        durationSec={track.duration_sec}
+        isPlaying={true}
+        status="playing"
+        random={false}
+        repeatMode="off"
+        consume={false}
+        queue={SAMPLE_QUEUE}
+        activeTrackId="t-1"
+        onTogglePlayPause={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        onSeek={vi.fn()}
+        onToggleRandom={vi.fn()}
+        onToggleRepeat={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onMoveQueueItem={vi.fn()}
+        onRemoveQueueItem={vi.fn()}
+        onClearQueue={vi.fn()}
+      />,
+    );
+
+    const frame = screen.getByTestId("mp-disc-frame");
+    expect(frame.style.width).toContain("308px");
+    expect(frame.innerHTML).not.toContain("repeating-radial-gradient");
+    expect(frame.innerHTML).not.toContain("conic-gradient");
   });
 });
 

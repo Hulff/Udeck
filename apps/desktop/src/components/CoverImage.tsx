@@ -13,6 +13,7 @@ export interface CoverImageProps {
   alt?: string;
   className?: string;
   fallback: ReactNode;
+  highQuality?: boolean;
 }
 
 interface AuthLoadState {
@@ -23,12 +24,13 @@ interface AuthLoadState {
 
 const letterboxScaleCache = new Map<string, number>();
 
-function detectLetterboxScale(img: HTMLImageElement, cacheKey: string): number {
-  const cached = letterboxScaleCache.get(cacheKey);
+function detectLetterboxScale(img: HTMLImageElement, cacheKey: string, highQuality = false): number {
+  const fullKey = `${cacheKey}::${highQuality ? "hq" : "std"}`;
+  const cached = letterboxScaleCache.get(fullKey);
   if (cached !== undefined) return cached;
   if (typeof document === "undefined") return 1;
   try {
-    const size = 32;
+    const size = highQuality ? 64 : 32;
     const canvas = document.createElement("canvas");
     canvas.width = size;
     canvas.height = size;
@@ -47,32 +49,37 @@ function detectLetterboxScale(img: HTMLImageElement, cacheKey: string): number {
       return true;
     };
 
+    const maxScan = Math.floor(size * 0.32);
     let topBars = 0;
-    while (topBars < 10 && isDarkRow(topBars)) topBars += 1;
+    while (topBars < maxScan && isDarkRow(topBars)) topBars += 1;
     let bottomBars = 0;
-    while (bottomBars < 10 && isDarkRow(size - 1 - bottomBars)) bottomBars += 1;
+    while (bottomBars < maxScan && isDarkRow(size - 1 - bottomBars)) bottomBars += 1;
 
     const minBar = Math.min(topBars, bottomBars);
+    const minBarThreshold = highQuality ? 4 : 2;
+    const maxZoom = highQuality ? 1.38 : 1.65;
     const scale =
-      topBars >= 2 && bottomBars >= 2 && topBars + bottomBars <= 16
-        ? Math.min(1.65, Number((size / (size - 2 * minBar) + 0.05).toFixed(3)))
+      topBars >= minBarThreshold &&
+      bottomBars >= minBarThreshold &&
+      topBars + bottomBars <= Math.floor(size * 0.5)
+        ? Math.min(maxZoom, Number((size / (size - 2 * minBar) + 0.03).toFixed(3)))
         : 1;
-    letterboxScaleCache.set(cacheKey, scale);
+    letterboxScaleCache.set(fullKey, scale);
     return scale;
   } catch {
-    letterboxScaleCache.set(cacheKey, 1);
+    letterboxScaleCache.set(fullKey, 1);
     return 1;
   }
 }
 
 /** Render cover artwork safely, fetching authenticated loopback covers as cached `blob:` URLs and falling back cleanly on error. */
-export function CoverImage({ src, alt = "", className, fallback }: CoverImageProps) {
+export function CoverImage({ src, alt = "", className, fallback, highQuality = false }: CoverImageProps) {
   const safeSrc = resolveSafeCoverUrl(src);
   const requiresAuth = safeSrc ? needsAuthenticatedCoverFetch(safeSrc) : false;
 
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState<number>(() =>
-    safeSrc ? (letterboxScaleCache.get(safeSrc) ?? 1) : 1,
+    safeSrc ? (letterboxScaleCache.get(`${safeSrc}::${highQuality ? "hq" : "std"}`) ?? 1) : 1,
   );
   const [authState, setAuthState] = useState<AuthLoadState | null>(() => {
     if (!safeSrc || !requiresAuth) return null;
@@ -128,6 +135,9 @@ export function CoverImage({ src, alt = "", className, fallback }: CoverImagePro
       src={displaySrc}
       alt={alt}
       crossOrigin="anonymous"
+      loading={highQuality ? "eager" : undefined}
+      decoding={highQuality ? "sync" : undefined}
+      fetchPriority={highQuality ? "high" : undefined}
       className={cn("block h-full w-full min-h-full min-w-full object-cover object-center", className)}
       style={{
         objectFit: "cover",
@@ -137,7 +147,7 @@ export function CoverImage({ src, alt = "", className, fallback }: CoverImagePro
       onLoad={(e) => {
         logCoverDiag("load", displaySrc);
         if (safeSrc) {
-          const detected = detectLetterboxScale(e.currentTarget, safeSrc);
+          const detected = detectLetterboxScale(e.currentTarget, safeSrc, highQuality);
           if (detected !== zoomScale) setZoomScale(detected);
         }
       }}
