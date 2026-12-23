@@ -1177,6 +1177,198 @@ pub async fn system_ytdlp_version(app: tauri::AppHandle) -> Result<String, Strin
     }
 }
 
+#[cfg(target_os = "android")]
+fn map_android_cookies_status(
+    res: tauri_plugin_udeck_android::models::YtdlpCookiesStatusResponse,
+) -> udeck_core::cookies::YtdlpCookiesStatus {
+    udeck_core::cookies::YtdlpCookiesStatus {
+        configured: res.configured,
+        entry_count: res.entry_count,
+        updated_at_ms: res.updated_at_ms,
+        cancelled: res.cancelled,
+    }
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_cookies_status(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<udeck_core::cookies::YtdlpCookiesStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_cookies_status()
+            .await
+            .map(map_android_cookies_status);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(udeck_core::cookies::read_cookies_status(
+            &state.config.ytdlp_cookies_path(),
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_cookies_save(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    content: String,
+) -> Result<udeck_core::cookies::YtdlpCookiesStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        use tauri_plugin_udeck_android::models::YtdlpCookiesSaveRequest;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_cookies_save(YtdlpCookiesSaveRequest { content })
+            .await
+            .map(map_android_cookies_status);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        udeck_core::cookies::save_cookies_file(&state.config.ytdlp_cookies_path(), &content)
+    }
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_cookies_clear(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<udeck_core::cookies::YtdlpCookiesStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_cookies_clear()
+            .await
+            .map(map_android_cookies_status);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        udeck_core::cookies::clear_cookies_file(&state.config.ytdlp_cookies_path())
+    }
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_cookies_pick_file(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<udeck_core::cookies::YtdlpCookiesStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_cookies_pick_file()
+            .await
+            .map(map_android_cookies_status);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        let picked = rfd::AsyncFileDialog::new()
+            .set_title("Selecionar arquivo cookies.txt do YouTube")
+            .add_filter("Cookies (Netscape)", &["txt"])
+            .pick_file()
+            .await;
+        let Some(handle) = picked else {
+            let mut status =
+                udeck_core::cookies::read_cookies_status(&state.config.ytdlp_cookies_path());
+            status.cancelled = Some(true);
+            return Ok(status);
+        };
+        let bytes = tokio::fs::read(handle.path())
+            .await
+            .map_err(|e| format!("Falha ao ler o arquivo selecionado: {e}"))?;
+        if bytes.len() > udeck_core::cookies::MAX_COOKIES_BYTES {
+            return Err(
+                "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube."
+                    .to_string(),
+            );
+        }
+        let content = String::from_utf8(bytes)
+            .map_err(|_| "O arquivo selecionado não está em UTF-8 válido.".to_string())?;
+        let mut status =
+            udeck_core::cookies::save_cookies_file(&state.config.ytdlp_cookies_path(), &content)?;
+        status.cancelled = Some(false);
+        Ok(status)
+    }
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_cookies_connect(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    browser: Option<String>,
+) -> Result<udeck_core::cookies::YtdlpCookiesStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, browser);
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_cookies_login()
+            .await
+            .map(map_android_cookies_status);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri::Manager;
+        let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+        let bundled_ytdlp = app
+            .path()
+            .resource_dir()
+            .ok()
+            .map(|d| d.join("bin").join(exe_name))
+            .filter(|p| p.is_file());
+        let downloader = udeck_core::adapters::desktop_ytdlp::DesktopYtdlpDownloader::new(
+            state.config.ytdlp_dir(),
+            bundled_ytdlp,
+            None,
+        );
+
+        let requested = browser
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match requested {
+            Some(b) if !b.eq_ignore_ascii_case("auto") => downloader
+                .extract_cookies_from_browser(b)
+                .await
+                .map_err(|e| e.to_string()),
+            _ => {
+                let candidates = ["firefox", "chrome", "edge", "brave", "chromium"];
+                let mut last_err = String::new();
+                for candidate in candidates {
+                    match downloader.extract_cookies_from_browser(candidate).await {
+                        Ok(status) => return Ok(status),
+                        Err(e) => last_err = e.to_string(),
+                    }
+                }
+                Err(if last_err.is_empty() {
+                    "Não foi possível conectar automaticamente a nenhum navegador (Firefox, Chrome, Edge, Brave ou Chromium). Feche o navegador e tente novamente ou importe o arquivo cookies.txt manualmente.".to_string()
+                } else {
+                    format!(
+                        "Não foi possível extrair cookies automaticamente de nenhum navegador (Firefox, Chrome, Edge, Brave ou Chromium). Último erro: {last_err}"
+                    )
+                })
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn intent_parse(
     text: String,

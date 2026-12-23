@@ -69,6 +69,7 @@ import {
   type TrackBatchPlanResponse,
   type TrackTagsPatch,
   type UdeckEngine,
+  type YtdlpCookiesStatus,
 } from "@udeck/contracts";
 
 export interface CoverBackfillIssue {
@@ -99,6 +100,11 @@ export type PrototypeEngine = Pick<UdeckEngine,
   getIncompleteTagsCount?: UdeckEngine["getIncompleteTagsCount"];
   getTracksByIds?: UdeckEngine["getTracksByIds"];
   getYtdlpVersion?: UdeckEngine["getYtdlpVersion"];
+  getYtdlpCookiesStatus?: UdeckEngine["getYtdlpCookiesStatus"];
+  saveYtdlpCookies?: UdeckEngine["saveYtdlpCookies"];
+  clearYtdlpCookies?: UdeckEngine["clearYtdlpCookies"];
+  pickYtdlpCookiesFile?: UdeckEngine["pickYtdlpCookiesFile"];
+  connectYoutubeCookies?: UdeckEngine["connectYoutubeCookies"];
   getMusicFolder?(): Promise<string | null>;
   pickMusicFolder?(path?: string): Promise<string | null>;
   resolveReview?: UdeckEngine["resolveReview"];
@@ -1637,6 +1643,55 @@ function extractMockMultiTrackQueriesWithMeta(
     : null;
 }
 
+let mockYtdlpCookiesStatus: YtdlpCookiesStatus = {
+  configured: false,
+  entryCount: 0,
+  updatedAtMs: null,
+};
+
+function countMockNetscapeCookies(content: string): number {
+  if (!content.trim()) {
+    throw new Error("O arquivo de cookies está vazio.");
+  }
+  let count = 0;
+  let hasYoutube = false;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const effective = trimmed.startsWith("#HttpOnly_")
+      ? trimmed.slice("#HttpOnly_".length)
+      : trimmed.startsWith("#")
+        ? null
+        : trimmed;
+    if (!effective) continue;
+    const cols = effective.split("\t");
+    if (cols.length !== 7 || !cols[0]?.trim() || !cols[5]?.trim()) continue;
+    count++;
+    const domain = cols[0].trim().replace(/^\./, "").toLowerCase();
+    if (
+      domain === "youtube.com" ||
+      domain.endsWith(".youtube.com") ||
+      domain === "youtu.be" ||
+      domain.endsWith(".youtu.be") ||
+      domain === "google.com" ||
+      domain.endsWith(".google.com")
+    ) {
+      hasYoutube = true;
+    }
+  }
+  if (count === 0) {
+    throw new Error(
+      "Formato inválido: selecione ou cole um arquivo cookies.txt no formato Netscape (7 colunas separadas por Tab).",
+    );
+  }
+  if (!hasYoutube) {
+    throw new Error(
+      "Nenhum cookie do YouTube encontrado no arquivo. Exporte os cookies enquanto estiver conectado em youtube.com.",
+    );
+  }
+  return count;
+}
+
 export const mockEngine: PrototypePlaybackEngine = {
   async search(query, limit = 3, signal, _refresh = false, chatId = null) {
     if (signal?.aborted) {
@@ -2603,6 +2658,23 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
   async updateYtdlp() { return { command: "yt-dlp --update", output_lines: ["Atualização simulada."], exit_code: 0 }; },
   async getYtdlpVersion() { return "2026.01.01-mock"; },
+  async getYtdlpCookiesStatus() { return { ...mockYtdlpCookiesStatus }; },
+  async saveYtdlpCookies(content: string) {
+    const entryCount = countMockNetscapeCookies(content);
+    mockYtdlpCookiesStatus = { configured: true, entryCount, updatedAtMs: Date.now() };
+    return { ...mockYtdlpCookiesStatus };
+  },
+  async clearYtdlpCookies() {
+    mockYtdlpCookiesStatus = { configured: false, entryCount: 0, updatedAtMs: null };
+    return { ...mockYtdlpCookiesStatus };
+  },
+  async pickYtdlpCookiesFile() {
+    return { ...mockYtdlpCookiesStatus, cancelled: true };
+  },
+  async connectYoutubeCookies(_browser?: string) {
+    mockYtdlpCookiesStatus = { configured: true, entryCount: 4, updatedAtMs: Date.now(), cancelled: false };
+    return { ...mockYtdlpCookiesStatus };
+  },
   async parseIntent(input) {
     const raw = input.text.trim();
     const excludeMatch = raw.match(/^(?:tira|remove|sem)\s+(.+)$/i);

@@ -58,6 +58,10 @@ impl AppConfig {
         self.data_dir.join("yt-dlp")
     }
 
+    pub fn ytdlp_cookies_path(&self) -> PathBuf {
+        self.ytdlp_dir().join("cookies.txt")
+    }
+
     pub fn model_dir(&self) -> PathBuf {
         self.data_dir.join("models")
     }

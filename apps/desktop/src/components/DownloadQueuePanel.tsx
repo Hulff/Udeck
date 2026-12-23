@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Music2, X } from "lucide-react";
 import { CoverImage } from "./CoverImage";
+import { isYoutubeAuthError, YOUTUBE_AUTH_FRIENDLY_MESSAGE } from "../lib/youtubeErrors";
 import {
   deriveDownloadBatch,
   getJobBatchId,
@@ -71,6 +72,8 @@ interface DownloadQueuePanelProps {
   onCopyText: (label: string, text: string, id: string, setter: (v: string | null) => void) => void;
   onGoToChatMessage?: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) => void;
   onReplaceJob?: (job: DownloadJob) => void;
+  onOpenCookiesSettings?: () => void;
+  onConnectYoutubeAndRetry?: (job: DownloadJob) => void;
 }
 
 const REVIEW_REASON_FRIENDLY_PT_BR: Record<ReviewReason, string> = {
@@ -156,6 +159,8 @@ export function DownloadQueuePanel({
   onCopyText,
   onGoToChatMessage,
   onReplaceJob,
+  onOpenCookiesSettings,
+  onConnectYoutubeAndRetry,
 }: DownloadQueuePanelProps) {
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedBatches, setExpandedBatches] = useState<Record<string, boolean>>({});
@@ -178,7 +183,13 @@ export function DownloadQueuePanel({
     const pct = Math.round(job.progress ?? job.progress_pct);
     const speedText = formatSpeed(job.speed);
     const etaText = formatEta(job.eta);
-    const shortError = isNeedsReview ? null : getHumanErrorMessage(job);
+    const rawError = getJobErrorMessage(job);
+    const isAuthError = isFailed && isYoutubeAuthError(rawError);
+    const shortError = isNeedsReview
+      ? null
+      : isAuthError
+        ? YOUTUBE_AUTH_FRIENDLY_MESSAGE
+        : getHumanErrorMessage(job);
 
     return (
       <article className="download-job" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
@@ -237,7 +248,32 @@ export function DownloadQueuePanel({
             </p>
           )}
           {shortError && (
-            <p className="job-error clamped">{shortError}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="job-error clamped">{shortError}</p>
+              {isAuthError && (onConnectYoutubeAndRetry || onOpenCookiesSettings) && (
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {onConnectYoutubeAndRetry && (
+                    <button
+                      type="button"
+                      className="primary-button min-h-[36px] px-2.5 text-[12px] shrink-0"
+                      disabled={busy}
+                      onClick={() => onConnectYoutubeAndRetry(job)}
+                    >
+                      Conectar YouTube e retentar
+                    </button>
+                  )}
+                  {onOpenCookiesSettings && (
+                    <button
+                      type="button"
+                      className="secondary-button min-h-[36px] px-2.5 text-[12px] shrink-0"
+                      onClick={onOpenCookiesSettings}
+                    >
+                      Configurar cookies
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
           {logLines.length > 0 && (
             <div className="job-log-wrap">

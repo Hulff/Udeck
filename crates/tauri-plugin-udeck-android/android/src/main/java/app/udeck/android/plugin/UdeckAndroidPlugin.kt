@@ -275,6 +275,102 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun cookiesStatusToJson(status: YtdlpCookiesStatus, cancelled: Boolean? = null): JSObject {
+        val obj = JSObject()
+            .put("configured", status.configured)
+            .put("entryCount", status.entryCount)
+            .put("updatedAtMs", status.updatedAtMs)
+        if (cancelled != null) {
+            obj.put("cancelled", cancelled)
+        }
+        return obj
+    }
+
+    @Command
+    fun ytdlpCookiesStatus(invoke: Invoke) {
+        thread {
+            runCatching { cookiesStatusToJson(downloader.getCookiesStatus()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun ytdlpCookiesSave(invoke: Invoke) {
+        thread {
+            runCatching {
+                val content = invoke.getArgs().getString("content")
+                cookiesStatusToJson(downloader.saveCookiesContent(content))
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun ytdlpCookiesClear(invoke: Invoke) {
+        thread {
+            runCatching { cookiesStatusToJson(downloader.clearCookies()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun ytdlpCookiesPickFile(invoke: Invoke) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/octet-stream"))
+        }
+        startActivityForResult(invoke, intent, "onCookiesFilePicked")
+    }
+
+    @ActivityCallback
+    private fun onCookiesFilePicked(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            thread {
+                runCatching {
+                    cookiesStatusToJson(downloader.importCookiesFromUri(uri), cancelled = false)
+                }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+            }
+        } else {
+            thread {
+                runCatching {
+                    cookiesStatusToJson(downloader.getCookiesStatus(), cancelled = true)
+                }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+            }
+        }
+    }
+
+    @Command
+    fun ytdlpCookiesLogin(invoke: Invoke) {
+        val intent = Intent(activity, YouTubeLoginActivity::class.java)
+        startActivityForResult(invoke, intent, "onYoutubeLoginResult")
+    }
+
+    @ActivityCallback
+    private fun onYoutubeLoginResult(invoke: Invoke, result: ActivityResult) {
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val ytCookie = data.getStringExtra(YouTubeLoginActivity.EXTRA_YT_COOKIE)
+            val googleCookie = data.getStringExtra(YouTubeLoginActivity.EXTRA_GOOGLE_COOKIE)
+            thread {
+                runCatching {
+                    cookiesStatusToJson(
+                        downloader.saveCookiesFromWebViewPairs(ytCookie, googleCookie),
+                        cancelled = false,
+                    )
+                }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+            }
+        } else {
+            thread {
+                runCatching {
+                    cookiesStatusToJson(downloader.getCookiesStatus(), cancelled = true)
+                }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+            }
+        }
+    }
+
     @Volatile
     private var notificationPermissionRequested = false
 

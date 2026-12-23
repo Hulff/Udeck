@@ -123,6 +123,44 @@ impl<R: Runtime> UdeckAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn ytdlp_cookies_status(&self) -> Result<YtdlpCookiesStatusResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpCookiesStatus", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_cookies_save(
+        &self,
+        req: YtdlpCookiesSaveRequest,
+    ) -> Result<YtdlpCookiesStatusResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpCookiesSave", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_cookies_clear(&self) -> Result<YtdlpCookiesStatusResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpCookiesClear", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_cookies_pick_file(&self) -> Result<YtdlpCookiesStatusResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpCookiesPickFile", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn ytdlp_cookies_login(&self) -> Result<YtdlpCookiesStatusResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpCookiesLogin", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn media3_state(&self) -> Result<Media3StateResponse, String> {
         self.0
             .run_mobile_plugin_async("media3State", serde_json::json!({}))

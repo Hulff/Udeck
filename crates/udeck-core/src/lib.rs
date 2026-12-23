@@ -3,6 +3,7 @@ pub mod albums;
 pub mod capabilities;
 pub mod chat;
 pub mod config;
+pub mod cookies;
 pub mod covers;
 pub mod db;
 pub mod duplicates;

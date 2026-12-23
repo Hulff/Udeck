@@ -38,6 +38,7 @@ import type {
   SearchResult,
   Track,
   TrackTagsPatch,
+  YtdlpCookiesStatus,
 } from "@udeck/contracts";
 import type { PrototypePlaybackEngine } from "../mockEngine";
 import { getRuntimeCapabilities, isTauriRuntime, tauriInvoke, tauriListen } from "../lib/tauriBridge";
@@ -746,6 +747,28 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     getYtdlpVersion() {
       return tauriInvoke<string>("system_ytdlp_version");
+    },
+
+    getYtdlpCookiesStatus() {
+      return tauriInvoke<YtdlpCookiesStatus>("system_ytdlp_cookies_status");
+    },
+
+    saveYtdlpCookies(content: string) {
+      return tauriInvoke<YtdlpCookiesStatus>("system_ytdlp_cookies_save", { content });
+    },
+
+    clearYtdlpCookies() {
+      return tauriInvoke<YtdlpCookiesStatus>("system_ytdlp_cookies_clear");
+    },
+
+    pickYtdlpCookiesFile() {
+      return tauriInvoke<YtdlpCookiesStatus>("system_ytdlp_cookies_pick_file");
+    },
+
+    connectYoutubeCookies(browser?: string) {
+      return tauriInvoke<YtdlpCookiesStatus>("system_ytdlp_cookies_connect", {
+        browser: browser ?? null,
+      });
     },
 
     async listChats(): Promise<ChatListResponse> {

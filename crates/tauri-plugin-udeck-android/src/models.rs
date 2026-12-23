@@ -137,6 +137,22 @@ pub struct YtdlpVersionResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct YtdlpCookiesSaveRequest {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtdlpCookiesStatusResponse {
+    pub configured: bool,
+    pub entry_count: usize,
+    pub updated_at_ms: Option<i64>,
+    #[serde(default)]
+    pub cancelled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Media3QueueItem {
     pub track_id: String,
     pub path: String,

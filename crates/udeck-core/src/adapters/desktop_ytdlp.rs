@@ -7,11 +7,29 @@ use serde_json::Value;
 use tokio::process::Command;
 use uuid::Uuid;
 
+use crate::cookies::{
+    normalize_cookie_browser, save_cookies_file, YtdlpCookiesStatus,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::platform::validate_native_binary;
 use crate::ports::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader, SearchCandidate};
 
 const MIN_NATIVE_BINARY_BYTES: u64 = 100 * 1024;
+
+pub fn build_extract_browser_cookies_args(
+    browser: &str,
+    out_path: &Path,
+) -> CoreResult<Vec<String>> {
+    let canonical = normalize_cookie_browser(browser).map_err(CoreError::Download)?;
+    Ok(vec![
+        "--cookies-from-browser".to_string(),
+        canonical.to_string(),
+        "--cookies".to_string(),
+        out_path.to_string_lossy().into_owned(),
+        "--skip-download".to_string(),
+        "https://www.youtube.com/robots.txt".to_string(),
+    ])
+}
 
 pub struct DesktopYtdlpDownloader {
     ytdlp_dir: PathBuf,
@@ -64,6 +82,19 @@ impl DesktopYtdlpDownloader {
         }
         #[cfg(not(windows))]
         let _ = cmd;
+    }
+
+    pub fn cookies_path(&self) -> PathBuf {
+        self.ytdlp_dir.join("cookies.txt")
+    }
+
+    fn apply_cookies_if_present(&self, cmd: &mut Command) {
+        let path = self.cookies_path();
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.is_file() && meta.len() > 0 {
+                cmd.args(["--cookies", &path.to_string_lossy()]);
+            }
+        }
     }
 
     fn base_command(&self) -> Command {
@@ -120,6 +151,70 @@ impl DesktopYtdlpDownloader {
             .get(candidate_id)
             .cloned()
             .ok_or_else(|| CoreError::Download("Candidato expirado ou inválido.".into()))
+    }
+
+    pub async fn extract_cookies_from_browser(
+        &self,
+        browser: &str,
+    ) -> CoreResult<YtdlpCookiesStatus> {
+        self.validate_runtime_binaries()?;
+        std::fs::create_dir_all(&self.ytdlp_dir)?;
+
+        let canonical_browser = normalize_cookie_browser(browser).map_err(CoreError::Download)?;
+        let tmp_path = self.cookies_path().with_extension("txt.extract");
+        let args = build_extract_browser_cookies_args(canonical_browser, &tmp_path)?;
+
+        let mut cmd = self.base_command();
+        cmd.args(&args);
+        let output = cmd.output().await.map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            CoreError::Download(format!("Falha ao iniciar yt-dlp para extrair cookies: {e}"))
+        })?;
+
+        if !output.status.success() {
+            let _ = std::fs::remove_file(&tmp_path);
+            let stderr_text = String::from_utf8_lossy(&output.stderr);
+            let lower = stderr_text.to_ascii_lowercase();
+            if lower.contains("dpapi")
+                || lower.contains("decrypt")
+                || lower.contains("database is locked")
+                || lower.contains("could not copy")
+                || lower.contains("permission denied")
+                || lower.contains("used by another process")
+                || lower.contains("access is denied")
+                || lower.contains("sqlite")
+            {
+                return Err(CoreError::Download(format!(
+                    "Não foi possível ler os cookies do {canonical_browser} porque o banco do navegador está bloqueado ou protegido. Feche completamente o {canonical_browser} e tente novamente, ou use Firefox, Edge ou a importação manual."
+                )));
+            }
+            if lower.contains("could not find")
+                || lower.contains("not found")
+                || lower.contains("no such file")
+            {
+                return Err(CoreError::Download(format!(
+                    "Navegador {canonical_browser} não encontrado ou sem perfil configurado neste computador."
+                )));
+            }
+            let tail = stderr_text
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("erro desconhecido");
+            return Err(CoreError::Download(format!(
+                "Falha ao extrair cookies do {canonical_browser}: {tail}"
+            )));
+        }
+
+        let extracted = std::fs::read_to_string(&tmp_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            CoreError::Download(format!("Falha ao ler cookies extraídos: {e}"))
+        });
+        let _ = std::fs::remove_file(&tmp_path);
+        let content = extracted?;
+
+        save_cookies_file(&self.cookies_path(), &content).map_err(CoreError::Download)
     }
 }
 
@@ -204,6 +299,7 @@ impl Downloader for DesktopYtdlpDownloader {
         };
         let template = out_dir.join("%(title)s.%(ext)s");
         let mut cmd = self.base_command();
+        self.apply_cookies_if_present(&mut cmd);
         cmd.args([
             "-x",
             "--audio-format",
@@ -224,10 +320,17 @@ impl Downloader for DesktopYtdlpDownloader {
             .map_err(|e| CoreError::Download(format!("yt-dlp download failed to start: {e}")))?;
 
         if !output.status.success() {
-            return Err(CoreError::Download(format!(
-                "yt-dlp download exited with {}",
-                output.status
-            )));
+            let stderr_tail = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_string);
+            let detail = match stderr_tail {
+                Some(line) => format!("yt-dlp download exited with {}: {line}", output.status),
+                None => format!("yt-dlp download exited with {}", output.status),
+            };
+            return Err(CoreError::Download(detail));
         }
 
         let printed_path = String::from_utf8_lossy(&output.stdout)
@@ -249,6 +352,7 @@ impl Downloader for DesktopYtdlpDownloader {
         self.validate_runtime_binaries()?;
         let source_url = self.resolve_ephemeral_url(candidate_id)?;
         let mut cmd = self.base_command();
+        self.apply_cookies_if_present(&mut cmd);
         cmd.args(["-f", "bestaudio", "-o", "-", &source_url]);
         let output = cmd
             .output()
@@ -308,5 +412,60 @@ mod tests {
             "https://youtube.com/watch?v=Mtd24QIBJ5Y"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applies_cookies_flag_only_when_cookies_file_exists_and_non_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp_dir = dir.path().join("yt-dlp");
+        std::fs::create_dir_all(&ytdlp_dir).unwrap();
+
+        let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), None, None);
+
+        let mut cmd_without = dl.base_command();
+        dl.apply_cookies_if_present(&mut cmd_without);
+        let args_without: Vec<String> = cmd_without
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args_without.iter().any(|a| a == "--cookies"));
+
+        let cookies_file = dl.cookies_path();
+        std::fs::write(&cookies_file, ".youtube.com\tTRUE\t/\tTRUE\t1799999999\tPREF\tf6=400\n").unwrap();
+
+        let mut cmd_with = dl.base_command();
+        dl.apply_cookies_if_present(&mut cmd_with);
+        let args_with: Vec<String> = cmd_with
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let idx = args_with.iter().position(|a| a == "--cookies").expect("--cookies flag missing");
+        assert_eq!(args_with.get(idx + 1).map(String::as_str), Some(cookies_file.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn build_extract_browser_cookies_args_validates_browser_allowlist() {
+        let out_path = Path::new("/tmp/udeck-cookies.txt");
+        for browser in ["chrome", "firefox", "edge", "brave", "chromium"] {
+            let args = build_extract_browser_cookies_args(browser, out_path).unwrap();
+            assert_eq!(
+                args,
+                vec![
+                    "--cookies-from-browser",
+                    browser,
+                    "--cookies",
+                    "/tmp/udeck-cookies.txt",
+                    "--skip-download",
+                    "https://www.youtube.com/robots.txt",
+                ]
+            );
+        }
+
+        assert!(build_extract_browser_cookies_args("safari", out_path).is_err());
+        assert!(build_extract_browser_cookies_args("", out_path).is_err());
+        assert!(build_extract_browser_cookies_args("chrome; rm -rf /", out_path).is_err());
+        assert!(build_extract_browser_cookies_args("chrome --exec", out_path).is_err());
     }
 }

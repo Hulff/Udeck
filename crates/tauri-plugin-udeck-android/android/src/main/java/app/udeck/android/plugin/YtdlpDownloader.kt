@@ -28,7 +28,21 @@ data class YtdlpDownloadResult(
     val outputPath: String?,
 )
 
+data class YtdlpCookiesStatus(
+    val configured: Boolean,
+    val entryCount: Int,
+    val updatedAtMs: Long?,
+)
+
 class YtdlpDownloader(private val context: Context) {
+    companion object {
+        private const val MAX_COOKIES_BYTES = 512 * 1024
+        private val YOUTUBE_COOKIE_DOMAINS = listOf(
+            "youtube.com",
+            "youtu.be",
+            "google.com",
+        )
+    }
     @Volatile
     private var ytdlpInitialized = false
     @Volatile
@@ -48,6 +62,139 @@ class YtdlpDownloader(private val context: Context) {
         initYoutubeDL()
         FFmpeg.getInstance().init(context.applicationContext)
         initialized = true
+    }
+
+    private fun cookiesFile(): File = File(context.noBackupFilesDir, "yt-dlp/cookies.txt")
+
+    private fun isYoutubeOrGoogleDomain(domain: String): Boolean {
+        val normalized = domain.trim().trimStart('.').lowercase()
+        return YOUTUBE_COOKIE_DOMAINS.any { base ->
+            normalized == base || normalized.endsWith(".$base")
+        }
+    }
+
+    fun validateNetscapeCookies(content: String): Int {
+        if (content.isBlank()) {
+            throw IllegalArgumentException("O arquivo de cookies está vazio.")
+        }
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_COOKIES_BYTES) {
+            throw IllegalArgumentException(
+                "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube.",
+            )
+        }
+        var entryCount = 0
+        var hasYoutubeDomain = false
+        for (rawLine in content.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            val effective = when {
+                trimmed.startsWith("#HttpOnly_") -> trimmed.removePrefix("#HttpOnly_")
+                trimmed.startsWith("#") -> continue
+                else -> trimmed
+            }
+            val cols = effective.split('\t')
+            if (cols.size != 7 || cols[0].isBlank() || cols[5].isBlank()) continue
+            entryCount++
+            if (isYoutubeOrGoogleDomain(cols[0])) {
+                hasYoutubeDomain = true
+            }
+        }
+        if (entryCount == 0) {
+            throw IllegalArgumentException(
+                "Formato inválido: selecione ou cole um arquivo cookies.txt no formato Netscape (7 colunas separadas por Tab).",
+            )
+        }
+        if (!hasYoutubeDomain) {
+            throw IllegalArgumentException(
+                "Nenhum cookie do YouTube encontrado no arquivo. Exporte os cookies enquanto estiver conectado em youtube.com.",
+            )
+        }
+        return entryCount
+    }
+
+    fun getCookiesStatus(): YtdlpCookiesStatus {
+        val file = cookiesFile()
+        if (!file.isFile || file.length() <= 0L) {
+            return YtdlpCookiesStatus(configured = false, entryCount = 0, updatedAtMs = null)
+        }
+        val count = runCatching {
+            validateNetscapeCookies(file.readText(Charsets.UTF_8))
+        }.getOrDefault(0)
+        return YtdlpCookiesStatus(
+            configured = count > 0,
+            entryCount = count,
+            updatedAtMs = file.lastModified().takeIf { it > 0L },
+        )
+    }
+
+    fun saveCookiesContent(content: String): YtdlpCookiesStatus {
+        validateNetscapeCookies(content)
+        val file = cookiesFile()
+        file.parentFile?.mkdirs()
+        val tmpFile = File(file.parentFile, "${file.name}.tmp")
+        tmpFile.writeText(content, Charsets.UTF_8)
+        if (file.exists()) file.delete()
+        if (!tmpFile.renameTo(file)) {
+            tmpFile.copyTo(file, overwrite = true)
+            tmpFile.delete()
+        }
+        return getCookiesStatus()
+    }
+
+    fun clearCookies(): YtdlpCookiesStatus {
+        val file = cookiesFile()
+        if (file.exists()) {
+            file.delete()
+        }
+        return YtdlpCookiesStatus(configured = false, entryCount = 0, updatedAtMs = null)
+    }
+
+    fun importCookiesFromUri(uri: Uri): YtdlpCookiesStatus {
+        val stream = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Não foi possível abrir o arquivo selecionado.")
+        val bytes = stream.use { input ->
+            val buffer = ByteArray(MAX_COOKIES_BYTES + 1)
+            var total = 0
+            while (total < buffer.size) {
+                val read = input.read(buffer, total, buffer.size - total)
+                if (read <= 0) break
+                total += read
+            }
+            if (total > MAX_COOKIES_BYTES) {
+                throw IllegalArgumentException(
+                    "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube.",
+                )
+            }
+            buffer.copyOf(total)
+        }
+        return saveCookiesContent(bytes.toString(Charsets.UTF_8))
+    }
+
+    fun saveCookiesFromWebViewPairs(
+        ytCookieHeader: String?,
+        googleCookieHeader: String?,
+    ): YtdlpCookiesStatus {
+        val expirySec = (System.currentTimeMillis() / 1000L) + (30L * 24L * 60L * 60L)
+        val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        val pairs = listOf(
+            ".youtube.com" to ytCookieHeader,
+            ".google.com" to googleCookieHeader,
+        )
+        for ((domain, header) in pairs) {
+            if (header.isNullOrBlank()) continue
+            for (part in header.split(';')) {
+                val trimmed = part.trim()
+                if (trimmed.isEmpty()) continue
+                val eqIdx = trimmed.indexOf('=')
+                if (eqIdx <= 0) continue
+                val name = trimmed.substring(0, eqIdx).trim()
+                val value = trimmed.substring(eqIdx + 1).trim()
+                if (name.isEmpty()) continue
+                sb.append("$domain\tTRUE\t/\tTRUE\t$expirySec\t$name\t$value\n")
+            }
+        }
+        return saveCookiesContent(sb.toString())
     }
 
     fun updateRuntime(): String {
@@ -208,11 +355,15 @@ class YtdlpDownloader(private val context: Context) {
             listFiles()?.forEach { it.delete() }
         }
         val target = if (candidateId.startsWith("http")) candidateId else "https://www.youtube.com/watch?v=$candidateId"
+        val cookies = cookiesFile().takeIf { it.isFile && it.length() > 0L }
         val request = YoutubeDLRequest(target).apply {
             addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
             addOption("--hls-prefer-native")
             addOption("--no-playlist")
             addOption("--download-sections", "*0-30")
+            if (cookies != null) {
+                addOption("--cookies", cookies.absolutePath)
+            }
             addOption("-o", File(stagingDir, "preview.%(ext)s").absolutePath)
         }
         YoutubeDL.getInstance().execute(request, null, null)
@@ -272,17 +423,27 @@ class YtdlpDownloader(private val context: Context) {
                 else -> "ytsearch1:$queryOrUrl"
             }
             val extractorClient = "default"
+            val cookies = cookiesFile().takeIf { it.isFile && it.length() > 0L }
             val outputTemplate = File(stagingDir, "%(title)s.%(ext)s").absolutePath
-            val cliArgs = listOf(
-                "-f", "bestaudio[protocol^=m3u8]/bestaudio/best",
-                "--hls-prefer-native",
-                "-x",
-                "--audio-format", format,
-                "--embed-thumbnail",
-                "--add-metadata",
-                "--no-playlist",
-                "-o", outputTemplate,
-            )
+            val cliArgs = buildList {
+                addAll(
+                    listOf(
+                        "-f", "bestaudio[protocol^=m3u8]/bestaudio/best",
+                        "--hls-prefer-native",
+                        "-x",
+                        "--audio-format", format,
+                        "--embed-thumbnail",
+                        "--add-metadata",
+                        "--no-playlist",
+                    ),
+                )
+                if (cookies != null) {
+                    add("--cookies")
+                    add(cookies.absolutePath)
+                }
+                add("-o")
+                add(outputTemplate)
+            }
             val ytdlpVer = runCatching { YoutubeDL.getInstance().version(context.applicationContext) }.getOrNull() ?: "unknown"
             UdeckDebugLog.d(
                 context,
@@ -297,6 +458,9 @@ class YtdlpDownloader(private val context: Context) {
                 addOption("--embed-thumbnail")
                 addOption("--add-metadata")
                 addOption("--no-playlist")
+                if (cookies != null) {
+                    addOption("--cookies", cookies.absolutePath)
+                }
                 addOption("-o", outputTemplate)
             }
             var lastNotifiedPct = -1

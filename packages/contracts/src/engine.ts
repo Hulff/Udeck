@@ -96,6 +96,11 @@ export interface UdeckEngine {
   unloadModel(): Promise<void>;
   updateYtdlp(): Promise<CommandStepLog>;
   getYtdlpVersion?(): Promise<string>;
+  getYtdlpCookiesStatus?(): Promise<YtdlpCookiesStatus>;
+  saveYtdlpCookies?(content: string): Promise<YtdlpCookiesStatus>;
+  clearYtdlpCookies?(): Promise<YtdlpCookiesStatus>;
+  pickYtdlpCookiesFile?(): Promise<YtdlpCookiesStatus>;
+  connectYoutubeCookies?(browser?: string): Promise<YtdlpCookiesStatus>;
   listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse>;
   createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession>;
   getChat(id: string): Promise<ChatDetail | null>;
@@ -132,4 +137,11 @@ export interface UdeckEngine {
   ): Promise<ArtistLatestResponse>;
   getBatteryOptimizationStatus?(): Promise<boolean>;
   openBatterySettings?(): Promise<boolean>;
+}
+
+export interface YtdlpCookiesStatus {
+  configured: boolean;
+  entryCount: number;
+  updatedAtMs: number | null;
+  cancelled?: boolean;
 }
