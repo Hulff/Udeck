@@ -448,6 +448,8 @@ export function App({
   const [libraryViewMode, setLibraryViewMode] = useState<LibraryViewMode>(() => loadPersistedLibraryView());
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);
+  const downloadJobsRef = useRef<DownloadJob[]>(downloadJobs);
+  downloadJobsRef.current = downloadJobs;
   const [resolvingReviewJobIds, setResolvingReviewJobIds] = useState<Set<string>>(() => new Set());
   const [jobActionId, setJobActionId] = useState<string | null>(null);
   const [downloadsDrawerOpen, setDownloadsDrawerOpen] = useState(false);
@@ -4097,9 +4099,17 @@ export function App({
               setYtdlpCookiesStatus(next);
               if (!next.cancelled && next.configured) {
                 const retriedCount = await retryAllAuthFailedJobs(
-                  downloadJobs,
+                  downloadJobsRef.current,
                   next,
-                  (jobId) => engine.retryJob(jobId),
+                  async (jobId) => {
+                    const updated = await engine.retryJob(jobId);
+                    if (updated) {
+                      setDownloadJobs((current) =>
+                        current.map((item) => (item.job_id === updated.job_id ? updated : item)),
+                      );
+                    }
+                    return updated;
+                  },
                 );
                 notify.success({
                   title: "YouTube conectado",
@@ -6559,9 +6569,25 @@ export function App({
                                 const next = await engine.connectYoutubeCookies!(browser);
                                 setYtdlpCookiesStatus(next);
                                 if (!next.cancelled && next.configured) {
+                                  const retriedCount = await retryAllAuthFailedJobs(
+                                    downloadJobsRef.current,
+                                    next,
+                                    async (jobId) => {
+                                      const updated = await engine.retryJob(jobId);
+                                      if (updated) {
+                                        setDownloadJobs((current) =>
+                                          current.map((item) => (item.job_id === updated.job_id ? updated : item)),
+                                        );
+                                      }
+                                      return updated;
+                                    },
+                                  );
                                   notify.success({
                                     title: "Cookies do YouTube conectados",
-                                    description: `${next.entryCount} entradas carregadas.`,
+                                    description:
+                                      retriedCount > 0
+                                        ? `${next.entryCount} entradas carregadas. Retomando ${retriedCount} download(s).`
+                                        : `${next.entryCount} entradas carregadas.`,
                                   });
                                 }
                               } catch (error) {
@@ -6582,9 +6608,25 @@ export function App({
                           const next = await engine.pickYtdlpCookiesFile();
                           setYtdlpCookiesStatus(next);
                           if (!next.cancelled && next.configured) {
+                            const retriedCount = await retryAllAuthFailedJobs(
+                              downloadJobsRef.current,
+                              next,
+                              async (jobId) => {
+                                const updated = await engine.retryJob(jobId);
+                                if (updated) {
+                                  setDownloadJobs((current) =>
+                                    current.map((item) => (item.job_id === updated.job_id ? updated : item)),
+                                  );
+                                }
+                                return updated;
+                              },
+                            );
                             notify.success({
                               title: "Cookies do YouTube salvos",
-                              description: `${next.entryCount} entradas carregadas.`,
+                              description:
+                                retriedCount > 0
+                                  ? `${next.entryCount} entradas carregadas. Retomando ${retriedCount} download(s).`
+                                  : `${next.entryCount} entradas carregadas.`,
                             });
                           }
                         } catch (error) {
@@ -6602,9 +6644,25 @@ export function App({
                         try {
                           const next = await engine.saveYtdlpCookies(content);
                           setYtdlpCookiesStatus(next);
+                          const retriedCount = await retryAllAuthFailedJobs(
+                            downloadJobsRef.current,
+                            next,
+                            async (jobId) => {
+                              const updated = await engine.retryJob(jobId);
+                              if (updated) {
+                                setDownloadJobs((current) =>
+                                  current.map((item) => (item.job_id === updated.job_id ? updated : item)),
+                                );
+                              }
+                              return updated;
+                            },
+                          );
                           notify.success({
                             title: "Cookies do YouTube salvos",
-                            description: `${next.entryCount} entradas carregadas.`,
+                            description:
+                              retriedCount > 0
+                                ? `${next.entryCount} entradas carregadas. Retomando ${retriedCount} download(s).`
+                                : `${next.entryCount} entradas carregadas.`,
                           });
                         } catch (error) {
                           const msg = error instanceof Error ? error.message : String(error);

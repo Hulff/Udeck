@@ -103,8 +103,11 @@ class YouTubeLoginActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (finished) return
+                val host = url?.let { runCatching { android.net.Uri.parse(it).host?.lowercase() }.getOrNull() }
+                val isYoutubeHost = host == "youtube.com" || (host?.endsWith(".youtube.com") == true)
+                if (!isYoutubeHost) return
                 val (ytCookie, googleCookie) = readAuthCookies()
-                if (hasAuthCookie(ytCookie) || hasAuthCookie(googleCookie)) {
+                if (hasAuthCookie(ytCookie)) {
                     finishSuccess(ytCookie, googleCookie)
                 }
             }
@@ -120,9 +123,18 @@ class YouTubeLoginActivity : Activity() {
     private fun readAuthCookies(): Pair<String?, String?> {
         val cm = CookieManager.getInstance()
         cm.flush()
-        val ytCookie = cm.getCookie(YOUTUBE_COOKIE_URL)
+        val wwwYt = cm.getCookie(YOUTUBE_COOKIE_URL)
+        val mobileYt = cm.getCookie(YOUTUBE_MOBILE_URL)
+        val mergedYt = listOfNotNull(wwwYt, mobileYt)
+            .flatMap { it.split(';') }
+            .map { it.trim() }
+            .filter { it.contains('=') }
+            .associateBy({ it.substringBefore('=').trim() }, { it })
+            .values
+            .joinToString("; ")
+            .ifBlank { null }
         val googleCookie = cm.getCookie(GOOGLE_COOKIE_URL)
-        return ytCookie to googleCookie
+        return mergedYt to googleCookie
     }
 
     private fun hasAuthCookie(cookieHeader: String?): Boolean {

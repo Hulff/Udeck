@@ -859,6 +859,34 @@ pub async fn track_update_tags(
             .filter_map(|item| item.as_str().map(str::to_string))
             .collect::<Vec<String>>()
     });
+    let add_labels_field = ["addLabels", "add_labels"].iter().find_map(|k| {
+        patch.get(*k).and_then(|v| v.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect::<Vec<String>>()
+        })
+    });
+    let merged_labels = match (labels_field, add_labels_field) {
+        (Some(mut base), Some(adds)) => {
+            for lbl in adds {
+                if !base.iter().any(|x| x.eq_ignore_ascii_case(&lbl)) {
+                    base.push(lbl);
+                }
+            }
+            Some(base)
+        }
+        (Some(base), None) => Some(base),
+        (None, Some(adds)) => {
+            let mut base = track.labels.clone();
+            for lbl in adds {
+                if !base.iter().any(|x| x.eq_ignore_ascii_case(&lbl)) {
+                    base.push(lbl);
+                }
+            }
+            Some(base)
+        }
+        (None, None) => None,
+    };
 
     let audio_patch = AudioTagPatch {
         title: str_any(&["title"]),
@@ -871,31 +899,53 @@ pub async fn track_update_tags(
         genre: str_any(&["genre"]),
     };
 
-    if track.path.starts_with("content://") {
-        let bytes = state
-            .storage
-            .read_bytes(&track.path)
-            .await
-            .map_err(|e| e.to_string())?;
-        let ext = track.codec.trim().to_ascii_lowercase();
-        let ext = if ext.is_empty() { "m4a" } else { ext.as_str() };
-        let temp_path = std::env::temp_dir().join(format!("udeck_tag_{}.{ext}", uuid::Uuid::new_v4()));
-        std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
-        let write_res = write_audio_tags(&temp_path, &audio_patch);
-        if let Err(err) = write_res {
+    let has_audio_changes = audio_patch.title.is_some()
+        || audio_patch.artist.is_some()
+        || audio_patch.album.is_some()
+        || audio_patch.album_artist.is_some()
+        || audio_patch.track_number.is_some()
+        || audio_patch.disc_number.is_some()
+        || audio_patch.year.is_some()
+        || audio_patch.genre.is_some();
+
+    if has_audio_changes {
+        if track.path.starts_with("content://") {
+            let bytes = state
+                .storage
+                .read_bytes(&track.path)
+                .await
+                .map_err(|e| e.to_string())?;
+            let codec_lower = track.codec.trim().to_ascii_lowercase();
+            let ext = match codec_lower.as_str() {
+                "" | "aac" | "mp4" => "m4a",
+                "mpeg" => "mp3",
+                other => other,
+            };
+            let staging_dir = state
+                .config
+                .db_path()
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("tmp");
+            std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
+            let temp_path = staging_dir.join(format!("udeck_tag_{}.{ext}", uuid::Uuid::new_v4()));
+            std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
+            let write_res = write_audio_tags(&temp_path, &audio_patch);
+            if let Err(err) = write_res {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(err.to_string());
+            }
+            let updated_bytes = std::fs::read(&temp_path);
             let _ = std::fs::remove_file(&temp_path);
-            return Err(err.to_string());
+            let updated_bytes = updated_bytes.map_err(|e| e.to_string())?;
+            state
+                .storage
+                .write_bytes(&track.path, &updated_bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            write_audio_tags(Path::new(&track.path), &audio_patch).map_err(|e| e.to_string())?;
         }
-        let updated_bytes = std::fs::read(&temp_path);
-        let _ = std::fs::remove_file(&temp_path);
-        let updated_bytes = updated_bytes.map_err(|e| e.to_string())?;
-        state
-            .storage
-            .write_bytes(&track.path, &updated_bytes)
-            .await
-            .map_err(|e| e.to_string())?;
-    } else {
-        write_audio_tags(Path::new(&track.path), &audio_patch).map_err(|e| e.to_string())?;
     }
 
     let db_patch = TrackMetadataPatch {
@@ -907,7 +957,7 @@ pub async fn track_update_tags(
         disc_number: opt_i64_any(&["discNumber", "disc_number"]),
         year: opt_i64_any(&["year"]),
         genre: audio_patch.genre,
-        labels: labels_field,
+        labels: merged_labels,
         has_cover: Some(track.has_cover),
     };
     let updated = state
@@ -941,34 +991,27 @@ pub async fn search_tracks(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn download_start(
-    app: tauri::AppHandle,
-    state: State<'_, CoreState>,
-    query: String,
+async fn execute_download_job(
+    app: &tauri::AppHandle,
+    state: &CoreState,
+    job: &DownloadJobRecord,
     candidate_id: String,
-    format: Option<DownloadFormat>,
-    chat_id: Option<String>,
+    fmt: DownloadFormat,
 ) -> Result<DownloadJobRecord, String> {
-    #[cfg(not(target_os = "android"))]
-    let _ = &app;
-    let fmt = format.unwrap_or(DownloadFormat::M4a);
     let fmt_str = match fmt {
         DownloadFormat::M4a => "m4a",
         DownloadFormat::Opus => "opus",
         DownloadFormat::Mp3 => "mp3",
     };
-    let job = state
-        .jobs
-        .create_job(&query, fmt_str, chat_id.as_deref())
-        .map_err(|e| e.to_string())?;
-    let out_dir = active_music_dir(&state);
-    let query_for_fallback = query.clone();
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, fmt_str);
+    let out_dir = active_music_dir(state);
+    let query_for_fallback = job.query.clone();
     let res = state
         .downloader
         .download(DownloadRequest {
             job_id: Some(job.job_id.clone()),
-            query,
+            query: job.query.clone(),
             candidate_id,
             format: fmt,
             output_dir: out_dir,
@@ -991,6 +1034,8 @@ pub async fn download_start(
                     .unwrap_or_else(|| Path::new("."))
                     .join("covers")
                     .join(format!("{track_id}.bin"));
+                #[cfg(not(target_os = "android"))]
+                let _ = &cover_cache_path;
 
                 if out_path.starts_with("content://") {
                     #[cfg(target_os = "android")]
@@ -1124,13 +1169,46 @@ pub async fn download_start(
 }
 
 #[tauri::command]
+pub async fn download_start(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    query: String,
+    candidate_id: String,
+    format: Option<DownloadFormat>,
+    chat_id: Option<String>,
+) -> Result<DownloadJobRecord, String> {
+    let fmt = format.unwrap_or(DownloadFormat::M4a);
+    let fmt_str = match fmt {
+        DownloadFormat::M4a => "m4a",
+        DownloadFormat::Opus => "opus",
+        DownloadFormat::Mp3 => "mp3",
+    };
+    let job = state
+        .jobs
+        .create_job(&query, fmt_str, chat_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    execute_download_job(&app, &state, &job, candidate_id, fmt).await
+}
+
+#[tauri::command]
 pub fn download_cancel(state: State<'_, CoreState>, job_id: String) -> Result<DownloadJobRecord, String> {
     state.jobs.cancel_job(&job_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn download_retry(state: State<'_, CoreState>, job_id: String) -> Result<DownloadJobRecord, String> {
-    state.jobs.retry_job(&job_id).map_err(|e| e.to_string())
+pub async fn download_retry(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    job_id: String,
+) -> Result<DownloadJobRecord, String> {
+    let job = state.jobs.retry_job(&job_id).map_err(|e| e.to_string())?;
+    let fmt = match job.format.to_ascii_lowercase().as_str() {
+        "opus" => DownloadFormat::Opus,
+        "mp3" => DownloadFormat::Mp3,
+        _ => DownloadFormat::M4a,
+    };
+    let candidate_id = job.source_url.clone();
+    execute_download_job(&app, &state, &job, candidate_id, fmt).await
 }
 
 #[tauri::command]

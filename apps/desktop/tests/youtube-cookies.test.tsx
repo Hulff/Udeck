@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DownloadJob, YtdlpCookiesStatus } from "@udeck/contracts";
+import { App } from "../src/App";
+import { mockEngine } from "../src/mockEngine";
 import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
 import { YouTubeCookiesSection } from "../src/components/YouTubeCookiesSection";
 import {
@@ -253,5 +255,57 @@ describe("YouTube auth error detection and cookies setup UI", () => {
     expect(retryJob).toHaveBeenCalledTimes(2);
     expect(retryJob).toHaveBeenNthCalledWith(1, "auth-1");
     expect(retryJob).toHaveBeenNthCalledWith(2, "auth-3");
+  });
+
+  it("bug-2: auto-connecting YouTube cookies in Settings retries auth-failed downloads", async () => {
+    const failedAuthJob: DownloadJob = {
+      job_id: "job-auth-fail-1",
+      query: "Artist - Song",
+      format: "m4a",
+      status: "failed",
+      progress: 0,
+      progress_pct: 0,
+      error_message: REPORTED_ANDROID_ERROR,
+    };
+
+    const retryJobSpy = vi.fn().mockResolvedValue({
+      ...failedAuthJob,
+      status: "completed",
+      progress: 100,
+      progress_pct: 100,
+      error_message: undefined,
+    });
+    const connectSpy = vi.fn().mockResolvedValue({
+      configured: true,
+      entryCount: 5,
+      updatedAtMs: Date.now(),
+      cancelled: false,
+    });
+
+    const engine = {
+      ...mockEngine,
+      subscribeDownloads: vi.fn((cb: (job: DownloadJob) => void) => {
+        cb(failedAuthJob);
+        return () => {};
+      }),
+      retryJob: retryJobSpy,
+      connectYoutubeCookies: connectSpy,
+      getYtdlpCookiesStatus: vi.fn().mockResolvedValue({
+        configured: false,
+        entryCount: 0,
+        updatedAtMs: null,
+      }),
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+    const extractBtn = await screen.findByRole("button", { name: /Extrair do navegador/i });
+    fireEvent.click(extractBtn);
+
+    await waitFor(() => {
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(retryJobSpy).toHaveBeenCalledWith("job-auth-fail-1");
+    });
   });
 });
