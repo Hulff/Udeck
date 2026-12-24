@@ -33,6 +33,7 @@ import {
   RefreshCw,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   TriangleAlert,
   X,
@@ -56,6 +57,7 @@ import { MobileArtistsView } from "./mobile/MobileArtistsView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
 import { MobileSheet } from "./mobile/MobileSheet";
 import { MobileTrackRow } from "./mobile/MobileTrackRow";
+import { TrackNormalizeSheet } from "../features/normalization";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
 import { ClearableInput } from "./ui/ClearableInput";
 
@@ -264,6 +266,7 @@ export function LibraryViewImpl({
   const [showAllAlbums, setShowAllAlbums] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
+  const [normalizeTrack, setNormalizeTrack] = useState<Track | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
@@ -1963,6 +1966,20 @@ export function LibraryViewImpl({
                   <Pencil size={18} aria-hidden="true" />
                   <span>Editar tags</span>
                 </button>
+                <button
+                  type="button"
+                  data-testid="track-menu-normalize"
+                  className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const target = actionTrack;
+                    setActionTrack(null);
+                    setNormalizeTrack(target);
+                  }}
+                >
+                  <Sparkles size={18} aria-hidden="true" />
+                  <span>Normalizar</span>
+                </button>
                 {onReplaceTrack && actionTrack.status !== "missing" && (
                   <button
                     type="button"
@@ -2000,6 +2017,14 @@ export function LibraryViewImpl({
               </div>
             )}
           </MobileSheet>
+
+          <TrackNormalizeSheet
+            track={normalizeTrack}
+            onClose={() => setNormalizeTrack(null)}
+            onApply={async (trackId, patch) => {
+              await onSaveTrackTags(trackId, patch);
+            }}
+          />
         </>
       )}
     </div>
