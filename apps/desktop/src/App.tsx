@@ -447,6 +447,11 @@ export function App({
   const [incompleteTagsCount, setIncompleteTagsCount] = useState<number>(0);
   const [mobileIncompleteTracks, setMobileIncompleteTracks] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
+  useEffect(() => {
+    const onCoversUpdated = () => setLibraryRefreshSignal((n) => n + 1);
+    window.addEventListener("udeck:covers-updated", onCoversUpdated);
+    return () => window.removeEventListener("udeck:covers-updated", onCoversUpdated);
+  }, []);
   const [libraryViewMode, setLibraryViewMode] = useState<LibraryViewMode>(() => loadPersistedLibraryView());
   const [activity, setActivity] = useState<ActivityLogEntry[]>([]);
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);

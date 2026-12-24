@@ -24,6 +24,7 @@ export interface CoverSearchPanelProps {
   trackIds: string[];
   onBack: () => void;
   onApplied?: () => void;
+  onSelectCover?: (candidate: CoverCandidate) => void;
 }
 
 const SOURCE_CHIPS: Array<{ id: "all" | CoverSourceId; label: string }> = [
@@ -45,6 +46,7 @@ export function CoverSearchPanel({
   trackIds,
   onBack,
   onApplied,
+  onSelectCover,
 }: CoverSearchPanelProps) {
   const [albumQuery, setAlbumQuery] = useState(initialAlbum);
   const [artistQuery, setArtistQuery] = useState(initialArtist);
@@ -86,6 +88,10 @@ export function CoverSearchPanel({
 
   const handleApply = async () => {
     if (!selectedCand || applying) return;
+    if (onSelectCover) {
+      onSelectCover(selectedCand);
+      return;
+    }
     setApplying(true);
     setError(null);
     try {
@@ -229,15 +235,17 @@ export function CoverSearchPanel({
           </div>
         )}
 
-        <label className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-[10px] border border-border bg-bg px-2.5 py-1.5 text-[12px] text-text">
-          <input
-            type="checkbox"
-            className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
-            checked={embedInFiles}
-            onChange={(e) => setEmbedInFiles(e.target.checked)}
-          />
-          <span>Embutir nos arquivos de áudio</span>
-        </label>
+        {!onSelectCover && (
+          <label className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-[10px] border border-border bg-bg px-2.5 py-1.5 text-[12px] text-text">
+            <input
+              type="checkbox"
+              className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
+              checked={embedInFiles}
+              onChange={(e) => setEmbedInFiles(e.target.checked)}
+            />
+            <span>Embutir nos arquivos de áudio</span>
+          </label>
+        )}
       </div>
 
       <div className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-border bg-surface px-4 py-3">
@@ -254,7 +262,7 @@ export function CoverSearchPanel({
           onClick={() => void handleApply()}
           className="primary-button min-h-[44px] flex-1 text-[13px] disabled:opacity-45"
         >
-          {applying ? "Aplicando…" : "Aplicar capa"}
+          {applying ? "Aplicando…" : onSelectCover ? "Usar capa" : "Aplicar capa"}
         </button>
       </div>
     </div>

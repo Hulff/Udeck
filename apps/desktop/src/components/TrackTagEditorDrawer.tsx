@@ -9,9 +9,12 @@ import {
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
-import { ArrowRight, Disc3, ImagePlus, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowRight, Disc3, FolderOpen, ImagePlus, Plus, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ClearableInput } from "@/components/ui/ClearableInput";
+import { CoverImage } from "@/components/CoverImage";
+import { clearDecodedCoverCache } from "@/components/DeferredCover";
+import { CoverSearchPanel } from "@/components/mobile/CoverSearchPanel";
 import {
   Drawer,
   DrawerContent,
@@ -24,6 +27,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TagSuggestionInput } from "@/components/TagSuggestionInput";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { toCoverSizeUrl } from "@/lib/media";
+import { tauriInvoke } from "@/lib/tauriBridge";
 
 interface TrackTagEditorDrawerProps {
   tracks: Track[];
@@ -211,6 +216,13 @@ export function TrackTagEditorDrawer({
   const [addLabels, setAddLabels] = useState<string[]>([]);
   const [labelDraft, setLabelDraft] = useState<string>("");
   const [coverRef, setCoverRef] = useState<string | null>(null);
+  const [pendingCover, setPendingCover] = useState<{
+    previewUrl: string;
+    sourceUrl?: string;
+    localBytesBase64?: string;
+  } | null>(null);
+  const [coverSearchOpen, setCoverSearchOpen] = useState(false);
+  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const [dirtyFields, setDirtyFields] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Partial<Record<keyof TrackTagsPatch, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -375,6 +387,27 @@ export function TrackTagEditorDrawer({
     setErrors({});
 
     if (isBulk) {
+      if (pendingCover) {
+        setSaving(true);
+        try {
+          await tauriInvoke("apply_album_cover", {
+            trackIds: tracks.map((t) => t.id),
+            artist: artist.trim() || albumArtist.trim() || tracks[0]?.artist || "",
+            album: album.trim() || tracks[0]?.album || "",
+            sourceUrl: pendingCover.sourceUrl ?? null,
+            localBytesBase64: pendingCover.localBytesBase64 ?? null,
+            embedInFiles: true,
+          });
+          clearDecodedCoverCache();
+          window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: tracks.map((t) => t.id) } }));
+        } catch (err) {
+          setSubmitError(err instanceof Error ? err.message : "Não foi possível gravar a capa.");
+          setSaving(false);
+          return;
+        } finally {
+          setSaving(false);
+        }
+      }
       onRequestBulkConfirm(
         {
           trackIds: tracks.map((t) => t.id),
@@ -389,6 +422,18 @@ export function TrackTagEditorDrawer({
     setSaving(true);
     try {
       await onSaveSingle(single.id, patch);
+      if (pendingCover) {
+        await tauriInvoke("apply_album_cover", {
+          trackIds: [single.id],
+          artist: artist.trim() || albumArtist.trim() || single.artist || "",
+          album: album.trim() || single.album || "",
+          sourceUrl: pendingCover.sourceUrl ?? null,
+          localBytesBase64: pendingCover.localBytesBase64 ?? null,
+          embedInFiles: true,
+        });
+        clearDecodedCoverCache();
+        window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: [single.id] } }));
+      }
       if (pendingLabel) {
         setLabels(effectiveLabels);
         setLabelDraft("");
@@ -989,29 +1034,107 @@ export function TrackTagEditorDrawer({
                 <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
               </div>
 
-              <div className="flex items-center gap-3">
-                <div
-                  className="grid h-24 w-24 shrink-0 place-items-center rounded-[10px] border border-border-strong bg-bg text-text-muted"
-                  aria-label={coverRef || single?.has_cover ? "Capa presente" : "Sem capa"}
-                >
-                  <Disc3 size={28} className={coverRef || single?.has_cover ? "text-accent" : "text-text-muted"} />
-                </div>
-                <div className="grid gap-1.5">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="inline-flex items-center gap-2"
-                    onClick={() => {
+              {coverSearchOpen ? (
+                <div className="overflow-hidden rounded-[12px] border border-border bg-surface">
+                  <CoverSearchPanel
+                    album={album.trim() || single?.album || ""}
+                    artist={albumArtist.trim() || artist.trim() || single?.artist || ""}
+                    trackIds={tracks.map((t) => t.id)}
+                    onBack={() => setCoverSearchOpen(false)}
+                    onSelectCover={(cand) => {
                       setConfirmDiscardOpen(false);
-                      setCoverRef(`cover://custom-${Date.now()}`);
+                      setPendingCover({
+                        previewUrl: cand.preview_url,
+                        sourceUrl: cand.full_url,
+                      });
+                      setCoverRef(cand.full_url);
+                      setCoverSearchOpen(false);
                     }}
-                  >
-                    <ImagePlus size={16} />
-                    <span>Substituir capa</span>
-                  </Button>
-                  {coverRef && <span className="text-[11px] text-accent">Pronta para salvar</span>}
+                  />
                 </div>
-              </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <div
+                    className="relative grid h-24 w-24 shrink-0 place-items-center overflow-hidden rounded-[10px] border border-border-strong bg-bg text-text-muted"
+                    aria-label={pendingCover || single?.has_cover || single?.coverRef ? "Capa presente" : "Sem capa"}
+                  >
+                    {pendingCover ? (
+                      <img
+                        src={pendingCover.previewUrl}
+                        alt="Prévia da nova capa"
+                        data-testid="tag-editor-cover-preview"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : single?.coverRef ? (
+                      <CoverImage
+                        src={toCoverSizeUrl(single.coverRef, "thumb")}
+                        alt="Capa atual"
+                        className="h-full w-full object-cover"
+                        fallback={<Disc3 size={28} className="text-text-muted" />}
+                      />
+                    ) : (
+                      <Disc3 size={28} className={single?.has_cover ? "text-accent" : "text-text-muted"} />
+                    )}
+                  </div>
+                  <div className="grid gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        data-testid="tag-editor-replace-cover-btn"
+                        className="inline-flex items-center gap-2"
+                        onClick={() => {
+                          setConfirmDiscardOpen(false);
+                          setCoverSearchOpen(true);
+                        }}
+                      >
+                        <Search size={15} />
+                        <span>Substituir capa</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        data-testid="tag-editor-pick-local-cover-btn"
+                        className="inline-flex items-center gap-2"
+                        onClick={() => {
+                          setConfirmDiscardOpen(false);
+                          coverFileInputRef.current?.click();
+                        }}
+                      >
+                        <FolderOpen size={15} />
+                        <span>Arquivo</span>
+                      </Button>
+                    </div>
+                    <input
+                      ref={coverFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      data-testid="tag-editor-cover-file-input"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result !== "string") return;
+                          setPendingCover({
+                            previewUrl: reader.result,
+                            localBytesBase64: reader.result,
+                          });
+                          setCoverRef(`cover://local-${Date.now()}`);
+                        };
+                        reader.readAsDataURL(file);
+                        e.target.value = "";
+                      }}
+                    />
+                    {pendingCover && (
+                      <span className="text-[11px] text-accent" data-testid="tag-editor-cover-ready">
+                        Prévia pronta — clique em Salvar para gravar
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
             </section>
 
             {submitError && (

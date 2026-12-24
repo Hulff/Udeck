@@ -2374,9 +2374,17 @@ pub async fn apply_album_cover(
     album: String,
     source_url: Option<String>,
     local_path: Option<String>,
+    local_bytes_base64: Option<String>,
     embed_in_files: bool,
 ) -> Result<ApplyAlbumCoverResult, String> {
-    let raw_bytes = if let Some(url) = source_url.filter(|s| !s.trim().is_empty()) {
+    use base64::Engine;
+
+    let raw_bytes = if let Some(b64) = local_bytes_base64.filter(|s| !s.trim().is_empty()) {
+        let stripped = b64.split_once(',').map(|(_, data)| data).unwrap_or(&b64);
+        base64::engine::general_purpose::STANDARD
+            .decode(stripped.trim())
+            .map_err(|e| format!("Invalid local cover image encoding: {e}"))?
+    } else if let Some(url) = source_url.filter(|s| !s.trim().is_empty()) {
         state
             .cover_search
             .download_cover_bytes(&url)
@@ -2386,7 +2394,7 @@ pub async fn apply_album_cover(
     } else if let Some(path) = local_path.filter(|s| !s.trim().is_empty()) {
         std::fs::read(&path).map_err(|e| format!("Failed to read local cover file: {e}"))?
     } else {
-        return Err("Either sourceUrl or localPath is required".into());
+        return Err("Either sourceUrl, localPath, or localBytesBase64 is required".into());
     };
 
     let tiers = udeck_core::covers::resize_cover_tiers(&raw_bytes).map_err(|e| e.to_string())?;
@@ -2404,13 +2412,43 @@ pub async fn apply_album_cover(
     std::fs::write(covers_dir.join(format!("{album_hash}_600.jpg")), &tiers.full_jpeg)
         .map_err(|e| e.to_string())?;
 
+    let staging_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("tmp");
+
     let mut updated_tracks = 0usize;
     for id in &track_ids {
         let _ = std::fs::write(covers_dir.join(format!("track_{id}_128.jpg")), &tiers.thumb_jpeg);
         let _ = std::fs::write(covers_dir.join(format!("track_{id}_600.jpg")), &tiers.full_jpeg);
         if embed_in_files {
             if let Ok(Some(tr)) = state.db.get_track(id) {
-                if !tr.path.starts_with("content://") {
+                if tr.path.starts_with("content://") {
+                    if let Ok(bytes) = state.storage.read_bytes(&tr.path).await {
+                        let codec_lower = tr.codec.trim().to_ascii_lowercase();
+                        let ext = match codec_lower.as_str() {
+                            "" | "aac" | "mp4" => "m4a",
+                            "mpeg" => "mp3",
+                            other => other,
+                        };
+                        let _ = std::fs::create_dir_all(&staging_dir);
+                        let temp_path =
+                            staging_dir.join(format!("udeck_cover_{}.{ext}", uuid::Uuid::new_v4()));
+                        if std::fs::write(&temp_path, &bytes).is_ok() {
+                            if udeck_core::covers::embed_cover_jpeg(&temp_path, &tiers.full_jpeg)
+                                .is_ok()
+                            {
+                                if let Ok(updated_bytes) = std::fs::read(&temp_path) {
+                                    let _ =
+                                        state.storage.write_bytes(&tr.path, &updated_bytes).await;
+                                }
+                            }
+                            let _ = std::fs::remove_file(&temp_path);
+                        }
+                    }
+                } else {
                     let _ = udeck_core::covers::embed_cover_jpeg(
                         std::path::Path::new(&tr.path),
                         &tiers.full_jpeg,
