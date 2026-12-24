@@ -24,7 +24,6 @@ import {
   ArrowUpDown,
   Check,
   Disc3,
-  Heart,
   Library,
   ListPlus,
   Music2,
@@ -33,7 +32,6 @@ import {
   RefreshCw,
   Shuffle,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   TriangleAlert,
   X,
@@ -53,6 +51,7 @@ import { toCoverSizeUrl } from "../lib/media";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
+import { TrackActionMenuSheet } from "./mobile/TrackActionMenuSheet";
 import { MobileArtistsView } from "./mobile/MobileArtistsView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
 import { MobileSheet } from "./mobile/MobileSheet";
@@ -1901,122 +1900,18 @@ export function LibraryViewImpl({
             </div>
           </MobileSheet>
 
-          <MobileSheet
-            open={Boolean(actionTrack)}
+          <TrackActionMenuSheet
+            track={actionTrack}
+            isFavorite={Boolean(actionTrack && isFavorite(actionTrack.id))}
             onClose={() => setActionTrack(null)}
-            title={actionTrack?.title}
-            subtitle={actionTrack?.artist || "Artista desconhecido"}
-          >
-            {actionTrack && (
-              <div className="flex flex-col py-1 pb-2">
-                {onEnqueueTracks && actionTrack.status !== "missing" && (
-                  <>
-                    <button
-                      type="button"
-                      className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onEnqueueTracks([actionTrack.id], "next");
-                        setActionTrack(null);
-                      }}
-                    >
-                      <Play size={18} aria-hidden="true" />
-                      <span>Tocar a seguir</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onEnqueueTracks([actionTrack.id], "end");
-                        setActionTrack(null);
-                      }}
-                    >
-                      <ListPlus size={18} aria-hidden="true" />
-                      <span>Adicionar ao fim da fila</span>
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleFavorite(actionTrack.id);
-                    setActionTrack(null);
-                  }}
-                >
-                  <Heart
-                    size={18}
-                    className={isFavorite(actionTrack.id) ? "fill-current" : undefined}
-                    aria-hidden="true"
-                  />
-                  <span>{isFavorite(actionTrack.id) ? "Desfavoritar" : "Favoritar"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const target = actionTrack;
-                    setActionTrack(null);
-                    setEditingTracks([target]);
-                  }}
-                >
-                  <Pencil size={18} aria-hidden="true" />
-                  <span>Editar tags</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="track-menu-normalize"
-                  className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const target = actionTrack;
-                    setActionTrack(null);
-                    setNormalizeTrack(target);
-                  }}
-                >
-                  <Sparkles size={18} aria-hidden="true" />
-                  <span>Normalizar</span>
-                </button>
-                {onReplaceTrack && actionTrack.status !== "missing" && (
-                  <button
-                    type="button"
-                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const target = actionTrack;
-                      setActionTrack(null);
-                      onReplaceTrack(target);
-                    }}
-                  >
-                    <RefreshCw size={18} aria-hidden="true" />
-                    <span>Sincronizar</span>
-                  </button>
-                )}
-                {(actionTrack.status === "missing" || onRequestTrashTracks) && (
-                  <button
-                    type="button"
-                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-[14px] text-text hover:bg-surface-raised"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const target = actionTrack;
-                      setActionTrack(null);
-                      if (target.status === "missing") {
-                        onRequestRemoveMissing(target);
-                      } else {
-                        onRequestTrashTracks?.([target]);
-                      }
-                    }}
-                  >
-                    <Trash2 size={18} aria-hidden="true" />
-                    <span>Excluir</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </MobileSheet>
+            onEnqueueTracks={onEnqueueTracks}
+            onToggleFavorite={toggleFavorite}
+            onEditTags={(target) => setEditingTracks([target])}
+            onNormalize={(target) => setNormalizeTrack(target)}
+            onReplaceTrack={onReplaceTrack}
+            onRequestRemoveMissing={onRequestRemoveMissing}
+            onRequestTrashTracks={onRequestTrashTracks}
+          />
 
           <TrackNormalizeSheet
             track={normalizeTrack}
