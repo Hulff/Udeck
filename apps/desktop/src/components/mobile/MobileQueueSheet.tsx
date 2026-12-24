@@ -1,8 +1,9 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { ChevronDown, ChevronUp, Flame, Music2, Trash2, X } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { formatClock } from "../../lib/media";
 import type { QueueItemInput } from "../../lib/playbackClock";
+import { InfoTipButton } from "./ActionMenu";
 import { MobileSheet } from "./MobileSheet";
 
 export interface MobileQueueSheetProps {
@@ -30,6 +31,8 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
   onRemoveItem,
   onClearQueue,
 }: MobileQueueSheetProps) {
+  const [consumeInfoOpen, setConsumeInfoOpen] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const currentIdx = queue.findIndex((item) => Boolean(activeTrackId) && item.trackId === activeTrackId);
 
   return (
@@ -41,24 +44,34 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
       testId="mobile-queue-sheet"
       headerRight={
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            aria-pressed={consume}
-            onClick={onToggleConsume}
-            className={cn(
-              "inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] border px-2.5 text-[12px] font-medium",
-              consume
-                ? "border-accent bg-surface-raised text-accent"
-                : "border-border bg-bg text-text-muted hover:text-text",
-            )}
-          >
-            <Flame size={14} aria-hidden="true" />
-            <span>Consumir</span>
-          </button>
+          <div className="inline-flex items-center">
+            <button
+              type="button"
+              aria-pressed={consume}
+              onClick={onToggleConsume}
+              className={cn(
+                "inline-flex min-h-[38px] items-center gap-1.5 rounded-l-[10px] border px-2.5 text-[12px] font-medium",
+                consume
+                  ? "border-accent bg-surface-raised text-accent"
+                  : "border-border bg-bg text-text-muted hover:text-text",
+              )}
+            >
+              <Flame size={14} aria-hidden="true" />
+              <span>Consumir</span>
+            </button>
+            <InfoTipButton
+              label="Sobre Consumir"
+              expanded={consumeInfoOpen}
+              onToggle={() => setConsumeInfoOpen((prev) => !prev)}
+              testId="queue-sheet-consume-info"
+              className="h-[38px] w-[32px] rounded-l-none rounded-r-[10px] border border-l-0 border-border bg-bg"
+            />
+          </div>
           {queue.length > 0 && (
             <button
               type="button"
-              onClick={onClearQueue}
+              data-testid="queue-sheet-clear-btn"
+              onClick={() => setConfirmClearOpen(true)}
               className="inline-flex min-h-[38px] items-center gap-1 rounded-[10px] border border-border bg-bg px-2.5 text-[12px] text-text-muted hover:text-text"
               aria-label="Limpar fila"
             >
@@ -69,6 +82,46 @@ export const MobileQueueSheet = memo(function MobileQueueSheet({
         </div>
       }
     >
+      {consumeInfoOpen && (
+        <div
+          role="note"
+          data-testid="queue-sheet-consume-note"
+          className="mx-3 mt-2 rounded-[10px] border border-border bg-bg px-3 py-2 text-[12px] text-text-muted"
+        >
+          Remove cada música da fila automaticamente depois que ela termina de tocar.
+        </div>
+      )}
+
+      {confirmClearOpen && (
+        <div
+          role="alertdialog"
+          aria-label="Confirmar limpeza da fila"
+          data-testid="queue-sheet-clear-confirm"
+          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-[10px] border border-danger/40 bg-bg px-3 py-2 text-[12.5px]"
+        >
+          <span className="font-medium text-text">Limpar toda a fila?</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(false)}
+              className="min-h-[34px] rounded-[8px] border border-border bg-surface px-2.5 text-[12px] text-text-muted"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              data-testid="queue-sheet-clear-confirm-btn"
+              onClick={() => {
+                setConfirmClearOpen(false);
+                onClearQueue();
+              }}
+              className="min-h-[34px] rounded-[8px] border border-danger/40 bg-danger/10 px-2.5 text-[12px] font-semibold text-danger"
+            >
+              Confirmar
+            </button>
+          </div>
+        </div>
+      )}
       {queue.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-text-muted">
           <Music2 size={28} aria-hidden="true" />

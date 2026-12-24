@@ -5,6 +5,7 @@ import { cn } from "../../../lib/cn";
 import { formatClock, toCoverSizeUrl } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { DeferredCover } from "../../DeferredCover";
+import { InfoTipButton } from "../ActionMenu";
 
 const SLOT_W = 68;
 const OVERSCAN_SLOTS = 5;
@@ -50,6 +51,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   const [swipeDeleteIdx, setSwipeDeleteIdx] = useState<number | null>(null);
   const [swipeDeleteOffset, setSwipeDeleteOffset] = useState(0);
   const [isRailScrolling, setIsRailScrolling] = useState(false);
+  const [consumeInfoOpen, setConsumeInfoOpen] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [windowRange, setWindowRange] = useState<{ start: number; end: number }>(() => {
     const center = Math.max(0, safeCurIdx);
     const half = Math.ceil(FALLBACK_VIEWPORT_W / SLOT_W / 2) + OVERSCAN_SLOTS;
@@ -518,23 +521,33 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
               Atual
             </button>
           )}
-          <button
-            type="button"
-            aria-pressed={consume}
-            onClick={onToggleConsume}
-            className={cn(
-              "inline-flex h-[25px] items-center rounded-full border px-2.5 text-[10.5px] font-medium",
-              consume
-                ? "border-accent bg-surface-raised text-text"
-                : "border-border bg-surface text-text-muted",
-            )}
-          >
-            Consumir
-          </button>
+          <div className="inline-flex items-center">
+            <button
+              type="button"
+              aria-pressed={consume}
+              onClick={onToggleConsume}
+              className={cn(
+                "inline-flex h-[25px] items-center rounded-l-full border px-2.5 text-[10.5px] font-medium",
+                consume
+                  ? "border-accent bg-surface-raised text-text"
+                  : "border-border bg-surface text-text-muted",
+              )}
+            >
+              Consumir
+            </button>
+            <InfoTipButton
+              label="Sobre Consumir"
+              expanded={consumeInfoOpen}
+              onToggle={() => setConsumeInfoOpen((prev) => !prev)}
+              testId="vq-consume-info"
+              className="h-[25px] w-[24px] rounded-l-none rounded-r-full border border-l-0 border-border bg-surface"
+            />
+          </div>
           {queue.length > 1 && (
             <button
               type="button"
-              onClick={onClearQueue}
+              data-testid="vq-clear-btn"
+              onClick={() => setConfirmClearOpen(true)}
               className="inline-flex h-[25px] items-center rounded-full border border-border bg-surface px-2.5 text-[10.5px] font-medium text-text-muted hover:text-text"
             >
               Limpar
@@ -542,6 +555,47 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
           )}
         </div>
       </div>
+
+      {consumeInfoOpen && (
+        <div
+          role="note"
+          data-testid="vq-consume-note"
+          className="rounded-[8px] border border-border bg-surface px-2.5 py-1.5 text-[11px] text-text-muted"
+        >
+          Remove cada música da fila automaticamente depois que ela termina de tocar.
+        </div>
+      )}
+
+      {confirmClearOpen && (
+        <div
+          role="alertdialog"
+          aria-label="Confirmar limpeza da fila"
+          data-testid="vq-clear-confirm"
+          className="flex items-center justify-between gap-2 rounded-[10px] border border-danger/40 bg-surface px-2.5 py-1.5 text-[11.5px]"
+        >
+          <span className="font-medium text-text">Limpar a fila?</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(false)}
+              className="rounded-[7px] border border-border bg-bg px-2 py-1 text-[11px] text-text-muted"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              data-testid="vq-clear-confirm-btn"
+              onClick={() => {
+                setConfirmClearOpen(false);
+                onClearQueue();
+              }}
+              className="rounded-[7px] border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] font-semibold text-danger"
+            >
+              Confirmar
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 3D Vinyl Shelf */}
       {queue.length === 0 ? (

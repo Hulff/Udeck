@@ -686,18 +686,22 @@ export const MobileArtistsView = memo(function MobileArtistsView({
                     </button>
                   )}
                   {onRequestTrashTracks && (
-                    <button
-                      type="button"
-                      disabled={selectedTracks.length === 0}
-                      onClick={() => {
-                        if (selectedTracks.length === 0) return;
-                        onRequestTrashTracks(selectedTracks);
-                      }}
-                      className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-border bg-bg px-2.5 text-[12.5px] font-medium text-danger disabled:opacity-45"
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                      <span>Excluir</span>
-                    </button>
+                    <>
+                      <span className="h-6 w-px shrink-0 bg-border" aria-hidden="true" />
+                      <button
+                        type="button"
+                        disabled={selectedTracks.length === 0}
+                        data-testid="artist-selection-delete"
+                        onClick={() => {
+                          if (selectedTracks.length === 0) return;
+                          onRequestTrashTracks(selectedTracks);
+                        }}
+                        className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] border border-danger/40 bg-bg px-3 text-[12.5px] font-medium text-danger disabled:opacity-45"
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                        <span>Excluir</span>
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

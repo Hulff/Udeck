@@ -436,6 +436,8 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(onRemoveItem).toHaveBeenCalledWith(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Limpar fila" }));
+    expect(onClearQueue).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("queue-sheet-clear-confirm-btn"));
     expect(onClearQueue).toHaveBeenCalledTimes(1);
   });
 
