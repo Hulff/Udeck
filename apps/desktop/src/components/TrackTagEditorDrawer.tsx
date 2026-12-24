@@ -640,7 +640,7 @@ export function TrackTagEditorDrawer({
                 const searchArtist = (mbQueryCustom ? mbQueryArtist : artist).trim();
                 const searchAlbum = (mbQueryCustom ? mbQueryAlbum : album).trim();
                 const paramsKey = JSON.stringify([single.id, searchTitle, searchArtist, searchAlbum]);
-                const paramsChanged = lastMbParamsKeyRef.current !== paramsKey;
+                const paramsChanged = lastMbParamsKeyRef.current !== null && lastMbParamsKeyRef.current !== paramsKey;
                 lastMbParamsKeyRef.current = paramsKey;
                 const effectiveForce = forceRefresh || paramsChanged;
 

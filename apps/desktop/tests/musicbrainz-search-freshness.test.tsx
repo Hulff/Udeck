@@ -70,7 +70,7 @@ describe("MusicBrainz search freshness", () => {
       title: "Song A",
       artist: "Artist A",
       album: "Wrong Album",
-      forceRefresh: true,
+      forceRefresh: false,
     });
 
     // Clear the album field in the main form and search again
