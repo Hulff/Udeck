@@ -922,8 +922,9 @@ pub fn build_recording_suggestion_from_json(
     let local_title = normalize_text(&strip_video_suffixes(&track.title));
     let local_ms = (track.duration_sec > 0).then_some((track.duration_sec * 1000) as i64);
     let mut catalog_durations_ms: Vec<i64> = Vec::new();
-    let mut best: Option<(f64, &Value)> = None;
+    let mut best: Option<(f64, f64, Option<i64>, &Value)> = None;
     let mut duration_mismatch_found = false;
+    let mut similar_tracks_found: usize = 0;
 
     for rec in &recordings {
         let rec_title = rec.get("title").and_then(Value::as_str).unwrap_or("");
@@ -935,6 +936,7 @@ pub fn build_recording_suggestion_from_json(
         if title_sim < 0.55 {
             continue;
         }
+        similar_tracks_found += 1;
         let rec_ms = rec.get("length").and_then(Value::as_i64);
         if let Some(ms) = rec_ms {
             catalog_durations_ms.push(ms);
@@ -947,12 +949,12 @@ pub fn build_recording_suggestion_from_json(
         }
         let mb_score = rec.get("score").and_then(Value::as_f64).unwrap_or(0.0) / 100.0;
         let combined = title_sim * 0.65 + mb_score * 0.35;
-        if best.map(|(s, _)| combined > s).unwrap_or(true) {
-            best = Some((combined, rec));
+        if best.map(|(s, _, _, _)| combined > s).unwrap_or(true) {
+            best = Some((combined, title_sim, rec_ms, rec));
         }
     }
 
-    let Some((best_score, rec)) = best else {
+    let Some((best_score, best_title_sim, best_catalog_ms, rec)) = best else {
         if duration_mismatch_found && !catalog_durations_ms.is_empty() {
             return serde_json::json!({
                 "matched": false,
@@ -960,13 +962,25 @@ pub fn build_recording_suggestion_from_json(
                     "reason": "duration_mismatch",
                     "local_duration_ms": local_ms,
                     "catalog_durations_ms": catalog_durations_ms,
+                    "similar_tracks_found": similar_tracks_found,
+                },
+                "attempted": {
+                    "album_searched": if track.album.trim().is_empty() { Value::Null } else { Value::String(track.album.clone()) },
+                    "similar_tracks_found": similar_tracks_found,
                 },
                 "before": before,
             });
         }
         return serde_json::json!({
             "matched": false,
-            "failure": { "reason": "no_track_match" },
+            "failure": {
+                "reason": "no_track_match",
+                "similar_tracks_found": similar_tracks_found,
+            },
+            "attempted": {
+                "album_searched": if track.album.trim().is_empty() { Value::Null } else { Value::String(track.album.clone()) },
+                "similar_tracks_found": similar_tracks_found,
+            },
             "before": before,
         });
     };
@@ -986,69 +1000,255 @@ pub fn build_recording_suggestion_from_json(
         .unwrap_or(&track.artist)
         .to_string();
 
-    let first_release = rec
-        .get("releases")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first());
+    #[derive(Clone)]
+    struct ReleaseOptionInternal {
+        release_id: String,
+        release_group_id: Option<String>,
+        title: String,
+        album_artist: String,
+        year: Option<i64>,
+        primary_type: Option<String>,
+        secondary_types: Vec<String>,
+        is_various: bool,
+        is_compilation: bool,
+        is_own_artist: bool,
+        track_number: Option<i64>,
+        disc_number: Option<i64>,
+        cover_url: String,
+    }
 
-    let release_id = first_release
-        .and_then(|r| r.get("id"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let release_group_id = first_release
-        .and_then(|r| r.get("release-group"))
-        .and_then(|rg| rg.get("id"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let rec_album = first_release
-        .and_then(|r| r.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or(&track.album)
-        .to_string();
-    let rec_year = first_release
-        .and_then(|r| r.get("date"))
-        .and_then(Value::as_str)
-        .and_then(|d| d.get(0..4))
-        .and_then(|y| y.parse::<i64>().ok())
-        .or(track.year);
+    let rec_artist_norm = normalize_text(&rec_artist);
+    let track_artist_norm = normalize_text(&track.artist);
+    let mut source_recordings: Vec<&Value> = vec![rec];
+    for candidate_rec in &recordings {
+        if std::ptr::eq(candidate_rec, rec) {
+            continue;
+        }
+        let c_title = candidate_rec.get("title").and_then(Value::as_str).unwrap_or("");
+        let c_sim = if local_title.is_empty() {
+            0.7
+        } else {
+            normalized_levenshtein(&local_title, &normalize_text(c_title))
+        };
+        if c_sim < 0.85 {
+            continue;
+        }
+        if let (Some(l_ms), Some(r_ms)) = (local_ms, candidate_rec.get("length").and_then(Value::as_i64)) {
+            if (l_ms - r_ms).abs() > MUSICBRAINZ_DURATION_LIMIT_MS {
+                continue;
+            }
+        }
+        let c_artist = candidate_rec
+            .get("artist-credit")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|first| first.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !rec_artist_norm.is_empty() && normalize_text(c_artist) != rec_artist_norm {
+            continue;
+        }
+        source_recordings.push(candidate_rec);
+    }
 
-    let track_number = first_release
-        .and_then(|r| r.get("media"))
-        .and_then(Value::as_array)
-        .and_then(|m| m.first())
-        .and_then(|m| m.get("track"))
-        .and_then(Value::as_array)
-        .and_then(|t| t.first())
-        .and_then(|t| t.get("number"))
-        .and_then(Value::as_str)
-        .and_then(|n| n.parse::<i64>().ok())
-        .or(track.track_number);
+    let mut seen_releases = std::collections::HashSet::<(String, Option<i64>, Option<i64>)>::new();
+    let mut release_options: Vec<ReleaseOptionInternal> = Vec::new();
 
-    let disc_number = first_release
-        .and_then(|r| r.get("media"))
-        .and_then(Value::as_array)
-        .and_then(|m| m.first())
-        .and_then(|m| m.get("position"))
-        .and_then(Value::as_i64)
-        .or(track.disc_number);
+    for src_rec in source_recordings {
+        let Some(releases) = src_rec.get("releases").and_then(Value::as_array) else {
+            continue;
+        };
+        for rel in releases {
+            let Some(rid) = rel.get("id").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            let title = rel
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&track.album)
+                .to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let rg = rel.get("release-group");
+            let rg_id = rg
+                .and_then(|g| g.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let primary_type = rg
+                .and_then(|g| g.get("primary-type"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let secondary_types: Vec<String> = rg
+                .and_then(|g| g.get("secondary-types"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
 
+            let rel_artist = rel
+                .get("artist-credit")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    let mut joined = String::new();
+                    for item in arr {
+                        if let Some(name) = item.get("name").and_then(Value::as_str) {
+                            joined.push_str(name);
+                            if let Some(jp) = item.get("joinphrase").and_then(Value::as_str) {
+                                joined.push_str(jp);
+                            }
+                        }
+                    }
+                    joined.trim().to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| rec_artist.clone());
+
+            let rel_artist_norm = normalize_text(&rel_artist);
+            let is_various = matches!(
+                rel_artist_norm.as_str(),
+                "various artists" | "varios artistas"
+            );
+            let is_compilation = is_various
+                || secondary_types
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("compilation"));
+            let is_own_artist = !is_various
+                && ((!rec_artist_norm.is_empty() && rel_artist_norm == rec_artist_norm)
+                    || (!track_artist_norm.is_empty() && rel_artist_norm == track_artist_norm));
+
+            let year = rel
+                .get("date")
+                .and_then(Value::as_str)
+                .and_then(|d| d.get(0..4))
+                .and_then(|y| y.parse::<i64>().ok());
+
+            let first_medium = rel
+                .get("media")
+                .and_then(Value::as_array)
+                .and_then(|m| m.first());
+            let track_number = first_medium
+                .and_then(|m| m.get("track"))
+                .and_then(Value::as_array)
+                .and_then(|t| t.first())
+                .and_then(|t| {
+                    t.get("number")
+                        .and_then(Value::as_str)
+                        .and_then(|n| n.parse::<i64>().ok())
+                        .or_else(|| t.get("position").and_then(Value::as_i64))
+                });
+            let disc_number = first_medium
+                .and_then(|m| m.get("position"))
+                .and_then(Value::as_i64);
+
+            let dedupe_key = (
+                rg_id.clone().unwrap_or_else(|| rid.clone()),
+                track_number,
+                disc_number,
+            );
+            if !seen_releases.insert(dedupe_key) {
+                continue;
+            }
+
+            let cover_url = rg_id
+                .as_ref()
+                .map(|g| format!("https://coverartarchive.org/release-group/{g}/front-250"))
+                .unwrap_or_else(|| format!("https://coverartarchive.org/release/{rid}/front-250"));
+
+            release_options.push(ReleaseOptionInternal {
+                release_id: rid,
+                release_group_id: rg_id,
+                title,
+                album_artist: rel_artist,
+                year,
+                primary_type,
+                secondary_types,
+                is_various,
+                is_compilation,
+                is_own_artist,
+                track_number,
+                disc_number,
+                cover_url,
+            });
+        }
+    }
+
+    release_options.sort_by(|a, b| {
+        let tier = |r: &ReleaseOptionInternal| -> u8 {
+            if r.is_own_artist && !r.is_compilation {
+                match r.primary_type.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("album") => 0,
+                    Some("ep") => 1,
+                    Some("single") => 2,
+                    _ => 3,
+                }
+            } else if !r.is_compilation && !r.is_various {
+                4
+            } else {
+                5
+            }
+        };
+        tier(a)
+            .cmp(&tier(b))
+            .then_with(|| a.year.unwrap_or(9999).cmp(&b.year.unwrap_or(9999)))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+
+    let auto_release = release_options.iter().find(|r| !r.is_compilation);
+    let selected_release_id = auto_release.map(|r| r.release_id.clone());
+    let release_id = auto_release.map(|r| r.release_id.clone());
+    let release_group_id = auto_release.and_then(|r| r.release_group_id.clone());
+    let rec_album = auto_release
+        .map(|r| r.title.clone())
+        .unwrap_or_else(|| track.album.clone());
+    let rec_album_artist = auto_release
+        .map(|r| r.album_artist.clone())
+        .unwrap_or_else(|| {
+            if track.album_artist.is_empty() {
+                rec_artist.clone()
+            } else {
+                track.album_artist.clone()
+            }
+        });
+    let rec_year = auto_release.and_then(|r| r.year).or(track.year);
+    let track_number = auto_release.and_then(|r| r.track_number).or(track.track_number);
+    let disc_number = auto_release.and_then(|r| r.disc_number).or(track.disc_number);
     let cover_ref = if !track.has_cover {
-        release_group_id
-            .as_ref()
-            .map(|rg| format!("https://coverartarchive.org/release-group/{rg}/front-250"))
-            .or_else(|| {
-                release_id
-                    .as_ref()
-                    .map(|rid| format!("https://coverartarchive.org/release/{rid}/front-250"))
-            })
+        auto_release.map(|r| r.cover_url.clone())
     } else {
         None
     };
 
+    let release_options_json: Vec<Value> = release_options
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "releaseId": r.release_id,
+                "releaseGroupId": r.release_group_id,
+                "title": r.title,
+                "albumArtist": r.album_artist,
+                "year": r.year,
+                "primaryType": r.primary_type,
+                "secondaryTypes": r.secondary_types,
+                "isCompilation": r.is_compilation,
+                "isOwnArtist": r.is_own_artist,
+                "trackNumber": r.track_number,
+                "discNumber": r.disc_number,
+                "coverUrl": r.cover_url,
+            })
+        })
+        .collect();
+
     let after = serde_json::json!({
         "title": rec_title,
         "artist": rec_artist,
-        "albumArtist": if track.album_artist.is_empty() { rec_artist.clone() } else { track.album_artist.clone() },
+        "albumArtist": rec_album_artist,
         "album": rec_album,
         "year": rec_year,
         "trackNumber": track_number,
@@ -1058,7 +1258,7 @@ pub fn build_recording_suggestion_from_json(
     let mut patch = serde_json::json!({
         "title": rec_title,
         "artist": rec_artist,
-        "albumArtist": if track.album_artist.is_empty() { rec_artist } else { track.album_artist.clone() },
+        "albumArtist": rec_album_artist,
         "album": rec_album,
         "year": rec_year,
         "trackNumber": track_number,
@@ -1068,12 +1268,23 @@ pub fn build_recording_suggestion_from_json(
         patch["coverRef"] = Value::String(c.clone());
     }
 
+    let title_similarity_pct = (best_title_sim * 100.0).round() as i64;
     serde_json::json!({
         "matched": true,
         "releaseGroupId": release_group_id,
         "releaseId": release_id,
         "recordingId": recording_id,
+        "selectedReleaseId": selected_release_id,
+        "releaseOptions": release_options_json,
         "confidence": if best_score >= 0.85 { "high" } else { "medium" },
+        "attempted": {
+            "album_searched": if track.album.trim().is_empty() { Value::Null } else { Value::String(track.album.clone()) },
+            "album_used": auto_release.map(|r| Value::String(r.title.clone())).unwrap_or(Value::Null),
+            "title_similarity": title_similarity_pct,
+            "local_duration_ms": local_ms,
+            "catalog_duration_ms": best_catalog_ms,
+            "similar_tracks_found": similar_tracks_found,
+        },
         "before": before,
         "after": after,
         "patch": patch,
@@ -1427,5 +1638,116 @@ mod tests {
             .await;
         assert_eq!(refreshed["matched"], true);
         assert_eq!(hits2.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn ranks_own_artist_releases_before_compilations_and_never_auto_selects_compilation() {
+        let track = crate::db::TrackRecord {
+            id: "t-comp".into(),
+            path: "/m/blow_your_mind.m4a".into(),
+            title: "Blow Your Mind (Mwah)".into(),
+            artist: "Dua Lipa".into(),
+            album: "".into(),
+            album_artist: "".into(),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 178,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 1024,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 0,
+        };
+        let before = serde_json::json!({
+            "title": track.title,
+            "artist": track.artist,
+            "albumArtist": "",
+            "album": "",
+            "year": null,
+            "trackNumber": null,
+            "discNumber": null,
+            "hasCover": false,
+        });
+
+        // Compilation appears FIRST in MusicBrainz response, studio Album second
+        let json = serde_json::json!({
+            "recordings": [{
+                "id": "rec-bym",
+                "score": 100,
+                "title": "Blow Your Mind (Mwah)",
+                "length": 178000,
+                "artist-credit": [{"name": "Dua Lipa"}],
+                "releases": [
+                    {
+                        "id": "rel-comp",
+                        "title": "Hit's Winter!",
+                        "date": "2017-01-01",
+                        "artist-credit": [{"name": "Various Artists"}],
+                        "release-group": {"id": "rg-comp", "primary-type": "Album", "secondary-types": ["Compilation"]},
+                        "media": [{"position": 1, "track": [{"number": "12"}]}]
+                    },
+                    {
+                        "id": "rel-single",
+                        "title": "Blow Your Mind (Mwah)",
+                        "date": "2016-08-26",
+                        "artist-credit": [{"name": "Dua Lipa"}],
+                        "release-group": {"id": "rg-single", "primary-type": "Single", "secondary-types": []},
+                        "media": [{"position": 1, "track": [{"number": "1"}]}]
+                    },
+                    {
+                        "id": "rel-album",
+                        "title": "Dua Lipa",
+                        "date": "2017-06-02",
+                        "artist-credit": [{"name": "Dua Lipa"}],
+                        "release-group": {"id": "rg-album", "primary-type": "Album", "secondary-types": []},
+                        "media": [{"position": 1, "track": [{"number": "10"}]}]
+                    }
+                ]
+            }]
+        });
+
+        let out = build_recording_suggestion_from_json(&json, &track, &before);
+        assert_eq!(out["matched"], true);
+        assert_eq!(out["selectedReleaseId"], "rel-album");
+        assert_eq!(out["patch"]["album"], "Dua Lipa");
+        assert_eq!(out["attempted"]["title_similarity"], 100);
+        let opts = out["releaseOptions"].as_array().expect("releaseOptions");
+        assert_eq!(opts.len(), 3);
+        assert_eq!(opts[0]["releaseId"], "rel-album");
+        assert_eq!(opts[1]["releaseId"], "rel-single");
+        assert_eq!(opts[2]["releaseId"], "rel-comp");
+        assert_eq!(opts[2]["isCompilation"], true);
+
+        // When ONLY compilations exist, never auto-select one
+        let comp_only = serde_json::json!({
+            "recordings": [{
+                "id": "rec-bym",
+                "score": 100,
+                "title": "Blow Your Mind (Mwah)",
+                "length": 178000,
+                "artist-credit": [{"name": "Dua Lipa"}],
+                "releases": [
+                    {
+                        "id": "rel-comp",
+                        "title": "Hit's Winter!",
+                        "date": "2017-01-01",
+                        "artist-credit": [{"name": "Various Artists"}],
+                        "release-group": {"id": "rg-comp", "primary-type": "Album", "secondary-types": ["Compilation"]},
+                        "media": [{"position": 1, "track": [{"number": "12"}]}]
+                    }
+                ]
+            }]
+        });
+        let comp_out = build_recording_suggestion_from_json(&comp_only, &track, &before);
+        assert_eq!(comp_out["matched"], true);
+        assert!(comp_out["selectedReleaseId"].is_null());
+        assert_eq!(comp_out["patch"]["album"], "");
+        assert_eq!(comp_out["releaseOptions"].as_array().unwrap().len(), 1);
     }
 }

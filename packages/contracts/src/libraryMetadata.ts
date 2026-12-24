@@ -15,11 +15,28 @@ export const TrackTagsPatchSchema = z.object({
 });
 export type TrackTagsPatch = z.infer<typeof TrackTagsPatchSchema>;
 
+export type MusicBrainzReleaseOption = {
+  releaseId: string;
+  releaseGroupId?: string | null;
+  title: string;
+  albumArtist: string;
+  year?: number | null;
+  primaryType?: string | null;
+  secondaryTypes?: string[];
+  isCompilation: boolean;
+  isOwnArtist: boolean;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  coverUrl?: string | null;
+};
+
 export type MusicBrainzMetadataSuggestion = {
   matched: boolean;
   releaseGroupId?: string;
   releaseId?: string;
   recordingId?: string;
+  selectedReleaseId?: string | null;
+  releaseOptions?: MusicBrainzReleaseOption[];
   confidence?: "high" | "medium";
   attempted?: {
     album_searched?: string | null;

@@ -6,6 +6,7 @@ import {
   type BulkEditPlan,
   type MetadataSuggestField,
   type MusicBrainzMetadataSuggestion,
+  type MusicBrainzReleaseOption,
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
@@ -15,6 +16,7 @@ import { ClearableInput } from "@/components/ui/ClearableInput";
 import { CoverImage } from "@/components/CoverImage";
 import { clearDecodedCoverCache } from "@/components/DeferredCover";
 import { CoverSearchPanel } from "@/components/mobile/CoverSearchPanel";
+import { MusicBrainzReleaseList } from "@/features/metadata/MusicBrainzReleaseList";
 import {
   Drawer,
   DrawerContent,
@@ -160,6 +162,52 @@ function formatMusicBrainzValue(value: unknown): string {
   return value === null || value === undefined || value === "" ? "—" : String(value);
 }
 
+function applyReleaseOptionToSuggestion(
+  suggestion: MusicBrainzMetadataSuggestion | null,
+  selectedReleaseId: string | null,
+  hasExistingCover: boolean,
+): MusicBrainzMetadataSuggestion | null {
+  if (!suggestion?.matched || !suggestion.after || !suggestion.patch) return suggestion;
+  if (!selectedReleaseId || !suggestion.releaseOptions?.length) return suggestion;
+  const opt = suggestion.releaseOptions.find((r) => r.releaseId === selectedReleaseId);
+  if (!opt) return suggestion;
+
+  const nextAlbum = opt.title;
+  const nextAlbumArtist = opt.albumArtist || suggestion.after.albumArtist;
+  const nextYear = opt.year ?? suggestion.after.year ?? null;
+  const nextTrackNum = opt.trackNumber ?? suggestion.after.trackNumber ?? null;
+  const nextDiscNum = opt.discNumber ?? suggestion.after.discNumber ?? null;
+  const nextCoverRef = opt.coverUrl && !hasExistingCover ? opt.coverUrl : opt.coverUrl ?? suggestion.patch.coverRef;
+
+  return {
+    ...suggestion,
+    releaseId: opt.releaseId,
+    releaseGroupId: opt.releaseGroupId ?? suggestion.releaseGroupId,
+    selectedReleaseId: opt.releaseId,
+    attempted: {
+      ...suggestion.attempted,
+      album_used: opt.title,
+    },
+    after: {
+      ...suggestion.after,
+      album: nextAlbum,
+      albumArtist: nextAlbumArtist ?? null,
+      year: nextYear,
+      trackNumber: nextTrackNum,
+      discNumber: nextDiscNum,
+    },
+    patch: {
+      ...suggestion.patch,
+      album: nextAlbum,
+      albumArtist: typeof nextAlbumArtist === "string" ? nextAlbumArtist : undefined,
+      year: typeof nextYear === "number" ? nextYear : null,
+      trackNumber: typeof nextTrackNum === "number" ? nextTrackNum : null,
+      discNumber: typeof nextDiscNum === "number" ? nextDiscNum : null,
+      ...(nextCoverRef ? { coverRef: nextCoverRef } : {}),
+    },
+  };
+}
+
 export function TrackTagEditorDrawer({
   tracks,
   suggestMetadata,
@@ -229,6 +277,7 @@ export function TrackTagEditorDrawer({
   const [saving, setSaving] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [musicBrainzSuggestion, setMusicBrainzSuggestion] = useState<MusicBrainzMetadataSuggestion | null>(null);
+  const [selectedMbReleaseId, setSelectedMbReleaseId] = useState<string | null>(null);
   const [musicBrainzBusy, setMusicBrainzBusy] = useState(false);
   const [musicBrainzSelected, setMusicBrainzSelected] = useState<Record<string, boolean>>({});
   const [appliedActivityId, setAppliedActivityId] = useState<string | null>(null);
@@ -250,6 +299,7 @@ export function TrackTagEditorDrawer({
     setMbQueryAlbum(initialAlbum);
     setMbQueryCustom(false);
     setMusicBrainzBusy(false);
+    setSelectedMbReleaseId(null);
   }, [single?.id, initialTitle, initialArtist, initialAlbum]);
 
   useEffect(() => {
@@ -257,7 +307,19 @@ export function TrackTagEditorDrawer({
       mbRequestSeqRef.current += 1;
     };
   }, []);
-  const musicBrainzChanges = useMemo(() => getMusicBrainzFieldChanges(musicBrainzSuggestion), [musicBrainzSuggestion]);
+  const effectiveMusicBrainzSuggestion = useMemo(
+    () =>
+      applyReleaseOptionToSuggestion(
+        musicBrainzSuggestion,
+        selectedMbReleaseId,
+        Boolean(single?.has_cover),
+      ),
+    [musicBrainzSuggestion, selectedMbReleaseId, single?.has_cover],
+  );
+  const musicBrainzChanges = useMemo(
+    () => getMusicBrainzFieldChanges(effectiveMusicBrainzSuggestion),
+    [effectiveMusicBrainzSuggestion],
+  );
   const isEnglish = (navigator.languages?.[0] ?? navigator.language ?? "pt").toLowerCase().startsWith("en");
   const unchangedCount = Math.max(0, 8 - musicBrainzChanges.length);
   const selectedCount = musicBrainzChanges.filter(({ key }) => musicBrainzSelected[key]).length;
@@ -601,8 +663,15 @@ export function TrackTagEditorDrawer({
                     timeoutPromise,
                   ]);
                   if (mbRequestSeqRef.current !== reqId) return;
+                  const initialReleaseId = result.selectedReleaseId ?? null;
+                  setSelectedMbReleaseId(initialReleaseId);
                   setMusicBrainzSuggestion(result);
-                  const changes = getMusicBrainzFieldChanges(result);
+                  const effective = applyReleaseOptionToSuggestion(
+                    result,
+                    initialReleaseId,
+                    Boolean(single?.has_cover),
+                  );
+                  const changes = getMusicBrainzFieldChanges(effective);
                   setMusicBrainzSelected(Object.fromEntries(changes.map(({ key, before }) => [
                     key,
                     key === "coverRef" ? !single?.has_cover : before === null || before === undefined || before === "",
@@ -761,7 +830,7 @@ export function TrackTagEditorDrawer({
                 </div>
               </div>
             )}
-            {!appliedActivityId && musicBrainzSuggestion?.matched && musicBrainzSuggestion.before && musicBrainzSuggestion.after && musicBrainzSuggestion.patch && (
+            {!appliedActivityId && effectiveMusicBrainzSuggestion?.matched && effectiveMusicBrainzSuggestion.before && effectiveMusicBrainzSuggestion.after && effectiveMusicBrainzSuggestion.patch && (
               <div className="mt-3 grid gap-2">
                 <div className="rounded-[10px] border border-accent/30 bg-accent/10 p-3" data-testid="musicbrainz-proposal-headline" aria-live="polite">
                   <div className="flex items-start gap-2">
@@ -771,14 +840,49 @@ export function TrackTagEditorDrawer({
                         {isEnglish ? "Data found in MusicBrainz" : "Dados encontrados no MusicBrainz"}
                       </p>
                       <p className="mt-1 mb-0 text-xs leading-relaxed text-text-muted">
-                        {(isEnglish ? "Confidence: " : "Confiança: ")}{musicBrainzSuggestion.confidence === "high" ? (isEnglish ? "high" : "alta") : (isEnglish ? "medium" : "média")}
-                        {` · ${isEnglish ? "Album used" : "Álbum usado"}: ${musicBrainzSuggestion.attempted?.album_used || musicBrainzSuggestion.after.album || "—"}`}
-                        <br />{(isEnglish ? "Title similarity" : "Título semelhante")}: {musicBrainzSuggestion.attempted?.title_similarity ?? "—"}%
-                        {musicBrainzSuggestion.attempted?.local_duration_ms !== undefined && musicBrainzSuggestion.attempted.catalog_duration_ms !== undefined && <><br />{isEnglish ? "Duration difference" : "Diferença de duração"}: {Math.abs(musicBrainzSuggestion.attempted.local_duration_ms - musicBrainzSuggestion.attempted.catalog_duration_ms) / 1000} s ({isEnglish ? "30 s limit" : "limite 30 s"})</>}
+                        {(isEnglish ? "Confidence: " : "Confiança: ")}{effectiveMusicBrainzSuggestion.confidence === "high" ? (isEnglish ? "high" : "alta") : (isEnglish ? "medium" : "média")}
+                        {` · ${isEnglish ? "Album used" : "Álbum usado"}: ${effectiveMusicBrainzSuggestion.attempted?.album_used || effectiveMusicBrainzSuggestion.after.album || "—"}`}
+                        {typeof effectiveMusicBrainzSuggestion.attempted?.title_similarity === "number" && (
+                          <>
+                            <br />
+                            {isEnglish ? "Title similarity" : "Título semelhante"}: {effectiveMusicBrainzSuggestion.attempted.title_similarity}%
+                          </>
+                        )}
+                        {effectiveMusicBrainzSuggestion.attempted?.local_duration_ms !== undefined && effectiveMusicBrainzSuggestion.attempted.catalog_duration_ms !== undefined && <><br />{isEnglish ? "Duration difference" : "Diferença de duração"}: {Math.abs(effectiveMusicBrainzSuggestion.attempted.local_duration_ms - effectiveMusicBrainzSuggestion.attempted.catalog_duration_ms) / 1000} s ({isEnglish ? "30 s limit" : "limite 30 s"})</>}
                       </p>
                     </div>
                   </div>
                 </div>
+
+                {effectiveMusicBrainzSuggestion.releaseOptions && effectiveMusicBrainzSuggestion.releaseOptions.length > 0 && (
+                  <MusicBrainzReleaseList
+                    options={effectiveMusicBrainzSuggestion.releaseOptions}
+                    selectedReleaseId={selectedMbReleaseId}
+                    isEnglish={isEnglish}
+                    onSelect={(opt: MusicBrainzReleaseOption) => {
+                      setSelectedMbReleaseId(opt.releaseId);
+                      const nextEffective = applyReleaseOptionToSuggestion(
+                        musicBrainzSuggestion,
+                        opt.releaseId,
+                        Boolean(single?.has_cover),
+                      );
+                      const nextChanges = getMusicBrainzFieldChanges(nextEffective);
+                      setMusicBrainzSelected((prev) => {
+                        const updated: Record<string, boolean> = {};
+                        for (const { key, before } of nextChanges) {
+                          if (key === "album" || key === "albumArtist" || key === "year" || key === "trackNumber" || key === "discNumber") {
+                            updated[key] = true;
+                          } else if (key === "coverRef") {
+                            updated[key] = prev[key] ?? !single?.has_cover;
+                          } else {
+                            updated[key] = prev[key] ?? (before === null || before === undefined || before === "");
+                          }
+                        }
+                        return updated;
+                      });
+                    }}
+                  />
+                )}
 
                 {musicBrainzChanges.length > 0 && (
                   <div className="grid gap-1.5" aria-label="Campos que serão atualizados">
@@ -793,10 +897,10 @@ export function TrackTagEditorDrawer({
                           <strong className="rounded-[5px] border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-semibold text-accent">
                             {formatMusicBrainzValue(after)}
                           </strong>
-                          {key === "coverRef" && musicBrainzSuggestion.patch?.coverRef && <>
+                          {key === "coverRef" && effectiveMusicBrainzSuggestion.patch?.coverRef && <>
                             {single?.coverRef && <img src={single.coverRef} alt={isEnglish ? "Current cover" : "Capa atual"} className="h-10 w-10 rounded object-cover" />}
                             <ArrowRight size={13} className="shrink-0 text-text-muted" aria-hidden="true" />
-                            <img src={musicBrainzSuggestion.patch.coverRef} alt={isEnglish ? "New MusicBrainz cover" : "Nova capa do MusicBrainz"} className="h-10 w-10 rounded object-cover" onLoad={(event) => setNewCoverDimensions(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight} px`)} />
+                            <img src={effectiveMusicBrainzSuggestion.patch.coverRef} alt={isEnglish ? "New MusicBrainz cover" : "Nova capa do MusicBrainz"} className="h-10 w-10 rounded object-cover" onLoad={(event) => setNewCoverDimensions(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight} px`)} />
                             {newCoverDimensions && <small className="text-text-muted">{newCoverDimensions}</small>}
                           </>}
                         </div>
@@ -809,12 +913,12 @@ export function TrackTagEditorDrawer({
 
                 {unchangedCount > 0 && <details className="rounded-[8px] border border-border px-3 py-2 text-xs text-text-muted">
                   <summary className="cursor-pointer">{isEnglish ? `${unchangedCount} fields already correct` : `${unchangedCount} campos já estão corretos`}</summary>
-                  <ul className="mb-0 mt-2 grid gap-1 pl-4">{MUSICBRAINZ_COMPARISON_FIELDS.filter(([key]) => musicBrainzSuggestion.before?.[key] === musicBrainzSuggestion.after?.[key]).map(([, label]) => <li key={label}>{label}</li>)}</ul>
+                  <ul className="mb-0 mt-2 grid gap-1 pl-4">{MUSICBRAINZ_COMPARISON_FIELDS.filter(([key]) => effectiveMusicBrainzSuggestion.before?.[key] === effectiveMusicBrainzSuggestion.after?.[key]).map(([, label]) => <li key={label}>{label}</li>)}</ul>
                 </details>}
                 <p className="m-0 text-xs text-text-muted">{isEnglish ? "Nothing has been saved yet. The file name will not change." : "Nada foi gravado ainda. O nome do arquivo não muda."}</p>
 
                 <div className="grid grid-cols-2 gap-2">
-                <Button type="button" variant="secondary" className="min-h-[44px]" onClick={() => { setMusicBrainzSuggestion(null); setMusicBrainzSelected({}); }}>
+                <Button type="button" variant="secondary" className="min-h-[44px]" onClick={() => { setMusicBrainzSuggestion(null); setSelectedMbReleaseId(null); setMusicBrainzSelected({}); }}>
                   {isEnglish ? "Cancel" : "Cancelar"}
                 </Button>
                 <Button
@@ -826,7 +930,7 @@ export function TrackTagEditorDrawer({
                     setSubmitError(null);
                     try {
                       const selectedChanges = musicBrainzChanges.filter(({ key }) => musicBrainzSelected[key]);
-                      const partialPatch = Object.fromEntries(selectedChanges.map(({ key }) => [key, musicBrainzSuggestion.patch![key as keyof TrackTagsPatch]])) as TrackTagsPatch;
+                      const partialPatch = Object.fromEntries(selectedChanges.map(({ key }) => [key, effectiveMusicBrainzSuggestion.patch![key as keyof TrackTagsPatch]])) as TrackTagsPatch;
                       const activityId = await onSaveSingle(single.id, partialPatch);
                       if (partialPatch.title !== undefined) setTitle(partialPatch.title);
                       if (partialPatch.artist !== undefined) setArtist(partialPatch.artist);
