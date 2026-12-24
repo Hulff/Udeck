@@ -1,13 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
 use crate::error::{CoreError, CoreResult};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 const BASE_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -211,10 +211,147 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
         }
     }
 
+    if user_version < 2 {
+        migrate_v2_unify_album_artists(conn)?;
+    }
+
     if user_version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
             .map_err(|e| CoreError::Database(e.to_string()))?;
     }
 
     Ok(created_backup)
+}
+
+pub fn normalize_artist_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn is_mixed_case_name(name: &str) -> bool {
+    let letters: String = name.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.chars().count() < 2 {
+        return false;
+    }
+    letters != letters.to_lowercase() && letters != letters.to_uppercase()
+}
+
+pub fn pick_canonical_artist_name(variants: &[String]) -> String {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for raw in variants {
+        let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        *counts.entry(cleaned).or_insert(0) += 1;
+    }
+    let mut best = String::new();
+    let mut best_count = 0usize;
+    for (name, count) in counts {
+        if count > best_count {
+            best = name;
+            best_count = count;
+        } else if count == best_count {
+            let name_mixed = is_mixed_case_name(&name);
+            let best_mixed = is_mixed_case_name(&best);
+            if (name_mixed && !best_mixed) || (name_mixed == best_mixed && name < best) {
+                best = name;
+            }
+        }
+    }
+    best
+}
+
+fn unify_artist_column(conn: &Connection, column: &str) -> CoreResult<()> {
+    let sql = format!("SELECT id, {column} FROM tracks WHERE TRIM({column}) != ''");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+
+    let mut groups: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for row in rows {
+        let (id, val) = row.map_err(|e| CoreError::Database(e.to_string()))?;
+        let key = normalize_artist_key(&val);
+        if key.is_empty() {
+            continue;
+        }
+        groups.entry(key).or_default().push((id, val));
+    }
+
+    let update_sql = format!("UPDATE tracks SET {column} = ?1 WHERE id = ?2");
+    for (_key, entries) in groups {
+        let variants: Vec<String> = entries.iter().map(|(_, v)| v.clone()).collect();
+        let canonical = pick_canonical_artist_name(&variants);
+        if canonical.is_empty() {
+            continue;
+        }
+        for (id, current) in entries {
+            if current != canonical {
+                conn.execute(&update_sql, params![canonical, id])
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn migrate_v2_unify_album_artists(conn: &Connection) -> CoreResult<()> {
+    unify_artist_column(conn, "album_artist")?;
+    unify_artist_column(conn, "artist")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_migration_unifies_album_artists_by_normalized_key_and_most_frequent_spelling() {
+        let conn = Connection::open_in_memory().expect("open memory db");
+        init_schema(&conn, None).expect("init schema");
+        conn.pragma_update(None, "user_version", 1).expect("reset version");
+
+        for (id, path, aa) in [
+            ("1", "a.m4a", "ABA"),
+            ("2", "b.m4a", "Aba"),
+            ("3", "c.m4a", "Aba"),
+            ("4", "d.m4a", "  aba  "),
+        ] {
+            conn.execute(
+                "INSERT INTO tracks (id, path, title, artist, album, album_artist, created_at)
+                 VALUES (?1, ?2, 'Song', ?3, 'Album', ?3, 1)",
+                params![id, path, aa],
+            )
+            .expect("insert track");
+        }
+
+        init_schema(&conn, None).expect("run v2 migration");
+        let mut stmt = conn
+            .prepare("SELECT album_artist, artist FROM tracks ORDER BY id")
+            .expect("query");
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("rows")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("Aba".to_string(), "Aba".to_string()),
+                ("Aba".to_string(), "Aba".to_string()),
+                ("Aba".to_string(), "Aba".to_string()),
+                ("Aba".to_string(), "Aba".to_string()),
+            ]
+        );
+
+        // Idempotent on second run
+        init_schema(&conn, None).expect("re-run schema");
+    }
 }

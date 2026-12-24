@@ -22,6 +22,7 @@ import {
   getGridFillerSpan,
   getMissingTagFields,
   groupTracksByAlbum,
+  groupTracksByArtist,
 } from "../src/lib/libraryViews";
 
 function makeTrack(overrides: Partial<Track> & { id: string; title: string }): Track {
@@ -848,5 +849,22 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
 
     expect(expandSearchTracksForViewMode(albumTracks, "NoSuchSongXYZ", "albums")).toEqual([]);
     expect(expandSearchTracksForViewMode(albumTracks, "NoSuchSongXYZ", "artists")).toEqual([]);
+  });
+
+  it("unifies album artist and artist variants differing by case or extra spaces using the most frequent spelling", () => {
+    const variants: Track[] = [
+      makeTrack({ id: "v1", title: "One", artist: "ABA", album: "Debut", albumArtist: "ABA", album_artist: "ABA", track_number: 1, trackNumber: 1 }),
+      makeTrack({ id: "v2", title: "Two", artist: "Aba", album: "Debut", albumArtist: "Aba", album_artist: "Aba", track_number: 2, trackNumber: 2 }),
+      makeTrack({ id: "v3", title: "Three", artist: "  Aba  ", album: "Debut", albumArtist: "  Aba  ", album_artist: "  Aba  ", track_number: 3, trackNumber: 3 }),
+      makeTrack({ id: "v4", title: "Four", artist: "aba", album: "Debut", albumArtist: "aba", album_artist: "aba", track_number: 4, trackNumber: 4 }),
+    ];
+
+    const albums = groupTracksByAlbum(variants);
+    expect(albums).toHaveLength(1);
+    expect(albums[0].artist).toBe("Aba");
+
+    const artists = groupTracksByArtist(variants);
+    expect(artists).toHaveLength(1);
+    expect(artists[0].name).toBe("Aba");
   });
 });

@@ -73,6 +73,51 @@ export function stripTopicSuffix(raw: string): string {
   return raw.replace(/\s+-\s+topic$/i, "").trim();
 }
 
+export function normalizeArtistKey(raw: string): string {
+  return stripTopicSuffix(raw)
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleLowerCase();
+}
+
+function isMixedCaseName(name: string): boolean {
+  const letters = name.replace(/[^\p{L}]/gu, "");
+  if (letters.length < 2) return false;
+  return (
+    letters !== letters.toLocaleLowerCase() &&
+    letters !== letters.toLocaleUpperCase()
+  );
+}
+
+export function pickCanonicalArtistName(variants: Iterable<string>): string {
+  const counts = new Map<string, number>();
+  for (const raw of variants) {
+    const cleaned = stripTopicSuffix(raw).replace(/\s+/g, " ").trim();
+    if (!cleaned) continue;
+    counts.set(cleaned, (counts.get(cleaned) ?? 0) + 1);
+  }
+  let best = "";
+  let bestCount = -1;
+  for (const [name, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = name;
+      bestCount = count;
+      continue;
+    }
+    if (count === bestCount) {
+      const nameMixed = isMixedCaseName(name);
+      const bestMixed = isMixedCaseName(best);
+      if (nameMixed && !bestMixed) {
+        best = name;
+      } else if (nameMixed === bestMixed && name.localeCompare(best, "pt-BR") < 0) {
+        best = name;
+      }
+    }
+  }
+  return best;
+}
+
 export interface InvalidAlbumEntry {
   track: Track;
 }
@@ -82,7 +127,7 @@ export function findInvalidAlbumTracks(tracks: Track[]): InvalidAlbumEntry[] {
   for (const track of tracks) {
     const cleanAlbum = stripTopicSuffix((track.album || "").trim());
     if (!cleanAlbum) continue;
-    const key = `${(track.albumArtist || track.album_artist || track.artist || "").normalize("NFC").trim().toLocaleLowerCase()}\u0000${cleanAlbum.normalize("NFC").trim().toLocaleLowerCase()}`;
+    const key = `${normalizeArtistKey(track.albumArtist || track.album_artist || track.artist || "")}\u0000${cleanAlbum.normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase()}`;
     albumCounts.set(key, (albumCounts.get(key) ?? 0) + 1);
   }
 
@@ -90,7 +135,7 @@ export function findInvalidAlbumTracks(tracks: Track[]): InvalidAlbumEntry[] {
   for (const track of tracks) {
     const cleanAlbum = stripTopicSuffix((track.album || "").trim());
     if (!cleanAlbum) continue;
-    const key = `${(track.albumArtist || track.album_artist || track.artist || "").normalize("NFC").trim().toLocaleLowerCase()}\u0000${cleanAlbum.normalize("NFC").trim().toLocaleLowerCase()}`;
+    const key = `${normalizeArtistKey(track.albumArtist || track.album_artist || track.artist || "")}\u0000${cleanAlbum.normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase()}`;
     if ((albumCounts.get(key) ?? 0) === 1) {
       invalid.push({ track });
     }
@@ -125,7 +170,7 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
       noAlbumTracks.push(track);
       continue;
     }
-    const key = `${(rawAlbumArtist || rawArtist).normalize("NFC").trim().toLocaleLowerCase()}\u0000${cleanAlbum.normalize("NFC").trim().toLocaleLowerCase()}`;
+    const key = `${normalizeArtistKey(rawAlbumArtist || rawArtist)}\u0000${cleanAlbum.normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase()}`;
     const existing = groups.get(key);
     if (existing) {
       existing.push(track);
@@ -147,19 +192,27 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
     const title = isNoAlbum ? "Sem álbum" : stripTopicSuffix((first.album || "").trim());
     let artist = "";
     if (!isNoAlbum) {
-      const albumArtists = new Set<string>();
-      const trackArtists = new Set<string>();
+      const albumArtistVariants: string[] = [];
+      const albumArtistKeys = new Set<string>();
+      const trackArtistVariants: string[] = [];
+      const trackArtistKeys = new Set<string>();
       for (const t of sortedTracks) {
         const aa = stripTopicSuffix((t.albumArtist || t.album_artist || "").trim());
         const ta = stripTopicSuffix((t.artist || "").trim());
-        if (aa) albumArtists.add(aa);
-        if (ta) trackArtists.add(ta);
+        if (aa) {
+          albumArtistVariants.push(aa);
+          albumArtistKeys.add(normalizeArtistKey(aa));
+        }
+        if (ta) {
+          trackArtistVariants.push(ta);
+          trackArtistKeys.add(normalizeArtistKey(ta));
+        }
       }
-      if (albumArtists.size === 1) {
-        artist = Array.from(albumArtists)[0];
-      } else if (trackArtists.size === 1) {
-        artist = Array.from(trackArtists)[0];
-      } else if (trackArtists.size > 1 || albumArtists.size > 1) {
+      if (albumArtistKeys.size === 1) {
+        artist = pickCanonicalArtistName(albumArtistVariants);
+      } else if (trackArtistKeys.size === 1) {
+        artist = pickCanonicalArtistName(trackArtistVariants);
+      } else if (trackArtistKeys.size > 1 || albumArtistKeys.size > 1) {
         artist = "Vários artistas";
       } else {
         artist = "Artista desconhecido";
@@ -313,11 +366,11 @@ export function groupTracksByArtist(tracks: Track[]): ArtistGroup[] {
     const cleanArtist = stripTopicSuffix(
       (track.artist || track.albumArtist || track.album_artist || "").trim(),
     );
-    if (!cleanArtist) {
+    const key = normalizeArtistKey(cleanArtist);
+    if (!key) {
       unknownTracks.push(track);
       continue;
     }
-    const key = cleanArtist.toLowerCase();
     const existing = groups.get(key);
     if (existing) {
       existing.push(track);
@@ -350,13 +403,10 @@ export function groupTracksByArtist(tracks: Track[]): ArtistGroup[] {
 
     const displayName = isUnknown
       ? "Artista desconhecido"
-      : stripTopicSuffix(
-          (
-            sortedTracks[0].artist ||
-            sortedTracks[0].albumArtist ||
-            sortedTracks[0].album_artist ||
-            ""
-          ).trim(),
+      : pickCanonicalArtistName(
+          sortedTracks.map(
+            (t) => t.artist || t.albumArtist || t.album_artist || "",
+          ),
         );
 
     return {
