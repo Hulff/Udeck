@@ -276,6 +276,8 @@ pub struct AlbumCandidate {
     pub title: String,
     pub artist: String,
     pub primary_type: String,
+    #[serde(default)]
+    pub secondary_types: Vec<String>,
     pub first_release_date: String,
     pub score: f64,
 }
@@ -421,16 +423,64 @@ impl MusicBrainzClient {
         artist_name: &str,
         limit: usize,
     ) -> CoreResult<Vec<ArtistCandidate>> {
-        let escaped = escape_lucene(artist_name.trim());
-        let url =
-            format!("{MB_BASE_URL}/artist?query=artist:%22{escaped}%22&limit={limit}&fmt=json");
-        let cache_key = format!("mb:artist:{}", normalize_text(artist_name));
-        let json = self.get_json_cached(db, &cache_key, &url).await?;
-        let artists = json
+        let trimmed = artist_name.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let escaped = escape_lucene(trimmed);
+        let q = format!("artist:\"{escaped}\" OR alias:\"{escaped}\"");
+        let url = format!("{}/artist", self.base_url);
+        let limit_str = limit.to_string();
+        let cache_key = format!("mb:artist:v2:{}", normalize_text(trimmed));
+        let json = self
+            .get_json_cached_with_query(
+                db,
+                &cache_key,
+                &url,
+                &[
+                    ("query", q.as_str()),
+                    ("limit", limit_str.as_str()),
+                    ("fmt", "json"),
+                ],
+            )
+            .await?;
+        let mut artists = json
             .get("artists")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+
+        if artists.is_empty() {
+            let fuzzy_tokens: Vec<String> = trimmed
+                .split_whitespace()
+                .filter(|t| t.chars().count() >= 3)
+                .map(|t| format!("{}~", escape_lucene(t)))
+                .collect();
+            if !fuzzy_tokens.is_empty() {
+                let joined = fuzzy_tokens.join(" ");
+                let fuzzy_q = format!("artist:({joined}) OR alias:({joined})");
+                let fuzzy_key = format!("mb:artist:fuzzy:{}", normalize_text(trimmed));
+                if let Ok(fuzzy_json) = self
+                    .get_json_cached_with_query(
+                        db,
+                        &fuzzy_key,
+                        &url,
+                        &[
+                            ("query", fuzzy_q.as_str()),
+                            ("limit", limit_str.as_str()),
+                            ("fmt", "json"),
+                        ],
+                    )
+                    .await
+                {
+                    artists = fuzzy_json
+                        .get("artists")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            }
+        }
 
         Ok(artists
             .into_iter()
@@ -449,6 +499,162 @@ impl MusicBrainzClient {
             .collect())
     }
 
+    fn parse_album_candidate(rg: &Value, album_query: &str, fallback_artist: &str) -> Option<AlbumCandidate> {
+        let title = rg.get("title")?.as_str()?.to_string();
+        let artist_credit = rg
+            .get("artist-credit")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|first| first.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or(fallback_artist)
+            .to_string();
+        let secondary_types = rg
+            .get("secondary-types")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let score = if album_query.trim().is_empty() {
+            100.0
+        } else {
+            title_similarity(album_query, &title)
+        };
+        Some(AlbumCandidate {
+            release_group_id: rg.get("id")?.as_str()?.to_string(),
+            score,
+            title,
+            artist: artist_credit,
+            primary_type: rg
+                .get("primary-type")
+                .and_then(Value::as_str)
+                .unwrap_or("Album")
+                .to_string(),
+            secondary_types,
+            first_release_date: rg
+                .get("first-release-date")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+    }
+
+    fn rank_album_candidates(
+        candidates: &mut Vec<AlbumCandidate>,
+        album_query: &str,
+        artist_query: Option<&str>,
+    ) {
+        let norm_album = normalize_text(album_query);
+        let norm_artist = artist_query.map(normalize_text).unwrap_or_default();
+        candidates.sort_by(|a, b| {
+            let key = |c: &AlbumCandidate| {
+                let c_title = normalize_text(&c.title);
+                let exact_title = u8::from(!norm_album.is_empty() && c_title == norm_album);
+                let c_artist = normalize_text(&c.artist);
+                let exact_artist = if norm_artist.is_empty() {
+                    0u8
+                } else if c_artist == norm_artist {
+                    2
+                } else if c_artist.contains(&norm_artist) || norm_artist.contains(&c_artist) {
+                    1
+                } else {
+                    0
+                };
+                let is_secondary = c.secondary_types.iter().any(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "live" | "compilation" | "remix" | "dj-mix" | "mixtape/street"
+                    )
+                });
+                let studio_rank = u8::from(!is_secondary);
+                let primary_rank = match c.primary_type.to_ascii_lowercase().as_str() {
+                    "album" => 3u8,
+                    "ep" => 2,
+                    "single" => 1,
+                    _ => 0,
+                };
+                let score_int = (c.score * 10.0).round() as i64;
+                (
+                    exact_title,
+                    exact_artist,
+                    studio_rank,
+                    primary_rank,
+                    score_int,
+                    c.first_release_date.clone(),
+                )
+            };
+            key(b).cmp(&key(a))
+        });
+    }
+
+    async fn search_artist_release_groups(
+        &self,
+        db: Option<&Database>,
+        album_query: &str,
+        artist_query: &str,
+    ) -> CoreResult<Vec<AlbumCandidate>> {
+        let artists = self.search_artists(db, artist_query, 5).await?;
+        if artists.is_empty() {
+            return Ok(Vec::new());
+        }
+        let norm_target = normalize_text(artist_query);
+        let mut matched_artists: Vec<&ArtistCandidate> = artists
+            .iter()
+            .filter(|a| {
+                let norm_name = normalize_text(&a.name);
+                norm_name == norm_target
+                    || a.score >= 85
+                    || normalized_levenshtein(&norm_target, &norm_name) >= 0.85
+            })
+            .take(2)
+            .collect();
+        if matched_artists.is_empty() {
+            matched_artists.push(&artists[0]);
+        }
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for art in matched_artists {
+            let url = format!("{}/release-group", self.base_url);
+            let cache_key = format!("mb:artist_rgs:{}", art.id);
+            let json = match self
+                .get_json_cached_with_query(
+                    db,
+                    &cache_key,
+                    &url,
+                    &[
+                        ("artist", art.id.as_str()),
+                        ("limit", "100"),
+                        ("fmt", "json"),
+                    ],
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let rgs = json
+                .get("release-groups")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for rg in &rgs {
+                if let Some(cand) = Self::parse_album_candidate(rg, album_query, &art.name) {
+                    let keep = album_query.trim().is_empty() || cand.score >= 60.0;
+                    if keep && seen.insert(cand.release_group_id.clone()) {
+                        out.push(cand);
+                    }
+                }
+            }
+        }
+        Self::rank_album_candidates(&mut out, album_query, Some(artist_query));
+        Ok(out)
+    }
+
     pub async fn search_albums(
         &self,
         db: Option<&Database>,
@@ -458,14 +664,27 @@ impl MusicBrainzClient {
     ) -> CoreResult<Vec<AlbumCandidate>> {
         let trimmed_album = album_query.trim();
         let trimmed_artist = artist.map(str::trim).filter(|s| !s.is_empty());
+
+        if let Some(art) = trimmed_artist {
+            if let Ok(mut artist_hits) = self
+                .search_artist_release_groups(db, trimmed_album, art)
+                .await
+            {
+                if !artist_hits.is_empty() {
+                    artist_hits.truncate(limit);
+                    return Ok(artist_hits);
+                }
+            }
+        }
+
         let mut q = format!("releasegroup:\"{}\"", escape_lucene(trimmed_album));
         if let Some(art) = trimmed_artist {
             q.push_str(&format!(" AND artist:\"{}\"", escape_lucene(art)));
         }
-        let limit_str = limit.to_string();
-        let base_url = format!("{MB_BASE_URL}/release-group");
+        let limit_str = limit.max(20).to_string();
+        let base_url = format!("{}/release-group", self.base_url);
         let cache_key = format!(
-            "mb:rg:v2:{}:{}",
+            "mb:rg:v3:{}:{}",
             normalize_text(trimmed_album),
             normalize_text(trimmed_artist.unwrap_or(""))
         );
@@ -481,80 +700,19 @@ impl MusicBrainzClient {
                 ],
             )
             .await?;
-        let mut rgs = json
+        let rgs = json
             .get("release-groups")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
 
-        if rgs.len() < limit.min(5) && trimmed_artist.is_some() && !trimmed_album.is_empty() {
-            let fallback_q = format!("releasegroup:\"{}\"", escape_lucene(trimmed_album));
-            let fallback_key = format!("mb:rg:v2:album:{}", normalize_text(trimmed_album));
-            if let Ok(fallback_json) = self
-                .get_json_cached_with_query(
-                    db,
-                    &fallback_key,
-                    &base_url,
-                    &[
-                        ("query", fallback_q.as_str()),
-                        ("limit", limit_str.as_str()),
-                        ("fmt", "json"),
-                    ],
-                )
-                .await
-            {
-                let extra = fallback_json
-                    .get("release-groups")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut seen: std::collections::HashSet<String> = rgs
-                    .iter()
-                    .filter_map(|rg| rg.get("id").and_then(Value::as_str).map(String::from))
-                    .collect();
-                for rg in extra {
-                    if rgs.len() >= limit {
-                        break;
-                    }
-                    if let Some(id) = rg.get("id").and_then(Value::as_str) {
-                        if seen.insert(id.to_string()) {
-                            rgs.push(rg);
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(rgs
-            .into_iter()
-            .filter_map(|rg| {
-                let title = rg.get("title")?.as_str()?.to_string();
-                let artist_credit = rg
-                    .get("artist-credit")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|first| first.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                Some(AlbumCandidate {
-                    release_group_id: rg.get("id")?.as_str()?.to_string(),
-                    score: title_similarity(album_query, &title),
-                    title,
-                    artist: artist_credit,
-                    primary_type: rg
-                        .get("primary-type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Album")
-                        .to_string(),
-                    first_release_date: rg
-                        .get("first-release-date")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                })
-            })
-            .collect())
+        let mut candidates: Vec<AlbumCandidate> = rgs
+            .iter()
+            .filter_map(|rg| Self::parse_album_candidate(rg, album_query, ""))
+            .collect();
+        Self::rank_album_candidates(&mut candidates, album_query, trimmed_artist);
+        candidates.truncate(limit);
+        Ok(candidates)
     }
 
     pub async fn get_album_tracks(
@@ -662,34 +820,8 @@ impl MusicBrainzClient {
             .unwrap_or_default();
 
         let mut items: Vec<AlbumCandidate> = rgs
-            .into_iter()
-            .filter_map(|rg| {
-                let title = rg.get("title")?.as_str()?.to_string();
-                let artist_credit = rg
-                    .get("artist-credit")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|first| first.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                Some(AlbumCandidate {
-                    release_group_id: rg.get("id")?.as_str()?.to_string(),
-                    score: 100.0,
-                    title,
-                    artist: artist_credit,
-                    primary_type: rg
-                        .get("primary-type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Album")
-                        .to_string(),
-                    first_release_date: rg
-                        .get("first-release-date")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                })
-            })
+            .iter()
+            .filter_map(|rg| Self::parse_album_candidate(rg, "", ""))
             .collect();
         items.sort_by(|a, b| b.first_release_date.cmp(&a.first_release_date));
         items.truncate(limit);
@@ -1860,5 +1992,25 @@ mod tests {
         assert!(comp_out["selectedReleaseId"].is_null());
         assert_eq!(comp_out["patch"]["album"], "");
         assert_eq!(comp_out["releaseOptions"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn search_albums_am_arctic_monkeys_ranks_studio_album_first() {
+        let artist_resp = r#"{"artists":[{"id":"art-arctic","name":"Arctic Monkeys","disambiguation":"","score":100}]}"#;
+        let discography_resp = r#"{"release-groups":[
+            {"id":"rg-live","title":"Live at the Royal Albert Hall","primary-type":"Album","secondary-types":["Live"],"first-release-date":"2020-12-04","artist-credit":[{"name":"Arctic Monkeys"}]},
+            {"id":"rg-single","title":"R U Mine?","primary-type":"Single","secondary-types":[],"first-release-date":"2012-02-27","artist-credit":[{"name":"Arctic Monkeys"}]},
+            {"id":"rg-am","title":"AM","primary-type":"Album","secondary-types":[],"first-release-date":"2013-09-09","artist-credit":[{"name":"Arctic Monkeys"}]}
+        ]}"#;
+        let (base_url, _hits) = spawn_mock_mb_server(vec![artist_resp, discography_resp]).await;
+        let client = MusicBrainzClient::with_base_url_for_test(base_url);
+        let results = client
+            .search_albums(None, "AM", Some("Arctic Monkeys"), 8)
+            .await
+            .expect("search_albums");
+        assert!(!results.is_empty(), "expected AM to be found");
+        assert_eq!(results[0].release_group_id, "rg-am");
+        assert_eq!(results[0].title, "AM");
+        assert_eq!(results[0].artist, "Arctic Monkeys");
     }
 }
