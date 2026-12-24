@@ -31,6 +31,7 @@ interface AlbumPlanCardProps {
   onClearAll: () => void;
   onApplyTextEdit: (command: string) => Promise<void>;
   onYoutubeFallback?: (query: string) => void;
+  onRetryFailedTracks?: (positions: number[]) => void;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -66,6 +67,7 @@ export function AlbumPlanCard({
   onClearAll,
   onApplyTextEdit,
   onYoutubeFallback,
+  onRetryFailedTracks,
   onConfirm,
   onClose,
 }: AlbumPlanCardProps) {
@@ -88,6 +90,9 @@ export function AlbumPlanCard({
 
   const selectedSet = new Set(selectedPositions);
   const selectedTracks = plan.tracks.filter((t) => selectedSet.has(t.position));
+  const failedPositions = plan.tracks
+    .filter((t) => t.match_status === "error" || t.match_status === "not_found")
+    .map((t) => t.position);
   const selectedDurationMs = selectedTracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0);
   const totalMinutes = Math.max(1, Math.round(selectedDurationMs / 60000));
   const coverUrl = plan.release_id && !coverFailed ? `https://coverartarchive.org/release/${encodeURIComponent(plan.release_id)}/front-250` : null;
@@ -321,6 +326,17 @@ export function AlbumPlanCard({
             >
               Limpar
             </button>
+            {failedPositions.length > 0 && onRetryFailedTracks && (
+              <button
+                type="button"
+                data-testid="album-plan-retry-failed"
+                className="mini-chip glass-control min-h-[44px] border-warning/40 text-warning"
+                onClick={() => onRetryFailedTracks(failedPositions)}
+                disabled={busy}
+              >
+                Tentar novamente ({failedPositions.length})
+              </button>
+            )}
           </div>
           <span className="text-[12px] text-text-muted tabular-nums">
             {selectedTracks.length} de {plan.total_count} {plan.total_count === 1 ? "faixa" : "faixas"} · {selectedDurationMs > 0 ? `${totalMinutes} min` : "duração indefinida"}
@@ -363,6 +379,11 @@ export function AlbumPlanCard({
                     </span>
                   )}
                   {tr.is_bonus && <Badge variant="warning">Faixa bônus</Badge>}
+                  {(tr.match_status === "error" || tr.match_status === "not_found") && (
+                    <Badge variant="warning" title={tr.search_error ?? undefined}>
+                      {tr.match_status === "error" ? "Falha na busca" : "Não encontrada"}
+                    </Badge>
+                  )}
                 </div>
                 <span className="text-[12px] text-text-muted tabular-nums text-right">
                   {formatMs(tr.duration_ms)}

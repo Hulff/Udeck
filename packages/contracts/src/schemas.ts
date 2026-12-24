@@ -490,6 +490,8 @@ export const AlbumTrackItemSchema = z.object({
   year: z.number().int().nullable().optional(),
   release_date: z.string().nullable().optional(),
   date_precision: z.string().optional(),
+  match_status: z.enum(["found", "not_found", "error"]).optional(),
+  search_error: z.string().nullable().optional(),
 });
 export type AlbumTrackItem = z.infer<typeof AlbumTrackItemSchema>;
 
@@ -593,6 +595,7 @@ export const AlbumPlanResponseSchema = z.object({
   tracks: z.array(AlbumPlannedTrackSchema),
   selected_count: z.number().int(),
   total_count: z.number().int(),
+  failed_count: z.number().int().optional(),
   selected_duration_ms: z.number(),
 });
 export type AlbumPlanResponse = z.infer<typeof AlbumPlanResponseSchema>;

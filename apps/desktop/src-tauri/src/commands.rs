@@ -2096,12 +2096,58 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
         )) || existing_titles.contains(&normalize_album_match_key(&track.title));
 
         join_set.spawn(async move {
-            let _permit = permit_sem.acquire().await.map_err(|e| e.to_string())?;
+            let requested = (if let Some((a, b)) = range {
+                track.position >= a.min(b) && track.position <= a.max(b)
+            } else if let Some(inc) = include.as_ref() {
+                inc.contains(&track.position)
+            } else {
+                true
+            }) && !exclude.as_ref().is_some_and(|exc| exc.contains(&track.position));
+
+            let _permit = match permit_sem.acquire().await {
+                Ok(p) => p,
+                Err(e) => {
+                    return (
+                        idx,
+                        serde_json::json!({
+                            "position": track.position, "track_number": track.position, "disc": 1,
+                            "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
+                            "recording_id": track.recording_id,
+                            "in_library": in_library,
+                            "selected": false,
+                            "match_status": "error",
+                            "search_error": e.to_string(),
+                            "chosen": null,
+                            "alternatives": [],
+                        }),
+                    );
+                }
+            };
             let query = format!("{} {}", track.artist, track.title).trim().to_string();
             let candidates = match downloader.search(&query, 8).await {
                 Ok(c) => c,
-                Err(e) if e.to_string().to_uppercase().contains("AUTH") || e.to_string().contains("Sign in") => return Err("YOUTUBE_AUTH_REQUIRED".to_string()),
-                Err(e) => return Err(e.to_string()),
+                Err(e) => {
+                    let msg = e.to_string();
+                    let err_label = if msg.to_uppercase().contains("AUTH") || msg.contains("Sign in") {
+                        "YOUTUBE_AUTH_REQUIRED".to_string()
+                    } else {
+                        msg
+                    };
+                    return (
+                        idx,
+                        serde_json::json!({
+                            "position": track.position, "track_number": track.position, "disc": 1,
+                            "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
+                            "recording_id": track.recording_id,
+                            "in_library": in_library,
+                            "selected": false,
+                            "match_status": "error",
+                            "search_error": err_label,
+                            "chosen": null,
+                            "alternatives": [],
+                        }),
+                    );
+                }
             };
             let mut ranked = candidates.into_iter().map(|c| {
                 let title_score = udeck_core::albums::title_similarity(&track.title, &c.title);
@@ -2116,40 +2162,225 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
             }).collect::<Vec<_>>();
             ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
             let best = ranked.first().filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
-            let requested = (if let Some((a, b)) = range {
-                track.position >= a.min(b) && track.position <= a.max(b)
-            } else if let Some(inc) = include.as_ref() {
-                inc.contains(&track.position)
-            } else { true }) && !exclude.as_ref().is_some_and(|exc| exc.contains(&track.position));
-            Ok::<(usize, Value), String>((idx, serde_json::json!({
+            (idx, serde_json::json!({
                 "position": track.position, "track_number": track.position, "disc": 1,
                 "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
                 "recording_id": track.recording_id,
                 "in_library": in_library,
                 "selected": best.is_some() && requested && !in_library,
                 "match_status": if best.is_some() { "found" } else { "not_found" },
+                "search_error": null,
                 "chosen": best.map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})),
                 "alternatives": ranked.iter().skip(usize::from(best.is_some())).take(5).map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})).collect::<Vec<_>>(),
-            })))
+            }))
         });
     }
 
     let mut indexed = Vec::new();
     while let Some(joined) = join_set.join_next().await {
-        let item = joined.map_err(|e| e.to_string())??;
-        indexed.push(item);
+        if let Ok(item) = joined {
+            indexed.push(item);
+        }
     }
     indexed.sort_by_key(|(idx, _)| *idx);
     let tracks: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
+
+    if !tracks.is_empty()
+        && tracks
+            .iter()
+            .all(|t| t["search_error"].as_str() == Some("YOUTUBE_AUTH_REQUIRED"))
+    {
+        return Err("YOUTUBE_AUTH_REQUIRED".into());
+    }
 
     let now = chrono::Utc::now().timestamp();
     let expires_at = now + 1800;
     let plan_id = Uuid::new_v4().simple().to_string();
     let selected_count = tracks.iter().filter(|t| t["selected"] == true).count();
+    let failed_count = tracks
+        .iter()
+        .filter(|t| matches!(t["match_status"].as_str(), Some("error") | Some("not_found")))
+        .count();
     let selected_duration_ms: i64 = tracks.iter().filter(|t| t["selected"] == true).filter_map(|t| t["duration_ms"].as_i64()).sum();
-    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":inferred_year,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"selected_duration_ms":selected_duration_ms});
+    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":inferred_year,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"failed_count":failed_count,"selected_duration_ms":selected_duration_ms});
     state.db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
     Ok(response)
+}
+
+#[tauri::command]
+pub async fn retry_album_plan_tracks(
+    state: State<'_, CoreState>,
+    plan_id: String,
+    positions: Option<Vec<usize>>,
+) -> Result<Value, String> {
+    use udeck_core::db::PlanConfirmationRecord;
+
+    let pid = plan_id.trim();
+    if pid.is_empty() {
+        return Err("PLAN_EXPIRED".into());
+    }
+    let plan = state
+        .db
+        .get_plan(pid, "album")
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "PLAN_EXPIRED".to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    if plan.expires_at < now {
+        return Err("PLAN_EXPIRED".into());
+    }
+
+    let mut payload: Value = serde_json::from_str(&plan.payload_json).map_err(|e| e.to_string())?;
+    let allow_live = payload["allow_live"].as_bool().unwrap_or(false);
+    let mut tracks = payload["tracks"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "Plano inválido".to_string())?;
+
+    let target_positions: std::collections::HashSet<usize> = match positions {
+        Some(pos) if !pos.is_empty() => pos.into_iter().collect(),
+        _ => tracks
+            .iter()
+            .filter(|t| matches!(t["match_status"].as_str(), Some("error") | Some("not_found")))
+            .filter_map(|t| t["position"].as_u64().map(|p| p as usize))
+            .collect(),
+    };
+
+    if !target_positions.is_empty() {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (idx, tr) in tracks.iter().enumerate() {
+            let pos = tr["position"].as_u64().unwrap_or(0) as usize;
+            if !target_positions.contains(&pos) {
+                continue;
+            }
+            let title = tr["title"].as_str().unwrap_or("").to_string();
+            let artist = tr["artist"].as_str().unwrap_or("").to_string();
+            let duration_sec = tr["duration_ms"].as_i64().map(|ms| ms / 1000);
+            let in_library = tr["in_library"].as_bool().unwrap_or(false);
+            let mut updated_tr = tr.clone();
+            let permit_sem = sem.clone();
+            let downloader = state.downloader.clone();
+
+            join_set.spawn(async move {
+                let Ok(_permit) = permit_sem.acquire().await else {
+                    return (idx, updated_tr);
+                };
+                let query = format!("{artist} {title}").trim().to_string();
+                let candidates = match downloader.search(&query, 8).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        updated_tr["match_status"] = Value::String("error".into());
+                        updated_tr["search_error"] = Value::String(e.to_string());
+                        updated_tr["selected"] = Value::Bool(false);
+                        return (idx, updated_tr);
+                    }
+                };
+                let mut ranked = candidates
+                    .into_iter()
+                    .map(|c| {
+                        let title_score = udeck_core::albums::title_similarity(&title, &c.title);
+                        let artist_score = udeck_core::albums::title_similarity(&artist, &c.artist);
+                        let duration_delta = duration_sec
+                            .zip(c.duration_sec.map(i64::from))
+                            .map(|(a, b)| (a - b).abs());
+                        let mut score = title_score * 0.65 + artist_score * 0.35;
+                        if c.title.to_lowercase().contains("official")
+                            || c.title.to_lowercase().contains("topic")
+                        {
+                            score += 8.0;
+                        }
+                        let lower = c.title.to_lowercase();
+                        if !title.to_lowercase().contains("live")
+                            && !allow_live
+                            && ["live", "cover", "remix", "lyrics", "lyric", "karaoke"]
+                                .iter()
+                                .any(|x| lower.contains(x))
+                        {
+                            score -= 30.0;
+                        }
+                        if duration_delta.is_some_and(|d| d > 3) {
+                            score -= (duration_delta.unwrap_or(0) as f64 * 3.0).min(35.0);
+                        }
+                        (c, score, duration_delta)
+                    })
+                    .collect::<Vec<_>>();
+                ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let best = ranked
+                    .first()
+                    .filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
+                updated_tr["selected"] = Value::Bool(best.is_some() && !in_library);
+                updated_tr["match_status"] =
+                    Value::String(if best.is_some() { "found" } else { "not_found" }.into());
+                updated_tr["search_error"] = Value::Null;
+                updated_tr["chosen"] = best
+                    .map(|(c, score, _)| {
+                        serde_json::json!({
+                            "candidate_id": c.candidate_id,
+                            "title": c.title,
+                            "artist": c.artist,
+                            "duration_sec": c.duration_sec,
+                            "score": score,
+                        })
+                    })
+                    .unwrap_or(Value::Null);
+                updated_tr["alternatives"] = Value::Array(
+                    ranked
+                        .iter()
+                        .skip(usize::from(best.is_some()))
+                        .take(5)
+                        .map(|(c, score, _)| {
+                            serde_json::json!({
+                                "candidate_id": c.candidate_id,
+                                "title": c.title,
+                                "artist": c.artist,
+                                "duration_sec": c.duration_sec,
+                                "score": score,
+                            })
+                        })
+                        .collect(),
+                );
+                (idx, updated_tr)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((idx, updated_tr)) = joined {
+                if let Some(slot) = tracks.get_mut(idx) {
+                    *slot = updated_tr;
+                }
+            }
+        }
+    }
+
+    let selected_count = tracks.iter().filter(|t| t["selected"] == true).count();
+    let failed_count = tracks
+        .iter()
+        .filter(|t| matches!(t["match_status"].as_str(), Some("error") | Some("not_found")))
+        .count();
+    let selected_duration_ms: i64 = tracks
+        .iter()
+        .filter(|t| t["selected"] == true)
+        .filter_map(|t| t["duration_ms"].as_i64())
+        .sum();
+    payload["tracks"] = Value::Array(tracks);
+    payload["selected_count"] = serde_json::json!(selected_count);
+    payload["failed_count"] = serde_json::json!(failed_count);
+    payload["selected_duration_ms"] = serde_json::json!(selected_duration_ms);
+
+    state
+        .db
+        .insert_plan(&PlanConfirmationRecord {
+            plan_id: pid.to_string(),
+            kind: "album".into(),
+            payload_json: payload.to_string(),
+            created_at: plan.created_at,
+            expires_at: plan.expires_at,
+            consumed: plan.consumed,
+        })
+        .map_err(|e| e.to_string())?;
+
+    Ok(payload)
 }
 
 #[derive(Deserialize)]

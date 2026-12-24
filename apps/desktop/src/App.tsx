@@ -7813,6 +7813,39 @@ export function App({
                 : null,
             );
           }}
+          onRetryFailedTracks={
+            engine.retryAlbumPlanTracks
+              ? (positions) => {
+                  const currentPlanId = albumPlan.plan.plan_id;
+                  setBusy(true);
+                  void engine
+                    .retryAlbumPlanTracks!(currentPlanId, positions)
+                    .then((updatedPlan) => {
+                      setAlbumPlan((current) => {
+                        if (!current || current.plan.plan_id !== currentPlanId) return current;
+                        const retriedSet = new Set(positions);
+                        const keptSelected = new Set(current.selectedPositions);
+                        for (const t of updatedPlan.tracks) {
+                          if (retriedSet.has(t.position) && t.selected !== false && t.match_status !== "error" && t.match_status !== "not_found" && !t.in_library) {
+                            keptSelected.add(t.position);
+                          }
+                        }
+                        return {
+                          ...current,
+                          plan: updatedPlan,
+                          selectedPositions: [...keptSelected].sort((a, b) => a - b),
+                        };
+                      });
+                    })
+                    .catch((error) => {
+                      reportFailure("Não foi possível tentar novamente as faixas com falha", error);
+                    })
+                    .finally(() => {
+                      setBusy(false);
+                    });
+                }
+              : undefined
+          }
           onApplyTextEdit={async (command) => {
             const proposal = await engine.parseIntent({
               text: command,

@@ -681,6 +681,13 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return tauriInvoke<AlbumPlanResponse>("plan_album", { input });
     },
 
+    async retryAlbumPlanTracks(planId: string, positions?: number[]): Promise<AlbumPlanResponse> {
+      return tauriInvoke<AlbumPlanResponse>("retry_album_plan_tracks", {
+        planId,
+        positions: positions ?? null,
+      });
+    },
+
     async confirmAlbum(input): Promise<AlbumConfirmResponse> {
       return tauriInvoke<AlbumConfirmResponse>("confirm_album", { input });
     },

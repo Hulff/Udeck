@@ -201,6 +201,7 @@ pub fn run() {
             commands::artists_search,
             commands::album_tracks,
             commands::plan_album,
+            commands::retry_album_plan_tracks,
             commands::confirm_album,
             commands::artist_latest,
             commands::suggest_musicbrainz_metadata,

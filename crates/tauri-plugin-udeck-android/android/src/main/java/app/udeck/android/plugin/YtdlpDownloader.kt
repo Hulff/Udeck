@@ -47,9 +47,6 @@ class YtdlpDownloader(private val context: Context) {
     private var ytdlpInitialized = false
     @Volatile
     private var initialized = false
-    @Volatile
-    private var activeSearchProcessId: String? = null
-    private val searchLock = Any()
 
     fun initYoutubeDL() {
         if (ytdlpInitialized) return
@@ -275,13 +272,6 @@ class YtdlpDownloader(private val context: Context) {
     fun search(query: String, limit: Int): List<YtdlpCandidate> {
         initYoutubeDL()
         val processId = "udeck_search_${UUID.randomUUID()}"
-        synchronized(searchLock) {
-            activeSearchProcessId?.let { prev ->
-                android.util.Log.d("UdeckYtdlp", "Cancelling previous search $prev")
-                runCatching { YoutubeDL.getInstance().destroyProcessById(prev) }
-            }
-            activeSearchProcessId = processId
-        }
         val capped = limit.coerceIn(1, 10)
         val extractorClient = "default"
         val cliArgs = listOf(
@@ -307,12 +297,6 @@ class YtdlpDownloader(private val context: Context) {
             android.util.Log.e("UdeckYtdlp", "Search error id=$processId", err)
             UdeckDebugLog.e(context, "ytdlp.search exception id=$processId ms=$ms", err)
             throw err
-        } finally {
-            synchronized(searchLock) {
-                if (activeSearchProcessId == processId) {
-                    activeSearchProcessId = null
-                }
-            }
         }
         val searchMs = SystemClock.elapsedRealtime() - searchStartMs
         android.util.Log.d("UdeckYtdlp", "Search end id=$processId exit=${response.exitCode}")

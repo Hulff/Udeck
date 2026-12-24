@@ -132,6 +132,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   searchArtists(q: string, refresh?: boolean, signal?: AbortSignal): Promise<ArtistSearchResponse>;
   getArtistLatest(artistId: string, count?: number, kind?: "release" | "tracks" | "albums", includeLive?: boolean, refresh?: boolean, signal?: AbortSignal): Promise<ArtistLatestResponse>;
   planAlbum(input: AlbumPlanRequest): Promise<AlbumPlanResponse>;
+  retryAlbumPlanTracks?(planId: string, positions?: number[]): Promise<AlbumPlanResponse>;
   confirmAlbum(input: { plan_id: string; selected_positions?: number[]; audio_format?: DownloadFormat; chat_id?: string | null }): Promise<AlbumConfirmResponse>;
   planTrackBatch?: UdeckEngine["planTrackBatch"];
   confirmTrackBatch?: UdeckEngine["confirmTrackBatch"];
