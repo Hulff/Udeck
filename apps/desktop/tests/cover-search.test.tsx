@@ -101,7 +101,14 @@ describe("CoverSearchPanel", () => {
       expect(tauriInvoke).toHaveBeenCalledWith("search_cover_candidates", {
         album: "Bluesman",
         artist: "Baco Exu do Blues",
-        sources: undefined,
+        track: null,
+        sources: ["itunes", "deezer"],
+      });
+      expect(tauriInvoke).toHaveBeenCalledWith("search_cover_candidates", {
+        album: "Bluesman",
+        artist: "Baco Exu do Blues",
+        track: null,
+        sources: ["coverartarchive"],
       });
     });
 
@@ -128,6 +135,7 @@ describe("CoverSearchPanel", () => {
         album: "Bluesman",
         sourceUrl: "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
         embedInFiles: false,
+        singleTrackOnly: false,
       });
     });
     expect(onApplied).toHaveBeenCalled();
@@ -142,6 +150,7 @@ describe("CoverSearchPanel", () => {
         album: "Bluesman",
         sourceUrl: "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
         embedInFiles: true,
+        singleTrackOnly: false,
       });
     });
 
@@ -151,6 +160,7 @@ describe("CoverSearchPanel", () => {
       expect(tauriInvoke).toHaveBeenCalledWith("search_cover_candidates", {
         album: "Bluesman",
         artist: "Baco Exu do Blues",
+        track: null,
         sources: ["itunes"],
       });
     });

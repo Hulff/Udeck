@@ -321,7 +321,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
 
     // Select all 6 filtered tracks
     fireEvent.click(screen.getByLabelText("Selecionar todas as filtradas"));
-    expect(await screen.findByText("6 selecionadas")).toBeInTheDocument();
+    expect(await screen.findByText("6 de 6 selecionadas")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Editar tags" }));
     const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
@@ -521,7 +521,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     expect(rows).toHaveLength(3);
     fireEvent.keyDown(rows[0], { key: " " });
     expect(rows[0]).toHaveClass("selected");
-    expect(screen.getByText("1 selecionadas")).toBeInTheDocument();
+    expect(screen.getByText("1 de 3 selecionadas")).toBeInTheDocument();
 
     // Enter opens edit drawer on focused row
     fireEvent.keyDown(rows[0], { key: "Enter" });
