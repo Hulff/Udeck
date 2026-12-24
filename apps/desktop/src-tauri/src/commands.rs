@@ -2044,6 +2044,19 @@ pub async fn album_tracks(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn album_tracks_detailed(
+    state: State<'_, CoreState>,
+    release_group_id: String,
+    release_id: Option<String>,
+) -> Result<udeck_core::albums::AlbumTracksOutcome, String> {
+    state
+        .musicbrainz
+        .get_album_tracks_detailed(Some(&state.db), &release_group_id, release_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[derive(Deserialize)]
 pub struct AlbumPlanInput {
     pub release_group_id: Option<String>,

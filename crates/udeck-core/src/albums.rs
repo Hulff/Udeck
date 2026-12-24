@@ -280,6 +280,35 @@ pub struct AlbumCandidate {
     pub secondary_types: Vec<String>,
     pub first_release_date: String,
     pub score: f64,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumEditionInfo {
+    pub release_id: String,
+    pub title: String,
+    pub date: String,
+    pub country: String,
+    pub status: String,
+    pub disambiguation: String,
+    pub track_count: usize,
+    pub is_standard: bool,
+    pub score: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumTracksOutcome {
+    pub release_group_id: String,
+    pub release_id: String,
+    pub title: String,
+    pub artist: String,
+    pub year: Option<i64>,
+    pub primary_type: String,
+    pub secondary_types: Vec<String>,
+    pub editions: Vec<AlbumEditionInfo>,
+    pub tracks: Vec<AlbumTrackItem>,
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -539,8 +568,12 @@ impl MusicBrainzClient {
         } else {
             title_similarity(album_query, &title)
         };
+        let rg_id = rg.get("id")?.as_str()?.to_string();
         Some(AlbumCandidate {
-            release_group_id: rg.get("id")?.as_str()?.to_string(),
+            cover_url: Some(format!(
+                "https://coverartarchive.org/release-group/{rg_id}/front-250"
+            )),
+            release_group_id: rg_id,
             score,
             title,
             artist: artist_credit,
@@ -848,86 +881,267 @@ impl MusicBrainzClient {
         Ok(outcome.candidates)
     }
 
-    pub async fn get_album_tracks(
+    fn classify_edition(rel: &Value) -> Option<(AlbumEditionInfo, Vec<AlbumTrackItem>, String, String)> {
+        let release_id = rel.get("id").and_then(Value::as_str)?.trim().to_string();
+        if release_id.is_empty() {
+            return None;
+        }
+        let title = rel
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let disambiguation = rel
+            .get("disambiguation")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let status = rel
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let date = rel
+            .get("date")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let country = rel
+            .get("country")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let artist_credit = rel
+            .get("artist-credit")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|first| first.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        let mut tracks: Vec<AlbumTrackItem> = Vec::new();
+        let media = rel
+            .get("media")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for medium in media {
+            let raw_tracks = medium
+                .get("tracks")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for (idx, tr) in raw_tracks.iter().enumerate() {
+                let tr_title = tr
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if tr_title.is_empty() {
+                    continue;
+                }
+                let pos = tracks.len() + 1;
+                let _raw_pos = tr
+                    .get("position")
+                    .and_then(Value::as_u64)
+                    .map(|p| p as usize)
+                    .unwrap_or(idx + 1);
+                let artist = tr
+                    .get("artist-credit")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|first| first.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&artist_credit)
+                    .to_string();
+                let duration_sec = tr
+                    .get("length")
+                    .and_then(Value::as_u64)
+                    .map(|ms| (ms / 1000) as i64);
+                let recording_id = tr
+                    .get("recording")
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                tracks.push(AlbumTrackItem {
+                    position: pos,
+                    title: tr_title,
+                    artist,
+                    duration_sec,
+                    recording_id,
+                });
+            }
+        }
+
+        let hay = format!("{title} {disambiguation}").to_ascii_lowercase();
+        let is_standard = ![
+            "deluxe",
+            "expanded",
+            "special",
+            "bonus",
+            "remaster",
+            "anniversary",
+            "limited",
+            "japanese",
+            "collector",
+        ]
+        .iter()
+        .any(|m| hay.contains(m));
+
+        let mut score = 0i32;
+        if status.eq_ignore_ascii_case("official") {
+            score += 100;
+        }
+        if is_standard {
+            score += 40;
+        }
+        if !status.eq_ignore_ascii_case("bootleg") && !status.eq_ignore_ascii_case("pseudo-release")
+        {
+            score += 10;
+        }
+        if !date.is_empty() {
+            score += 5;
+        }
+        let tc = tracks.len() as i32;
+        score += if is_standard { tc.min(30) } else { tc.min(10) };
+
+        let info = AlbumEditionInfo {
+            release_id,
+            title,
+            date,
+            country,
+            status,
+            disambiguation,
+            track_count: tracks.len(),
+            is_standard,
+            score,
+        };
+        Some((info, tracks, artist_credit, hay))
+    }
+
+    pub async fn get_album_tracks_detailed(
         &self,
         db: Option<&Database>,
         release_group_id: &str,
-    ) -> CoreResult<Vec<AlbumTrackItem>> {
+        preferred_release_id: Option<&str>,
+    ) -> CoreResult<AlbumTracksOutcome> {
         let rg_id = release_group_id.trim();
         if rg_id.is_empty() {
-            return Ok(Vec::new());
+            return Ok(AlbumTracksOutcome {
+                release_group_id: String::new(),
+                release_id: String::new(),
+                title: String::new(),
+                artist: String::new(),
+                year: None,
+                primary_type: "Album".to_string(),
+                secondary_types: Vec::new(),
+                editions: Vec::new(),
+                tracks: Vec::new(),
+                cover_url: None,
+            });
         }
-        let url = format!(
-            "{MB_BASE_URL}/release?release-group={rg_id}&inc=recordings+url-rels+artist-credits&limit=5&fmt=json"
-        );
-        let cache_key = format!("mb:rg_tracks:{rg_id}");
-        let json = self.get_json_cached(db, &cache_key, &url).await?;
+        let url = format!("{}/release", self.base_url);
+        let cache_key = format!("mb:rg_tracks:v2:{rg_id}");
+        let json = self
+            .get_json_cached_with_query(
+                db,
+                &cache_key,
+                &url,
+                &[
+                    ("release-group", rg_id),
+                    ("inc", "recordings+url-rels+artist-credits"),
+                    ("limit", "25"),
+                    ("fmt", "json"),
+                ],
+            )
+            .await?;
         let releases = json
             .get("releases")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
 
-        let mut best_tracks: Vec<AlbumTrackItem> = Vec::new();
-        for rel in releases {
-            let mut tracks: Vec<AlbumTrackItem> = Vec::new();
-            let media = rel
-                .get("media")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for medium in media {
-                let raw_tracks = medium
-                    .get("tracks")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                for (idx, tr) in raw_tracks.iter().enumerate() {
-                    let title = tr
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if title.is_empty() {
-                        continue;
-                    }
-                    let pos = tr
-                        .get("position")
-                        .and_then(Value::as_u64)
-                        .map(|p| p as usize)
-                        .unwrap_or(tracks.len() + idx + 1);
-                    let artist = tr
-                        .get("artist-credit")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| arr.first())
-                        .and_then(|first| first.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let duration_sec = tr
-                        .get("length")
-                        .and_then(Value::as_u64)
-                        .map(|ms| (ms / 1000) as i64);
-                    let recording_id = tr
-                        .get("recording")
-                        .and_then(|r| r.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    tracks.push(AlbumTrackItem {
-                        position: pos,
-                        title,
-                        artist,
-                        duration_sec,
-                        recording_id,
-                    });
+        let mut parsed: Vec<(AlbumEditionInfo, Vec<AlbumTrackItem>, String)> = releases
+            .iter()
+            .filter_map(|rel| {
+                let (info, tracks, artist, _) = Self::classify_edition(rel)?;
+                if tracks.is_empty() {
+                    return None;
                 }
-            }
-            if tracks.len() > best_tracks.len() {
-                best_tracks = tracks;
-            }
-        }
-        Ok(best_tracks)
+                Some((info, tracks, artist))
+            })
+            .collect();
+
+        parsed.sort_by(|a, b| {
+            b.0.score
+                .cmp(&a.0.score)
+                .then_with(|| b.0.track_count.cmp(&a.0.track_count))
+                .then_with(|| a.0.release_id.cmp(&b.0.release_id))
+        });
+
+        let chosen_idx = preferred_release_id
+            .and_then(|pref| parsed.iter().position(|(info, _, _)| info.release_id == pref))
+            .unwrap_or(0);
+
+        let editions: Vec<AlbumEditionInfo> =
+            parsed.iter().map(|(info, _, _)| info.clone()).collect();
+        let (chosen_release_id, chosen_title, chosen_artist, chosen_year, chosen_tracks) =
+            if let Some((info, tracks, artist)) = parsed.get(chosen_idx) {
+                let year = info
+                    .date
+                    .get(..4)
+                    .and_then(|y| y.parse::<i64>().ok());
+                (
+                    info.release_id.clone(),
+                    info.title.clone(),
+                    artist.clone(),
+                    year,
+                    tracks.clone(),
+                )
+            } else {
+                (String::new(), String::new(), String::new(), None, Vec::new())
+            };
+
+        let cover_url = if !chosen_release_id.is_empty() {
+            Some(format!(
+                "https://coverartarchive.org/release/{chosen_release_id}/front-250"
+            ))
+        } else {
+            Some(format!(
+                "https://coverartarchive.org/release-group/{rg_id}/front-250"
+            ))
+        };
+
+        Ok(AlbumTracksOutcome {
+            release_group_id: rg_id.to_string(),
+            release_id: chosen_release_id,
+            title: chosen_title,
+            artist: chosen_artist,
+            year: chosen_year,
+            primary_type: "Album".to_string(),
+            secondary_types: Vec::new(),
+            editions,
+            tracks: chosen_tracks,
+            cover_url,
+        })
+    }
+
+    pub async fn get_album_tracks(
+        &self,
+        db: Option<&Database>,
+        release_group_id: &str,
+    ) -> CoreResult<Vec<AlbumTrackItem>> {
+        let outcome = self
+            .get_album_tracks_detailed(db, release_group_id, None)
+            .await?;
+        Ok(outcome.tracks)
     }
 
     pub async fn get_artist_latest(
@@ -2209,5 +2423,32 @@ mod tests {
         assert!(outcome.partial);
         assert_eq!(outcome.candidates.len(), 1);
         assert_eq!(outcome.candidates[0].release_group_id, "rg-partial");
+    }
+
+    #[tokio::test]
+    async fn get_album_tracks_detailed_ranks_standard_official_and_handles_zero_editions() {
+        let releases_resp = r#"{"releases":[
+            {"id":"rel-deluxe","title":"AM (Deluxe Edition)","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"rec-1"}},{"position":2,"title":"Bonus Track","length":180000,"recording":{"id":"rec-b"}}]}]},
+            {"id":"rel-std","title":"AM","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"rec-1"}}]}]}
+        ]}"#;
+        let empty_resp = r#"{"releases":[]}"#;
+        let (base_url, _hits) = spawn_mock_mb_server(vec![releases_resp, empty_resp]).await;
+        let client = MusicBrainzClient::with_base_url_for_test(base_url);
+
+        let out = client
+            .get_album_tracks_detailed(None, "rg-am", None)
+            .await
+            .expect("detailed tracks");
+        assert_eq!(out.editions.len(), 2);
+        assert_eq!(out.release_id, "rel-std");
+        assert!(out.editions[0].is_standard);
+        assert_eq!(out.tracks.len(), 1);
+
+        let empty_out = client
+            .get_album_tracks_detailed(None, "rg-empty", None)
+            .await
+            .expect("empty editions should not error");
+        assert!(empty_out.editions.is_empty());
+        assert!(empty_out.tracks.is_empty());
     }
 }

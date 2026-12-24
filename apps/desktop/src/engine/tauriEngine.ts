@@ -653,11 +653,27 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       } as unknown as AlbumSearchResponse;
     },
 
-    async getAlbumTracks(releaseGroupId: string): Promise<AlbumTracksResponse> {
-      const items = await tauriInvoke<Array<Record<string, unknown>>>("album_tracks", {
-        releaseGroupId,
-      });
-      const tracks = items.map((t, idx) => {
+    async getAlbumTracks(releaseGroupId: string, releaseId?: string): Promise<AlbumTracksResponse> {
+      let rawOutcome: Record<string, unknown> | null = null;
+      let rawItems: Array<Record<string, unknown>> | null = null;
+      try {
+        const detailed = await tauriInvoke<Record<string, unknown>>("album_tracks_detailed", {
+          releaseGroupId,
+          releaseId: releaseId ?? null,
+        });
+        if (detailed && !Array.isArray(detailed) && Array.isArray(detailed.tracks)) {
+          rawOutcome = detailed;
+          rawItems = detailed.tracks as Array<Record<string, unknown>>;
+        }
+      } catch {
+        // Fallback to legacy album_tracks command
+      }
+      if (rawItems === null) {
+        rawItems = await tauriInvoke<Array<Record<string, unknown>>>("album_tracks", {
+          releaseGroupId,
+        });
+      }
+      const tracks = rawItems.map((t, idx) => {
         const pos = Number(t.position ?? idx + 1);
         const durationSec = typeof t.duration_sec === "number" ? t.duration_sec : null;
         const durationMs =
@@ -680,18 +696,34 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           is_extra: Boolean(t.is_extra ?? false),
         };
       });
+      const editions = Array.isArray(rawOutcome?.editions)
+        ? (rawOutcome.editions as Array<Record<string, unknown>>).map((ed) => ({
+            release_id: String(ed.release_id ?? ""),
+            title: String(ed.title ?? ""),
+            date: ed.date ? String(ed.date) : null,
+            country: ed.country ? String(ed.country) : null,
+            status: ed.status ? String(ed.status) : null,
+            disambiguation: ed.disambiguation ? String(ed.disambiguation) : null,
+            track_count: Number(ed.track_count ?? 0),
+            is_standard: Boolean(ed.is_standard ?? true),
+            score: Number(ed.score ?? 0),
+          }))
+        : [];
       const totalDurationMs = tracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0);
       return {
         release_group_id: releaseGroupId,
-        release_id: "",
-        title: "",
-        artist: tracks[0]?.artist ?? "",
-        year: null,
-        primary_type: "Album",
-        secondary_types: [],
-        editions: [],
+        release_id: String(rawOutcome?.release_id ?? editions[0]?.release_id ?? ""),
+        title: String(rawOutcome?.title ?? ""),
+        artist: String(rawOutcome?.artist ?? tracks[0]?.artist ?? ""),
+        year: typeof rawOutcome?.year === "number" ? rawOutcome.year : null,
+        primary_type: String(rawOutcome?.primary_type ?? "Album"),
+        secondary_types: Array.isArray(rawOutcome?.secondary_types)
+          ? (rawOutcome.secondary_types as unknown[]).map(String)
+          : [],
+        editions,
         tracks,
         total_duration_ms: totalDurationMs,
+        cover_url: typeof rawOutcome?.cover_url === "string" ? rawOutcome.cover_url : undefined,
         cached: false,
       } as unknown as AlbumTracksResponse;
     },
