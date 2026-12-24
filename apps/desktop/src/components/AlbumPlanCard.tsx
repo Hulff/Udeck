@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Music2, Sparkles, X } from "lucide-react";
 import type { AlbumEdition, AlbumPlanResponse, AlbumTrackItem, ArtistCandidate } from "@udeck/contracts";
+import { acquireOverlay, releaseOverlay } from "../lib/overlayState";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { formatScorePercent } from "../lib/score";
@@ -78,6 +79,11 @@ export function AlbumPlanCard({
   const [countDraft, setCountDraft] = useState(String(effectiveKind === "tracks" ? (latestCount ?? 5) : 5));
   const [selectionCommand, setSelectionCommand] = useState("");
   const [coverFailed, setCoverFailed] = useState(false);
+
+  useEffect(() => {
+    acquireOverlay();
+    return () => releaseOverlay();
+  }, []);
 
   useEffect(() => {
     setArtistDraft(plan.artist);

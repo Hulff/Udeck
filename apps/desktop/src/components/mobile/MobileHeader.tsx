@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { ArrowLeft, Bell, MessageSquarePlus, RefreshCw, Settings } from "lucide-react";
+import { ArrowLeft, Bell, ChevronDown, Cpu, MessageSquarePlus, RefreshCw, Settings, Zap } from "lucide-react";
 import { UdeckLogo } from "../UdeckLogo";
 
 export interface MobileHeaderAction {
@@ -20,6 +20,9 @@ export interface MobileHeaderProps {
   onOpenSettings?: () => void;
   action?: MobileHeaderAction | null;
   playing?: boolean;
+  engineMode?: "quick" | "hybrid" | "llm";
+  engineBusy?: boolean;
+  onToggleEngine?: () => void;
 }
 
 export const MobileHeader = memo(function MobileHeader({
@@ -33,6 +36,9 @@ export const MobileHeader = memo(function MobileHeader({
   onOpenSettings,
   action = null,
   playing = false,
+  engineMode,
+  engineBusy = false,
+  onToggleEngine,
 }: MobileHeaderProps) {
   return (
     <header
@@ -57,7 +63,26 @@ export const MobileHeader = memo(function MobileHeader({
         <h1 className="truncate text-[16px] font-semibold leading-tight text-text">{title}</h1>
       </div>
 
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center gap-0.5">
+        {engineMode && onToggleEngine && (
+          <button
+            type="button"
+            data-testid="mobile-header-engine-toggle"
+            className="inline-flex h-[36px] items-center gap-1.5 rounded-full border border-border bg-bg px-2.5 text-[12px] font-semibold text-text hover:bg-surface-raised disabled:opacity-60"
+            aria-label={`Motor de busca: ${engineMode === "quick" ? "Quick" : "Hybrid"}. Toque para alternar`}
+            title="Trocar motor de busca"
+            disabled={engineBusy}
+            onClick={onToggleEngine}
+          >
+            {engineMode === "quick" ? (
+              <Zap size={14} className="text-accent" aria-hidden="true" />
+            ) : (
+              <Cpu size={14} className="text-accent" aria-hidden="true" />
+            )}
+            <span>{engineMode === "quick" ? "Quick" : "Hybrid"}</span>
+            <ChevronDown size={13} className="text-text-muted" aria-hidden="true" />
+          </button>
+        )}
         {action && (
           <button
             type="button"

@@ -5235,6 +5235,13 @@ export function App({
             onOpenSettings={() => void navigate("settings")}
             action={mobileHeaderAction}
             playing={clock.isPlaying}
+            engineMode={page === "chat" ? activeIntentMode : undefined}
+            engineBusy={llmBusy}
+            onToggleEngine={
+              page === "chat"
+                ? () => void handleIntentModeChange(activeIntentMode === "quick" ? "hybrid" : "quick")
+                : undefined
+            }
           />
         ) : (
           <header className="topbar">
@@ -7292,6 +7299,7 @@ export function App({
           disabled={queue.length === 0 || clock.state === "offline"}
           queueCount={queue.length}
           isScrolling={mobileLibraryScrolling}
+          layoutKey={page}
           onTogglePlayPause={() => void handleTogglePlayPause()}
           onPrev={() => void handlePrevTrack()}
           onNext={() => void handleNextTrack()}

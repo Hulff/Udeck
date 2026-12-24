@@ -11,18 +11,26 @@ const LONG_PRESS_MS = 450;
 const DRAG_THRESHOLD_PX = 8;
 const DEFAULT_BOTTOM_CLEARANCE = 116;
 
-function getBottomClearance(): number {
+function getBottomClearance(h: number): number {
   if (typeof document === "undefined") return DEFAULT_BOTTOM_CLEARANCE;
   const nav = document.querySelector(".mobile-bottom-nav") as HTMLElement | null;
   const navHeight = nav?.getBoundingClientRect().height ?? 0;
-  return Math.max(DEFAULT_BOTTOM_CLEARANCE, Math.round(navHeight) + 24);
+  let clearance = Math.max(DEFAULT_BOTTOM_CLEARANCE, Math.round(navHeight) + 24);
+  const composer = document.querySelector(".composer-wrap") as HTMLElement | null;
+  if (composer) {
+    const rect = composer.getBoundingClientRect();
+    if (rect.height > 0 && rect.top > 0 && rect.top < h) {
+      clearance = Math.max(clearance, Math.round(h - rect.top) + 12);
+    }
+  }
+  return clearance;
 }
 
 function getSafeBounds() {
   const w = typeof window !== "undefined" ? window.innerWidth : 390;
   const h = typeof window !== "undefined" ? (window.visualViewport?.height ?? window.innerHeight) : 844;
   const minY = 72;
-  const maxY = Math.max(minY, h - getBottomClearance() - BUBBLE_SIZE);
+  const maxY = Math.max(minY, h - getBottomClearance(h) - BUBBLE_SIZE);
   return { w, h, minY, maxY };
 }
 
@@ -95,6 +103,7 @@ export interface PlayerPodProps {
   disabled?: boolean;
   queueCount: number;
   isScrolling?: boolean;
+  layoutKey?: string;
   onTogglePlayPause: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -111,6 +120,7 @@ export const PlayerPod = memo(function PlayerPod({
   disabled = false,
   queueCount,
   isScrolling = false,
+  layoutKey,
   onTogglePlayPause,
   onPrev,
   onNext,
@@ -172,6 +182,10 @@ export const PlayerPod = memo(function PlayerPod({
       window.visualViewport?.removeEventListener("resize", onResize);
     };
   }, []);
+
+  useEffect(() => {
+    setPos((prev) => clampPos(prev.x, prev.y));
+  }, [layoutKey]);
 
   const handlePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
