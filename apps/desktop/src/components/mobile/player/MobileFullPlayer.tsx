@@ -143,6 +143,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   };
 
   const controlsDisabled = queue.length === 0 || status === "offline";
+  const isSingleTrack = queue.length === 1;
   const currentIdx = queue.findIndex((item) => Boolean(activeTrackId) && item.trackId === activeTrackId);
   const queueLabel =
     queue.length > 0 ? `${currentIdx >= 0 ? currentIdx + 1 : 1} / ${queue.length} · Local` : "0 / 0 · Local";
@@ -163,6 +164,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
         className={cn(
           "mobile-full-player fixed inset-0 z-[60] flex flex-col bg-bg text-text",
           open ? "is-open pointer-events-auto" : "pointer-events-none",
+          isSingleTrack && "is-single-track",
           isFocused && "is-idle-focus",
         )}
         aria-hidden={!open}
@@ -265,19 +267,21 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
             onToggleRepeat={onToggleRepeat}
           />
 
-          <VinylQueueShelf
-            queue={queue}
-            curIdx={currentIdx}
-            isPlaying={isPlaying}
-            consume={consume}
-            resolveCoverRef={resolveCoverRef}
-            onTogglePlayPause={onTogglePlayPause}
-            onPlayIndex={onPlayIndex}
-            onToggleConsume={onToggleConsume}
-            onClearQueue={onClearQueue}
-            onMoveQueueItem={onMoveQueueItem}
-            onRemoveQueueItem={onRemoveQueueItem}
-          />
+          {!isSingleTrack && (
+            <VinylQueueShelf
+              queue={queue}
+              curIdx={currentIdx}
+              isPlaying={isPlaying}
+              consume={consume}
+              resolveCoverRef={resolveCoverRef}
+              onTogglePlayPause={onTogglePlayPause}
+              onPlayIndex={onPlayIndex}
+              onToggleConsume={onToggleConsume}
+              onClearQueue={onClearQueue}
+              onMoveQueueItem={onMoveQueueItem}
+              onRemoveQueueItem={onRemoveQueueItem}
+            />
+          )}
         </div>
 
         {/* Dedicated Focus Mode Caption — zero text-align jump */}

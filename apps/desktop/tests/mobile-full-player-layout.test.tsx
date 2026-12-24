@@ -64,4 +64,61 @@ describe("MobileFullPlayer 100% height layout", () => {
     expect(match).not.toBeNull();
     expect(match?.[0]).toMatch(/padding-bottom:\s*calc\(env\(safe-area-inset-bottom\)\s*\+/);
   });
+
+  it("hides queue shelf and enlarges disc for a single track, and restores normal layout when a second track enters the queue", () => {
+    const baseProps = {
+      open: true,
+      onClose: vi.fn(),
+      title: "Solo Track",
+      artist: "Solo Artist",
+      album: "Solo Album",
+      durationSec: 210,
+      isPlaying: true,
+      status: "playing" as const,
+      random: false,
+      repeatMode: "off" as const,
+      consume: false,
+      activeTrackId: "t-1",
+      onTogglePlayPause: vi.fn(),
+      onPrev: vi.fn(),
+      onNext: vi.fn(),
+      onSeek: vi.fn(),
+      onToggleRandom: vi.fn(),
+      onToggleRepeat: vi.fn(),
+      onToggleConsume: vi.fn(),
+      onPlayIndex: vi.fn(),
+      onMoveQueueItem: vi.fn(),
+      onRemoveQueueItem: vi.fn(),
+      onClearQueue: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <MobileFullPlayer
+        {...baseProps}
+        queue={[SAMPLE_QUEUE[0]]}
+      />,
+    );
+
+    const player = screen.getByTestId("mobile-full-player");
+    expect(player.className).toContain("is-single-track");
+    expect(screen.queryByRole("region", { name: "Fila de reprodução" })).toBeNull();
+    expect(screen.queryByTestId("selected-disc-action-bar")).toBeNull();
+
+    // Title, artist, and controls remain visible
+    expect(screen.getAllByText("Solo Track").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Solo Artist").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Pausar" })).toBeInTheDocument();
+
+    // Adding a second track restores normal layout with queue shelf
+    rerender(
+      <MobileFullPlayer
+        {...baseProps}
+        queue={SAMPLE_QUEUE}
+      />,
+    );
+
+    expect(player.className).not.toContain("is-single-track");
+    expect(screen.getByRole("region", { name: "Fila de reprodução" })).toBeInTheDocument();
+    expect(screen.getByTestId("selected-disc-action-bar")).toBeInTheDocument();
+  });
 });
