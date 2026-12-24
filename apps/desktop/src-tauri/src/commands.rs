@@ -1998,6 +1998,28 @@ pub async fn albums_search(
 }
 
 #[tauri::command]
+pub async fn albums_search_detailed(
+    state: State<'_, CoreState>,
+    album: String,
+    artist: Option<String>,
+    limit: Option<usize>,
+    deadline_ms: Option<u64>,
+) -> Result<udeck_core::albums::AlbumSearchOutcome, String> {
+    let deadline = std::time::Duration::from_millis(deadline_ms.unwrap_or(8_000).clamp(1_000, 15_000));
+    state
+        .musicbrainz
+        .search_albums_detailed(
+            Some(&state.db),
+            &album,
+            artist.as_deref(),
+            limit.unwrap_or(8),
+            deadline,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn artists_search(
     state: State<'_, CoreState>,
     query: String,

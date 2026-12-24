@@ -457,6 +457,9 @@ export const AlbumSearchResponseSchema = z.object({
   artists: z.array(z.string()),
   can_auto_pick: z.boolean().optional(),
   cached: z.boolean(),
+  suggested_query: z.string().nullable().optional(),
+  partial: z.boolean().optional(),
+  timed_out: z.boolean().optional(),
 });
 export type AlbumSearchResponse = z.infer<typeof AlbumSearchResponseSchema>;
 

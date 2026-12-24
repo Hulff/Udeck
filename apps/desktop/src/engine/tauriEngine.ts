@@ -581,11 +581,37 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       _includeOtherTypes?: boolean,
       limit?: number,
     ): Promise<AlbumSearchResponse> {
-      const items = await tauriInvoke<Array<Record<string, unknown>>>("albums_search", {
-        album,
-        artist: artist ?? null,
-        limit: limit ?? 8,
-      });
+      let items: Array<Record<string, unknown>> | null = null;
+      let suggestedQuery: string | null = null;
+      let partial = false;
+      let timedOut = false;
+      try {
+        const detailed = await tauriInvoke<{
+          candidates?: Array<Record<string, unknown>>;
+          suggested_query?: string | null;
+          partial?: boolean;
+          timed_out?: boolean;
+        }>("albums_search_detailed", {
+          album,
+          artist: artist ?? null,
+          limit: limit ?? 8,
+        });
+        if (detailed && !Array.isArray(detailed) && Array.isArray(detailed.candidates)) {
+          items = detailed.candidates;
+          suggestedQuery = detailed.suggested_query ?? null;
+          partial = Boolean(detailed.partial);
+          timedOut = Boolean(detailed.timed_out);
+        }
+      } catch {
+        // Fallback to legacy albums_search command
+      }
+      if (items === null) {
+        items = await tauriInvoke<Array<Record<string, unknown>>>("albums_search", {
+          album,
+          artist: artist ?? null,
+          limit: limit ?? 8,
+        });
+      }
       const candidates = items.map((a) => {
         const rgId = String(a.release_group_id ?? a.id ?? "");
         const firstReleaseDate = String(a.first_release_date ?? "");
@@ -608,6 +634,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
             ? a.secondary_types.map(String)
             : [],
           score: Number(a.score ?? 0),
+          cover_url: typeof a.cover_url === "string" ? a.cover_url : null,
         };
       });
       const artists = Array.from(
@@ -620,6 +647,9 @@ export function createTauriEngine(): PrototypePlaybackEngine {
         artists,
         can_auto_pick: true,
         cached: false,
+        suggested_query: suggestedQuery,
+        partial,
+        timed_out: timedOut,
       } as unknown as AlbumSearchResponse;
     },
 

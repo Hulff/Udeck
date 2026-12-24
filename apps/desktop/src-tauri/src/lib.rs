@@ -198,6 +198,7 @@ pub fn run() {
             commands::chat_clear_active_thread,
             commands::chat_list_events,
             commands::albums_search,
+            commands::albums_search_detailed,
             commands::artists_search,
             commands::album_tracks,
             commands::plan_album,

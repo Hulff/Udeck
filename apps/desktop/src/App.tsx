@@ -3041,6 +3041,7 @@ export function App({
         albumArtists: res.artists,
         showOtherTypes: false,
         intentSlotsHint: slotOverrides,
+        suggestedQuery: res.suggested_query ?? undefined,
         sources: appendChatSource(msg.sources, {
           id: "musicbrainz-album-search",
           provider: "musicbrainz",
