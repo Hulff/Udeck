@@ -1425,15 +1425,17 @@ export function App({
         setLibraryRefreshSignal((n) => n + 1);
         const replaceId = job.replaceTrackId ?? job.replace_track_id ?? null;
         if (replaceId) {
-          const newId = job.trackId ?? job.track_id ?? null;
+          const newId = job.trackId ?? null;
           if (newId && newId !== replaceId) {
             transferFavorite(replaceId, newId);
+            setQueue((prev) =>
+              prev.map((item) =>
+                item.trackId === replaceId ? { ...item, trackId: newId } : item,
+              ),
+            );
             setPlayerState((prev) => ({
               ...prev,
-              current_track_id: prev.current_track_id === replaceId ? newId : prev.current_track_id,
-              queue: prev.queue.map((item) =>
-                item.track_id === replaceId ? { ...item, track_id: newId } : item,
-              ),
+              trackId: prev.trackId === replaceId ? newId : prev.trackId,
             }));
           }
           void engine.listActivity().then(setActivity).catch(() => undefined);

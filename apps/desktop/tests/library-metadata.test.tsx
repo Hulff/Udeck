@@ -173,7 +173,11 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.change(within(drawer).getByLabelText("Gênero"), { target: { value: "Jazz" } });
     fireEvent.change(within(drawer).getByLabelText("Nova etiqueta"), { target: { value: "Estudo" } });
     fireEvent.click(within(drawer).getByRole("button", { name: "Adicionar etiqueta" }));
-    fireEvent.click(within(drawer).getByRole("button", { name: "Substituir capa" }));
+    const fileInput = within(drawer).getByTestId("tag-editor-cover-file-input");
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["fake-png"], "cover.png", { type: "image/png" })] },
+    });
+    await within(drawer).findByTestId("tag-editor-cover-ready");
     fireEvent.click(within(drawer).getByRole("button", { name: "Salvar" }));
 
     await waitFor(() => {

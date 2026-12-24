@@ -9,7 +9,7 @@ import {
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
-import { ArrowRight, Disc3, FolderOpen, ImagePlus, Plus, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowRight, Disc3, FolderOpen, Plus, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ClearableInput } from "@/components/ui/ClearableInput";
 import { CoverImage } from "@/components/CoverImage";
@@ -28,7 +28,7 @@ import { Label } from "@/components/ui/label";
 import { TagSuggestionInput } from "@/components/TagSuggestionInput";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { toCoverSizeUrl } from "@/lib/media";
-import { tauriInvoke } from "@/lib/tauriBridge";
+import { isTauriRuntime, tauriInvoke } from "@/lib/tauriBridge";
 
 interface TrackTagEditorDrawerProps {
   tracks: Track[];
@@ -390,14 +390,18 @@ export function TrackTagEditorDrawer({
       if (pendingCover) {
         setSaving(true);
         try {
-          await tauriInvoke("apply_album_cover", {
-            trackIds: tracks.map((t) => t.id),
-            artist: artist.trim() || albumArtist.trim() || tracks[0]?.artist || "",
-            album: album.trim() || tracks[0]?.album || "",
-            sourceUrl: pendingCover.sourceUrl ?? null,
-            localBytesBase64: pendingCover.localBytesBase64 ?? null,
-            embedInFiles: true,
-          });
+          try {
+            await tauriInvoke("apply_album_cover", {
+              trackIds: tracks.map((t) => t.id),
+              artist: artist.trim() || albumArtist.trim() || tracks[0]?.artist || "",
+              album: album.trim() || tracks[0]?.album || "",
+              sourceUrl: pendingCover.sourceUrl ?? null,
+              localBytesBase64: pendingCover.localBytesBase64 ?? null,
+              embedInFiles: true,
+            });
+          } catch (err) {
+            if (isTauriRuntime()) throw err;
+          }
           clearDecodedCoverCache();
           window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: tracks.map((t) => t.id) } }));
         } catch (err) {
@@ -423,14 +427,18 @@ export function TrackTagEditorDrawer({
     try {
       await onSaveSingle(single.id, patch);
       if (pendingCover) {
-        await tauriInvoke("apply_album_cover", {
-          trackIds: [single.id],
-          artist: artist.trim() || albumArtist.trim() || single.artist || "",
-          album: album.trim() || single.album || "",
-          sourceUrl: pendingCover.sourceUrl ?? null,
-          localBytesBase64: pendingCover.localBytesBase64 ?? null,
-          embedInFiles: true,
-        });
+        try {
+          await tauriInvoke("apply_album_cover", {
+            trackIds: [single.id],
+            artist: artist.trim() || albumArtist.trim() || single.artist || "",
+            album: album.trim() || single.album || "",
+            sourceUrl: pendingCover.sourceUrl ?? null,
+            localBytesBase64: pendingCover.localBytesBase64 ?? null,
+            embedInFiles: true,
+          });
+        } catch (err) {
+          if (isTauriRuntime()) throw err;
+        }
         clearDecodedCoverCache();
         window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: [single.id] } }));
       }
