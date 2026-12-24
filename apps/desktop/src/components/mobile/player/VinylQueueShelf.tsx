@@ -131,12 +131,11 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       return;
     }
     const viewportW = rail && rail.clientWidth > 0 ? rail.clientWidth : FALLBACK_VIEWPORT_W;
-    const scrollLeft = rail ? rail.scrollLeft : Math.max(0, focusedIdxRef.current * SLOT_W - viewportW / 2);
-    const start = Math.max(0, Math.floor(scrollLeft / SLOT_W) - OVERSCAN_SLOTS);
-    const end = Math.min(
-      queue.length - 1,
-      Math.ceil((scrollLeft + viewportW) / SLOT_W) + OVERSCAN_SLOTS,
-    );
+    const scrollLeft = rail ? rail.scrollLeft : Math.max(0, focusedIdxRef.current * SLOT_W);
+    const centerIdx = scrollLeft / SLOT_W;
+    const half = Math.ceil(viewportW / SLOT_W / 2) + OVERSCAN_SLOTS;
+    const start = Math.max(0, Math.floor(centerIdx) - half);
+    const end = Math.min(queue.length - 1, Math.ceil(centerIdx) + half);
     setWindowRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
   }, [queue.length]);
 
@@ -146,15 +145,14 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     if (slotGestureRef.current.mode === "reorder" || slotGestureRef.current.mode === "swipe_up") {
       return;
     }
-    const railCenter = rail.scrollLeft + rail.clientWidth / 2;
     let bestIdx = focusedIdxRef.current;
     let bestDist = Infinity;
 
     for (const i of visibleIndicesRef.current) {
       const slot = slotRefs.current[i];
       if (!slot) continue;
-      const slotCenter = i * SLOT_W + SLOT_W / 2;
-      const d = (slotCenter - railCenter) / SLOT_W;
+      // .vq-rail uses padding-inline: calc(50% - SLOT_W / 2), so scrollLeft === i * SLOT_W centers slot i.
+      const d = (i * SLOT_W - rail.scrollLeft) / SLOT_W;
       const absD = Math.abs(d);
 
       if (absD < bestDist) {
@@ -174,7 +172,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       let opacity = 1;
 
       if (!isCentered) {
-        rotateY = Math.max(-38, Math.min(38, -d * 18));
+        rotateY = Math.max(-14, Math.min(14, -d * 7));
         scale = Math.max(0.76, 0.94 - absD * 0.12);
         translateY = 0;
         translateX = -Math.sign(d) * Math.min(10, absD * 4);
@@ -254,8 +252,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       setFocusedIdx(idx);
     }
     if (!rail || idx < 0) return;
-    const viewportW = rail.clientWidth > 0 ? rail.clientWidth : FALLBACK_VIEWPORT_W;
-    const targetLeft = idx * SLOT_W + SLOT_W / 2 - viewportW / 2;
+    const targetLeft = idx * SLOT_W;
     rail.scrollTo({
       left: Math.max(0, targetLeft),
       behavior: smooth ? "smooth" : "auto",
@@ -565,7 +562,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             )}
           >
             <div
-              className="relative h-[64px] shrink-0"
+              className="relative h-[68px] shrink-0"
               style={{ width: queue.length * SLOT_W }}
             >
               {visibleIndices.map((idx) => {
@@ -659,7 +656,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                       }
                     }}
                     className={cn(
-                      "vq-slot relative flex h-[64px] w-[68px] shrink-0 cursor-pointer items-center justify-center",
+                      "vq-slot relative flex h-[68px] w-[68px] aspect-square shrink-0 cursor-pointer items-center justify-center",
                       reorderFromIdx !== null ? "touch-none" : "touch-pan-x",
                       isDropTarget && "ring-2 ring-accent rounded-[10px]",
                     )}
@@ -670,7 +667,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                         vinylRefs.current[idx] = el;
                       }}
                       aria-hidden="true"
-                      className="vq-vinyl pointer-events-none absolute top-1 left-1/2 -ml-[26px] h-[52px] w-[52px] overflow-hidden rounded-full border border-border-strong bg-surface"
+                      className="vq-vinyl pointer-events-none absolute top-1 left-1/2 -ml-[26px] h-[52px] w-[52px] aspect-square shrink-0 overflow-hidden rounded-full border border-border-strong bg-surface"
                       style={{ clipPath: "circle(50% at 50% 50%)" }}
                     >
                       {(isCurrent || isFocused || isReorderingThis) && (
@@ -686,7 +683,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                             size={52}
                             isScrolling={isRailScrolling}
                             dwellMs={120}
-                            className="border-0"
+                            className="h-full w-full aspect-square shrink-0 border-0"
                             fallback={null}
                           />
                         </span>
@@ -696,7 +693,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                     {/* Album sleeve */}
                     <div
                       className={cn(
-                        "relative z-10 h-[58px] w-[58px] overflow-hidden rounded-[8px] border bg-surface",
+                        "relative z-10 h-[58px] w-[58px] aspect-square shrink-0 overflow-hidden rounded-[8px] border bg-surface",
                         isCurrent ? "border-accent" : "border-border-strong",
                       )}
                     >
@@ -706,7 +703,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                         size={58}
                         isScrolling={isRailScrolling}
                         dwellMs={120}
-                        className="border-0"
+                        className="h-full w-full aspect-square shrink-0 border-0"
                         fallback={
                           <div className="grid h-full w-full place-items-center text-text-muted">
                             <Disc3 size={22} aria-hidden="true" />

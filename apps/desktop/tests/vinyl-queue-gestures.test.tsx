@@ -317,4 +317,50 @@ describe("VinylQueueShelf mobile gestures", () => {
     expect(renderedSlots.length).toBeLessThan(30);
     expect(screen.getByText("Fila · 1/500")).toBeInTheDocument();
   });
+
+  it("keeps all slots strictly square (68x68), covers object-cover, and caps 3D rotateY tilt at ±14deg", () => {
+    vi.useFakeTimers();
+    const { container } = render(
+      <VinylQueueShelf
+        queue={SAMPLE_QUEUE}
+        curIdx={0}
+        isPlaying={false}
+        consume={false}
+        resolveCoverRef={(item) => `https://udeck.localhost/cover/track/${item.trackId}`}
+        onTogglePlayPause={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onClearQueue={vi.fn()}
+      />,
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    const slots = Array.from(container.querySelectorAll<HTMLElement>(".vq-slot"));
+    expect(slots).toHaveLength(3);
+    for (const slot of slots) {
+      expect(slot.className).toContain("w-[68px]");
+      expect(slot.className).toContain("h-[68px]");
+      expect(slot.className).toContain("aspect-square");
+      expect(slot.className).toContain("shrink-0");
+      const rotMatch = slot.style.transform.match(/rotateY\(([-\d.]+)deg\)/);
+      if (rotMatch) {
+        expect(Math.abs(Number(rotMatch[1]))).toBeLessThanOrEqual(14);
+      }
+    }
+
+    // Centered slot 0 has 0deg rotateY
+    expect(slots[0].style.transform).toMatch(/rotateY\(0(?:\.0+)?deg\)/);
+
+    // Rendered cover images fill container with object-cover
+    const imgs = Array.from(container.querySelectorAll<HTMLImageElement>(".vq-slot img"));
+    expect(imgs.length).toBeGreaterThan(0);
+    for (const img of imgs) {
+      expect(img.className).toContain("w-full");
+      expect(img.className).toContain("h-full");
+      expect(img.className).toContain("object-cover");
+    }
+  });
 });
