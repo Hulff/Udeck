@@ -27,7 +27,7 @@ export const PlayerTransport = memo(function PlayerTransport({
 }: PlayerTransportProps) {
   return (
     <div
-      className="mp-transport flex w-full items-center justify-between gap-2"
+      className="mp-transport flex w-full shrink-0 items-center justify-between gap-2"
       role="group"
       aria-label="Controles de reprodução"
     >
@@ -56,12 +56,12 @@ export const PlayerTransport = memo(function PlayerTransport({
 
       <button
         type="button"
-        className="inline-grid h-[56px] w-[56px] place-items-center rounded-full bg-accent text-on-accent disabled:opacity-45"
+        className="inline-grid h-[50px] w-[50px] place-items-center rounded-full bg-accent text-on-accent disabled:opacity-45"
         aria-label={isPlaying ? "Pausar" : "Tocar"}
         disabled={disabled}
         onClick={onTogglePlayPause}
       >
-        {isPlaying ? <Pause size={24} aria-hidden="true" /> : <Play size={24} aria-hidden="true" />}
+        {isPlaying ? <Pause size={22} aria-hidden="true" /> : <Play size={22} aria-hidden="true" />}
       </button>
 
       <button

@@ -2406,6 +2406,8 @@ pub async fn apply_album_cover(
 
     let mut updated_tracks = 0usize;
     for id in &track_ids {
+        let _ = std::fs::write(covers_dir.join(format!("track_{id}_128.jpg")), &tiers.thumb_jpeg);
+        let _ = std::fs::write(covers_dir.join(format!("track_{id}_600.jpg")), &tiers.full_jpeg);
         if embed_in_files {
             if let Ok(Some(tr)) = state.db.get_track(id) {
                 if !tr.path.starts_with("content://") {
@@ -2506,6 +2508,14 @@ pub async fn batch_fetch_missing_covers(
                         &tiers.full_jpeg,
                     );
                     for id in &track_ids {
+                        let _ = std::fs::write(
+                            covers_dir.join(format!("track_{id}_128.jpg")),
+                            &tiers.thumb_jpeg,
+                        );
+                        let _ = std::fs::write(
+                            covers_dir.join(format!("track_{id}_600.jpg")),
+                            &tiers.full_jpeg,
+                        );
                         if embed_in_files {
                             if let Ok(Some(tr)) = state.db.get_track(id) {
                                 if !tr.path.starts_with("content://") {

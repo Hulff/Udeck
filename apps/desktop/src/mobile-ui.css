@@ -63,6 +63,7 @@
 .mobile-full-player {
   height: 100vh;
   height: 100dvh;
+  overflow: hidden;
   transform: translateY(100%);
   opacity: 0;
   visibility: hidden;
@@ -80,14 +81,14 @@
 
 .mobile-full-player-header {
   padding-top: max(4px, env(safe-area-inset-top));
-  min-height: calc(56px + env(safe-area-inset-top));
+  min-height: calc(48px + env(safe-area-inset-top));
   transition:
     transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 60ms,
     opacity 240ms ease 60ms;
 }
 
 .mobile-full-player-body {
-  padding-bottom: max(14px, env(safe-area-inset-bottom));
+  padding-bottom: calc(env(safe-area-inset-bottom) + 12px);
 }
 
 /* Picture-Disc & Tonearm */
@@ -102,8 +103,21 @@
 }
 
 .mp-disc-stage {
+  container-type: size;
   transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
+}
+
+.mp-disc-frame {
+  width: min(248px, 27dvh, calc(100vw - 64px));
+  height: min(248px, 27dvh, calc(100vw - 64px));
+}
+
+@supports (width: 1cqmin) {
+  .mp-disc-frame {
+    width: min(264px, 100cqmin, calc(100vw - 64px));
+    height: min(264px, 100cqmin, calc(100vw - 64px));
+  }
 }
 
 /* Inline expandable metadata drawer */
@@ -134,8 +148,8 @@
 .vq-rail {
   scroll-snap-type: x mandatory;
   padding-inline: calc(50% - 42px);
-  padding-top: 46px;
-  padding-bottom: 12px;
+  padding-top: 34px;
+  padding-bottom: 6px;
   -webkit-overflow-scrolling: touch;
 }
 

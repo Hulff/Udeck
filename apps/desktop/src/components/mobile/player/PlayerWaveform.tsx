@@ -99,7 +99,7 @@ export const PlayerWaveform = memo(function PlayerWaveform({
   const playedCutoff = progress * BAR_COUNT;
 
   return (
-    <div className="mp-waveform flex w-full flex-col gap-1.5">
+    <div className="mp-waveform flex w-full shrink-0 flex-col gap-1">
       <div
         ref={railRef}
         role="slider"
@@ -124,7 +124,7 @@ export const PlayerWaveform = memo(function PlayerWaveform({
           }
         }}
         className={cn(
-          "flex h-[36px] w-full touch-none select-none items-center gap-[2.5px] py-[3px]",
+          "flex h-[32px] w-full touch-none select-none items-center gap-[2.5px] py-[2px]",
           disabled || duration <= 0 ? "cursor-default opacity-50" : "cursor-pointer",
         )}
       >
@@ -138,7 +138,7 @@ export const PlayerWaveform = memo(function PlayerWaveform({
                 "flex-1 rounded-full transition-colors duration-75",
                 isPlayed ? "bg-accent" : "bg-border-strong",
               )}
-              style={{ height: `${Math.round(amp * 30)}px` }}
+              style={{ height: `${Math.round(amp * 26)}px` }}
             />
           );
         })}

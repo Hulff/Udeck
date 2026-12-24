@@ -106,7 +106,9 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
 
     body.scrollTop = 0;
 
-    const discStage = body.querySelector<HTMLElement>(".mp-disc-stage");
+    const discStage =
+      body.querySelector<HTMLElement>('[data-testid="mp-disc-frame"]') ??
+      body.querySelector<HTMLElement>(".mp-disc-stage");
     if (!discStage) return;
 
     const containerRect = container.getBoundingClientRect();
@@ -218,10 +220,13 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
           </div>
         </header>
 
-        {/* Scrollable / flex body */}
+        {/* Scrollable only when inline info drawer is expanded; fits 100% height otherwise */}
         <div
           ref={bodyRef}
-          className="mobile-full-player-body no-scrollbar relative z-10 flex flex-1 flex-col justify-between gap-2.5 overflow-y-auto px-5 pt-2"
+          className={cn(
+            "mobile-full-player-body no-scrollbar relative z-10 flex min-h-0 flex-1 flex-col justify-between gap-1.5 px-5 pt-1",
+            infoOpen ? "overflow-y-auto" : "overflow-y-hidden",
+          )}
         >
           <PictureDiscStage coverRef={progressiveCover} isPlaying={isPlaying} />
 

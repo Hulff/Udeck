@@ -22,6 +22,61 @@ impl CoverTier {
             CoverTier::Full => format!("{album_hash}_600.jpg"),
         }
     }
+
+    fn track_filename(self, track_id: &str) -> String {
+        match self {
+            CoverTier::Thumb => format!("track_{track_id}_128.jpg"),
+            CoverTier::Full => format!("track_{track_id}_600.jpg"),
+        }
+    }
+}
+
+/// Resolve a track's cover bytes using per-track cache first, falling back to album cache only when no per-track cover exists.
+#[cfg(test)]
+fn resolve_track_cover_with_cache<F>(
+    covers_dir: &Path,
+    artist: &str,
+    album: &str,
+    track_id: &str,
+    tier: CoverTier,
+    extract_raw: F,
+) -> Option<(Vec<u8>, String)>
+where
+    F: FnOnce() -> Option<(Vec<u8>, String)>,
+{
+    let track_tier_path = covers_dir.join(tier.track_filename(track_id));
+
+    if let Ok(cached) = std::fs::read(&track_tier_path) {
+        if !cached.is_empty() {
+            let mime = detect_image_mime(&cached).to_string();
+            return Some((cached, mime));
+        }
+    }
+
+    if let Some((raw_bytes, raw_mime)) = extract_raw() {
+        if let Ok(tiers) = resize_cover_tiers(&raw_bytes) {
+            let _ = std::fs::create_dir_all(covers_dir);
+            let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.track_filename(track_id)), &tiers.thumb_jpeg);
+            let _ = std::fs::write(covers_dir.join(CoverTier::Full.track_filename(track_id)), &tiers.full_jpeg);
+            let chosen = match tier {
+                CoverTier::Thumb => tiers.thumb_jpeg,
+                CoverTier::Full => tiers.full_jpeg,
+            };
+            return Some((chosen, "image/jpeg".to_string()));
+        }
+        return Some((raw_bytes, raw_mime));
+    }
+
+    let album_hash = album_cover_hash(artist, album, track_id);
+    let album_tier_path = covers_dir.join(tier.filename(&album_hash));
+    if let Ok(cached) = std::fs::read(&album_tier_path) {
+        if !cached.is_empty() {
+            let mime = detect_image_mime(&cached).to_string();
+            return Some((cached, mime));
+        }
+    }
+
+    None
 }
 
 pub fn parse_cover_size(uri: &http::Uri) -> CoverTier {
@@ -87,7 +142,7 @@ fn respond_bytes_with_range(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(header::CACHE_CONTROL, "public, max-age=60")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, bytes.len())
         .body(bytes.to_vec())
@@ -197,11 +252,12 @@ pub async fn handle_udeck_protocol(
         let legacy_cache_path = covers_dir.join(format!("{track_id}.bin"));
         let track_opt = state.db.get_track(track_id).ok().flatten();
         if let Some(ref track) = track_opt {
+            let track_tier_path = covers_dir.join(tier.track_filename(&track.id));
             let album_hash = album_cover_hash(&track.artist, &track.album, &track.id);
-            let tier_path = covers_dir.join(tier.filename(&album_hash));
+            let album_tier_path = covers_dir.join(tier.filename(&album_hash));
 
-            // 1. Fast disk cache hit (Desktop + Android)
-            if let Ok(cached) = std::fs::read(&tier_path) {
+            // 1. Fast per-track disk cache hit (Desktop + Android)
+            if let Ok(cached) = std::fs::read(&track_tier_path) {
                 if !cached.is_empty() {
                     return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
                 }
@@ -213,8 +269,8 @@ pub async fn handle_udeck_protocol(
                 Err(_) => return empty_cors_response(StatusCode::SERVICE_UNAVAILABLE),
             };
 
-            // Re-check disk cache after acquiring permit (another track in the same album may have populated it)
-            if let Ok(cached) = std::fs::read(&tier_path) {
+            // Re-check per-track disk cache after acquiring permit
+            if let Ok(cached) = std::fs::read(&track_tier_path) {
                 if !cached.is_empty() {
                     return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
                 }
@@ -262,8 +318,8 @@ pub async fn handle_udeck_protocol(
             if let Some((raw_bytes, raw_mime)) = raw_extracted {
                 if let Ok(tiers) = resize_cover_tiers(&raw_bytes) {
                     let _ = std::fs::create_dir_all(&covers_dir);
-                    let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.filename(&album_hash)), &tiers.thumb_jpeg);
-                    let _ = std::fs::write(covers_dir.join(CoverTier::Full.filename(&album_hash)), &tiers.full_jpeg);
+                    let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.track_filename(&track.id)), &tiers.thumb_jpeg);
+                    let _ = std::fs::write(covers_dir.join(CoverTier::Full.track_filename(&track.id)), &tiers.full_jpeg);
                     let chosen = match tier {
                         CoverTier::Thumb => tiers.thumb_jpeg,
                         CoverTier::Full => tiers.full_jpeg,
@@ -271,6 +327,13 @@ pub async fn handle_udeck_protocol(
                     return respond_bytes_with_range(&chosen, "image/jpeg", range_hdr);
                 }
                 return respond_bytes_with_range(&raw_bytes, &raw_mime, range_hdr);
+            }
+
+            // 3. Fallback to album-level cache only when track has no embedded/sidecar cover
+            if let Ok(cached) = std::fs::read(&album_tier_path) {
+                if !cached.is_empty() {
+                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                }
             }
         }
         let db_found = track_opt.is_some();
@@ -337,5 +400,86 @@ mod tests {
 
         let default_uri: http::Uri = "udeck://cover/track/t-1".parse().unwrap();
         assert_eq!(parse_cover_size(&default_uri), CoverTier::Full);
+    }
+
+    fn make_solid_png_1x1(r: u8, g: u8, b: u8) -> Vec<u8> {
+        // Minimal valid 1x1 RGB PNG (no external crates needed)
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &byte in data {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn adler32(data: &[u8]) -> u32 {
+            let mut s1: u32 = 1;
+            let mut s2: u32 = 0;
+            for &b in data {
+                s1 = (s1 + u32::from(b)) % 65521;
+                s2 = (s2 + s1) % 65521;
+            }
+            (s2 << 16) | s1
+        }
+        fn chunk(tag: &[u8; 4], payload: &[u8], out: &mut Vec<u8>) {
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(payload);
+            let mut crc_buf = Vec::with_capacity(4 + payload.len());
+            crc_buf.extend_from_slice(tag);
+            crc_buf.extend_from_slice(payload);
+            out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+        }
+
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        // IHDR: 1x1, 8-bit RGB (color type 2)
+        chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0], &mut png);
+        // Raw scanline: filter=0, R, G, B
+        let raw = [0u8, r, g, b];
+        let adler = adler32(&raw);
+        let mut zlib = vec![0x78, 0x01, 0x01, 0x04, 0x00, 0xFB, 0xFF];
+        zlib.extend_from_slice(&raw);
+        zlib.extend_from_slice(&adler.to_be_bytes());
+        chunk(b"IDAT", &zlib, &mut png);
+        chunk(b"IEND", &[], &mut png);
+        png
+    }
+
+    #[test]
+    fn tracks_in_same_album_with_distinct_covers_do_not_collide() {
+        let dir = std::env::temp_dir().join(format!("udeck_proto_cover_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let red_png = make_solid_png_1x1(255, 0, 0);
+        let blue_png = make_solid_png_1x1(0, 0, 255);
+
+        let (bytes_1, _) = resolve_track_cover_with_cache(
+            &dir,
+            "Same Artist",
+            "Same Album",
+            "track-1",
+            CoverTier::Thumb,
+            || Some((red_png.clone(), "image/png".to_string())),
+        )
+        .expect("track-1 cover should resolve");
+
+        let (bytes_2, _) = resolve_track_cover_with_cache(
+            &dir,
+            "Same Artist",
+            "Same Album",
+            "track-2",
+            CoverTier::Thumb,
+            || Some((blue_png.clone(), "image/png".to_string())),
+        )
+        .expect("track-2 cover should resolve");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(
+            bytes_1, bytes_2,
+            "Two tracks in the same album with distinct embedded covers must not share the same cached image"
+        );
     }
 }

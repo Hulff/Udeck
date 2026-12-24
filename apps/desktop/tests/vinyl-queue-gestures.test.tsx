@@ -161,4 +161,131 @@ describe("VinylQueueShelf mobile gestures", () => {
     slot1.dispatchEvent(ctxEvent);
     expect(ctxEvent.defaultPrevented).toBe(true);
   });
+
+  it("resolves drop index accurately when slot getBoundingClientRect moves with translate3d and disables transition while dragging", () => {
+    vi.useFakeTimers();
+    const onMoveQueueItem = vi.fn();
+    render(
+      <VinylQueueShelf
+        queue={SAMPLE_QUEUE}
+        curIdx={0}
+        isPlaying={false}
+        consume={false}
+        onTogglePlayPause={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onClearQueue={vi.fn()}
+        onMoveQueueItem={onMoveQueueItem}
+        onRemoveQueueItem={vi.fn()}
+      />,
+    );
+
+    const slots = [
+      screen.getByRole("button", { name: "1. First Song — Artist A" }),
+      screen.getByRole("button", { name: "2. Second Song — Artist B" }),
+      screen.getByRole("button", { name: "3. Third Song — Artist C" }),
+    ];
+    // Simulate real browser layout where getBoundingClientRect reflects CSS translate3d(Xpx, ...)
+    slots.forEach((slot, idx) => {
+      slot.getBoundingClientRect = () => {
+        const match = slot.style.transform.match(/translate3d\((-?\d+(?:\.\d+)?)px/);
+        const tx = match ? Number(match[1]) : 0;
+        const baseLeft = 20 + idx * 68;
+        return {
+          left: baseLeft + tx,
+          right: baseLeft + 68 + tx,
+          top: 160,
+          bottom: 224,
+          width: 68,
+          height: 64,
+          x: baseLeft + tx,
+          y: 160,
+          toJSON: () => ({}),
+        } as DOMRect;
+      };
+    });
+
+    const slot1 = slots[0];
+    fireEvent.pointerDown(slot1, { pointerId: 10, pointerType: "touch", button: 0, clientX: 54, clientY: 192 });
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+
+    // Move to slot 3 center (baseLeft 156 + 34 = 190, dx = +136)
+    fireEvent.pointerMove(slot1, { pointerId: 10, pointerType: "touch", clientX: 190, clientY: 192 });
+    expect(slot1.style.transition).toBe("none");
+
+    fireEvent.pointerUp(slot1, { pointerId: 10, pointerType: "touch", clientX: 190, clientY: 192 });
+    expect(onMoveQueueItem).toHaveBeenCalledWith(0, 2);
+  });
+
+  it("restores 3D slot transforms when reordering is dropped on the same index", () => {
+    vi.useFakeTimers();
+    const onMoveQueueItem = vi.fn();
+    render(
+      <VinylQueueShelf
+        queue={SAMPLE_QUEUE}
+        curIdx={0}
+        isPlaying={false}
+        consume={false}
+        onTogglePlayPause={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onClearQueue={vi.fn()}
+        onMoveQueueItem={onMoveQueueItem}
+        onRemoveQueueItem={vi.fn()}
+      />,
+    );
+
+    const [slot1] = mockSlotRects();
+    fireEvent.pointerDown(slot1, { pointerId: 11, pointerType: "touch", button: 0, clientX: 54, clientY: 192 });
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+
+    // Tiny move, drop back on slot 1 (same index 0)
+    fireEvent.pointerMove(slot1, { pointerId: 11, pointerType: "touch", clientX: 60, clientY: 192 });
+    fireEvent.pointerUp(slot1, { pointerId: 11, pointerType: "touch", clientX: 60, clientY: 192 });
+
+    expect(onMoveQueueItem).not.toHaveBeenCalled();
+    expect(slot1.style.transform).toContain("translate3d(");
+  });
+
+  it("cancels rail mouse-drag when long-press enters reorder mode", () => {
+    vi.useFakeTimers();
+    const { container } = render(
+      <VinylQueueShelf
+        queue={SAMPLE_QUEUE}
+        curIdx={0}
+        isPlaying={false}
+        consume={false}
+        onTogglePlayPause={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onClearQueue={vi.fn()}
+        onMoveQueueItem={vi.fn()}
+        onRemoveQueueItem={vi.fn()}
+      />,
+    );
+
+    // Flush initial mount rAF (scrollToIndex(0)) before setting scrollLeft
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+
+    const rail = container.querySelector(".vq-rail") as HTMLDivElement;
+    rail.scrollLeft = 40;
+    const [slot1] = mockSlotRects();
+
+    fireEvent.mouseDown(rail, { button: 0, clientX: 54, clientY: 192 });
+    fireEvent.pointerDown(slot1, { pointerId: 12, pointerType: "mouse", button: 0, clientX: 54, clientY: 192 });
+
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+
+    // Mouse move should drag the slot, NOT scroll the rail
+    fireEvent.mouseMove(window, { clientX: 154, clientY: 192 });
+    expect(rail.scrollLeft).toBe(40);
+  });
 });

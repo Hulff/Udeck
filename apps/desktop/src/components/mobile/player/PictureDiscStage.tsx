@@ -12,14 +12,10 @@ export const PictureDiscStage = memo(function PictureDiscStage({
   isPlaying,
 }: PictureDiscStageProps) {
   return (
-    <div className="mp-disc-stage relative flex shrink-0 items-center justify-center py-1">
+    <div className="mp-disc-stage relative flex min-h-[120px] w-full flex-1 items-center justify-center py-0.5">
       <div
         data-testid="mp-disc-frame"
-        className="relative aspect-square shrink-0"
-        style={{
-          width: "min(308px, 37dvh, calc(100vw - 56px))",
-          height: "min(308px, 37dvh, calc(100vw - 56px))",
-        }}
+        className="mp-disc-frame relative aspect-square shrink-0"
       >
         {/* Non-rotating circular clip so Android WebView GPU compositing never breaks the circle */}
         <div
@@ -65,7 +61,7 @@ export const PictureDiscStage = memo(function PictureDiscStage({
         <svg
           aria-hidden="true"
           viewBox="0 0 60 120"
-          className="mp-tonearm pointer-events-none absolute -top-2 -right-5 z-20 h-[124px] w-[62px]"
+          className="mp-tonearm pointer-events-none absolute -top-2 -right-5 z-20 h-[44%] w-[22%]"
           style={{
             transformOrigin: "44px 18px",
             transform: isPlaying ? "rotate(9deg)" : "rotate(-17deg)",

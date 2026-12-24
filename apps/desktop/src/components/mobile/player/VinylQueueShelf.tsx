@@ -72,6 +72,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     mode: "pending" | "reorder" | "swipe_up" | "cancelled";
     suppressClick: boolean;
     timer: number | null;
+    slotCenters: number[];
   }>({
     active: false,
     idx: -1,
@@ -82,6 +83,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     mode: "pending",
     suppressClick: false,
     timer: null,
+    slotCenters: [],
   });
 
   const clearSlotTimer = useCallback(() => {
@@ -94,6 +96,9 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   const apply3DTransforms = useCallback(() => {
     const rail = railRef.current;
     if (!rail) return;
+    if (slotGestureRef.current.mode === "reorder" || slotGestureRef.current.mode === "swipe_up") {
+      return;
+    }
     const railCenter = rail.scrollLeft + rail.clientWidth / 2;
     let bestIdx = focusedIdxRef.current;
     let bestDist = Infinity;
@@ -222,30 +227,28 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   }, [safeCurIdx, scrollToIndex, apply3DTransforms]);
 
   useEffect(() => {
-    apply3DTransforms();
-  }, [queue, apply3DTransforms]);
+    if (reorderFromIdx === null && swipeDeleteIdx === null) {
+      apply3DTransforms();
+    }
+  }, [queue, reorderFromIdx, swipeDeleteIdx, apply3DTransforms]);
 
   const resolveDropIndexFromClientX = (clientX: number, fallbackIdx: number): number => {
-    let bestIdx = fallbackIdx;
-    let bestDist = Infinity;
-    for (let i = 0; i < queue.length; i += 1) {
-      const el = slotRefs.current[i];
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) continue;
-      const center = rect.left + rect.width / 2;
-      const dist = Math.abs(clientX - center);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
+    const centers = slotGestureRef.current.slotCenters;
+    if (centers.length === queue.length && queue.length > 0) {
+      let bestIdx = fallbackIdx;
+      let bestDist = Infinity;
+      for (let i = 0; i < centers.length; i += 1) {
+        const dist = Math.abs(clientX - centers[i]);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
       }
+      return bestIdx;
     }
-    if (bestDist === Infinity) {
-      const dx = clientX - slotGestureRef.current.startX;
-      const stepDelta = Math.round(dx / SLOT_W);
-      return Math.max(0, Math.min(queue.length - 1, fallbackIdx + stepDelta));
-    }
-    return bestIdx;
+    const dx = clientX - slotGestureRef.current.startX;
+    const stepDelta = Math.round(dx / SLOT_W);
+    return Math.max(0, Math.min(queue.length - 1, fallbackIdx + stepDelta));
   };
 
   const handleSlotPointerDown = (idx: number, e: PointerEvent<HTMLDivElement>) => {
@@ -261,10 +264,36 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
       startY: e.clientY,
       mode: "pending",
       suppressClick: false,
+      slotCenters: [],
       timer: onMoveQueueItem
         ? window.setTimeout(() => {
             slotGestureRef.current.timer = null;
             if (!slotGestureRef.current.active || slotGestureRef.current.mode !== "pending") return;
+            dragStateRef.current.active = false;
+            setIsMouseDragging(false);
+
+            const rail = railRef.current;
+            const railRect = rail ? rail.getBoundingClientRect() : null;
+            const centers: number[] = [];
+            let hasLayout = true;
+            for (let i = 0; i < queue.length; i += 1) {
+              const el = slotRefs.current[i];
+              if (!el) {
+                hasLayout = false;
+                break;
+              }
+              if (rail && railRect && el.offsetWidth > 0) {
+                centers.push(railRect.left - rail.scrollLeft + el.offsetLeft + el.offsetWidth / 2);
+              } else {
+                const rect = el.getBoundingClientRect();
+                if (rect.width <= 0) {
+                  hasLayout = false;
+                  break;
+                }
+                centers.push(rect.left + rect.width / 2);
+              }
+            }
+            slotGestureRef.current.slotCenters = hasLayout ? centers : [];
             slotGestureRef.current.mode = "reorder";
             slotGestureRef.current.suppressClick = true;
             setReorderDeltaX(0);
@@ -324,6 +353,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     if (g.mode === "reorder") {
       const from = reorderFromIdx ?? g.idx;
       const to = resolveDropIndexFromClientX(e.clientX, reorderToIdx ?? from);
+      g.mode = "pending";
+      g.slotCenters = [];
       setReorderFromIdx(null);
       setReorderToIdx(null);
       setReorderDeltaX(0);
@@ -336,6 +367,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
     if (g.mode === "swipe_up") {
       const dy = e.clientY - g.startY;
       const shouldDelete = dy <= SWIPE_DELETE_THRESHOLD_PX || swipeDeleteOffset <= SWIPE_DELETE_THRESHOLD_PX;
+      g.mode = "pending";
       setSwipeDeleteIdx(null);
       setSwipeDeleteOffset(0);
       if (shouldDelete) {
@@ -344,13 +376,18 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
         }
         onRemoveQueueItem?.(g.idx);
       }
+      return;
     }
+
+    g.mode = "pending";
   };
 
   const cancelSlotGesture = (e: PointerEvent<HTMLDivElement>) => {
     const g = slotGestureRef.current;
     if (!g.active) return;
     g.active = false;
+    g.mode = "pending";
+    g.slotCenters = [];
     clearSlotTimer();
     e.currentTarget.releasePointerCapture?.(e.pointerId);
     setReorderFromIdx(null);
@@ -406,7 +443,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   };
 
   return (
-    <section className="mp-queue-shelf flex w-full flex-col gap-1.5" aria-label="Fila de reprodução">
+    <section className="mp-queue-shelf flex w-full shrink-0 flex-col gap-1" aria-label="Fila de reprodução">
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-text">
@@ -464,7 +501,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             onMouseDown={handleMouseDown}
             onWheel={handleWheel}
             className={cn(
-              "vq-rail no-scrollbar flex items-end pt-[14px] select-none",
+              "vq-rail no-scrollbar flex items-end select-none",
               reorderFromIdx !== null ? "overflow-x-hidden" : "overflow-x-auto",
               (isMouseDragging || reorderFromIdx !== null) && "no-snap cursor-grabbing",
             )}
@@ -476,14 +513,32 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
               const isSwipingThis = swipeDeleteIdx === idx;
               const rawCoverSrc = resolveCoverRef ? resolveCoverRef(item) : null;
               const coverSrc = toCoverSizeUrl(rawCoverSrc, "thumb");
+              let siblingShiftX = 0;
+              if (reorderFromIdx !== null && reorderToIdx !== null && !isReorderingThis) {
+                if (reorderFromIdx < reorderToIdx && idx > reorderFromIdx && idx <= reorderToIdx) {
+                  siblingShiftX = -SLOT_W;
+                } else if (reorderFromIdx > reorderToIdx && idx >= reorderToIdx && idx < reorderFromIdx) {
+                  siblingShiftX = SLOT_W;
+                }
+              }
               const slotStyle = isSwipingThis
                 ? {
                     transform: `translate3d(0, ${swipeDeleteOffset}px, 0) scale(1.06)`,
                     opacity: Math.max(0.25, 1 + swipeDeleteOffset / 110),
+                    transition: "none",
                   }
                 : isReorderingThis
-                  ? { transform: `translate3d(${reorderDeltaX}px, -18px, 0) scale(1.12)`, zIndex: 35 }
-                  : undefined;
+                  ? {
+                      transform: `translate3d(${reorderDeltaX}px, -18px, 0) scale(1.12)`,
+                      zIndex: 35,
+                      transition: "none",
+                    }
+                  : reorderFromIdx !== null
+                    ? {
+                        transform: `translate3d(${siblingShiftX}px, 0, 0) scale(0.92)`,
+                        opacity: 0.82,
+                      }
+                    : undefined;
 
               return (
                 <div
@@ -526,7 +581,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                     }
                   }}
                   className={cn(
-                    "vq-slot relative flex h-[64px] w-[68px] shrink-0 cursor-pointer items-center justify-center touch-pan-x",
+                    "vq-slot relative flex h-[64px] w-[68px] shrink-0 cursor-pointer items-center justify-center",
+                    reorderFromIdx !== null ? "touch-none" : "touch-pan-x",
                     isDropTarget && "ring-2 ring-accent rounded-[10px]",
                   )}
                 >
@@ -619,7 +675,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
         return (
           <div
             data-testid="selected-disc-action-bar"
-            className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface px-2.5 py-1.5"
+            className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-surface px-2.5 py-1"
           >
             <div className="min-w-0 flex-1">
               <div className="truncate text-[12px] font-semibold leading-tight text-text">

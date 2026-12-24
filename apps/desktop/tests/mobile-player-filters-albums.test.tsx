@@ -204,7 +204,7 @@ describe("Milestone 2 — MobileFullPlayer & VinylQueueShelf", () => {
     );
 
     const frame = screen.getByTestId("mp-disc-frame");
-    expect(frame.style.width).toContain("308px");
+    expect(frame.className).toContain("mp-disc-frame");
     expect(screen.getByTestId("mp-disc-grooves")).toBeInTheDocument();
     expect(frame.innerHTML).toContain("repeating-radial-gradient");
     const spindle = screen.getByTestId("mp-disc-spindle");
