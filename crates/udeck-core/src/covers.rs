@@ -95,6 +95,33 @@ pub fn resize_cover_tiers(raw_bytes: &[u8]) -> CoreResult<CoverTiers> {
     })
 }
 
+/// Write resized 256px/1000px cover tiers to disk cache.
+/// When `single_track_only` is true, writes only per-track cache files without overwriting the shared album cache.
+pub fn write_cover_cache_tiers(
+    covers_dir: &Path,
+    album_hash: &str,
+    track_ids: &[String],
+    tiers: &CoverTiers,
+    single_track_only: bool,
+) -> CoreResult<()> {
+    std::fs::create_dir_all(covers_dir)
+        .map_err(|e| CoreError::Storage(format!("Failed to create covers dir: {e}")))?;
+    if !single_track_only {
+        std::fs::write(covers_dir.join(format!("{album_hash}_256.jpg")), &tiers.thumb_jpeg)
+            .map_err(|e| CoreError::Storage(format!("Failed to write album thumb cache: {e}")))?;
+        std::fs::write(covers_dir.join(format!("{album_hash}_1000.jpg")), &tiers.full_jpeg)
+            .map_err(|e| CoreError::Storage(format!("Failed to write album full cache: {e}")))?;
+    }
+    for id in track_ids {
+        let _ = std::fs::remove_file(covers_dir.join(format!("{id}.bin")));
+        let _ = std::fs::remove_file(covers_dir.join(format!("track_{id}_128.jpg")));
+        let _ = std::fs::remove_file(covers_dir.join(format!("track_{id}_600.jpg")));
+        let _ = std::fs::write(covers_dir.join(format!("track_{id}_256.jpg")), &tiers.thumb_jpeg);
+        let _ = std::fs::write(covers_dir.join(format!("track_{id}_1000.jpg")), &tiers.full_jpeg);
+    }
+    Ok(())
+}
+
 /// Remove legacy 128px/600px cached cover files so higher-resolution tiers are regenerated on demand.
 pub fn cleanup_legacy_cover_thumbnails(covers_dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(covers_dir) else {
@@ -444,6 +471,43 @@ mod tests {
         assert!(!root.join("track_t1_128.jpg").exists());
         assert!(!root.join("track_t1_600.jpg").exists());
         assert!(root.join("track_t1_256.jpg").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_track_cover_write_does_not_overwrite_shared_album_cache() {
+        let root = std::env::temp_dir().join("udeck_single_track_cover_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp dir");
+
+        let tiers = CoverTiers {
+            thumb_jpeg: vec![0xFF, 0xD8, 1, 2],
+            full_jpeg: vec![0xFF, 0xD8, 3, 4],
+        };
+        let album_hash = album_cover_hash("Artist", "Album", "t1");
+        fs::write(root.join(format!("{album_hash}_256.jpg")), b"existing_album_thumb").unwrap();
+        fs::write(root.join("track_t2_256.jpg"), b"other_track_thumb").unwrap();
+
+        write_cover_cache_tiers(&root, &album_hash, &["t1".to_string()], &tiers, true)
+            .expect("write single track cover");
+
+        assert_eq!(
+            fs::read(root.join(format!("{album_hash}_256.jpg"))).unwrap(),
+            b"existing_album_thumb"
+        );
+        assert_eq!(
+            fs::read(root.join("track_t2_256.jpg")).unwrap(),
+            b"other_track_thumb"
+        );
+        assert_eq!(
+            fs::read(root.join("track_t1_256.jpg")).unwrap(),
+            tiers.thumb_jpeg
+        );
+        assert_eq!(
+            fs::read(root.join("track_t1_1000.jpg")).unwrap(),
+            tiers.full_jpeg
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

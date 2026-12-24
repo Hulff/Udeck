@@ -2852,12 +2852,20 @@ pub async fn search_cover_candidates(
     state: State<'_, CoreState>,
     album: String,
     artist: String,
+    track: Option<String>,
     mbid: Option<String>,
     sources: Option<Vec<udeck_core::cover_search::CoverSource>>,
 ) -> Result<Vec<udeck_core::cover_search::CoverCandidate>, String> {
     let mut candidates = state
         .cover_search
-        .search_candidates(&artist, &album, mbid.as_deref(), sources.as_deref())
+        .search_candidates_with_track(
+            &artist,
+            &album,
+            track.as_deref(),
+            mbid.as_deref(),
+            sources.as_deref(),
+            Some((&state.musicbrainz, Some(&state.db))),
+        )
         .await
         .map_err(|e| e.to_string())?;
 
@@ -2886,6 +2894,7 @@ pub async fn apply_album_cover(
     local_path: Option<String>,
     local_bytes_base64: Option<String>,
     embed_in_files: bool,
+    single_track_only: Option<bool>,
 ) -> Result<ApplyAlbumCoverResult, String> {
     use base64::Engine;
 
@@ -2916,11 +2925,15 @@ pub async fn apply_album_cover(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("covers");
-    std::fs::create_dir_all(&covers_dir).map_err(|e| e.to_string())?;
-    std::fs::write(covers_dir.join(format!("{album_hash}_256.jpg")), &tiers.thumb_jpeg)
-        .map_err(|e| e.to_string())?;
-    std::fs::write(covers_dir.join(format!("{album_hash}_1000.jpg")), &tiers.full_jpeg)
-        .map_err(|e| e.to_string())?;
+    let single_only = single_track_only.unwrap_or(false);
+    udeck_core::covers::write_cover_cache_tiers(
+        &covers_dir,
+        &album_hash,
+        &track_ids,
+        &tiers,
+        single_only,
+    )
+    .map_err(|e| e.to_string())?;
 
     let staging_dir = state
         .config
@@ -2931,9 +2944,6 @@ pub async fn apply_album_cover(
 
     let mut updated_tracks = 0usize;
     for id in &track_ids {
-        let _ = std::fs::remove_file(covers_dir.join(format!("{id}.bin")));
-        let _ = std::fs::write(covers_dir.join(format!("track_{id}_256.jpg")), &tiers.thumb_jpeg);
-        let _ = std::fs::write(covers_dir.join(format!("track_{id}_1000.jpg")), &tiers.full_jpeg);
         if embed_in_files {
             if let Ok(Some(tr)) = state.db.get_track(id) {
                 if tr.path.starts_with("content://") {

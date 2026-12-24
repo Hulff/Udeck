@@ -33,6 +33,12 @@ pub struct CoverCandidate {
     pub album_title: String,
     pub artist_name: String,
     pub score: u8,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub release_type: Option<String>,
+    #[serde(default)]
+    pub is_compilation: bool,
 }
 
 fn leading_track_num_re() -> &'static Regex {
@@ -124,6 +130,36 @@ struct ItunesItem {
     artist_name: String,
     #[serde(rename = "artworkUrl100", default)]
     artwork_url_100: String,
+    #[serde(rename = "releaseDate", default)]
+    release_date: String,
+    #[serde(rename = "collectionType", default)]
+    collection_type: String,
+}
+
+fn infer_itunes_release_type(
+    collection_name: &str,
+    artist_name: &str,
+    collection_type: &str,
+) -> (Option<String>, bool) {
+    let lower_album = collection_name.trim().to_lowercase();
+    let lower_artist = artist_name.trim().to_lowercase();
+    let is_comp = collection_type.eq_ignore_ascii_case("Compilation")
+        || lower_artist == "various artists"
+        || lower_artist == "vários artistas"
+        || lower_artist == "varios artistas";
+    if is_comp {
+        return (Some("Compilation".to_string()), true);
+    }
+    if lower_album.ends_with(" - single") {
+        return (Some("Single".to_string()), false);
+    }
+    if lower_album.ends_with(" - ep") {
+        return (Some("EP".to_string()), false);
+    }
+    if !collection_name.trim().is_empty() {
+        return (Some("Album".to_string()), false);
+    }
+    (None, false)
 }
 
 pub fn parse_itunes_search_json(
@@ -134,19 +170,43 @@ pub fn parse_itunes_search_json(
     let parsed: ItunesResponse = serde_json::from_str(raw)
         .map_err(|e| CoreError::Download(format!("Invalid iTunes JSON: {e}")))?;
     let mut out = Vec::new();
+    let mut seen = HashSet::<(String, String)>::new();
     for item in parsed.results {
-        if item.artwork_url_100.trim().is_empty() {
+        if item.artwork_url_100.trim().is_empty() || item.collection_name.trim().is_empty() {
+            continue;
+        }
+        let dedupe = (
+            item.collection_name.trim().to_lowercase(),
+            item.artist_name.trim().to_lowercase(),
+        );
+        if !seen.insert(dedupe) {
             continue;
         }
         let hi_res = item
             .artwork_url_100
             .replace("100x100bb", "600x600bb")
             .replace("100x100", "600x600");
-        let score = score_cover_match(
-            query_artist,
-            query_album,
-            &item.artist_name,
+        let score = if query_album.trim().is_empty() {
+            token_jaccard(query_artist, &item.artist_name)
+                .mul_add(40.0, 55.0)
+                .round()
+                .clamp(0.0, 100.0) as u8
+        } else {
+            score_cover_match(
+                query_artist,
+                query_album,
+                &item.artist_name,
+                &item.collection_name,
+            )
+        };
+        let year = item
+            .release_date
+            .get(0..4)
+            .and_then(|y| y.parse::<i64>().ok());
+        let (release_type, is_compilation) = infer_itunes_release_type(
             &item.collection_name,
+            &item.artist_name,
+            &item.collection_type,
         );
         out.push(CoverCandidate {
             id: candidate_id("itunes", &hi_res),
@@ -158,6 +218,9 @@ pub fn parse_itunes_search_json(
             album_title: item.collection_name,
             artist_name: item.artist_name,
             score,
+            year,
+            release_type,
+            is_compilation,
         });
     }
     Ok(out)
@@ -172,6 +235,8 @@ struct DeezerResponse {
 #[derive(Deserialize)]
 struct DeezerAlbum {
     #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
     title: String,
     #[serde(default)]
     cover_medium: String,
@@ -179,6 +244,10 @@ struct DeezerAlbum {
     cover_big: String,
     #[serde(default)]
     cover_xl: String,
+    #[serde(default)]
+    record_type: Option<String>,
+    #[serde(default)]
+    release_date: Option<String>,
     artist: Option<DeezerArtist>,
 }
 
@@ -186,6 +255,136 @@ struct DeezerAlbum {
 struct DeezerArtist {
     #[serde(default)]
     name: String,
+}
+
+#[derive(Deserialize)]
+struct DeezerTrackResponse {
+    #[serde(default)]
+    data: Vec<DeezerTrackItem>,
+}
+
+#[derive(Deserialize)]
+struct DeezerTrackItem {
+    #[serde(default)]
+    album: Option<DeezerAlbum>,
+    #[serde(default)]
+    artist: Option<DeezerArtist>,
+}
+
+fn map_deezer_record_type(rt: Option<&str>, artist_name: &str) -> (Option<String>, bool) {
+    let lower_artist = artist_name.trim().to_lowercase();
+    let is_va = lower_artist == "various artists"
+        || lower_artist == "vários artistas"
+        || lower_artist == "varios artistas";
+    match rt.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("compile") | Some("compilation") => (Some("Compilation".to_string()), true),
+        Some("single") => (Some("Single".to_string()), is_va),
+        Some("ep") => (Some("EP".to_string()), is_va),
+        Some("album") => (Some(if is_va { "Compilation" } else { "Album" }.to_string()), is_va),
+        _ => {
+            if is_va {
+                (Some("Compilation".to_string()), true)
+            } else {
+                (None, false)
+            }
+        }
+    }
+}
+
+pub fn parse_deezer_album_detail_json(raw: &str) -> Option<(Option<String>, Option<i64>, Option<String>, bool)> {
+    let parsed: DeezerAlbum = serde_json::from_str(raw).ok()?;
+    let artist = parsed.artist.map(|a| a.name).filter(|s| !s.trim().is_empty());
+    let year = parsed
+        .release_date
+        .as_deref()
+        .and_then(|d| d.get(0..4))
+        .and_then(|y| y.parse::<i64>().ok());
+    let (release_type, is_comp) = map_deezer_record_type(
+        parsed.record_type.as_deref(),
+        artist.as_deref().unwrap_or(""),
+    );
+    Some((release_type, year, artist, is_comp))
+}
+
+pub fn parse_deezer_track_search_json(
+    raw: &str,
+    query_artist: &str,
+    query_album: &str,
+) -> CoreResult<Vec<(Option<u64>, CoverCandidate)>> {
+    let parsed: DeezerTrackResponse = serde_json::from_str(raw)
+        .map_err(|e| CoreError::Download(format!("Invalid Deezer track JSON: {e}")))?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::<(Option<u64>, String)>::new();
+    for item in parsed.data {
+        let Some(alb) = item.album else {
+            continue;
+        };
+        let full = if !alb.cover_xl.is_empty() {
+            alb.cover_xl.clone()
+        } else if !alb.cover_big.is_empty() {
+            alb.cover_big.clone()
+        } else {
+            alb.cover_medium.clone()
+        };
+        if full.is_empty() {
+            continue;
+        }
+        if !seen.insert((alb.id, alb.title.trim().to_lowercase())) {
+            continue;
+        }
+        let preview = if !alb.cover_big.is_empty() {
+            alb.cover_big.clone()
+        } else if !alb.cover_medium.is_empty() {
+            alb.cover_medium.clone()
+        } else {
+            full.clone()
+        };
+        let artist_name = alb
+            .artist
+            .map(|a| a.name)
+            .or_else(|| item.artist.map(|a| a.name))
+            .unwrap_or_default();
+        let (w, h) = if !alb.cover_xl.is_empty() {
+            (1000, 1000)
+        } else if !alb.cover_big.is_empty() {
+            (500, 500)
+        } else {
+            (250, 250)
+        };
+        let score = if query_album.trim().is_empty() {
+            token_jaccard(query_artist, &artist_name)
+                .mul_add(40.0, 55.0)
+                .round()
+                .clamp(0.0, 100.0) as u8
+        } else {
+            score_cover_match(query_artist, query_album, &artist_name, &alb.title)
+        };
+        let (release_type, is_compilation) =
+            map_deezer_record_type(alb.record_type.as_deref(), &artist_name);
+        let year = alb
+            .release_date
+            .as_deref()
+            .and_then(|d| d.get(0..4))
+            .and_then(|y| y.parse::<i64>().ok());
+        out.push((
+            alb.id,
+            CoverCandidate {
+                id: candidate_id("deezer", &full),
+                source: CoverSource::Deezer,
+                preview_url: preview,
+                full_url: full,
+                width: w,
+                height: h,
+                album_title: alb.title,
+                artist_name,
+                score,
+                year,
+                release_type,
+                is_compilation,
+            },
+        ));
+    }
+    Ok(out)
 }
 
 pub fn parse_deezer_search_json(
@@ -223,6 +422,13 @@ pub fn parse_deezer_search_json(
             (250, 250)
         };
         let score = score_cover_match(query_artist, query_album, &artist_name, &item.title);
+        let (release_type, is_compilation) =
+            map_deezer_record_type(item.record_type.as_deref(), &artist_name);
+        let year = item
+            .release_date
+            .as_deref()
+            .and_then(|d| d.get(0..4))
+            .and_then(|y| y.parse::<i64>().ok());
         out.push(CoverCandidate {
             id: candidate_id("deezer", &full),
             source: CoverSource::Deezer,
@@ -233,6 +439,9 @@ pub fn parse_deezer_search_json(
             album_title: item.title,
             artist_name,
             score,
+            year,
+            release_type,
+            is_compilation,
         });
     }
     Ok(out)
@@ -299,6 +508,9 @@ pub fn parse_caa_release_json(
             album_title: query_album.to_string(),
             artist_name: query_artist.to_string(),
             score: 100,
+            year: None,
+            release_type: None,
+            is_compilation: false,
         });
         break;
     }
@@ -326,6 +538,19 @@ impl CoverSearchClient {
         mbid: Option<&str>,
         sources: Option<&[CoverSource]>,
     ) -> CoreResult<Vec<CoverCandidate>> {
+        self.search_candidates_with_track(artist, album, None, mbid, sources, None)
+            .await
+    }
+
+    pub async fn search_candidates_with_track(
+        &self,
+        artist: &str,
+        album: &str,
+        track: Option<&str>,
+        mbid: Option<&str>,
+        sources: Option<&[CoverSource]>,
+        musicbrainz: Option<(&crate::albums::MusicBrainzClient, Option<&crate::db::Database>)>,
+    ) -> CoreResult<Vec<CoverCandidate>> {
         let use_source = |s: CoverSource| -> bool {
             match sources {
                 Some(list) if !list.is_empty() => list.contains(&s),
@@ -335,9 +560,29 @@ impl CoverSearchClient {
 
         let clean_album = normalize_cover_query(album);
         let clean_artist = normalize_cover_query(artist);
-        let mut results = Vec::new();
+        let clean_track = normalize_cover_query(track.unwrap_or(""));
 
-        if use_source(CoverSource::CoverArtArchive) {
+        let album_query_term = if clean_artist.is_empty() {
+            clean_album.clone()
+        } else if clean_album.is_empty() {
+            clean_artist.clone()
+        } else {
+            format!("{clean_artist} {clean_album}")
+        };
+
+        let track_query_term = if clean_artist.is_empty() {
+            clean_track.clone()
+        } else if clean_track.is_empty() {
+            String::new()
+        } else {
+            format!("{clean_artist} {clean_track}")
+        };
+
+        let caa_fut = async {
+            let mut out = Vec::new();
+            if !use_source(CoverSource::CoverArtArchive) {
+                return out;
+            }
             if let Some(id) = mbid.map(str::trim).filter(|s| !s.is_empty()) {
                 for url in [
                     format!("https://coverartarchive.org/release/{id}"),
@@ -348,7 +593,7 @@ impl CoverSearchClient {
                             if let Ok(body) = resp.text().await {
                                 if let Ok(mut cands) = parse_caa_release_json(&body, artist, album) {
                                     if !cands.is_empty() {
-                                        results.append(&mut cands);
+                                        out.append(&mut cands);
                                         break;
                                     }
                                 }
@@ -356,63 +601,225 @@ impl CoverSearchClient {
                         }
                     }
                 }
+                return out;
             }
-        }
 
-        let query_term = if clean_artist.is_empty() {
-            clean_album.clone()
-        } else if clean_album.is_empty() {
-            clean_artist.clone()
-        } else {
-            format!("{clean_artist} {clean_album}")
+            if let Some((mb_client, db)) = musicbrainz {
+                let mb_res = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    mb_client.search_releases_for_cover(
+                        db,
+                        &clean_artist,
+                        &clean_album,
+                        (!clean_track.is_empty()).then_some(clean_track.as_str()),
+                    ),
+                )
+                .await;
+                if let Ok(Ok(releases)) = mb_res {
+                    let mut caa_set = tokio::task::JoinSet::new();
+                    for (idx, (rid, rg_id, rel_title, rel_artist, year, rel_type, is_comp)) in
+                        releases.into_iter().take(5).enumerate()
+                    {
+                        let http = self.http.clone();
+                        caa_set.spawn(async move {
+                            let urls = match rg_id.as_deref() {
+                                Some(rg) if rg != rid => vec![
+                                    format!("https://coverartarchive.org/release/{rid}"),
+                                    format!("https://coverartarchive.org/release-group/{rg}"),
+                                ],
+                                _ => vec![format!("https://coverartarchive.org/release-group/{rid}")],
+                            };
+                            for url in urls {
+                                if let Ok(Ok(resp)) = tokio::time::timeout(
+                                    Duration::from_secs(4),
+                                    http.get(&url).send(),
+                                )
+                                .await
+                                {
+                                    if resp.status().is_success() {
+                                        if let Ok(body) = resp.text().await {
+                                            if let Ok(mut cands) =
+                                                parse_caa_release_json(&body, &rel_artist, &rel_title)
+                                            {
+                                                for c in &mut cands {
+                                                    c.year = year;
+                                                    c.release_type = rel_type.clone();
+                                                    c.is_compilation = is_comp;
+                                                    c.score = (96usize.saturating_sub(idx * 4)) as u8;
+                                                }
+                                                if !cands.is_empty() {
+                                                    return cands;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Vec::new()
+                        });
+                    }
+                    while let Some(joined) = caa_set.join_next().await {
+                        if let Ok(mut cands) = joined {
+                            out.append(&mut cands);
+                        }
+                    }
+                }
+            }
+            out
         };
 
-        if !query_term.is_empty() && use_source(CoverSource::Itunes) {
-            if let Ok(resp) = self
-                .http
-                .get("https://itunes.apple.com/search")
-                .query(&[
-                    ("term", query_term.as_str()),
-                    ("entity", "album"),
-                    ("country", "BR"),
-                    ("limit", "6"),
-                ])
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(body) = resp.text().await {
-                        if let Ok(mut cands) =
-                            parse_itunes_search_json(&body, &clean_artist, &clean_album)
-                        {
-                            results.append(&mut cands);
+        let itunes_fut = async {
+            let mut out = Vec::new();
+            if !use_source(CoverSource::Itunes) {
+                return out;
+            }
+            if !track_query_term.is_empty() {
+                if let Ok(resp) = self
+                    .http
+                    .get("https://itunes.apple.com/search")
+                    .query(&[
+                        ("term", track_query_term.as_str()),
+                        ("entity", "song"),
+                        ("country", "BR"),
+                        ("limit", "8"),
+                    ])
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(body) = resp.text().await {
+                            if let Ok(mut cands) =
+                                parse_itunes_search_json(&body, &clean_artist, &clean_album)
+                            {
+                                out.append(&mut cands);
+                            }
                         }
                     }
                 }
             }
-        }
-
-        if !query_term.is_empty() && use_source(CoverSource::Deezer) {
-            if let Ok(resp) = self
-                .http
-                .get("https://api.deezer.com/search/album")
-                .query(&[("q", query_term.as_str()), ("limit", "6")])
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(body) = resp.text().await {
-                        if let Ok(mut cands) =
-                            parse_deezer_search_json(&body, &clean_artist, &clean_album)
-                        {
-                            results.append(&mut cands);
+            if !album_query_term.is_empty() && (!clean_album.is_empty() || track_query_term.is_empty()) {
+                if let Ok(resp) = self
+                    .http
+                    .get("https://itunes.apple.com/search")
+                    .query(&[
+                        ("term", album_query_term.as_str()),
+                        ("entity", "album"),
+                        ("country", "BR"),
+                        ("limit", "6"),
+                    ])
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(body) = resp.text().await {
+                            if let Ok(mut cands) =
+                                parse_itunes_search_json(&body, &clean_artist, &clean_album)
+                            {
+                                out.append(&mut cands);
+                            }
                         }
                     }
                 }
             }
-        }
+            out
+        };
 
-        results.sort_by(|a, b| b.score.cmp(&a.score));
+        let deezer_fut = async {
+            let mut out = Vec::new();
+            if !use_source(CoverSource::Deezer) {
+                return out;
+            }
+            if !track_query_term.is_empty() {
+                if let Ok(resp) = self
+                    .http
+                    .get("https://api.deezer.com/search/track")
+                    .query(&[("q", track_query_term.as_str()), ("limit", "8")])
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(body) = resp.text().await {
+                            if let Ok(items) =
+                                parse_deezer_track_search_json(&body, &clean_artist, &clean_album)
+                            {
+                                let mut detail_set = tokio::task::JoinSet::new();
+                                for (idx, (alb_id, mut cand)) in items.into_iter().enumerate() {
+                                    let http = self.http.clone();
+                                    detail_set.spawn(async move {
+                                        if idx < 5 {
+                                            if let Some(id) = alb_id {
+                                                let url = format!("https://api.deezer.com/album/{id}");
+                                                if let Ok(Ok(r)) = tokio::time::timeout(
+                                                    Duration::from_secs(4),
+                                                    http.get(&url).send(),
+                                                )
+                                                .await
+                                                {
+                                                    if r.status().is_success() {
+                                                        if let Ok(d_body) = r.text().await {
+                                                            if let Some((rtype, year, artist_opt, is_comp)) =
+                                                                parse_deezer_album_detail_json(&d_body)
+                                                            {
+                                                                cand.release_type = rtype;
+                                                                cand.year = year;
+                                                                cand.is_compilation = is_comp;
+                                                                if let Some(a) = artist_opt {
+                                                                    cand.artist_name = a;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        cand
+                                    });
+                                }
+                                while let Some(joined) = detail_set.join_next().await {
+                                    if let Ok(c) = joined {
+                                        out.push(c);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !album_query_term.is_empty() && (!clean_album.is_empty() || track_query_term.is_empty()) {
+                if let Ok(resp) = self
+                    .http
+                    .get("https://api.deezer.com/search/album")
+                    .query(&[("q", album_query_term.as_str()), ("limit", "6")])
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(body) = resp.text().await {
+                            if let Ok(mut cands) =
+                                parse_deezer_search_json(&body, &clean_artist, &clean_album)
+                            {
+                                out.append(&mut cands);
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let (caa_res, itunes_res, deezer_res) = tokio::join!(caa_fut, itunes_fut, deezer_fut);
+        let mut results = Vec::with_capacity(caa_res.len() + itunes_res.len() + deezer_res.len());
+        results.extend(caa_res);
+        results.extend(itunes_res);
+        results.extend(deezer_res);
+
+        let mut seen = HashSet::<(String, String)>::new();
+        results.retain(|c| seen.insert((c.id.clone(), c.full_url.clone())));
+        results.sort_by(|a, b| {
+            a.is_compilation
+                .cmp(&b.is_compilation)
+                .then_with(|| b.score.cmp(&a.score))
+        });
         Ok(results)
     }
 

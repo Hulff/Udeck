@@ -845,6 +845,107 @@ impl MusicBrainzClient {
             }
         }
     }
+
+    /// Resolve ranked MusicBrainz releases for Cover Art Archive lookup by track or album.
+    pub async fn search_releases_for_cover(
+        &self,
+        db: Option<&Database>,
+        artist: &str,
+        album: &str,
+        track: Option<&str>,
+    ) -> CoreResult<Vec<(String, Option<String>, String, String, Option<i64>, Option<String>, bool)>> {
+        let track_clean = track.map(str::trim).unwrap_or("");
+        if !track_clean.is_empty() {
+            let synthetic = crate::db::TrackRecord {
+                id: String::new(),
+                path: String::new(),
+                title: track_clean.to_string(),
+                artist: artist.trim().to_string(),
+                album: album.trim().to_string(),
+                album_artist: String::new(),
+                track_number: None,
+                disc_number: None,
+                year: None,
+                genre: String::new(),
+                labels: Vec::new(),
+                duration_sec: 0,
+                bitrate_kbps: 0,
+                codec: String::new(),
+                file_size_bytes: 0,
+                has_cover: false,
+                fingerprint: None,
+                is_live: false,
+                status: "present".to_string(),
+                created_at: 0,
+            };
+            let suggestion = self
+                .suggest_track_metadata_with_options(db, &synthetic, false)
+                .await;
+            if let Some(opts) = suggestion.get("releaseOptions").and_then(Value::as_array) {
+                let out = opts
+                    .iter()
+                    .filter_map(|o| {
+                        let rid = o.get("releaseId")?.as_str()?.to_string();
+                        let rg_id = o
+                            .get("releaseGroupId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let title = o.get("title")?.as_str()?.to_string();
+                        let aa = o
+                            .get("albumArtist")
+                            .and_then(Value::as_str)
+                            .unwrap_or(artist)
+                            .to_string();
+                        let year = o.get("year").and_then(Value::as_i64);
+                        let is_comp = o
+                            .get("isCompilation")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let rtype = if is_comp {
+                            Some("Compilation".to_string())
+                        } else {
+                            o.get("primaryType")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        };
+                        Some((rid, rg_id, title, aa, year, rtype, is_comp))
+                    })
+                    .take(6)
+                    .collect::<Vec<_>>();
+                if !out.is_empty() {
+                    return Ok(out);
+                }
+            }
+        }
+
+        if !album.trim().is_empty() {
+            let artist_opt = (!artist.trim().is_empty()).then_some(artist.trim());
+            let cands = self.search_albums(db, album.trim(), artist_opt, 6).await?;
+            return Ok(cands
+                .into_iter()
+                .map(|c| {
+                    let year = c
+                        .first_release_date
+                        .get(0..4)
+                        .and_then(|y| y.parse::<i64>().ok());
+                    let is_comp = c.primary_type.eq_ignore_ascii_case("compilation")
+                        || c.artist.eq_ignore_ascii_case("various artists");
+                    let rtype = (!c.primary_type.is_empty()).then_some(c.primary_type);
+                    (
+                        c.release_group_id.clone(),
+                        Some(c.release_group_id),
+                        c.title,
+                        c.artist,
+                        year,
+                        rtype,
+                        is_comp,
+                    )
+                })
+                .collect());
+        }
+
+        Ok(Vec::new())
+    }
 }
 
 pub fn clean_musicbrainz_query_parts(raw_title: &str, raw_artist: &str) -> (String, String) {
