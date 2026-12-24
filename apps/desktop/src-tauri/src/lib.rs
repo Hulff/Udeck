@@ -103,6 +103,13 @@ pub fn run() {
 
             app.manage(core_state);
 
+            if let Ok(app_data_dir) = app.path().app_data_dir() {
+                let covers_dir = app_data_dir.join("covers");
+                std::thread::spawn(move || {
+                    let _ = udeck_core::covers::cleanup_legacy_cover_thumbnails(&covers_dir);
+                });
+            }
+
             #[cfg(desktop)]
             {
                 let show_item =

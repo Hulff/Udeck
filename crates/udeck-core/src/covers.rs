@@ -17,9 +17,9 @@ use crate::error::{CoreError, CoreResult};
 use crate::rules::normalize_text;
 
 pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
-const THUMB_MAX_DIM: u32 = 128;
-const FULL_MAX_DIM: u32 = 600;
-const JPEG_QUALITY: u8 = 82;
+pub const THUMB_MAX_DIM: u32 = 256;
+pub const FULL_MAX_DIM: u32 = 1000;
+const JPEG_QUALITY: u8 = 86;
 
 #[derive(Debug, Clone)]
 pub struct CoverTiers {
@@ -80,12 +80,32 @@ pub fn resize_cover_tiers(raw_bytes: &[u8]) -> CoreResult<CoverTiers> {
     }
     let decoded = image::load_from_memory(raw_bytes)
         .map_err(|e| CoreError::Validation(format!("Unsupported or corrupt cover image: {e}")))?;
-    let thumb_jpeg = encode_resized_jpeg(&decoded, THUMB_MAX_DIM, FilterType::Triangle)?;
+    let thumb_jpeg = encode_resized_jpeg(&decoded, THUMB_MAX_DIM, FilterType::Lanczos3)?;
     let full_jpeg = encode_resized_jpeg(&decoded, FULL_MAX_DIM, FilterType::Lanczos3)?;
     Ok(CoverTiers {
         thumb_jpeg,
         full_jpeg,
     })
+}
+
+/// Remove legacy 128px/600px cached cover files so higher-resolution tiers are regenerated on demand.
+pub fn cleanup_legacy_cover_thumbnails(covers_dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(covers_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if (name.ends_with("_128.jpg") || name.ends_with("_600.jpg"))
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Discover a folder sidecar cover image (cover.jpg, folder.jpg, front.png, etc.) next to an audio file.
@@ -376,6 +396,47 @@ mod tests {
 
         let found = find_folder_sidecar_cover(&audio).expect("sidecar found");
         assert_eq!(found, sidecar);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resize_cover_tiers_uses_256_and_1000_max_dims_and_cleans_legacy_thumbs() {
+        let root = std::env::temp_dir().join("udeck_cover_hires_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp dir");
+
+        let img_path = root.join("large.png");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:s=1400x1400",
+                "-frames:v",
+                "1",
+                img_path.to_str().expect("utf8 path"),
+            ])
+            .status()
+            .expect("ffmpeg png");
+        assert!(status.success());
+        let raw_png = fs::read(&img_path).expect("read png");
+
+        let tiers = resize_cover_tiers(&raw_png).expect("resize tiers");
+        let thumb_img = image::load_from_memory(&tiers.thumb_jpeg).expect("decode thumb");
+        let full_img = image::load_from_memory(&tiers.full_jpeg).expect("decode full");
+        assert_eq!(thumb_img.dimensions(), (256, 256));
+        assert_eq!(full_img.dimensions(), (1000, 1000));
+
+        fs::write(root.join("track_t1_128.jpg"), b"old128").unwrap();
+        fs::write(root.join("track_t1_600.jpg"), b"old600").unwrap();
+        fs::write(root.join("track_t1_256.jpg"), b"new256").unwrap();
+        let removed = cleanup_legacy_cover_thumbnails(&root);
+        assert_eq!(removed, 2);
+        assert!(!root.join("track_t1_128.jpg").exists());
+        assert!(!root.join("track_t1_600.jpg").exists());
+        assert!(root.join("track_t1_256.jpg").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

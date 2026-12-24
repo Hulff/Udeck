@@ -967,10 +967,10 @@ pub async fn track_update_tags(
                 let eff_artist = audio_patch.artist.as_deref().unwrap_or(&track.artist);
                 let eff_album = audio_patch.album.as_deref().unwrap_or(&track.album);
                 let album_hash = udeck_core::covers::album_cover_hash(eff_artist, eff_album, &track.id);
-                let _ = std::fs::write(covers_dir.join(format!("{album_hash}_128.jpg")), &tiers.thumb_jpeg);
-                let _ = std::fs::write(covers_dir.join(format!("{album_hash}_600.jpg")), &tiers.full_jpeg);
-                let _ = std::fs::write(covers_dir.join(format!("track_{}_128.jpg", track.id)), &tiers.thumb_jpeg);
-                let _ = std::fs::write(covers_dir.join(format!("track_{}_600.jpg", track.id)), &tiers.full_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("{album_hash}_256.jpg")), &tiers.thumb_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("{album_hash}_1000.jpg")), &tiers.full_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("track_{}_256.jpg", track.id)), &tiers.thumb_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("track_{}_1000.jpg", track.id)), &tiers.full_jpeg);
 
                 if track.path.starts_with("content://") {
                     if let Ok(bytes) = state.storage.read_bytes(&track.path).await {
@@ -2686,9 +2686,9 @@ pub async fn apply_album_cover(
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("covers");
     std::fs::create_dir_all(&covers_dir).map_err(|e| e.to_string())?;
-    std::fs::write(covers_dir.join(format!("{album_hash}_128.jpg")), &tiers.thumb_jpeg)
+    std::fs::write(covers_dir.join(format!("{album_hash}_256.jpg")), &tiers.thumb_jpeg)
         .map_err(|e| e.to_string())?;
-    std::fs::write(covers_dir.join(format!("{album_hash}_600.jpg")), &tiers.full_jpeg)
+    std::fs::write(covers_dir.join(format!("{album_hash}_1000.jpg")), &tiers.full_jpeg)
         .map_err(|e| e.to_string())?;
 
     let staging_dir = state
@@ -2701,8 +2701,8 @@ pub async fn apply_album_cover(
     let mut updated_tracks = 0usize;
     for id in &track_ids {
         let _ = std::fs::remove_file(covers_dir.join(format!("{id}.bin")));
-        let _ = std::fs::write(covers_dir.join(format!("track_{id}_128.jpg")), &tiers.thumb_jpeg);
-        let _ = std::fs::write(covers_dir.join(format!("track_{id}_600.jpg")), &tiers.full_jpeg);
+        let _ = std::fs::write(covers_dir.join(format!("track_{id}_256.jpg")), &tiers.thumb_jpeg);
+        let _ = std::fs::write(covers_dir.join(format!("track_{id}_1000.jpg")), &tiers.full_jpeg);
         if embed_in_files {
             if let Ok(Some(tr)) = state.db.get_track(id) {
                 if tr.path.starts_with("content://") {
@@ -2818,20 +2818,20 @@ pub async fn batch_fetch_missing_covers(
             if let Ok((bytes, _)) = state.cover_search.download_cover_bytes(&cand.full_url).await {
                 if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&bytes) {
                     let _ = std::fs::write(
-                        covers_dir.join(format!("{album_hash}_128.jpg")),
+                        covers_dir.join(format!("{album_hash}_256.jpg")),
                         &tiers.thumb_jpeg,
                     );
                     let _ = std::fs::write(
-                        covers_dir.join(format!("{album_hash}_600.jpg")),
+                        covers_dir.join(format!("{album_hash}_1000.jpg")),
                         &tiers.full_jpeg,
                     );
                     for id in &track_ids {
                         let _ = std::fs::write(
-                            covers_dir.join(format!("track_{id}_128.jpg")),
+                            covers_dir.join(format!("track_{id}_256.jpg")),
                             &tiers.thumb_jpeg,
                         );
                         let _ = std::fs::write(
-                            covers_dir.join(format!("track_{id}_600.jpg")),
+                            covers_dir.join(format!("track_{id}_1000.jpg")),
                             &tiers.full_jpeg,
                         );
                         if embed_in_files {

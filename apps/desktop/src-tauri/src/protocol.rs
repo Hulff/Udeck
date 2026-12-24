@@ -18,15 +18,15 @@ pub enum CoverTier {
 impl CoverTier {
     fn filename(self, album_hash: &str) -> String {
         match self {
-            CoverTier::Thumb => format!("{album_hash}_128.jpg"),
-            CoverTier::Full => format!("{album_hash}_600.jpg"),
+            CoverTier::Thumb => format!("{album_hash}_256.jpg"),
+            CoverTier::Full => format!("{album_hash}_1000.jpg"),
         }
     }
 
     fn track_filename(self, track_id: &str) -> String {
         match self {
-            CoverTier::Thumb => format!("track_{track_id}_128.jpg"),
-            CoverTier::Full => format!("track_{track_id}_600.jpg"),
+            CoverTier::Thumb => format!("track_{track_id}_256.jpg"),
+            CoverTier::Full => format!("track_{track_id}_1000.jpg"),
         }
     }
 }
@@ -318,6 +318,8 @@ pub async fn handle_udeck_protocol(
             if let Some((raw_bytes, raw_mime)) = raw_extracted {
                 if let Ok(tiers) = resize_cover_tiers(&raw_bytes) {
                     let _ = std::fs::create_dir_all(&covers_dir);
+                    let _ = std::fs::remove_file(covers_dir.join(format!("track_{}_128.jpg", track.id)));
+                    let _ = std::fs::remove_file(covers_dir.join(format!("track_{}_600.jpg", track.id)));
                     let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.track_filename(&track.id)), &tiers.thumb_jpeg);
                     let _ = std::fs::write(covers_dir.join(CoverTier::Full.track_filename(&track.id)), &tiers.full_jpeg);
                     let chosen = match tier {

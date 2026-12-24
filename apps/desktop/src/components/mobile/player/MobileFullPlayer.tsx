@@ -88,7 +88,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   const progressiveCover = useProgressiveCover(
     toCoverSizeUrl(coverRef, "thumb"),
     toCoverSizeUrl(coverRef, "full"),
-    200,
+    40,
   );
 
   useEffect(() => {
