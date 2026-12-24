@@ -10,6 +10,7 @@ export interface MobileSheetProps {
   subtitle?: string;
   maxHeight?: string;
   headerRight?: ReactNode;
+  disableBodyScroll?: boolean;
   children: ReactNode;
   testId?: string;
 }
@@ -21,6 +22,7 @@ export function MobileSheet({
   subtitle,
   maxHeight,
   headerRight,
+  disableBodyScroll = false,
   children,
   testId = "mobile-sheet",
 }: MobileSheetProps) {
@@ -171,7 +173,13 @@ export function MobileSheet({
           </header>
         )}
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y">
+        <div
+          className={
+            disableBodyScroll
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+              : "min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y"
+          }
+        >
           {children}
         </div>
       </section>

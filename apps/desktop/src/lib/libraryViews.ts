@@ -213,6 +213,17 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
   return result;
 }
 
+export interface ArtistAlbumSection {
+  key: string;
+  title: string;
+  isNoAlbum: boolean;
+  year: number | null;
+  coverRef: string | null;
+  totalDurationSec: number;
+  tracks: Track[];
+  playableTrackIds: string[];
+}
+
 export interface ArtistGroup {
   key: string;
   name: string;
@@ -222,6 +233,76 @@ export interface ArtistGroup {
   totalDurationSec: number;
   tracks: Track[];
   playableTrackIds: string[];
+}
+
+export function groupArtistTracksByAlbum(tracks: Track[]): ArtistAlbumSection[] {
+  const groups = new Map<string, Track[]>();
+  const noAlbumTracks: Track[] = [];
+
+  for (const track of tracks) {
+    const cleanAlbum = stripTopicSuffix((track.album || "").trim());
+    if (!cleanAlbum) {
+      noAlbumTracks.push(track);
+      continue;
+    }
+    const key = cleanAlbum.normalize("NFC").toLocaleLowerCase();
+    const existing = groups.get(key);
+    if (existing) {
+      existing.push(track);
+    } else {
+      groups.set(key, [track]);
+    }
+  }
+
+  const buildSection = (key: string, rawTracks: Track[], isNoAlbum: boolean): ArtistAlbumSection => {
+    const sortedTracks = [...rawTracks].sort(compareAlbumTracks);
+    const title = isNoAlbum ? "Sem álbum" : stripTopicSuffix((sortedTracks[0].album || "").trim());
+    let year: number | null = null;
+    let coverRef: string | null = null;
+    let totalDurationSec = 0;
+    const playableTrackIds: string[] = [];
+
+    for (const t of sortedTracks) {
+      if (!isNoAlbum && year === null && typeof t.year === "number" && t.year >= 1920) {
+        year = t.year;
+      }
+      if (coverRef === null) {
+        coverRef = resolveSafeCoverUrl(t.coverRef);
+      }
+      totalDurationSec += Math.max(0, Number(t.duration_sec) || 0);
+      if (t.status !== "missing") {
+        playableTrackIds.push(t.id);
+      }
+    }
+
+    return {
+      key,
+      title,
+      isNoAlbum,
+      year,
+      coverRef,
+      totalDurationSec: Math.round(totalDurationSec),
+      tracks: sortedTracks,
+      playableTrackIds,
+    };
+  };
+
+  const sections = Array.from(groups.entries())
+    .map(([key, groupTracks]) => buildSection(key, groupTracks, false))
+    .sort((a, b) => {
+      if (a.year !== null && b.year !== null && a.year !== b.year) {
+        return b.year - a.year;
+      }
+      if (a.year !== null && b.year === null) return -1;
+      if (a.year === null && b.year !== null) return 1;
+      return a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" });
+    });
+
+  if (noAlbumTracks.length > 0) {
+    sections.push(buildSection("__no_album__", noAlbumTracks, true));
+  }
+
+  return sections;
 }
 
 export function groupTracksByArtist(tracks: Track[]): ArtistGroup[] {

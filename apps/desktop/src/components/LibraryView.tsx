@@ -1773,6 +1773,8 @@ export function LibraryViewImpl({
             onPlayTracks={onPlayTracks}
             onEnqueueTracks={onEnqueueTracks}
             onOpenActions={handleOpenTrackActions}
+            onEditTracks={setEditingTracks}
+            onRequestTrashTracks={onRequestTrashTracks}
           />
         )}
 
