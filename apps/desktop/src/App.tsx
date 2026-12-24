@@ -6,6 +6,7 @@ import {
   Bell,
   Check,
   CircleCheck,
+  Clock,
   Copy,
   Disc3,
   Download,
@@ -26,6 +27,7 @@ import {
   Trash2,
   TriangleAlert,
   Undo2,
+  User,
   X,
   Zap,
 } from "lucide-react";
@@ -5661,22 +5663,24 @@ export function App({
                   ) : (
                     <form
                       className="composer mobile-composer"
+                      data-testid="mobile-composer"
                       onSubmit={(e) => {
                         e.preventDefault();
                         void handleComposerSubmit();
                       }}
                     >
                       <div
-                        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-2"
+                        className="mobile-seg-tabs"
                         role="group"
-                        aria-label="Modo do pedido e interpretação"
+                        aria-label="Modo de busca"
                       >
                         {([
-                          { id: "track", label: "Música" },
-                          { id: "album", label: "Álbum" },
-                          { id: "latest", label: "Últimas" },
+                          { id: "track", label: "Música", icon: Music2 },
+                          { id: "album", label: "Álbum", icon: Disc3 },
+                          { id: "latest", label: "Últimas", icon: Clock },
                         ] as const).map((chip) => {
                           const active = inputMode === chip.id;
+                          const Icon = chip.icon;
                           return (
                             <button
                               key={chip.id}
@@ -5690,91 +5694,138 @@ export function App({
                                   setInputMode(chip.id);
                                 }
                               }}
-                              className={`composer-chip shrink-0 min-h-[36px] px-3 rounded-full border text-[12.5px] font-medium ${
-                                active
-                                  ? "is-active border-accent text-accent bg-surface-raised"
-                                  : "border-border text-text-muted bg-bg"
-                              }`}
+                              className={`mobile-seg-tab ${active ? "is-active" : ""}`}
                             >
-                              {chip.label}
+                              <Icon size={14} aria-hidden="true" />
+                              <span>{chip.label}</span>
                             </button>
                           );
                         })}
-                        {inputMode !== null && (
-                          <button
-                            type="button"
-                            aria-pressed={modePinned}
-                            aria-label={modePinned ? "Desafixar modo" : "Fixar modo"}
-                            onClick={() => setModePinned((current) => !current)}
-                            className={`shrink-0 min-h-[36px] min-w-[36px] px-2.5 rounded-full border inline-flex items-center justify-center gap-1 text-[12px] ${
-                              modePinned
-                                ? "border-accent text-accent bg-surface-raised"
-                                : "border-border text-text-muted bg-bg"
-                            }`}
-                          >
-                            {modePinned ? <Pin size={13} /> : <PinOff size={13} />}
-                            <span>{modePinned ? "Fixado" : "Fixar"}</span>
-                          </button>
-                        )}
-                        <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-border-strong" />
-                        <IntentModeSegmentedControl
-                          activeMode={activeIntentMode}
-                          disabled={llmBusy}
-                          groupTestId="intent-mode-toggle"
-                          buttonTestIdPrefix="intent-mode"
-                          onSelect={(mode) => void handleIntentModeChange(mode)}
-                        />
                       </div>
 
-                      {inputMode === "album" && (
-                        <input
-                          aria-label="Artista (opcional)"
-                          placeholder="Artista (opcional)"
-                          value={artistInput}
-                          onChange={(e) => setArtistInput(e.target.value)}
-                          className="mb-1.5 w-full border-b border-border bg-transparent pb-1.5 text-[14px] text-text outline-none"
-                        />
-                      )}
-
                       <div className="flex items-end gap-2">
-                        <textarea
-                          ref={composerInputRef as React.RefObject<HTMLTextAreaElement>}
-                          rows={1}
-                          enterKeyHint="send"
-                          aria-label="Mensagem"
-                          placeholder={
-                            inputMode === "album"
-                              ? "Nome do álbum (ex: Fear of the Dark)…"
-                              : inputMode === "latest"
-                                ? "Nome do artista (ex: Polyphia)…"
-                                : "Busque uma música, álbum ou novidades de um artista…"
-                          }
-                          value={draft}
-                          onCompositionStart={() => {
-                            isComposingRef.current = true;
-                          }}
-                          onCompositionEnd={() => {
-                            isComposingRef.current = false;
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.shiftKey) {
-                              e.preventDefault();
-                              isComposingRef.current = false;
-                              void handleComposerSubmit();
-                            }
-                          }}
-                          onChange={(e) => {
-                            setDraft(e.target.value);
-                            resizeMobileTextarea(e.currentTarget);
-                          }}
-                        />
+                        <div className="min-w-0 flex-1">
+                          {inputMode === "album" ? (
+                            <div className="mobile-comp-dual">
+                              <div className="mobile-field-wrap">
+                                <Disc3 size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+                                <input
+                                  ref={composerInputRef as React.RefObject<HTMLInputElement>}
+                                  type="text"
+                                  enterKeyHint="search"
+                                  aria-label="Álbum"
+                                  placeholder="Álbum..."
+                                  value={draft}
+                                  onCompositionStart={() => {
+                                    isComposingRef.current = true;
+                                  }}
+                                  onCompositionEnd={() => {
+                                    isComposingRef.current = false;
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey) {
+                                      e.preventDefault();
+                                      isComposingRef.current = false;
+                                      void handleComposerSubmit();
+                                    }
+                                  }}
+                                  onChange={(e) => setDraft(e.target.value)}
+                                />
+                                {draft && (
+                                  <button
+                                    type="button"
+                                    className="mobile-field-clear"
+                                    aria-label="Limpar álbum"
+                                    onClick={() => setDraft("")}
+                                  >
+                                    <X size={12} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                              <div className="mobile-field-wrap">
+                                <User size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+                                <input
+                                  type="text"
+                                  enterKeyHint="search"
+                                  aria-label="Artista (opcional)"
+                                  placeholder="Artista"
+                                  value={artistInput}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey) {
+                                      e.preventDefault();
+                                      void handleComposerSubmit();
+                                    }
+                                  }}
+                                  onChange={(e) => setArtistInput(e.target.value)}
+                                />
+                                {artistInput && (
+                                  <button
+                                    type="button"
+                                    className="mobile-field-clear"
+                                    aria-label="Limpar artista"
+                                    onClick={() => setArtistInput("")}
+                                  >
+                                    <X size={12} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="mobile-field-wrap">
+                              {inputMode === "latest" ? (
+                                <Clock size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+                              ) : (
+                                <Search size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+                              )}
+                              <textarea
+                                ref={composerInputRef as React.RefObject<HTMLTextAreaElement>}
+                                rows={1}
+                                enterKeyHint="send"
+                                aria-label="Mensagem"
+                                placeholder={
+                                  inputMode === "latest"
+                                    ? "Artista para novidades..."
+                                    : "Buscar música ou artista..."
+                                }
+                                value={draft}
+                                onCompositionStart={() => {
+                                  isComposingRef.current = true;
+                                }}
+                                onCompositionEnd={() => {
+                                  isComposingRef.current = false;
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.shiftKey) {
+                                    e.preventDefault();
+                                    isComposingRef.current = false;
+                                    void handleComposerSubmit();
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  setDraft(e.target.value);
+                                  resizeMobileTextarea(e.currentTarget);
+                                }}
+                              />
+                              {draft && (
+                                <button
+                                  type="button"
+                                  className="mobile-field-clear"
+                                  aria-label="Limpar busca"
+                                  onClick={() => setDraft("")}
+                                >
+                                  <X size={12} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
                         <button
                           type="submit"
-                          className="send-button shrink-0"
+                          className="send-button h-[48px] w-[48px] shrink-0"
                           aria-label="Buscar"
                           disabled={!draft.trim() || (engineMode === "api" && connection !== "connected")}
                         >
-                          <ArrowUp size={19} />
+                          <ArrowUp size={20} />
                         </button>
                       </div>
                     </form>
