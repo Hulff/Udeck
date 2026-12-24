@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Cpu,
   Disc3,
   Download,
   ListPlus,
@@ -16,8 +17,10 @@ import {
   Pin,
   Play,
   RefreshCw,
+  RotateCw,
   Search,
   TriangleAlert,
+  User,
   X,
 } from "lucide-react";
 import {
@@ -77,6 +80,10 @@ interface ChatMessageListProps {
   getCandidateEmbed?: (candidateId: string, signal?: AbortSignal) => Promise<{ embed_url: string }>;
   replaceTarget?: { trackId: string; title: string; artist: string; album?: string } | null;
   onCorrectIntentChip?: (message: AppChatMessage, key: string, value: string) => void;
+  activeIntentMode?: "quick" | "hybrid" | "llm";
+  onRetryWithHybrid?: (message: AppChatMessage) => void;
+  onRetryEditedQuery?: (message: AppChatMessage, query: string, artist?: string) => void;
+  onClearChat?: () => void;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -122,6 +129,7 @@ function renderAiElements(msg: AppChatMessage, onCorrectIntentChip?: ChatMessage
         isStreaming={Boolean(msg.loading)}
         hasError={Boolean(msg.errorMessage || msg.status === "failed")}
         durationMs={summary.durationMs}
+        sourceCount={sources.length}
         data-testid="action-summary"
       >
         <ReasoningTrigger />
@@ -217,6 +225,10 @@ export function ChatMessageList({
   getCandidateEmbed,
   replaceTarget = null,
   onCorrectIntentChip,
+  activeIntentMode = "quick",
+  onRetryWithHybrid,
+  onRetryEditedQuery,
+  onClearChat,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
@@ -228,6 +240,8 @@ export function ChatMessageList({
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [albumArtistDrafts, setAlbumArtistDrafts] = useState<Record<string, string>>({});
+  const [errorQueryDrafts, setErrorQueryDrafts] = useState<Record<string, string>>({});
+  const [artistFilters, setArtistFilters] = useState<Record<string, string>>({});
   const [refinementDrafts, setRefinementDrafts] = useState<Record<string, string>>({});
   const nearBottomRef = useRef(true);
   const lastRenderedVersionRef = useRef("");
@@ -609,32 +623,131 @@ export function ChatMessageList({
             }
 
             // Failed, unsupported mode, or empty query prompt
+            const renderActiveQueryBar = () => {
+              if (!isMobile || (!msg.normalizedQuery && !msg.mode)) return null;
+              const modeLabel = MODE_LABELS[msg.mode ?? "track"];
+              const engineLabel = activeIntentMode === "quick" ? "Quick" : "Hybrid";
+              const artistSub = msg.intentSlotsHint?.artist ? `${msg.intentSlotsHint.artist} · ` : "";
+              const providerSub = msg.mode === "album" ? `${engineLabel} · MusicBrainz` : engineLabel;
+              return (
+                <div className="mobile-active-query" data-testid={`active-query-bar-${msg.id}`}>
+                  <div className="mobile-active-query-icon" aria-hidden="true">
+                    {msg.mode === "album" ? (
+                      <Disc3 size={17} />
+                    ) : msg.mode === "latest" ? (
+                      <Clock size={17} />
+                    ) : (
+                      <Music2 size={17} />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[14px] font-semibold text-text">
+                      {modeLabel}: “{msg.normalizedQuery}”
+                    </div>
+                    <div className="truncate text-[11.5px] text-text-muted">
+                      {artistSub}{providerSub}
+                    </div>
+                  </div>
+                  {onClearChat && (
+                    <button
+                      type="button"
+                      className="inline-grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] bg-surface-raised text-text-muted hover:text-text"
+                      aria-label="Nova busca"
+                      onClick={onClearChat}
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              );
+            };
+
             if (msg.status === "failed") {
+              const queryDraft = errorQueryDrafts[msg.id] ?? msg.normalizedQuery;
+              const artistDraft = albumArtistDrafts[msg.id] ?? msg.intentSlotsHint?.artist ?? "";
               return (
                 <div
                   key={msg.id}
                   data-testid={`app-turn-${msg.id}`}
-                  className="glass-card rounded-[20px] p-4 grid gap-2"
+                  className="glass-card rounded-[16px] border-destructive/30 p-4 grid gap-3"
                 >
-                  <div className="flex items-start gap-2.5">
-                    <TriangleAlert size={17} className="text-warning shrink-0 mt-0.5" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[14px] text-text m-0">
-                        {msg.unsupportedModeMessage || msg.errorMessage || msg.text}
-                      </p>
+                  <div className="grid gap-2.5">
+                    {renderActiveQueryBar()}
+                    <div className="flex items-start gap-2.5">
+                      <TriangleAlert size={17} className="text-warning shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] text-text m-0">
+                          {msg.unsupportedModeMessage || msg.errorMessage || msg.text}
+                        </p>
+                      </div>
                     </div>
                   </div>
                   {renderAiElements(msg, onCorrectIntentChip)}
                   {!msg.emptyQueryPrompt && !msg.unsupportedModeMessage && (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        className="secondary-button min-h-[44px] text-[12px]"
-                        disabled={busy}
-                        onClick={() => onRetrySearch(msg)}
-                      >
-                        Tentar de novo
-                      </button>
+                    <div className="grid gap-2">
+                      <div className="flex flex-wrap gap-2">
+                        {onRetryWithHybrid && activeIntentMode !== "hybrid" && (
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px] px-3 text-[12.5px] inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() => onRetryWithHybrid(msg)}
+                          >
+                            <Cpu size={14} aria-hidden="true" />
+                            Tentar com Hybrid
+                          </button>
+                        )}
+                        {msg.suggestedQuery && onRetryEditedQuery && (
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px] px-3 text-[12.5px] inline-flex items-center gap-1.5"
+                            disabled={busy}
+                            onClick={() => onRetryEditedQuery(msg, msg.suggestedQuery!, artistDraft)}
+                          >
+                            <RotateCw size={14} aria-hidden="true" />
+                            Buscar “{msg.suggestedQuery}”
+                          </button>
+                        )}
+                      </div>
+                      {onRetryEditedQuery ? (
+                        <form
+                          className="flex flex-wrap items-center gap-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (queryDraft.trim()) onRetryEditedQuery(msg, queryDraft.trim(), artistDraft.trim());
+                          }}
+                        >
+                          <input
+                            aria-label="Editar busca"
+                            value={queryDraft}
+                            onChange={(e) => setErrorQueryDrafts((c) => ({ ...c, [msg.id]: e.target.value }))}
+                            className="flex-1 min-w-[140px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px]"
+                          />
+                          {msg.mode === "album" && (
+                            <input
+                              aria-label="Editar artista"
+                              placeholder="Artista (opcional)"
+                              value={artistDraft}
+                              onChange={(e) => setAlbumArtistDrafts((c) => ({ ...c, [msg.id]: e.target.value }))}
+                              className="flex-1 min-w-[120px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px]"
+                            />
+                          )}
+                          <button type="submit" className="primary-button min-h-[44px] text-[12px]" disabled={busy || !queryDraft.trim()}>
+                            Tentar de novo
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            className="secondary-button min-h-[44px] text-[12px]"
+                            disabled={busy}
+                            onClick={() => onRetrySearch(msg)}
+                          >
+                            Tentar de novo
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -645,12 +758,28 @@ export function ChatMessageList({
             if (msg.loading) {
               const aiElements = renderAiElements(msg, onCorrectIntentChip);
               return (
-                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
-                  <div className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5">
-                    <RefreshCw size={15} className="spin-icon text-accent shrink-0" />
-                    <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
+                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2.5">
+                  <div className="grid gap-2">
+                    {renderActiveQueryBar()}
+                    <div className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5">
+                      <RefreshCw size={15} className="spin-icon text-accent shrink-0" />
+                      <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
+                    </div>
                   </div>
                   {aiElements}
+                  {isMobile && (
+                    <div className="grid gap-2" data-testid="chat-loading-skeleton" aria-label="Carregando resultados">
+                      {[0, 1].map((idx) => (
+                        <div key={idx} className="mobile-skeleton-card">
+                          <div className="mobile-skeleton-box" />
+                          <div className="flex-1 grid gap-2">
+                            <div className="mobile-skeleton-line w-2/3" />
+                            <div className="mobile-skeleton-line w-2/5" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             }
@@ -660,9 +789,18 @@ export function ChatMessageList({
               const albums = msg.albumCandidates ?? [];
               const others = msg.albumOtherCandidates ?? [];
               const artists = msg.albumArtists ?? [];
+              const artistFilterQuery = (artistFilters[msg.id] ?? "").trim().toLowerCase();
+              const filteredAlbums = artistFilterQuery
+                ? albums.filter((c) => c.artist.toLowerCase().includes(artistFilterQuery))
+                : albums;
+              const filteredOthers = artistFilterQuery
+                ? others.filter((c) => c.artist.toLowerCase().includes(artistFilterQuery))
+                : others;
+              const totalCount = albums.length + others.length;
               return (
-                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="assistant-response pt-0 grid gap-3">
-                  {msg.command && (
+                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="assistant-response pt-0 grid gap-2.5">
+                  {renderActiveQueryBar()}
+                  {!isMobile && msg.command && (
                     <div className="command-row">
                       <div className="command-toggle trace-bar glass-control">
                         <code>&gt;_</code>
@@ -671,6 +809,27 @@ export function ChatMessageList({
                     </div>
                   )}
                   {renderAiElements(msg, onCorrectIntentChip)}
+                  {totalCount > 1 && (
+                    <div className="mobile-artist-filter">
+                      <User size={15} className="shrink-0 text-text-muted" aria-hidden="true" />
+                      <input
+                        aria-label="Filtrar por artista"
+                        placeholder="Filtrar por artista..."
+                        value={artistFilters[msg.id] ?? ""}
+                        onChange={(e) => setArtistFilters((c) => ({ ...c, [msg.id]: e.target.value }))}
+                      />
+                      {artistFilterQuery && (
+                        <button
+                          type="button"
+                          className="mobile-field-clear"
+                          aria-label="Limpar filtro de artista"
+                          onClick={() => setArtistFilters((c) => ({ ...c, [msg.id]: "" }))}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="album-picker glass-card">
                     <div className="picker-head">
                       <div>
@@ -697,10 +856,14 @@ export function ChatMessageList({
                       </div>
                     )}
                     <div>
-                      {albums.map((cand) => (
+                      {filteredAlbums.map((cand, pos) => (
                         <article key={cand.id} className="album-opt">
-                          <div className="disc-badge" aria-hidden="true">
-                            <Disc3 size={18} />
+                          <div className="disc-badge overflow-hidden" aria-hidden="true">
+                            {cand.cover_url ? (
+                              <CoverImage src={cand.cover_url} alt={cand.title} className="h-full w-full object-cover" fallback={<Disc3 size={18} />} />
+                            ) : (
+                              <Disc3 size={18} />
+                            )}
                           </div>
                           <div className="result-info">
                             <div className="result-title">{cand.title}</div>
@@ -725,21 +888,25 @@ export function ChatMessageList({
                           <button
                             type="button"
                             aria-label="Revisar faixas"
-                            className={`${albums.length === 1 ? "btn-solid" : "btn-dl"} min-h-[44px] shrink-0`}
+                            className={`${filteredAlbums.length === 1 || pos === 0 ? "btn-solid" : "btn-dl"} min-h-[44px] shrink-0`}
                             disabled={!isLatestInteractive || busy}
                             onClick={() => onSelectAlbumCandidate(msg, cand)}
                           >
-                            <span>Revisar faixas</span>
+                            <span>{isMobile ? "Revisar" : "Revisar faixas"}</span>
                             <ArrowRight size={14} aria-hidden="true" />
                           </button>
                         </article>
                       ))}
                       {others.length > 0 &&
                         msg.showOtherTypes &&
-                        others.map((cand) => (
+                        filteredOthers.map((cand) => (
                           <article key={cand.id} className="album-opt">
-                            <div className="disc-badge" aria-hidden="true">
-                              <Disc3 size={18} />
+                            <div className="disc-badge overflow-hidden" aria-hidden="true">
+                              {cand.cover_url ? (
+                                <CoverImage src={cand.cover_url} alt={cand.title} className="h-full w-full object-cover" fallback={<Disc3 size={18} />} />
+                              ) : (
+                                <Disc3 size={18} />
+                              )}
                             </div>
                             <div className="result-info">
                               <div className="result-title">{cand.title}</div>
@@ -768,7 +935,7 @@ export function ChatMessageList({
                               disabled={!isLatestInteractive || busy}
                               onClick={() => onSelectAlbumCandidate(msg, cand)}
                             >
-                              <span>Revisar faixas</span>
+                              <span>{isMobile ? "Revisar" : "Revisar faixas"}</span>
                               <ArrowRight size={14} aria-hidden="true" />
                             </button>
                           </article>
@@ -798,24 +965,61 @@ export function ChatMessageList({
 
             // Album empty state inside active turn
             if (msg.mode === "album" && msg.albumCandidates?.length === 0 && !msg.results) {
-              const artistDraft = albumArtistDrafts[msg.id] ?? "";
+              const artistDraft = albumArtistDrafts[msg.id] ?? msg.intentSlotsHint?.artist ?? "";
+              const queryDraft = errorQueryDrafts[msg.id] ?? msg.normalizedQuery;
               return (
-                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2">
+                <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2.5">
+                  {renderActiveQueryBar()}
                   {renderAiElements(msg, onCorrectIntentChip)}
                   <form
-                    className="glass-card rounded-[20px] p-4 grid gap-3"
+                    className="glass-card rounded-[16px] p-4 grid gap-3"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      onRetryEmptyAlbumSearch(msg, artistDraft);
+                      if (onRetryEditedQuery && queryDraft.trim() !== msg.normalizedQuery) {
+                        onRetryEditedQuery(msg, queryDraft.trim(), artistDraft.trim());
+                      } else {
+                        onRetryEmptyAlbumSearch(msg, artistDraft);
+                      }
                     }}
                   >
                   <div>
                     <h2 className="text-[15px] font-semibold text-text">Nenhum álbum encontrado</h2>
                     <p className="text-[13px] text-text-muted mt-0.5">
-                      Não encontrei esse álbum para “{msg.normalizedQuery}”. Confira a grafia ou informe o artista.
+                      Não encontrei esse álbum para “{msg.normalizedQuery}”. Ajuste o título, informe o artista ou tente com Hybrid.
                     </p>
                   </div>
+                  <div className="flex flex-wrap gap-2">
+                    {onRetryWithHybrid && activeIntentMode !== "hybrid" && (
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] px-3 text-[12.5px] inline-flex items-center gap-1.5"
+                        disabled={!isLatestInteractive || busy}
+                        onClick={() => onRetryWithHybrid(msg)}
+                      >
+                        <Cpu size={14} aria-hidden="true" />
+                        Tentar com Hybrid
+                      </button>
+                    )}
+                    {msg.suggestedQuery && onRetryEditedQuery && (
+                      <button
+                        type="button"
+                        className="secondary-button min-h-[44px] px-3 text-[12.5px] inline-flex items-center gap-1.5"
+                        disabled={!isLatestInteractive || busy}
+                        onClick={() => onRetryEditedQuery(msg, msg.suggestedQuery!, artistDraft)}
+                      >
+                        <RotateCw size={14} aria-hidden="true" />
+                        Buscar “{msg.suggestedQuery}”
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      aria-label="Editar título do álbum"
+                      placeholder="Nome do álbum"
+                      value={queryDraft}
+                      onChange={(e) => setErrorQueryDrafts((c) => ({ ...c, [msg.id]: e.target.value }))}
+                      className="flex-1 min-w-[140px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px] placeholder:text-text-muted"
+                    />
                     <input
                       aria-label="Informar artista"
                       placeholder="Nome do artista (ex: Polyphia)"
@@ -825,7 +1029,7 @@ export function ChatMessageList({
                         setAlbumArtistDrafts((c) => ({ ...c, [msg.id]: val }));
                         onUpdateEmptyAlbumArtist(msg.id, val);
                       }}
-                      className="flex-1 min-w-[200px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px] placeholder:text-text-muted"
+                      className="flex-1 min-w-[140px] min-h-[44px] px-3 rounded-[10px] bg-bg border border-border-strong text-text text-[13px] placeholder:text-text-muted"
                     />
                     <button type="submit" className="primary-button min-h-[44px]" disabled={!isLatestInteractive || busy}>
                       Tentar de novo

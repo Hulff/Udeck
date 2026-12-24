@@ -25,6 +25,7 @@ interface ReasoningContextValue {
   durationLabel: string | null;
   liveDurationMs: number;
   hasError: boolean;
+  sourceCount: number;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
@@ -45,6 +46,7 @@ export interface ReasoningProps extends HTMLAttributes<HTMLDivElement> {
   onOpenChange?: (open: boolean) => void;
   duration?: number;
   durationMs?: number | null;
+  sourceCount?: number;
   children: ReactNode;
 }
 
@@ -57,6 +59,7 @@ export function Reasoning({
   onOpenChange,
   duration,
   durationMs,
+  sourceCount = 0,
   className,
   children,
   ...props
@@ -109,7 +112,7 @@ export function Reasoning({
       }).format(resolvedDurationMs / 1000);
 
   return (
-    <ReasoningContext.Provider value={{ isStreaming, durationLabel, liveDurationMs, hasError }}>
+    <ReasoningContext.Provider value={{ isStreaming, durationLabel, liveDurationMs, hasError, sourceCount }}>
       <Trace
         data-testid="ai-reasoning"
         data-state={effectiveOpen ? "open" : "closed"}
@@ -127,8 +130,12 @@ export function Reasoning({
 export interface ReasoningTriggerProps extends Omit<ComponentProps<typeof TraceCollapsibleTrigger>, "children"> {}
 
 export function ReasoningTrigger({ className, ...props }: ReasoningTriggerProps) {
-  const { isStreaming, durationLabel, liveDurationMs, hasError } = useReasoningContext();
+  const { isStreaming, durationLabel, liveDurationMs, hasError, sourceCount } = useReasoningContext();
   const runningLabel = `${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(liveDurationMs / 1000)} s`;
+  const sourceSuffix =
+    !isStreaming && !hasError && sourceCount > 0
+      ? ` · ${sourceCount} ${sourceCount === 1 ? "fonte" : "fontes"}`
+      : "";
 
   return (
     <TraceCollapsibleTrigger
@@ -152,7 +159,9 @@ export function ReasoningTrigger({ className, ...props }: ReasoningTriggerProps)
           <span className="call-chip__fill" aria-hidden="true" />
           <span aria-live="polite" className="sr-only">{isStreaming ? "Ação em andamento" : hasError ? "Ação falhou" : "Ação concluída"}</span>
           <span aria-hidden="true">{isStreaming ? "Em andamento" : hasError ? "Falhou" : "Concluído"}</span>
-          <span aria-hidden="true">{isStreaming ? runningLabel : durationLabel !== null ? `${durationLabel} s` : null}</span>
+          <span aria-hidden="true">
+            {isStreaming ? runningLabel : durationLabel !== null ? `${durationLabel} s${sourceSuffix}` : null}
+          </span>
         </span>
       </TraceLine>
     </TraceCollapsibleTrigger>

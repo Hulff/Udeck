@@ -44,6 +44,7 @@ export interface UserChatMessage {
 }
 
 export interface AppIntentSlotsHint {
+  artist?: string;
   exclude?: number[];
   include?: number[];
   range?: [number, number];
@@ -132,6 +133,7 @@ export interface AppChatMessage {
   batchOutcome?: AppBatchOutcome;
   reasoning?: string | null;
   reasoningDurationMs?: number | null;
+  suggestedQuery?: string;
   actionSummary?: AppIntentSummary;
   sources?: Array<{ id: string; provider: "youtube" | "musicbrainz"; label: string; detail?: string }>;
 }

@@ -5432,6 +5432,65 @@ export function App({
                         inFlightControllersRef.current.delete(nextReqId);
                       });
                     }}
+                    activeIntentMode={activeIntentMode}
+                    onClearChat={() => void startNewConversation()}
+                    onRetryWithHybrid={(msg) => {
+                      void handleIntentModeChange("hybrid").then(() => {
+                        abortAllInFlight();
+                        const nextReqId = makeId("req");
+                        const ctrl = new AbortController();
+                        inFlightControllersRef.current.set(nextReqId, ctrl);
+                        activeTurnRequestIdRef.current = nextReqId;
+                        updateAppMessageById(msg.id, (m) => ({
+                          ...m,
+                          requestId: nextReqId,
+                          status: "pending",
+                          loading: true,
+                          errorMessage: undefined,
+                        }));
+                        if (msg.mode === "album") {
+                          void runAlbumFlowForMessage(
+                            msg.id,
+                            nextReqId,
+                            msg.normalizedQuery,
+                            msg.intentSlotsHint?.artist ?? "",
+                            { ...msg.intentSlotsHint, refresh: true, signal: ctrl.signal },
+                          ).finally(() => inFlightControllersRef.current.delete(nextReqId));
+                        } else {
+                          void executeTurnForMessage(msg.id, nextReqId, msg.normalizedQuery, msg.mode, "", {
+                            refresh: true,
+                            signal: ctrl.signal,
+                          });
+                        }
+                      });
+                    }}
+                    onRetryEditedQuery={(msg, query, artist) => {
+                      abortAllInFlight();
+                      const nextReqId = makeId("req");
+                      const ctrl = new AbortController();
+                      inFlightControllersRef.current.set(nextReqId, ctrl);
+                      activeTurnRequestIdRef.current = nextReqId;
+                      updateAppMessageById(msg.id, (m) => ({
+                        ...m,
+                        requestId: nextReqId,
+                        normalizedQuery: query,
+                        status: "pending",
+                        loading: true,
+                        errorMessage: undefined,
+                      }));
+                      if (msg.mode === "album") {
+                        void runAlbumFlowForMessage(msg.id, nextReqId, query, artist ?? "", {
+                          ...msg.intentSlotsHint,
+                          refresh: true,
+                          signal: ctrl.signal,
+                        }).finally(() => inFlightControllersRef.current.delete(nextReqId));
+                      } else {
+                        void executeTurnForMessage(msg.id, nextReqId, query, msg.mode, "", {
+                          refresh: true,
+                          signal: ctrl.signal,
+                        });
+                      }
+                    }}
                     onSelectArtistCandidate={(msg, artist) => {
                       if (msg.status !== "pending" || msg.collapsed) return;
                       const needsKindChoice = Boolean(msg.planMeta?.needsKindChoice);

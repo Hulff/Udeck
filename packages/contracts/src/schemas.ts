@@ -446,6 +446,7 @@ export const AlbumCandidateSchema = z.object({
   secondary_types: z.array(z.string()),
   score: z.number(),
   title_similarity: z.number().optional(),
+  cover_url: z.string().nullable().optional(),
 });
 export type AlbumCandidate = z.infer<typeof AlbumCandidateSchema>;
 
