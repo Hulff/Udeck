@@ -39,6 +39,16 @@ function persistAndNotify(next: Set<string>) {
   }
 }
 
+export function transferFavorite(oldTrackId: string, newTrackId: string): void {
+  if (!oldTrackId || !newTrackId || oldTrackId === newTrackId) return;
+  const current = getSharedFavorites();
+  if (!current.has(oldTrackId)) return;
+  const next = new Set(current);
+  next.delete(oldTrackId);
+  next.add(newTrackId);
+  persistAndNotify(next);
+}
+
 export function useFavorites() {
   const [favorites, setFavorites] = useState<Set<string>>(() => getSharedFavorites());
 

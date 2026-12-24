@@ -122,6 +122,95 @@ pub fn purge_expired_trash(db: &Database, now_opt: Option<i64>) -> CoreResult<us
     Ok(purged)
 }
 
+pub fn paths_refer_to_same_file(a: &str, b: &str) -> bool {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta == tb {
+        return true;
+    }
+    if ta.starts_with("content://") || tb.starts_with("content://") {
+        return false;
+    }
+    match (fs::canonicalize(ta), fs::canonicalize(tb)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Safely replaces `old_track_id` with `new_track` after the new file has been downloaded and
+/// validated:
+/// 1. Validates the new file exists and is non-empty (for local paths).
+/// 2. Preserves `old_track_id`, `labels`, and fallback album/year/track_number/genre metadata.
+/// 3. Updates the existing DB row in place (preserving track ID for favorites and queue).
+/// 4. Moves the previous file to `.trash` ONLY if `old.path != new.path`.
+pub async fn replace_track_safely(
+    db: &Database,
+    storage: &dyn Storage,
+    old_track_id: &str,
+    mut new_track: TrackRecord,
+    trash_dir: &Path,
+) -> CoreResult<String> {
+    if new_track.path.trim().is_empty() {
+        return Err(CoreError::Storage("Novo arquivo sem caminho válido".into()));
+    }
+    if !new_track.path.starts_with("content://") {
+        let p = Path::new(&new_track.path);
+        let meta = fs::metadata(p).map_err(|e| {
+            CoreError::Storage(format!("Novo arquivo não encontrado após download: {e}"))
+        })?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(CoreError::Storage("Novo arquivo baixado está vazio ou inválido".into()));
+        }
+    }
+
+    let Some(old) = db.get_track(old_track_id)? else {
+        db.upsert_track(&new_track)?;
+        return Ok(new_track.id);
+    };
+
+    // Preserve labels and fallback metadata
+    if !old.labels.is_empty() {
+        let mut merged = old.labels.clone();
+        for lbl in &new_track.labels {
+            if !merged.iter().any(|x| x.eq_ignore_ascii_case(lbl)) {
+                merged.push(lbl.clone());
+            }
+        }
+        new_track.labels = merged;
+    }
+    if new_track.album.trim().is_empty() && !old.album.trim().is_empty() {
+        new_track.album = old.album.clone();
+    }
+    if new_track.album_artist.trim().is_empty() && !old.album_artist.trim().is_empty() {
+        new_track.album_artist = old.album_artist.clone();
+    }
+    if new_track.track_number.is_none() {
+        new_track.track_number = old.track_number;
+    }
+    if new_track.disc_number.is_none() {
+        new_track.disc_number = old.disc_number;
+    }
+    if new_track.year.is_none() {
+        new_track.year = old.year;
+    }
+    if new_track.genre.trim().is_empty() && !old.genre.trim().is_empty() {
+        new_track.genre = old.genre.clone();
+    }
+    new_track.id = old.id.clone();
+
+    db.replace_track_in_place(&old.id, &new_track)?;
+
+    if !paths_refer_to_same_file(&old.path, &new_track.path) {
+        let trash_str = trash_dir.to_string_lossy().into_owned();
+        if old.path.starts_with("content://") || Path::new(&old.path).is_file() {
+            let _ = storage.ensure_mpdignore(&trash_str).await;
+            let _ = storage.move_to_trash(&old.path, &trash_str).await;
+        }
+    }
+
+    Ok(old.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +283,101 @@ mod tests {
         assert_eq!(purge_expired_trash(&db, Some(1000 + 4 * 86_400)).unwrap(), 0);
         assert_eq!(purge_expired_trash(&db, Some(1000 + 6 * 86_400)).unwrap(), 1);
         assert!(!trash_dir.join("song2.m4a").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn replace_track_safely_moves_old_to_trash_and_preserves_labels_and_id() {
+        let root = std::env::temp_dir().join("udeck_replace_diff_test");
+        let _ = fs::remove_dir_all(&root);
+        let music_dir = root.join("Music");
+        let trash_dir = music_dir.join(".trash");
+        fs::create_dir_all(&music_dir).expect("create music dir");
+
+        let old_file = music_dir.join("old.m4a");
+        let new_file = music_dir.join("new.m4a");
+        fs::write(&old_file, b"old-bytes").expect("write old");
+        fs::write(&new_file, b"new-bytes-valid").expect("write new");
+
+        let db = Database::open_in_memory().expect("db");
+        let mut old_track = sample_track("t-orig", &old_file);
+        old_track.labels = vec!["Favoritas".into(), "Rock".into()];
+        db.upsert_track(&old_track).expect("insert old");
+
+        let new_track = sample_track("t-new-temp", &new_file);
+        let storage = FsStorage;
+        let final_id = replace_track_safely(&db, &storage, "t-orig", new_track, &trash_dir)
+            .await
+            .expect("replace");
+
+        assert_eq!(final_id, "t-orig");
+        assert!(!old_file.exists());
+        assert!(new_file.is_file());
+        assert!(trash_dir.join("old.m4a").is_file());
+
+        let stored = db.get_track("t-orig").unwrap().expect("stored");
+        assert_eq!(stored.path, new_file.to_string_lossy());
+        assert_eq!(stored.labels, vec!["Favoritas".to_string(), "Rock".to_string()]);
+        assert!(db.get_track("t-new-temp").unwrap().is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn replace_track_safely_does_not_delete_new_file_when_path_is_identical() {
+        let root = std::env::temp_dir().join("udeck_replace_same_test");
+        let _ = fs::remove_dir_all(&root);
+        let music_dir = root.join("Music");
+        let trash_dir = music_dir.join(".trash");
+        fs::create_dir_all(&music_dir).expect("create music dir");
+
+        let same_file = music_dir.join("song.m4a");
+        fs::write(&same_file, b"new-overwritten-bytes").expect("write same");
+
+        let db = Database::open_in_memory().expect("db");
+        let mut old_track = sample_track("t-same", &same_file);
+        old_track.labels = vec!["Treino".into()];
+        db.upsert_track(&old_track).expect("insert");
+
+        let new_track = sample_track("t-ignored", &same_file);
+        let storage = FsStorage;
+        let final_id = replace_track_safely(&db, &storage, "t-same", new_track, &trash_dir)
+            .await
+            .expect("replace same path");
+
+        assert_eq!(final_id, "t-same");
+        assert!(same_file.is_file(), "new file at same path must NOT be deleted");
+        assert!(!trash_dir.join("song.m4a").exists());
+        let stored = db.get_track("t-same").unwrap().expect("stored");
+        assert_eq!(stored.labels, vec!["Treino".to_string()]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn replace_track_safely_keeps_original_intact_if_new_file_is_invalid() {
+        let root = std::env::temp_dir().join("udeck_replace_fail_test");
+        let _ = fs::remove_dir_all(&root);
+        let music_dir = root.join("Music");
+        let trash_dir = music_dir.join(".trash");
+        fs::create_dir_all(&music_dir).expect("create music dir");
+
+        let old_file = music_dir.join("orig.m4a");
+        let missing_new = music_dir.join("missing_new.m4a");
+        fs::write(&old_file, b"orig-bytes").expect("write orig");
+
+        let db = Database::open_in_memory().expect("db");
+        db.upsert_track(&sample_track("t-keep", &old_file)).expect("insert");
+
+        let invalid_new = sample_track("t-fail", &missing_new);
+        let storage = FsStorage;
+        let err = replace_track_safely(&db, &storage, "t-keep", invalid_new, &trash_dir)
+            .await
+            .expect_err("should fail validation");
+        assert!(err.to_string().contains("Novo arquivo"));
+        assert!(old_file.is_file());
+        assert_eq!(db.get_track("t-keep").unwrap().unwrap().path, old_file.to_string_lossy());
 
         let _ = fs::remove_dir_all(&root);
     }

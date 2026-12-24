@@ -264,6 +264,53 @@ impl Database {
         Ok(())
     }
 
+    pub fn replace_track_in_place(&self, old_id: &str, updated: &TrackRecord) -> CoreResult<()> {
+        let clean_labels: Vec<String> = updated
+            .labels
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let labels_json =
+            serde_json::to_string(&clean_labels).map_err(|e| CoreError::Database(e.to_string()))?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM tracks WHERE path=?1 AND id!=?2",
+            params![updated.path, old_id],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET path=?2, title=?3, artist=?4, album=?5, album_artist=?6,
+                track_number=?7, disc_number=?8, year=?9, genre=?10,
+                labels_json=?11, duration_sec=?12, bitrate_kbps=?13,
+                codec=?14, file_size_bytes=?15, has_cover=?16, status='present'
+            WHERE id=?1
+            "#,
+            params![
+                old_id,
+                updated.path,
+                updated.title,
+                updated.artist,
+                updated.album,
+                updated.album_artist,
+                updated.track_number,
+                updated.disc_number,
+                updated.year,
+                updated.genre,
+                labels_json,
+                updated.duration_sec,
+                updated.bitrate_kbps,
+                updated.codec,
+                updated.file_size_bytes,
+                i32::from(updated.has_cover),
+            ],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn update_track_metadata(
         &self,
         track_id: &str,

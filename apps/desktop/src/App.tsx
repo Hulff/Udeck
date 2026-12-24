@@ -97,6 +97,7 @@ import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
 import { retryAllAuthFailedJobs } from "./lib/youtubeErrors";
+import { transferFavorite } from "./hooks/useFavorites";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
@@ -1422,7 +1423,19 @@ export function App({
       });
       if (job.status === "done") {
         setLibraryRefreshSignal((n) => n + 1);
-        if (job.replaceTrackId || job.replace_track_id) {
+        const replaceId = job.replaceTrackId ?? job.replace_track_id ?? null;
+        if (replaceId) {
+          const newId = job.trackId ?? job.track_id ?? null;
+          if (newId && newId !== replaceId) {
+            transferFavorite(replaceId, newId);
+            setPlayerState((prev) => ({
+              ...prev,
+              current_track_id: prev.current_track_id === replaceId ? newId : prev.current_track_id,
+              queue: prev.queue.map((item) =>
+                item.track_id === replaceId ? { ...item, track_id: newId } : item,
+              ),
+            }));
+          }
           void engine.listActivity().then(setActivity).catch(() => undefined);
         }
         if (pageRef.current !== "chat") {

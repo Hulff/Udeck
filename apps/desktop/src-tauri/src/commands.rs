@@ -1112,7 +1112,34 @@ async fn execute_download_job(
                             status: "present".to_string(),
                             created_at: chrono::Utc::now().timestamp(),
                         };
-                        let _ = state.db.upsert_track(&track);
+                        let final_id = if let Some(ref replace_id) = job.replace_track_id {
+                            let trash_dir = Path::new(&active_music_dir(&state)).join(".trash");
+                            match udeck_core::trash::replace_track_safely(
+                                &state.db,
+                                state.storage.as_ref(),
+                                replace_id,
+                                track,
+                                &trash_dir,
+                            )
+                            .await
+                            {
+                                Ok(id) => id,
+                                Err(err) => {
+                                    return state
+                                        .jobs
+                                        .update_status(&job.job_id, "failed", 0.0, None, Some(&err.to_string()))
+                                        .map_err(|e| e.to_string());
+                                }
+                            }
+                        } else {
+                            let id = track.id.clone();
+                            let _ = state.db.upsert_track(&track);
+                            id
+                        };
+                        if let Ok(Some(mut saved_job)) = state.db.get_job(&job.job_id) {
+                            saved_job.track_id = Some(final_id);
+                            let _ = state.db.save_job(&saved_job);
+                        }
                     }
                 } else if let Ok(meta) = udeck_core::tags::read_audio_metadata(Path::new(out_path)) {
                     let title = if meta.title.trim().is_empty() {
@@ -1147,14 +1174,52 @@ async fn execute_download_job(
                         status: "present".to_string(),
                         created_at: chrono::Utc::now().timestamp(),
                     };
-                    let _ = state.db.upsert_track(&track);
+                    let final_id = if let Some(ref replace_id) = job.replace_track_id {
+                        let trash_dir = Path::new(&active_music_dir(&state)).join(".trash");
+                        match udeck_core::trash::replace_track_safely(
+                            &state.db,
+                            state.storage.as_ref(),
+                            replace_id,
+                            track,
+                            &trash_dir,
+                        )
+                        .await
+                        {
+                            Ok(id) => id,
+                            Err(err) => {
+                                return state
+                                    .jobs
+                                    .update_status(&job.job_id, "failed", 0.0, None, Some(&err.to_string()))
+                                    .map_err(|e| e.to_string());
+                            }
+                        }
+                    } else {
+                        let id = track.id.clone();
+                        let _ = state.db.upsert_track(&track);
+                        id
+                    };
+                    if let Ok(Some(mut saved_job)) = state.db.get_job(&job.job_id) {
+                        saved_job.track_id = Some(final_id);
+                        let _ = state.db.save_job(&saved_job);
+                    }
+                } else if job.replace_track_id.is_some() {
+                    return state
+                        .jobs
+                        .update_status(
+                            &job.job_id,
+                            "failed",
+                            0.0,
+                            None,
+                            Some("Falha ao validar metadados do novo arquivo; original mantido."),
+                        )
+                        .map_err(|e| e.to_string());
                 }
             }
             state
                 .jobs
                 .update_status(
                     &job.job_id,
-                    "completed",
+                    "done",
                     100.0,
                     progress.output_path.as_deref(),
                     None,
@@ -1176,6 +1241,7 @@ pub async fn download_start(
     candidate_id: String,
     format: Option<DownloadFormat>,
     chat_id: Option<String>,
+    replace_track_id: Option<String>,
 ) -> Result<DownloadJobRecord, String> {
     let fmt = format.unwrap_or(DownloadFormat::M4a);
     let fmt_str = match fmt {
@@ -1183,10 +1249,14 @@ pub async fn download_start(
         DownloadFormat::Opus => "opus",
         DownloadFormat::Mp3 => "mp3",
     };
-    let job = state
+    let mut job = state
         .jobs
         .create_job(&query, fmt_str, chat_id.as_deref())
         .map_err(|e| e.to_string())?;
+    if let Some(replace_id) = replace_track_id.filter(|s| !s.trim().is_empty()) {
+        job.replace_track_id = Some(replace_id);
+        state.db.save_job(&job).map_err(|e| e.to_string())?;
+    }
     execute_download_job(&app, &state, &job, candidate_id, fmt).await
 }
 

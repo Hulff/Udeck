@@ -342,11 +342,13 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     async startDownload(input) {
       const candidateId =
         (input as { candidate_id?: string }).candidate_id || input.source_url || input.query;
+      const replaceTrackId = input.replaceTrackId ?? input.replace_track_id ?? null;
       return tauriInvoke<DownloadJob>("download_start", {
         query: input.query,
         candidateId,
         format: input.format ?? "m4a",
         chatId: input.chatId ?? null,
+        replaceTrackId,
       });
     },
 
