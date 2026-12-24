@@ -442,6 +442,19 @@ export function LibraryViewImpl({
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      if (result.filtered_count === 0) return [];
+      if (!hasMore || prev.length > result.filtered_count) {
+        const loadedIds = new Set(result.items.map((t) => t.id));
+        const filtered = prev.filter((id) => loadedIds.has(id));
+        return filtered.length === prev.length ? prev : filtered;
+      }
+      return prev;
+    });
+  }, [result.filtered_count, result.items, hasMore]);
+
   const allFilteredSelected =
     result.filtered_count > 0 && selectedIds.length >= result.filtered_count;
 
@@ -1227,7 +1240,9 @@ export function LibraryViewImpl({
               </div>
             ) : (
               <div className="library-bulk-bar" role="region" aria-label="Ações em lote">
-                <strong className="text-[13px] text-text">{selectedIds.length} selecionadas</strong>
+                <strong className="text-[13px] text-text">
+                  {selectedIds.length} de {result.filtered_count} selecionadas
+                </strong>
                 {(onPlayTracks || onEnqueueTracks) && (() => {
                   const selectedPlayableIds = result.items
                     .filter((t) => selectedIds.includes(t.id) && t.status !== "missing")
@@ -1355,10 +1370,8 @@ export function LibraryViewImpl({
             });
           }}
           selectedCount={selectedIds.length}
-          onSelectAll={() => {
-            const allIds = result.items.map((t) => t.id);
-            setSelectedIds((prev) => (prev.length === allIds.length ? [] : allIds));
-          }}
+          totalSelectableCount={result.filtered_count}
+          onSelectAll={() => void toggleSelectAllFiltered()}
           onEnqueueSelected={
             onEnqueueTracks
               ? () => {

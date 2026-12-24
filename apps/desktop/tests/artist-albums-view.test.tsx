@@ -206,7 +206,7 @@ describe("MobileArtistsView", () => {
     fireEvent.pointerUp(row);
 
     expect(screen.getByTestId("artist-selection-bar")).toBeTruthy();
-    expect(screen.getByTestId("artist-selection-count")).toHaveTextContent("1 selecionada");
+    expect(screen.getByTestId("artist-selection-count")).toHaveTextContent("1 de 5 selecionadas");
 
     // Tri-state album checkbox is partial (mixed) with 1/2 counter
     const albumCheckbox = screen.getByTestId("artist-album-checkbox-powerslave");
@@ -215,7 +215,7 @@ describe("MobileArtistsView", () => {
 
     // Collapsing album preserves selection
     fireEvent.click(screen.getByTestId("artist-album-card-powerslave"));
-    expect(screen.getByTestId("artist-selection-count")).toHaveTextContent("1 selecionada");
+    expect(screen.getByTestId("artist-selection-count")).toHaveTextContent("1 de 5 selecionadas");
     expect(screen.getByTestId("artist-album-counter-powerslave")).toHaveTextContent("1/2");
 
     // Clicking album checkbox selects entire album (2/2, checked=true)

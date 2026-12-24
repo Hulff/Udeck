@@ -96,6 +96,7 @@ export const MobileArtistsView = memo(function MobileArtistsView({
     getAlbumSelectionSummary,
     selectedTracks,
     selectedPlayableIds,
+    totalTrackCount,
   } = useArtistAlbumSelection(sections, activeArtist?.key ?? null);
 
   const hasOnlyNoAlbum = sections.length === 1 && sections[0].isNoAlbum;
@@ -635,8 +636,8 @@ export const MobileArtistsView = memo(function MobileArtistsView({
                     data-testid="artist-selection-count"
                     className="text-[12.5px] font-semibold text-text tabular-nums"
                   >
-                    {selectedTracks.length}{" "}
-                    {selectedTracks.length === 1 ? "selecionada" : "selecionadas"}
+                    {selectedTracks.length} de {totalTrackCount}{" "}
+                    {totalTrackCount === 1 ? "selecionada" : "selecionadas"}
                   </span>
                   <div className="flex items-center gap-2">
                     <button

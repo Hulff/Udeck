@@ -7929,7 +7929,7 @@ export function App({
                   {trackBatchPlan.plan.title}
                 </h2>
                 <p className="text-[13px] text-text-muted mt-0.5">
-                  {trackBatchPlan.selectedPositions.length} de {trackBatchPlan.plan.items.length}{" "}
+                  {trackBatchPlan.plan.items.filter((i) => trackBatchPlan.selectedPositions.includes(i.position)).length} de {trackBatchPlan.plan.items.length}{" "}
                   {trackBatchPlan.plan.items.length === 1 ? "faixa selecionada" : "faixas selecionadas"}
                 </p>
               </div>

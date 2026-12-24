@@ -90,6 +90,7 @@ export function AlbumPlanCard({
 
   const selectedSet = new Set(selectedPositions);
   const selectedTracks = plan.tracks.filter((t) => selectedSet.has(t.position));
+  const totalTrackCount = plan.tracks.length;
   const failedPositions = plan.tracks
     .filter((t) => t.match_status === "error" || t.match_status === "not_found")
     .map((t) => t.position);
@@ -339,7 +340,7 @@ export function AlbumPlanCard({
             )}
           </div>
           <span className="text-[12px] text-text-muted tabular-nums">
-            {selectedTracks.length} de {plan.total_count} {plan.total_count === 1 ? "faixa" : "faixas"} · {selectedDurationMs > 0 ? `${totalMinutes} min` : "duração indefinida"}
+            {selectedTracks.length} de {totalTrackCount} {totalTrackCount === 1 ? "faixa" : "faixas"} · {selectedDurationMs > 0 ? `${totalMinutes} min` : "duração indefinida"}
           </span>
         </div>
 

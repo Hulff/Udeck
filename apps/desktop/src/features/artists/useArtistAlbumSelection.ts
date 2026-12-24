@@ -129,6 +129,23 @@ export function useArtistAlbumSelection(
 
   const allTracks = useMemo(() => sections.flatMap((s) => s.tracks), [sections]);
 
+  useEffect(() => {
+    const validIds = new Set(allTracks.map((t) => t.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [allTracks]);
+
   const selectAll = useCallback(() => {
     setSelectionMode(true);
     setSelectedIds(new Set(allTracks.map((t) => t.id)));

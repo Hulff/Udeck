@@ -387,11 +387,11 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
 
     // Switch to Álbuns and Grade -> selection persists
     fireEvent.click(screen.getByRole("button", { name: "Álbuns" }));
-    expect(screen.getByText("1 selecionadas")).toBeInTheDocument();
+    expect(screen.getByText("1 de 3 selecionadas")).toBeInTheDocument();
     expect(screen.getByLabelText("Selecionar Completa 1")).toBeChecked();
 
     fireEvent.click(screen.getByRole("button", { name: "Grade" }));
-    expect(screen.getByText("1 selecionadas")).toBeInTheDocument();
+    expect(screen.getByText("1 de 3 selecionadas")).toBeInTheDocument();
     expect(screen.getByLabelText("Selecionar Completa 1")).toBeChecked();
   });
 

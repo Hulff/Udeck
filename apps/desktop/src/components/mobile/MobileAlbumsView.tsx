@@ -878,7 +878,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                 aria-label="Ações em lote do álbum"
               >
                 <strong className="truncate text-[13px] font-semibold text-text tabular-nums">
-                  {sheetSelectedIds.length} selecionadas
+                  {activeAlbum.tracks.filter((t) => sheetSelectedSet.has(t.id)).length} de {activeAlbum.tracks.length} selecionadas
                 </strong>
                 <div className="flex shrink-0 items-center gap-1">
                   <button

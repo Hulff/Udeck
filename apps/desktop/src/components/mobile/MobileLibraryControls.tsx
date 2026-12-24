@@ -40,6 +40,7 @@ export interface MobileLibraryControlsProps {
   selectionMode?: boolean;
   onToggleSelectionMode?: () => void;
   selectedCount: number;
+  totalSelectableCount?: number;
   onSelectAll?: () => void;
   onEnqueueSelected?: () => void;
   onEditSelected: () => void;
@@ -67,6 +68,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
   selectionMode = false,
   onToggleSelectionMode,
   selectedCount,
+  totalSelectableCount,
   onSelectAll,
   onEnqueueSelected,
   onEditSelected,
@@ -226,7 +228,9 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
               aria-label="Ações em lote"
             >
               <strong className="truncate text-[13px] font-semibold text-text tabular-nums">
-                {selectedCount} selecionadas
+                {totalSelectableCount !== undefined
+                  ? `${selectedCount} de ${totalSelectableCount} selecionadas`
+                  : `${selectedCount} selecionadas`}
               </strong>
               <div className="flex shrink-0 items-center gap-1">
                 {onSelectAll && (
