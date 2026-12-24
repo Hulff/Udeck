@@ -1,105 +1,141 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Track } from "@udeck/contracts";
+import { TrackCoverSheet } from "../src/features/covers/TrackCoverSheet";
 import { TrackTagEditorDrawer } from "../src/components/TrackTagEditorDrawer";
-import * as DeferredCoverModule from "../src/components/DeferredCover";
 import * as tauriBridge from "../src/lib/tauriBridge";
 
-function makeTrack(overrides: Partial<Track> = {}): Track {
-  return {
-    id: "t-cover-1",
-    path: "Music/track.m4a",
-    title: "Track One",
-    artist: "Artist One",
-    album: "Album One",
-    album_artist: "Artist One",
-    albumArtist: "Artist One",
-    track_number: 1,
-    trackNumber: 1,
-    year: 2022,
-    genre: "Rock",
-    labels: [],
-    duration_sec: 210,
-    bitrate_kbps: 256,
-    codec: "AAC",
-    file_size_bytes: 4_000_000,
-    has_cover: false,
-    fingerprint: null,
-    is_live: false,
-    created_at: "2026-12-01T00:00:00Z",
-    status: "present",
-    ...overrides,
-  };
-}
+const SAMPLE_TRACK: Track = {
+  id: "tr-cover-1",
+  path: "/music/01. Song Title (Official Audio).m4a",
+  title: "01. Song Title (Official Audio)",
+  artist: "Artist X",
+  album: "Album Y",
+  albumArtist: "Artist X",
+  year: 2022,
+  trackNumber: 1,
+  genre: "Pop",
+  labels: [],
+  duration_sec: 190,
+  bitrate_kbps: 256,
+  codec: "m4a",
+  file_size_bytes: 4_000_000,
+  has_cover: false,
+  coverRef: null,
+  fingerprint: null,
+  is_live: false,
+  status: "present",
+  created_at: 1700000000,
+};
 
-describe("TrackTagEditorDrawer cover replacement", () => {
-  it("opens CoverSearchPanel, shows preview before saving, embeds cover on save, and clears cover cache", async () => {
-    const invokeSpy = vi.spyOn(tauriBridge, "tauriInvoke").mockImplementation(async (cmd) => {
+describe("TrackCoverSheet (Alterar capa)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows Buscar online & Escolher do aparelho, runs progressive non-blocking search, previews, and saves singleTrackOnly", async () => {
+    const invokeSpy = vi.spyOn(tauriBridge, "tauriInvoke").mockImplementation(async (cmd, args) => {
       if (cmd === "search_cover_candidates") {
+        const sources = (args as { sources?: string[] })?.sources ?? [];
+        if (sources.includes("coverartarchive")) {
+          return [
+            {
+              id: "cand-caa-1",
+              source: "coverartarchive",
+              preview_url: "https://coverartarchive.org/release/r1/front-500.jpg",
+              full_url: "https://coverartarchive.org/release/r1/front-500.jpg",
+              width: 500,
+              height: 500,
+              album_title: "Album Y (CAA)",
+              artist_name: "Artist X",
+              score: 98,
+              year: 2022,
+              release_type: "Album",
+              is_compilation: false,
+            },
+          ];
+        }
         return [
           {
-            id: "cand-1",
+            id: "cand-itunes-1",
             source: "itunes",
-            preview_url: "udeck://cover/candidate/cand-1",
-            full_url: "https://example.com/600.jpg",
+            preview_url: "https://example.com/itunes-600.jpg",
+            full_url: "https://example.com/itunes-600.jpg",
             width: 600,
             height: 600,
-            album_title: "Album One",
-            artist_name: "Artist One",
-            score: 98,
+            album_title: "Album Y",
+            artist_name: "Artist X",
+            score: 95,
+            year: 2022,
+            release_type: "Album",
+            is_compilation: false,
           },
         ];
       }
       if (cmd === "apply_album_cover") {
         return { album_hash: "abc", updated_tracks: 1 };
       }
-      return null;
+      return undefined;
     });
-    const clearCacheSpy = vi.spyOn(DeferredCoverModule, "clearDecodedCoverCache");
-    const onSaveSingle = vi.fn().mockResolvedValue(undefined);
+
     const onClose = vi.fn();
+    const coversUpdatedSpy = vi.fn();
+    window.addEventListener("udeck:covers-updated", coversUpdatedSpy);
 
-    render(
-      <TrackTagEditorDrawer
-        tracks={[makeTrack()]}
-        onClose={onClose}
-        onSaveSingle={onSaveSingle}
-        onRequestBulkConfirm={vi.fn()}
-        suggestMetadata={vi.fn().mockResolvedValue([])}
-      />,
-    );
+    render(<TrackCoverSheet track={SAMPLE_TRACK} onClose={onClose} />);
 
-    // Click "Substituir capa"
-    fireEvent.click(screen.getByTestId("tag-editor-replace-cover-btn"));
+    expect(screen.getByTestId("cover-sheet-search-online-btn")).toBeTruthy();
+    expect(screen.getByTestId("cover-sheet-pick-local-btn")).toBeTruthy();
 
-    // Wait for candidate card and select it
-    const card = await screen.findByTestId("cover-candidate-card");
-    fireEvent.click(card);
-    fireEvent.click(screen.getByText("Usar capa"));
+    fireEvent.click(screen.getByTestId("cover-sheet-search-online-btn"));
 
-    // Preview must appear and apply_album_cover must NOT have been called yet
-    const preview = screen.getByTestId("tag-editor-cover-preview") as HTMLImageElement;
-    expect(preview.src).toContain("udeck://cover/candidate/cand-1");
+    // Track input pre-filled with cleaned title (noise stripped)
+    const musicInput = await screen.findByLabelText("Música");
+    expect((musicInput as HTMLInputElement).value).toBe("Song Title");
+
+    const cards = await screen.findAllByTestId("cover-candidate-card");
+    expect(cards.length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(cards[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Usar capa" }));
+
+    expect(await screen.findByTestId("cover-sheet-preview")).toBeTruthy();
     expect(invokeSpy).not.toHaveBeenCalledWith("apply_album_cover", expect.anything());
 
-    // Click Salvar -> embeds cover & clears cache
-    fireEvent.click(screen.getByText("Salvar"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("cover-sheet-save-btn"));
+    });
 
     await waitFor(() => {
-      expect(onSaveSingle).toHaveBeenCalled();
       expect(invokeSpy).toHaveBeenCalledWith(
         "apply_album_cover",
         expect.objectContaining({
-          trackIds: ["t-cover-1"],
-          sourceUrl: "https://example.com/600.jpg",
+          trackIds: ["tr-cover-1"],
           embedInFiles: true,
+          singleTrackOnly: true,
         }),
       );
-      expect(clearCacheSpy).toHaveBeenCalled();
+      expect(coversUpdatedSpy).toHaveBeenCalled();
       expect(onClose).toHaveBeenCalled();
     });
 
-    invokeSpy.mockRestore();
-    clearCacheSpy.mockRestore();
+    window.removeEventListener("udeck:covers-updated", coversUpdatedSpy);
+  });
+
+  it("removes manual Capa section from TrackTagEditorDrawer and includes Identificação + Disco", () => {
+    render(
+      <TrackTagEditorDrawer
+        tracks={[SAMPLE_TRACK]}
+        suggestMetadata={async () => []}
+        onClose={vi.fn()}
+        onSaveSingle={vi.fn(async () => null)}
+        onRequestBulkConfirm={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("tag-editor-replace-cover-btn")).toBeNull();
+    expect(screen.queryByTestId("tag-editor-cover-file-input")).toBeNull();
+    expect(screen.getByText("Identificação")).toBeTruthy();
+    expect(screen.getByLabelText("Disco")).toBeTruthy();
   });
 });

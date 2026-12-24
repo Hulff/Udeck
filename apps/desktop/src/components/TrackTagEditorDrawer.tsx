@@ -10,12 +10,10 @@ import {
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
-import { ArrowRight, Disc3, FolderOpen, Plus, Search, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowRight, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ClearableInput } from "@/components/ui/ClearableInput";
-import { CoverImage } from "@/components/CoverImage";
 import { clearDecodedCoverCache } from "@/components/DeferredCover";
-import { CoverSearchPanel } from "@/components/mobile/CoverSearchPanel";
 import { MusicBrainzReleaseList } from "@/features/metadata/MusicBrainzReleaseList";
 import {
   Drawer,
@@ -29,8 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TagSuggestionInput } from "@/components/TagSuggestionInput";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { bumpCoverVersion, toCoverSizeUrl } from "@/lib/media";
-import { isTauriRuntime, tauriInvoke } from "@/lib/tauriBridge";
+import { bumpCoverVersion } from "@/lib/media";
 
 interface TrackTagEditorDrawerProps {
   tracks: Track[];
@@ -238,6 +235,10 @@ export function TrackTagEditorDrawer({
     () => resolveSharedValue(tracks, (t) => t.trackNumber ?? t.track_number ?? null),
     [tracks],
   );
+  const sharedDiscNum = useMemo(
+    () => resolveSharedValue(tracks, (t) => t.discNumber ?? t.disc_number ?? null),
+    [tracks],
+  );
   const sharedGenre = useMemo(() => resolveSharedValue(tracks, (t) => t.genre ?? ""), [tracks]);
 
   const initialTitle = sharedTitle.mixed ? "" : sharedTitle.value ?? "";
@@ -250,6 +251,10 @@ export function TrackTagEditorDrawer({
     sharedTrackNum.mixed || sharedTrackNum.value === null || sharedTrackNum.value === undefined
       ? ""
       : String(sharedTrackNum.value);
+  const initialDiscNumText =
+    sharedDiscNum.mixed || sharedDiscNum.value === null || sharedDiscNum.value === undefined
+      ? ""
+      : String(sharedDiscNum.value);
   const initialGenre = sharedGenre.mixed ? "" : sharedGenre.value ?? "";
   const initialLabels = useMemo(() => (isBulk ? [] : [...(single?.labels ?? [])]), [isBulk, single]);
 
@@ -259,18 +264,11 @@ export function TrackTagEditorDrawer({
   const [album, setAlbum] = useState<string>(initialAlbum);
   const [yearText, setYearText] = useState<string>(initialYearText);
   const [trackNumText, setTrackNumText] = useState<string>(initialTrackNumText);
+  const [discNumText, setDiscNumText] = useState<string>(initialDiscNumText);
   const [genre, setGenre] = useState<string>(initialGenre);
   const [labels, setLabels] = useState<string[]>(initialLabels);
   const [addLabels, setAddLabels] = useState<string[]>([]);
   const [labelDraft, setLabelDraft] = useState<string>("");
-  const [coverRef, setCoverRef] = useState<string | null>(null);
-  const [pendingCover, setPendingCover] = useState<{
-    previewUrl: string;
-    sourceUrl?: string;
-    localBytesBase64?: string;
-  } | null>(null);
-  const [coverSearchOpen, setCoverSearchOpen] = useState(false);
-  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const [dirtyFields, setDirtyFields] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Partial<Record<keyof TrackTagsPatch, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -356,7 +354,7 @@ export function TrackTagEditorDrawer({
       : labels.length !== initialLabels.length || labels.some((l, i) => l !== initialLabels[i]));
 
   const isDirty = useMemo(() => {
-    if (coverRef !== null || labelsDirty) return true;
+    if (labelsDirty) return true;
     if (isBulk) return dirtyFields.size > 0;
     return (
       title !== initialTitle ||
@@ -365,10 +363,10 @@ export function TrackTagEditorDrawer({
       album !== initialAlbum ||
       yearText !== initialYearText ||
       trackNumText !== initialTrackNumText ||
+      discNumText !== initialDiscNumText ||
       genre !== initialGenre
     );
   }, [
-    coverRef,
     labelsDirty,
     isBulk,
     dirtyFields,
@@ -384,6 +382,8 @@ export function TrackTagEditorDrawer({
     initialYearText,
     trackNumText,
     initialTrackNumText,
+    discNumText,
+    initialDiscNumText,
     genre,
     initialGenre,
   ]);
@@ -424,6 +424,7 @@ export function TrackTagEditorDrawer({
 
     const parsedYear = yearText.trim() === "" ? null : Number(yearText.trim());
     const parsedTrackNum = trackNumText.trim() === "" ? null : Number(trackNumText.trim());
+    const parsedDiscNum = discNumText.trim() === "" ? null : Number(discNumText.trim());
 
     const localErrors: Partial<Record<keyof TrackTagsPatch, string>> = {};
     if (yearText.trim() !== "" && (!Number.isInteger(parsedYear) || Number.isNaN(parsedYear))) {
@@ -431,6 +432,9 @@ export function TrackTagEditorDrawer({
     }
     if (trackNumText.trim() !== "" && (!Number.isInteger(parsedTrackNum) || Number.isNaN(parsedTrackNum))) {
       localErrors.trackNumber = "Número da faixa inválido.";
+    }
+    if (discNumText.trim() !== "" && (!Number.isInteger(parsedDiscNum) || Number.isNaN(parsedDiscNum))) {
+      localErrors.discNumber = "Número do disco inválido.";
     }
 
     const effectiveLabels = pendingLabel
@@ -447,8 +451,8 @@ export function TrackTagEditorDrawer({
     if (!isBulk || dirtyFields.has("album")) patch.album = album;
     if (!isBulk || dirtyFields.has("year")) patch.year = parsedYear;
     if (!isBulk || dirtyFields.has("trackNumber")) patch.trackNumber = parsedTrackNum;
+    if (!isBulk || dirtyFields.has("discNumber")) patch.discNumber = parsedDiscNum;
     if (!isBulk || dirtyFields.has("genre")) patch.genre = genre;
-    if (coverRef !== null) patch.coverRef = coverRef;
     if (!isBulk) patch.labels = effectiveLabels;
 
     const validation = validateTrackTagsPatch(patch);
@@ -460,32 +464,6 @@ export function TrackTagEditorDrawer({
     setErrors({});
 
     if (isBulk) {
-      if (pendingCover) {
-        setSaving(true);
-        try {
-          try {
-            await tauriInvoke("apply_album_cover", {
-              trackIds: tracks.map((t) => t.id),
-              artist: artist.trim() || albumArtist.trim() || tracks[0]?.artist || "",
-              album: album.trim() || tracks[0]?.album || "",
-              sourceUrl: pendingCover.sourceUrl ?? null,
-              localBytesBase64: pendingCover.localBytesBase64 ?? null,
-              embedInFiles: true,
-            });
-          } catch (err) {
-            if (isTauriRuntime()) throw err;
-          }
-          clearDecodedCoverCache();
-          bumpCoverVersion(tracks.map((t) => t.id));
-          window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: tracks.map((t) => t.id) } }));
-        } catch (err) {
-          setSubmitError(err instanceof Error ? err.message : "Não foi possível gravar a capa.");
-          setSaving(false);
-          return;
-        } finally {
-          setSaving(false);
-        }
-      }
       onRequestBulkConfirm(
         {
           trackIds: tracks.map((t) => t.id),
@@ -500,23 +478,6 @@ export function TrackTagEditorDrawer({
     setSaving(true);
     try {
       await onSaveSingle(single.id, patch);
-      if (pendingCover) {
-        try {
-          await tauriInvoke("apply_album_cover", {
-            trackIds: [single.id],
-            artist: artist.trim() || albumArtist.trim() || single.artist || "",
-            album: album.trim() || single.album || "",
-            sourceUrl: pendingCover.sourceUrl ?? null,
-            localBytesBase64: pendingCover.localBytesBase64 ?? null,
-            embedInFiles: true,
-          });
-        } catch (err) {
-          if (isTauriRuntime()) throw err;
-        }
-        clearDecodedCoverCache();
-        bumpCoverVersion([single.id]);
-        window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: [single.id] } }));
-      }
       if (pendingLabel) {
         setLabels(effectiveLabels);
         setLabelDraft("");
@@ -527,6 +488,7 @@ export function TrackTagEditorDrawer({
       if (patch.albumArtist !== undefined) setAlbumArtist(patch.albumArtist);
       if (patch.year !== undefined) setYearText(patch.year === null ? "" : String(patch.year));
       if (patch.trackNumber !== undefined) setTrackNumText(patch.trackNumber === null ? "" : String(patch.trackNumber));
+      if (patch.discNumber !== undefined) setDiscNumText(patch.discNumber === null ? "" : String(patch.discNumber));
       if (patch.genre !== undefined) setGenre(patch.genre ?? "");
       setSubmitError(null);
       onClose();
@@ -938,8 +900,8 @@ export function TrackTagEditorDrawer({
                       if (partialPatch.albumArtist !== undefined) setAlbumArtist(partialPatch.albumArtist);
                       if (partialPatch.year !== undefined) setYearText(partialPatch.year === null ? "" : String(partialPatch.year));
                       if (partialPatch.trackNumber !== undefined) setTrackNumText(partialPatch.trackNumber === null ? "" : String(partialPatch.trackNumber));
+                      if (partialPatch.discNumber !== undefined) setDiscNumText(partialPatch.discNumber === null ? "" : String(partialPatch.discNumber));
                       if (partialPatch.coverRef !== undefined) {
-                        setCoverRef(partialPatch.coverRef ?? "");
                         clearDecodedCoverCache();
                         bumpCoverVersion([single.id]);
                         window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: [single.id] } }));
@@ -965,8 +927,8 @@ export function TrackTagEditorDrawer({
           <>
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Faixa</h3>
-                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Identificação</h3>
+                <span className="text-[11px] text-text-muted">Altera o arquivo</span>
               </div>
 
               {!isBulk && (
@@ -1005,13 +967,6 @@ export function TrackTagEditorDrawer({
                   }}
                 />
               </div>
-            </section>
-
-            <section className="space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Álbum</h3>
-                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
-              </div>
 
               <div>
                 <Label htmlFor={`${baseId}-album-artist`}>Artista do álbum</Label>
@@ -1025,6 +980,13 @@ export function TrackTagEditorDrawer({
                     setAlbumArtist(val);
                   }}
                 />
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Álbum</h3>
+                <span className="text-[11px] text-text-muted">Altera o arquivo</span>
               </div>
 
               <div>
@@ -1043,7 +1005,7 @@ export function TrackTagEditorDrawer({
                 />
               </div>
 
-              <div className={isBulk ? "grid grid-cols-1 gap-3" : "grid grid-cols-2 gap-3"}>
+              <div className={isBulk ? "grid grid-cols-1 gap-3" : "grid grid-cols-3 gap-2.5"}>
                 <div>
                   <Label htmlFor={`${baseId}-year`}>Ano</Label>
                   <TagSuggestionInput
@@ -1063,23 +1025,42 @@ export function TrackTagEditorDrawer({
                 </div>
 
                 {!isBulk && (
-                  <div>
-                    <Label htmlFor={`${baseId}-track-num`}>Faixa</Label>
-                    <Input
-                      id={`${baseId}-track-num`}
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      value={trackNumText}
-                      aria-invalid={Boolean(errors.trackNumber)}
-                      placeholder="1"
-                      onChange={(e) => {
-                        markDirty("trackNumber");
-                        setTrackNumText(e.target.value);
-                      }}
-                    />
-                    {errors.trackNumber && <small className="field-error mt-1 block">{errors.trackNumber}</small>}
-                  </div>
+                  <>
+                    <div>
+                      <Label htmlFor={`${baseId}-track-num`}>Faixa</Label>
+                      <Input
+                        id={`${baseId}-track-num`}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={trackNumText}
+                        aria-invalid={Boolean(errors.trackNumber)}
+                        placeholder="1"
+                        onChange={(e) => {
+                          markDirty("trackNumber");
+                          setTrackNumText(e.target.value);
+                        }}
+                      />
+                      {errors.trackNumber && <small className="field-error mt-1 block">{errors.trackNumber}</small>}
+                    </div>
+                    <div>
+                      <Label htmlFor={`${baseId}-disc-num`}>Disco</Label>
+                      <Input
+                        id={`${baseId}-disc-num`}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={discNumText}
+                        aria-invalid={Boolean(errors.discNumber)}
+                        placeholder="1"
+                        onChange={(e) => {
+                          markDirty("discNumber");
+                          setDiscNumText(e.target.value);
+                        }}
+                      />
+                      {errors.discNumber && <small className="field-error mt-1 block">{errors.discNumber}</small>}
+                    </div>
+                  </>
                 )}
               </div>
             </section>
@@ -1087,7 +1068,7 @@ export function TrackTagEditorDrawer({
             <section className="space-y-3">
               <div className="flex items-baseline justify-between gap-2">
                 <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Classificação</h3>
-                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
+                <span className="text-[11px] text-text-muted">Altera o arquivo</span>
               </div>
 
               <div>
@@ -1172,115 +1153,6 @@ export function TrackTagEditorDrawer({
                   </div>
                 )}
               </div>
-            </section>
-
-            <section className="space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Capa</h3>
-                <span className="text-[11px] text-text-muted">Gravado no arquivo</span>
-              </div>
-
-              {coverSearchOpen ? (
-                <div className="overflow-hidden rounded-[12px] border border-border bg-surface">
-                  <CoverSearchPanel
-                    album={album.trim() || single?.album || ""}
-                    artist={albumArtist.trim() || artist.trim() || single?.artist || ""}
-                    trackIds={tracks.map((t) => t.id)}
-                    onBack={() => setCoverSearchOpen(false)}
-                    onSelectCover={(cand) => {
-                      setConfirmDiscardOpen(false);
-                      setPendingCover({
-                        previewUrl: cand.preview_url,
-                        sourceUrl: cand.full_url,
-                      });
-                      setCoverRef(cand.full_url);
-                      setCoverSearchOpen(false);
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="flex items-center gap-3">
-                  <div
-                    className="relative grid h-24 w-24 shrink-0 place-items-center overflow-hidden rounded-[10px] border border-border-strong bg-bg text-text-muted"
-                    aria-label={pendingCover || single?.has_cover || single?.coverRef ? "Capa presente" : "Sem capa"}
-                  >
-                    {pendingCover ? (
-                      <img
-                        src={pendingCover.previewUrl}
-                        alt="Prévia da nova capa"
-                        data-testid="tag-editor-cover-preview"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : single?.coverRef ? (
-                      <CoverImage
-                        src={toCoverSizeUrl(single.coverRef, "thumb")}
-                        alt="Capa atual"
-                        className="h-full w-full object-cover"
-                        fallback={<Disc3 size={28} className="text-text-muted" />}
-                      />
-                    ) : (
-                      <Disc3 size={28} className={single?.has_cover ? "text-accent" : "text-text-muted"} />
-                    )}
-                  </div>
-                  <div className="grid gap-1.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        data-testid="tag-editor-replace-cover-btn"
-                        className="inline-flex items-center gap-2"
-                        onClick={() => {
-                          setConfirmDiscardOpen(false);
-                          setCoverSearchOpen(true);
-                        }}
-                      >
-                        <Search size={15} />
-                        <span>Substituir capa</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        data-testid="tag-editor-pick-local-cover-btn"
-                        className="inline-flex items-center gap-2"
-                        onClick={() => {
-                          setConfirmDiscardOpen(false);
-                          coverFileInputRef.current?.click();
-                        }}
-                      >
-                        <FolderOpen size={15} />
-                        <span>Arquivo</span>
-                      </Button>
-                    </div>
-                    <input
-                      ref={coverFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      data-testid="tag-editor-cover-file-input"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          if (typeof reader.result !== "string") return;
-                          setPendingCover({
-                            previewUrl: reader.result,
-                            localBytesBase64: reader.result,
-                          });
-                          setCoverRef(`cover://local-${Date.now()}`);
-                        };
-                        reader.readAsDataURL(file);
-                        e.target.value = "";
-                      }}
-                    />
-                    {pendingCover && (
-                      <span className="text-[11px] text-accent" data-testid="tag-editor-cover-ready">
-                        Prévia pronta — clique em Salvar para gravar
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
             </section>
 
             {submitError && (

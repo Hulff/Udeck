@@ -130,7 +130,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
         bitrate_kbps: 192,
         codec: "mp3",
         file_size_bytes: 4_000_000,
-        has_cover: false,
+        has_cover: true,
         fingerprint: null,
         is_live: false,
         status: "present",
@@ -149,8 +149,8 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.click(within(pop).getByRole("button", { name: /Sem tags completas \(1\)/i }));
     fireEvent.click(within(pop).getByRole("button", { name: "Aplicar" }));
 
-    const incompleteChip = await screen.findByRole("button", { name: "3 faltando" });
-    expect(incompleteChip).toHaveAttribute("title", "Faltam: álbum, ano, capa");
+    const incompleteChip = await screen.findByRole("button", { name: "2 faltando" });
+    expect(incompleteChip).toHaveAttribute("title", "Faltam: álbum, ano");
 
     // Clicking "3 faltando" opens the edit drawer
     fireEvent.click(incompleteChip);
@@ -173,11 +173,6 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.change(within(drawer).getByLabelText("Gênero"), { target: { value: "Jazz" } });
     fireEvent.change(within(drawer).getByLabelText("Nova etiqueta"), { target: { value: "Estudo" } });
     fireEvent.click(within(drawer).getByRole("button", { name: "Adicionar etiqueta" }));
-    const fileInput = within(drawer).getByTestId("tag-editor-cover-file-input");
-    fireEvent.change(fileInput, {
-      target: { files: [new File(["fake-png"], "cover.png", { type: "image/png" })] },
-    });
-    await within(drawer).findByTestId("tag-editor-cover-ready");
     fireEvent.click(within(drawer).getByRole("button", { name: "Salvar" }));
 
     await waitFor(() => {
@@ -447,7 +442,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
     await screen.findByText("Light (Edited)");
     fireEvent.click(screen.getByRole("button", { name: "Ações para Light (Edited)" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Editar tags" }));
+    fireEvent.click(await screen.findByTestId("track-menu-edit-tags"));
     const mobileDrawer = await screen.findByRole("dialog", { name: "Editar tags" });
     expect(mobileDrawer).toHaveAttribute("data-vaul-drawer-direction", "bottom");
   });
