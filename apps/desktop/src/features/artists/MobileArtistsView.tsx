@@ -98,7 +98,18 @@ export const MobileArtistsView = memo(function MobileArtistsView({
     selectedPlayableIds,
   } = useArtistAlbumSelection(sections, activeArtist?.key ?? null);
 
+  const hasOnlyNoAlbum = sections.length === 1 && sections[0].isNoAlbum;
+
   const virtualRows = useMemo<VirtualArtistRow[]>(() => {
+    if (hasOnlyNoAlbum) {
+      const onlySection = sections[0];
+      return onlySection.tracks.map((track) => ({
+        kind: "track",
+        key: `track:${track.id}`,
+        section: onlySection,
+        track,
+      }));
+    }
     const rows: VirtualArtistRow[] = [];
     for (const section of sections) {
       rows.push({ kind: "album", key: `album:${section.key}`, section });
@@ -109,7 +120,7 @@ export const MobileArtistsView = memo(function MobileArtistsView({
       }
     }
     return rows;
-  }, [sections, expandedAlbumKeys]);
+  }, [sections, expandedAlbumKeys, hasOnlyNoAlbum]);
 
   const rowVirtualizer = useVirtualizer({
     count: virtualRows.length,

@@ -155,6 +155,28 @@ describe("MobileArtistsView", () => {
     expect(screen.queryByTestId("artist-track-row-t-b1")).toBeNull();
   });
 
+  it("lists tracks directly without Sem álbum header when artist has no albums", () => {
+    const noAlbumTracks: Track[] = [
+      makeTrack({ id: "na-1", artist: "Solo Artist", title: "Loose One", album: "", trackNumber: 1 }),
+      makeTrack({ id: "na-2", artist: "Solo Artist", title: "Loose Two", album: "", trackNumber: 2 }),
+    ];
+
+    render(
+      <MobileArtistsView
+        tracks={noAlbumTracks}
+        onPlayTracks={vi.fn()}
+        onEnqueueTracks={vi.fn()}
+        onOpenActions={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("mobile-artist-card"));
+    expect(screen.queryByTestId("artist-album-card-__no_album__")).toBeNull();
+    expect(screen.queryByText("Sem álbum")).toBeNull();
+    expect(screen.getByTestId("artist-track-row-na-1")).toBeTruthy();
+    expect(screen.getByTestId("artist-track-row-na-2")).toBeTruthy();
+  });
+
   it("supports selection mode via top button and long press, tri-state album checkbox, preserving selection across collapse, popstate back, and batch actions", () => {
     const onEnqueueTracks = vi.fn();
     const onEditTracks = vi.fn();
