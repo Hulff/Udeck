@@ -584,16 +584,40 @@ export function createTauriEngine(): PrototypePlaybackEngine {
         artist: artist ?? null,
         limit: limit ?? 8,
       });
-      return {
-        query: album,
-        candidates: items.map((a) => ({
-          release_group_id: String(a.release_group_id ?? ""),
+      const candidates = items.map((a) => {
+        const rgId = String(a.release_group_id ?? a.id ?? "");
+        const firstReleaseDate = String(a.first_release_date ?? "");
+        const yearMatch = /^(\d{4})/.exec(firstReleaseDate);
+        const parsedYear =
+          typeof a.year === "number"
+            ? a.year
+            : yearMatch
+              ? Number.parseInt(yearMatch[1], 10)
+              : null;
+        return {
+          id: rgId,
+          release_group_id: rgId,
           title: String(a.title ?? ""),
           artist: String(a.artist ?? ""),
+          year: Number.isFinite(parsedYear) ? parsedYear : null,
+          first_release_date: firstReleaseDate || null,
           primary_type: String(a.primary_type ?? "Album"),
-          first_release_date: String(a.first_release_date ?? ""),
+          secondary_types: Array.isArray(a.secondary_types)
+            ? a.secondary_types.map(String)
+            : [],
           score: Number(a.score ?? 0),
-        })),
+        };
+      });
+      const artists = Array.from(
+        new Set(candidates.map((c) => c.artist.trim()).filter(Boolean)),
+      );
+      return {
+        query: { album, artist: artist ?? null },
+        candidates,
+        other_candidates: [],
+        artists,
+        can_auto_pick: true,
+        cached: false,
       } as unknown as AlbumSearchResponse;
     },
 
@@ -601,15 +625,42 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       const items = await tauriInvoke<Array<Record<string, unknown>>>("album_tracks", {
         releaseGroupId,
       });
-      return {
-        release_group_id: releaseGroupId,
-        tracks: items.map((t, idx) => ({
-          position: Number(t.position ?? idx + 1),
+      const tracks = items.map((t, idx) => {
+        const pos = Number(t.position ?? idx + 1);
+        const durationSec = typeof t.duration_sec === "number" ? t.duration_sec : null;
+        const durationMs =
+          typeof t.duration_ms === "number"
+            ? t.duration_ms
+            : durationSec !== null
+              ? durationSec * 1000
+              : null;
+        return {
+          position: pos,
+          track_number: Number(t.track_number ?? pos),
+          disc: Number(t.disc ?? 1),
           title: String(t.title ?? ""),
           artist: String(t.artist ?? ""),
-          duration_sec: (t.duration_sec ?? null) as number | null,
+          duration_ms: durationMs,
+          duration_sec: durationSec,
           recording_id: (t.recording_id ?? null) as string | null,
-        })),
+          release_group_id: releaseGroupId,
+          is_bonus: Boolean(t.is_bonus ?? false),
+          is_extra: Boolean(t.is_extra ?? false),
+        };
+      });
+      const totalDurationMs = tracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0);
+      return {
+        release_group_id: releaseGroupId,
+        release_id: "",
+        title: "",
+        artist: tracks[0]?.artist ?? "",
+        year: null,
+        primary_type: "Album",
+        secondary_types: [],
+        editions: [],
+        tracks,
+        total_duration_ms: totalDurationMs,
+        cached: false,
       } as unknown as AlbumTracksResponse;
     },
 

@@ -2415,13 +2415,14 @@ export function App({
           return engine.planAlbum({
             release_group_id: candidate.id,
             release_id: opts?.releaseId,
-            title: opts?.albumOverride,
-            artist: opts?.artistOverride,
+            title: opts?.albumOverride ?? candidate.title,
+            artist: opts?.artistOverride ?? candidate.artist,
+            year: candidate.year ?? null,
             include: opts?.include,
             exclude: opts?.exclude,
             range: opts?.range,
             audio_format: preferredFormat,
-          }).then((result) => {
+          } as Parameters<typeof engine.planAlbum>[0]).then((result) => {
             if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
               recordActionStep(opts.messageId, opts.requestId, {
                 key: "plan",

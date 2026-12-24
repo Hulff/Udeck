@@ -1900,12 +1900,20 @@ pub struct AlbumPlanInput {
     pub release_id: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub year: Option<i64>,
     pub tracks: Option<Vec<Value>>,
     pub include: Option<Vec<usize>>,
     pub exclude: Option<Vec<usize>>,
     pub range: Option<(usize, usize)>,
     pub allow_live: Option<bool>,
     pub audio_format: Option<DownloadFormat>,
+}
+
+fn normalize_album_match_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 #[tauri::command]
@@ -1915,8 +1923,12 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
     use uuid::Uuid;
 
     let rg_id = input.release_group_id.clone().unwrap_or_default();
+    let mut inferred_year = input.year;
     let source_tracks = if let Some(rows) = input.tracks {
         rows.into_iter().filter_map(|v| {
+            if inferred_year.is_none() {
+                inferred_year = v.get("year").and_then(Value::as_i64);
+            }
             Some(AlbumTrackItem {
                 position: v.get("position")?.as_u64()? as usize,
                 title: v.get("title")?.as_str()?.to_string(),
@@ -1930,49 +1942,84 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
         state.musicbrainz.get_album_tracks(Some(&state.db), &rg_id).await.map_err(|e| e.to_string())?
     };
     if source_tracks.is_empty() { return Err("Álbum sem faixas para planejar".into()); }
+
+    let existing_tracks = state.db.list_tracks("", false).unwrap_or_default();
+    let existing_keys: std::collections::HashSet<(String, String)> = existing_tracks
+        .iter()
+        .map(|t| (normalize_album_match_key(&t.artist), normalize_album_match_key(&t.title)))
+        .collect();
+    let existing_titles: std::collections::HashSet<String> = existing_tracks
+        .iter()
+        .map(|t| normalize_album_match_key(&t.title))
+        .collect();
+
     let allow_live = input.allow_live.unwrap_or(false);
-    let mut tracks = Vec::with_capacity(source_tracks.len());
-    for track in source_tracks {
-        let query = format!("{} {}", track.artist, track.title).trim().to_string();
-        let candidates = match state.downloader.search(&query, 8).await {
-            Ok(c) => c,
-            Err(e) if e.to_string().to_uppercase().contains("AUTH") || e.to_string().contains("Sign in") => return Err("YOUTUBE_AUTH_REQUIRED".into()),
-            Err(e) => return Err(e.to_string()),
-        };
-        let scored = candidates.into_iter().map(|c| {
-            let title_score = udeck_core::albums::title_similarity(&track.title, &c.title);
-            let artist_score = udeck_core::albums::title_similarity(&track.artist, &c.artist);
-            let duration_delta = track.duration_sec.zip(c.duration_sec.map(i64::from)).map(|(a,b)| (a-b).abs());
-            let mut score = title_score * 0.65 + artist_score * 0.35;
-            if c.title.to_lowercase().contains("official") || c.title.to_lowercase().contains("topic") { score += 8.0; }
-            let lower = c.title.to_lowercase();
-            if !track.title.to_lowercase().contains("live") && !allow_live && ["live", "cover", "remix", "lyrics", "lyric", "karaoke"].iter().any(|x| lower.contains(x)) { score -= 30.0; }
-            if duration_delta.is_some_and(|d| d > 3) { score -= (duration_delta.unwrap_or(0) as f64 * 3.0).min(35.0); }
-            (c, score, duration_delta)
-        }).collect::<Vec<_>>();
-        let mut ranked = scored;
-        ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
-        let best = ranked.first().filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
-        let requested = (if let Some((a, b)) = input.range {
-            track.position >= a.min(b) && track.position <= a.max(b)
-        } else if let Some(include) = input.include.as_ref() {
-            include.contains(&track.position)
-        } else { true }) && !input.exclude.as_ref().is_some_and(|exclude| exclude.contains(&track.position));
-        tracks.push(serde_json::json!({
-            "position": track.position, "track_number": track.position, "disc": 1,
-            "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
-            "recording_id": track.recording_id, "selected": best.is_some() && requested,
-            "match_status": if best.is_some() { "found" } else { "not_found" },
-            "chosen": best.map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})),
-            "alternatives": ranked.iter().skip(usize::from(best.is_some())).take(5).map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})).collect::<Vec<_>>(),
-        }));
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, track) in source_tracks.into_iter().enumerate() {
+        let permit_sem = sem.clone();
+        let downloader = state.downloader.clone();
+        let include = input.include.clone();
+        let exclude = input.exclude.clone();
+        let range = input.range;
+        let in_library = existing_keys.contains(&(
+            normalize_album_match_key(&track.artist),
+            normalize_album_match_key(&track.title),
+        )) || existing_titles.contains(&normalize_album_match_key(&track.title));
+
+        join_set.spawn(async move {
+            let _permit = permit_sem.acquire().await.map_err(|e| e.to_string())?;
+            let query = format!("{} {}", track.artist, track.title).trim().to_string();
+            let candidates = match downloader.search(&query, 8).await {
+                Ok(c) => c,
+                Err(e) if e.to_string().to_uppercase().contains("AUTH") || e.to_string().contains("Sign in") => return Err("YOUTUBE_AUTH_REQUIRED".to_string()),
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut ranked = candidates.into_iter().map(|c| {
+                let title_score = udeck_core::albums::title_similarity(&track.title, &c.title);
+                let artist_score = udeck_core::albums::title_similarity(&track.artist, &c.artist);
+                let duration_delta = track.duration_sec.zip(c.duration_sec.map(i64::from)).map(|(a,b)| (a-b).abs());
+                let mut score = title_score * 0.65 + artist_score * 0.35;
+                if c.title.to_lowercase().contains("official") || c.title.to_lowercase().contains("topic") { score += 8.0; }
+                let lower = c.title.to_lowercase();
+                if !track.title.to_lowercase().contains("live") && !allow_live && ["live", "cover", "remix", "lyrics", "lyric", "karaoke"].iter().any(|x| lower.contains(x)) { score -= 30.0; }
+                if duration_delta.is_some_and(|d| d > 3) { score -= (duration_delta.unwrap_or(0) as f64 * 3.0).min(35.0); }
+                (c, score, duration_delta)
+            }).collect::<Vec<_>>();
+            ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
+            let best = ranked.first().filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
+            let requested = (if let Some((a, b)) = range {
+                track.position >= a.min(b) && track.position <= a.max(b)
+            } else if let Some(inc) = include.as_ref() {
+                inc.contains(&track.position)
+            } else { true }) && !exclude.as_ref().is_some_and(|exc| exc.contains(&track.position));
+            Ok::<(usize, Value), String>((idx, serde_json::json!({
+                "position": track.position, "track_number": track.position, "disc": 1,
+                "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
+                "recording_id": track.recording_id,
+                "in_library": in_library,
+                "selected": best.is_some() && requested && !in_library,
+                "match_status": if best.is_some() { "found" } else { "not_found" },
+                "chosen": best.map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})),
+                "alternatives": ranked.iter().skip(usize::from(best.is_some())).take(5).map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})).collect::<Vec<_>>(),
+            })))
+        });
     }
+
+    let mut indexed = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        let item = joined.map_err(|e| e.to_string())??;
+        indexed.push(item);
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let tracks: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
+
     let now = chrono::Utc::now().timestamp();
     let expires_at = now + 1800;
     let plan_id = Uuid::new_v4().simple().to_string();
     let selected_count = tracks.iter().filter(|t| t["selected"] == true).count();
     let selected_duration_ms: i64 = tracks.iter().filter(|t| t["selected"] == true).filter_map(|t| t["duration_ms"].as_i64()).sum();
-    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":null,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"selected_duration_ms":selected_duration_ms});
+    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":inferred_year,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"selected_duration_ms":selected_duration_ms});
     state.db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
     Ok(response)
 }
@@ -1983,6 +2030,7 @@ pub struct ConfirmAlbumInput {
     pub selected_positions: Option<Vec<usize>>,
     pub audio_format: Option<DownloadFormat>,
     pub chat_id: Option<String>,
+    pub candidate_overrides: Option<std::collections::HashMap<usize, String>>,
 }
 
 #[tauri::command]
@@ -2006,12 +2054,20 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
     let batch_id = format!("album-{plan_id}");
     let album_title = payload["title"].as_str().unwrap_or_default().to_string();
     let artist = payload["artist"].as_str().unwrap_or_default().to_string();
+    let album_year = payload["year"].as_i64().and_then(|y| u32::try_from(y).ok());
     let format = input.audio_format.unwrap_or_else(|| serde_json::from_value(payload["audio_format"].clone()).unwrap_or(DownloadFormat::M4a));
     let format_name = match format { DownloadFormat::M4a => "m4a", DownloadFormat::Opus => "opus", DownloadFormat::Mp3 => "mp3" };
+    let overrides = input.candidate_overrides.unwrap_or_default();
+
     let mut jobs = Vec::new();
+    let mut pending_downloads = Vec::new();
     for track in tracks.iter().filter(|t| t["position"].as_u64().is_some_and(|p| selected.contains(&(p as usize)))) {
-        let Some(candidate_id) = track["chosen"]["candidate_id"].as_str() else { continue; };
         let pos = track["position"].as_u64().unwrap_or(0) as usize;
+        let candidate_id = overrides
+            .get(&pos)
+            .map(|s| s.as_str())
+            .or_else(|| track["chosen"]["candidate_id"].as_str());
+        let Some(candidate_id) = candidate_id else { continue; };
         let job_id = format!("{plan_id}-{pos}");
         if let Some(existing) = state.db.get_job(&job_id).map_err(|e| e.to_string())? {
             jobs.push(existing);
@@ -2025,26 +2081,121 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
         job.album_title = Some(album_title.clone());
         job.album_artist = Some(artist.clone());
         job.track_number = Some(pos as i64);
+        job.year = album_year.map(|y| y as i64);
         job.musicbrainz_release_group_id = payload["release_group_id"].as_str().map(str::to_string);
         job.musicbrainz_release_id = payload["release_id"].as_str().map(str::to_string);
         job.musicbrainz_recording_id = track["recording_id"].as_str().map(str::to_string);
         job.musicbrainz_duration_ms = track["duration_ms"].as_i64();
         job.musicbrainz_duration_match = Some(track["chosen"]["duration_sec"].as_i64().zip(track["duration_ms"].as_i64().map(|ms| ms / 1000)).is_some_and(|(a,b)| (a-b).abs() <= 3));
         state.db.save_job(&job).map_err(|e| e.to_string())?;
-        let result = state.downloader.download(DownloadRequest {
-            job_id: Some(job_id.clone()), query, candidate_id: candidate_id.to_string(), format,
-            output_dir: active_music_dir(&state), title: Some(title), artist: Some(track_artist),
-        }).await;
-        let final_job = match result {
-            Ok(progress) => state.jobs.update_status(&job_id, if progress.output_path.is_some() { "done" } else { "failed" }, if progress.output_path.is_some() { 100.0 } else { 0.0 }, progress.output_path.as_deref(), None).map_err(|e| e.to_string())?,
-            Err(err) => state.jobs.update_status(&job_id, "failed", 0.0, None, Some(&err.to_string())).map_err(|e| e.to_string())?,
-        };
-        jobs.push(final_job);
+        jobs.push(job);
+        pending_downloads.push((job_id, query, candidate_id.to_string(), title, track_artist, pos));
     }
+
     let response = serde_json::json!({"album_batch_id":batch_id,"album_title":album_title,"artist":artist,"total_tracks":jobs.len(),"jobs":jobs});
     payload["confirmation"] = response.clone();
     plan.payload_json = payload.to_string();
     state.db.update_plan_payload(plan_id, &plan.payload_json).map_err(|e| e.to_string())?;
+
+    if !pending_downloads.is_empty() {
+        let downloader = state.downloader.clone();
+        let jobs_mgr = state.jobs.clone();
+        let db = state.db.clone();
+        let storage = state.storage.clone();
+        let output_dir = active_music_dir(&state);
+        let staging_dir = state
+            .config
+            .db_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("tmp");
+        let album_title_bg = album_title.clone();
+        let album_artist_bg = artist.clone();
+
+        tauri::async_runtime::spawn(async move {
+            for (job_id, query, candidate_id, title, track_artist, pos) in pending_downloads {
+                let _ = jobs_mgr.update_status(&job_id, "downloading", 10.0, None, None);
+                let result = downloader
+                    .download(DownloadRequest {
+                        job_id: Some(job_id.clone()),
+                        query,
+                        candidate_id,
+                        format,
+                        output_dir: output_dir.clone(),
+                        title: Some(title.clone()),
+                        artist: Some(track_artist.clone()),
+                    })
+                    .await;
+                match result {
+                    Ok(progress) => {
+                        if let Some(out_path) = progress.output_path.as_deref() {
+                            let tag_patch = AudioTagPatch {
+                                title: Some(title.clone()),
+                                artist: Some(track_artist.clone()),
+                                album: (!album_title_bg.is_empty()).then(|| album_title_bg.clone()),
+                                album_artist: (!album_artist_bg.is_empty()).then(|| album_artist_bg.clone()),
+                                track_number: Some(u32::try_from(pos).ok()),
+                                disc_number: Some(Some(1)),
+                                year: album_year.map(Some),
+                                genre: None,
+                            };
+                            if out_path.starts_with("content://") {
+                                if let Ok(bytes) = storage.read_bytes(out_path).await {
+                                    let _ = std::fs::create_dir_all(&staging_dir);
+                                    let temp_path = staging_dir.join(format!("udeck_alb_{}.{format_name}", uuid::Uuid::new_v4()));
+                                    if std::fs::write(&temp_path, &bytes).is_ok() {
+                                        let _ = write_audio_tags(&temp_path, &tag_patch);
+                                        if let Ok(updated) = std::fs::read(&temp_path) {
+                                            let _ = storage.write_bytes(out_path, &updated).await;
+                                        }
+                                        let _ = std::fs::remove_file(&temp_path);
+                                    }
+                                }
+                            } else {
+                                let _ = write_audio_tags(Path::new(out_path), &tag_patch);
+                            }
+
+                            let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
+                            let record = TrackRecord {
+                                id: track_id.clone(),
+                                path: out_path.to_string(),
+                                title,
+                                artist: track_artist,
+                                album: album_title_bg.clone(),
+                                album_artist: album_artist_bg.clone(),
+                                track_number: Some(pos as i64),
+                                disc_number: Some(1),
+                                year: album_year.map(|y| y as i64),
+                                genre: String::new(),
+                                labels: Vec::new(),
+                                duration_sec: 0,
+                                bitrate_kbps: 0,
+                                codec: format_name.to_string(),
+                                file_size_bytes: 0,
+                                has_cover: false,
+                                fingerprint: None,
+                                is_live: false,
+                                status: "present".to_string(),
+                                created_at: chrono::Utc::now().timestamp(),
+                            };
+                            let _ = db.upsert_track(&record);
+                            if let Ok(Some(mut saved_job)) = db.get_job(&job_id) {
+                                saved_job.track_id = Some(track_id);
+                                let _ = db.save_job(&saved_job);
+                            }
+                            let _ = jobs_mgr.update_status(&job_id, "done", 100.0, Some(out_path), None);
+                        } else {
+                            let _ = jobs_mgr.update_status(&job_id, "failed", 0.0, None, Some("Download sem arquivo de saída"));
+                        }
+                    }
+                    Err(err) => {
+                        let _ = jobs_mgr.update_status(&job_id, "failed", 0.0, None, Some(&err.to_string()));
+                    }
+                }
+            }
+        });
+    }
+
     Ok(response)
 }
 
