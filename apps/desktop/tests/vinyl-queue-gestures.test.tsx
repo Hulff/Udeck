@@ -288,4 +288,33 @@ describe("VinylQueueShelf mobile gestures", () => {
     fireEvent.mouseMove(window, { clientX: 154, clientY: 192 });
     expect(rail.scrollLeft).toBe(40);
   });
+
+  it("virtualizes large queues (500 tracks) so only visible window + overscan slots mount in DOM", () => {
+    const hugeQueue = Array.from({ length: 500 }, (_, i) => ({
+      trackId: `t-${i}`,
+      title: `Track ${i}`,
+      artist: "Artist",
+      durationSec: 180,
+      coverRef: `udeck://cover/track/t-${i}/full`,
+    }));
+
+    const { container } = render(
+      <VinylQueueShelf
+        queue={hugeQueue}
+        curIdx={0}
+        isPlaying={false}
+        consume={false}
+        resolveCoverRef={(item) => `udeck://cover/track/${item.trackId}/full`}
+        onTogglePlayPause={vi.fn()}
+        onPlayIndex={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onClearQueue={vi.fn()}
+      />,
+    );
+
+    const renderedSlots = container.querySelectorAll(".vq-slot");
+    expect(renderedSlots.length).toBeGreaterThan(0);
+    expect(renderedSlots.length).toBeLessThan(30);
+    expect(screen.getByText("Fila · 1/500")).toBeInTheDocument();
+  });
 });
