@@ -944,6 +944,78 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     expect(onSaveSingle).toHaveBeenCalledTimes(1);
   });
 
+  it("allows tuning MusicBrainz search params (title, artist, album) without mutating main tag fields and shows 30 s limit", async () => {
+    const track = {
+      id: "t-mb-tune",
+      path: "/music/t.m4a",
+      title: "Original Title (Official Video)",
+      artist: "Orig Artist",
+      album: "Orig Album",
+      album_artist: "",
+      track_number: null,
+      disc_number: null,
+      year: null,
+      genre: "",
+      labels: [],
+      duration_sec: 210,
+      bitrate_kbps: 256,
+      codec: "m4a",
+      file_size_bytes: 1024,
+      has_cover: false,
+      fingerprint: null,
+      is_live: false,
+      status: "present" as const,
+      created_at: 0,
+    };
+
+    const suggestMock = vi.fn().mockResolvedValue({
+      matched: false,
+      failure: {
+        reason: "duration_mismatch",
+        local_duration_ms: 210000,
+        catalog_durations_ms: [250000],
+      },
+    });
+
+    render(
+      <TrackTagEditorDrawer
+        open={true}
+        tracks={[track]}
+        onClose={vi.fn()}
+        onSaveSingle={vi.fn()}
+        onSaveBulk={vi.fn()}
+        suggestMetadata={vi.fn(async () => [])}
+        suggestMusicBrainzMetadata={suggestMock}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Tune search|Ajustar busca/i }));
+    const tuner = screen.getByTestId("musicbrainz-search-tuner");
+    expect(tuner).toBeInTheDocument();
+
+    const tuneTitle = screen.getByLabelText(/^(Title for MusicBrainz search|Título na busca MusicBrainz)$/);
+    const tuneArtist = screen.getByLabelText(/^(Artist for MusicBrainz search|Artista na busca MusicBrainz)$/);
+    const tuneAlbum = screen.getByLabelText(/^(Album for MusicBrainz search|Álbum na busca MusicBrainz)$/);
+
+    fireEvent.change(tuneTitle, { target: { value: "Clean Title" } });
+    fireEvent.change(tuneArtist, { target: { value: "Tuned Artist" } });
+    fireEvent.change(tuneAlbum, { target: { value: "Tuned Album" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Search MusicBrainz|Buscar dados no MusicBrainz/i }));
+
+    await screen.findByTestId("musicbrainz-no-proposal");
+    expect(suggestMock).toHaveBeenCalledWith(
+      "t-mb-tune",
+      expect.objectContaining({
+        title: "Clean Title",
+        artist: "Tuned Artist",
+        album: "Tuned Album",
+        forceRefresh: false,
+      }),
+    );
+    expect(screen.getByTestId("musicbrainz-no-proposal").textContent).toContain("30 s");
+  });
+
   it("MobileLibraryControls keeps top controls expanded even when collapsed=true to avoid Android 10 WebView scroll glitch", () => {
     const { container } = render(
       <MobileLibraryControls

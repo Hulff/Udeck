@@ -733,6 +733,11 @@ impl MusicBrainzClient {
             });
         }
 
+        let album_raw = track.album.trim();
+        let album_norm = normalize_text(album_raw);
+        let album_active = !album_norm.is_empty()
+            && !matches!(album_norm.as_str(), "desconhecido" | "sem album" | "unknown album");
+
         let mut query_parts = Vec::new();
         if !title_clean.is_empty() {
             query_parts.push(format!("recording:\"{}\"", escape_lucene(&title_clean)));
@@ -740,13 +745,25 @@ impl MusicBrainzClient {
         if !artist_clean.is_empty() && !artist_clean.eq_ignore_ascii_case("desconhecido") {
             query_parts.push(format!("artist:\"{}\"", escape_lucene(&artist_clean)));
         }
+        if album_active {
+            query_parts.push(format!("release:\"{}\"", escape_lucene(album_raw)));
+        }
         let lucene_query = query_parts.join(" AND ");
         let base_url = format!("{}/recording", self.base_url);
-        let cache_key = format!(
-            "mb:recording:v2:{}:{}",
-            normalize_text(&title_clean),
-            normalize_text(&artist_clean),
-        );
+        let cache_key = if album_active {
+            format!(
+                "mb:recording:v2:{}:{}:{}",
+                normalize_text(&title_clean),
+                normalize_text(&artist_clean),
+                album_norm,
+            )
+        } else {
+            format!(
+                "mb:recording:v2:{}:{}",
+                normalize_text(&title_clean),
+                normalize_text(&artist_clean),
+            )
+        };
 
         let primary = self
             .get_json_cached_with_query_options(
@@ -759,13 +776,40 @@ impl MusicBrainzClient {
             .await;
 
         let json_res = match primary {
-            Ok(json) => {
-                let empty = json
-                    .get("recordings")
-                    .and_then(Value::as_array)
-                    .map(|a| a.is_empty())
-                    .unwrap_or(true);
-                if empty && !title_clean.is_empty() && !artist_clean.is_empty() {
+            Ok(mut json) => {
+                let is_empty_recordings = |val: &Value| {
+                    val.get("recordings")
+                        .and_then(Value::as_array)
+                        .map(|a| a.is_empty())
+                        .unwrap_or(true)
+                };
+
+                if is_empty_recordings(&json) && album_active && !title_clean.is_empty() {
+                    let mut no_album_parts = vec![format!("recording:\"{}\"", escape_lucene(&title_clean))];
+                    if !artist_clean.is_empty() && !artist_clean.eq_ignore_ascii_case("desconhecido") {
+                        no_album_parts.push(format!("artist:\"{}\"", escape_lucene(&artist_clean)));
+                    }
+                    let no_album_q = no_album_parts.join(" AND ");
+                    let no_album_key = format!(
+                        "mb:recording:v2:{}:{}",
+                        normalize_text(&title_clean),
+                        normalize_text(&artist_clean),
+                    );
+                    if let Ok(next_json) = self
+                        .get_json_cached_with_query_options(
+                            db,
+                            &no_album_key,
+                            &base_url,
+                            &[("query", &no_album_q), ("limit", "8"), ("fmt", "json")],
+                            force_refresh,
+                        )
+                        .await
+                    {
+                        json = next_json;
+                    }
+                }
+
+                if is_empty_recordings(&json) && !title_clean.is_empty() && !artist_clean.is_empty() {
                     let fallback_q = format!("recording:\"{}\"", escape_lucene(&title_clean));
                     let fallback_key =
                         format!("mb:recording:v2:title:{}", normalize_text(&title_clean));
@@ -854,6 +898,8 @@ pub fn parse_http_status_code(err_msg: &str) -> Option<u16> {
     digits.parse::<u16>().ok()
 }
 
+pub const MUSICBRAINZ_DURATION_LIMIT_MS: i64 = 30_000;
+
 pub fn build_recording_suggestion_from_json(
     json: &Value,
     track: &crate::db::TrackRecord,
@@ -894,7 +940,7 @@ pub fn build_recording_suggestion_from_json(
             catalog_durations_ms.push(ms);
         }
         if let (Some(l_ms), Some(r_ms)) = (local_ms, rec_ms) {
-            if (l_ms - r_ms).abs() > 15_000 {
+            if (l_ms - r_ms).abs() > MUSICBRAINZ_DURATION_LIMIT_MS {
                 duration_mismatch_found = true;
                 continue;
             }
@@ -1249,12 +1295,31 @@ mod tests {
             "https://coverartarchive.org/release-group/rg-1/front-250"
         );
 
+        let within_30s_json = serde_json::json!({
+            "recordings": [{
+                "id": "rec-25s",
+                "score": 95,
+                "title": "The Less I Know the Better",
+                "length": 241000,
+                "artist-credit": [{ "name": "Tame Impala" }],
+                "releases": [{
+                    "id": "rel-1",
+                    "title": "Currents",
+                    "date": "2015-07-17",
+                    "release-group": { "id": "rg-1" },
+                    "media": [{ "position": 1, "track": [{ "number": "7" }] }]
+                }]
+            }]
+        });
+        let within_30s = build_recording_suggestion_from_json(&within_30s_json, &track, &before);
+        assert_eq!(within_30s["matched"], true, "25s difference should match within 30s limit");
+
         let mismatch_json = serde_json::json!({
             "recordings": [{
                 "id": "rec-2",
                 "score": 95,
                 "title": "The Less I Know the Better",
-                "length": 400000
+                "length": 252000
             }]
         });
         let mismatch = build_recording_suggestion_from_json(&mismatch_json, &track, &before);
