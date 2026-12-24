@@ -867,4 +867,22 @@ describe("Library views (Lista / Álbuns / Grade) UI", () => {
     expect(artists).toHaveLength(1);
     expect(artists[0].name).toBe("Aba");
   });
+
+  it("strips VEVO suffix and merges AnavitoriaVEVO with Anavitória while preserving standalone VEVO", () => {
+    const vevoTracks: Track[] = [
+      makeTrack({ id: "vevo-1", title: "Trevo", artist: "AnavitoriaVEVO", album: "Anavitória", albumArtist: "AnavitoriaVEVO", track_number: 1, trackNumber: 1 }),
+      makeTrack({ id: "vevo-2", title: "Fica", artist: "Anavitória", album: "Anavitória", albumArtist: "Anavitória", track_number: 2, trackNumber: 2 }),
+      makeTrack({ id: "vevo-3", title: "Intro", artist: "VEVO", album: "", albumArtist: "" }),
+    ];
+
+    const artists = groupTracksByArtist(vevoTracks);
+    expect(artists).toHaveLength(2);
+    const anavitoria = artists.find((a) => a.key === "anavitoria");
+    expect(anavitoria).toBeDefined();
+    expect(anavitoria!.name).toBe("Anavitória");
+    expect(anavitoria!.tracks.map((t) => t.id)).toEqual(["vevo-1", "vevo-2"]);
+
+    const standalone = artists.find((a) => a.key === "vevo");
+    expect(standalone?.name).toBe("VEVO");
+  });
 });

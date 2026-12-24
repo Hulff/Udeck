@@ -69,12 +69,27 @@ function compareAlbumTracks(a: Track, b: Track): number {
   return a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" });
 }
 
+export function stripArtistChannelSuffix(raw: string): string {
+  let out = raw.replace(/\s+-\s+topic$/i, "").trim();
+  const vevoMatch = out.match(/^(.*?)(?:[\s._-]+)?vevo$/i);
+  if (vevoMatch && vevoMatch[1].trim().length > 0) {
+    out = vevoMatch[1].trim();
+  }
+  return out;
+}
+
 export function stripTopicSuffix(raw: string): string {
-  return raw.replace(/\s+-\s+topic$/i, "").trim();
+  return stripArtistChannelSuffix(raw);
+}
+
+function hasDiacritics(name: string): boolean {
+  return name !== name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
 
 export function normalizeArtistKey(raw: string): string {
-  return stripTopicSuffix(raw)
+  return stripArtistChannelSuffix(raw)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .normalize("NFC")
     .replace(/\s+/g, " ")
     .trim()
@@ -93,7 +108,7 @@ function isMixedCaseName(name: string): boolean {
 export function pickCanonicalArtistName(variants: Iterable<string>): string {
   const counts = new Map<string, number>();
   for (const raw of variants) {
-    const cleaned = stripTopicSuffix(raw).replace(/\s+/g, " ").trim();
+    const cleaned = stripArtistChannelSuffix(raw).replace(/\s+/g, " ").trim();
     if (!cleaned) continue;
     counts.set(cleaned, (counts.get(cleaned) ?? 0) + 1);
   }
@@ -106,6 +121,15 @@ export function pickCanonicalArtistName(variants: Iterable<string>): string {
       continue;
     }
     if (count === bestCount) {
+      const nameAccented = hasDiacritics(name);
+      const bestAccented = hasDiacritics(best);
+      if (nameAccented && !bestAccented) {
+        best = name;
+        continue;
+      }
+      if (nameAccented !== bestAccented) {
+        continue;
+      }
       const nameMixed = isMixedCaseName(name);
       const bestMixed = isMixedCaseName(best);
       if (nameMixed && !bestMixed) {

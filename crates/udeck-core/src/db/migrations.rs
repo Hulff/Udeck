@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use rusqlite::{params, Connection};
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::error::{CoreError, CoreResult};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 2;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 const BASE_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -215,6 +216,10 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
         migrate_v2_unify_album_artists(conn)?;
     }
 
+    if user_version < 3 {
+        migrate_v3_strip_vevo_and_unify_artists(conn)?;
+    }
+
     if user_version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
             .map_err(|e| CoreError::Database(e.to_string()))?;
@@ -223,8 +228,33 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
     Ok(created_backup)
 }
 
+pub fn strip_artist_channel_suffix(raw: &str) -> String {
+    let mut trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = trimmed.to_lowercase();
+    if lower.ends_with(" - topic") && trimmed.len() > 8 {
+        trimmed = trimmed[..trimmed.len() - 8].trim().to_string();
+    }
+    let lower2 = trimmed.to_lowercase();
+    if lower2.ends_with("vevo") && trimmed.len() > 4 {
+        let prefix = trimmed[..trimmed.len() - 4]
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-');
+        if !prefix.is_empty() {
+            trimmed = prefix.trim().to_string();
+        }
+    }
+    trimmed
+}
+
+fn has_diacritics(name: &str) -> bool {
+    name.nfd().any(is_combining_mark)
+}
+
 pub fn normalize_artist_key(raw: &str) -> String {
-    raw.split_whitespace()
+    strip_artist_channel_suffix(raw)
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
@@ -241,7 +271,7 @@ fn is_mixed_case_name(name: &str) -> bool {
 pub fn pick_canonical_artist_name(variants: &[String]) -> String {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for raw in variants {
-        let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cleaned = strip_artist_channel_suffix(raw);
         if cleaned.is_empty() {
             continue;
         }
@@ -254,6 +284,15 @@ pub fn pick_canonical_artist_name(variants: &[String]) -> String {
             best = name;
             best_count = count;
         } else if count == best_count {
+            let name_acc = has_diacritics(&name);
+            let best_acc = has_diacritics(&best);
+            if name_acc && !best_acc {
+                best = name;
+                continue;
+            }
+            if name_acc != best_acc {
+                continue;
+            }
             let name_mixed = is_mixed_case_name(&name);
             let best_mixed = is_mixed_case_name(&best);
             if (name_mixed && !best_mixed) || (name_mixed == best_mixed && name < best) {
@@ -308,6 +347,12 @@ pub fn migrate_v2_unify_album_artists(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+pub fn migrate_v3_strip_vevo_and_unify_artists(conn: &Connection) -> CoreResult<()> {
+    unify_artist_column(conn, "album_artist")?;
+    unify_artist_column(conn, "artist")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +398,43 @@ mod tests {
 
         // Idempotent on second run
         init_schema(&conn, None).expect("re-run schema");
+    }
+
+    #[test]
+    fn v3_migration_strips_vevo_and_unifies_with_accented_artist() {
+        let conn = Connection::open_in_memory().expect("open memory db");
+        init_schema(&conn, None).expect("init schema");
+        conn.pragma_update(None, "user_version", 2).expect("set version 2");
+
+        for (id, path, artist) in [
+            ("1", "a.m4a", "AnavitoriaVEVO"),
+            ("2", "b.m4a", "Anavitória"),
+            ("3", "c.m4a", "VEVO"),
+        ] {
+            conn.execute(
+                "INSERT INTO tracks (id, path, title, artist, album, album_artist, created_at)
+                 VALUES (?1, ?2, 'Song', ?3, 'Album', ?3, 1)",
+                params![id, path, artist],
+            )
+            .expect("insert track");
+        }
+
+        init_schema(&conn, None).expect("run v3 migration");
+        let mut stmt = conn
+            .prepare("SELECT id, artist, album_artist FROM tracks ORDER BY id")
+            .expect("query");
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .expect("rows")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("1".into(), "Anavitória".into(), "Anavitória".into()),
+                ("2".into(), "Anavitória".into(), "Anavitória".into()),
+                ("3".into(), "VEVO".into(), "VEVO".into()),
+            ]
+        );
     }
 }

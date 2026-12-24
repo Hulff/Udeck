@@ -865,6 +865,16 @@ pub fn clean_musicbrainz_query_parts(raw_title: &str, raw_artist: &str) -> (Stri
             artist = artist[..split_idx].trim().to_string();
         }
     }
+    if artist.len() > 4 {
+        let split_idx = artist.len() - 4;
+        if artist.is_char_boundary(split_idx) && artist[split_idx..].eq_ignore_ascii_case("vevo") {
+            let prefix = artist[..split_idx]
+                .trim_end_matches(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-');
+            if !prefix.is_empty() {
+                artist = prefix.trim().to_string();
+            }
+        }
+    }
     artist = strip_video_suffixes(&artist);
 
     let mut title = strip_video_suffixes(raw_title.trim());

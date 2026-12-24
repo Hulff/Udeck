@@ -155,4 +155,27 @@ describe("TrackNormalizeSheet UI", () => {
       expect(onClose).toHaveBeenCalled();
     });
   });
+
+  it("strips trailing VEVO suffix from artist and albumArtist while preserving standalone VEVO", () => {
+    const vevoPlan = buildTrackNormalizationPlan(
+      makeTrack({
+        id: "t-vevo",
+        title: "Trevo",
+        artist: "AnavitoriaVEVO",
+        albumArtist: "Anavitoria VEVO",
+      }),
+    );
+    expect(vevoPlan.items.find((i) => i.field === "artist")?.previewAfter).toBe("Anavitoria");
+    expect(vevoPlan.items.find((i) => i.field === "albumArtist")?.previewAfter).toBe("Anavitoria");
+
+    const standalonePlan = buildTrackNormalizationPlan(
+      makeTrack({
+        id: "t-vevo-only",
+        title: "Song",
+        artist: "VEVO",
+        albumArtist: "VEVO",
+      }),
+    );
+    expect(standalonePlan.items.find((i) => i.field === "artist")).toBeUndefined();
+  });
 });

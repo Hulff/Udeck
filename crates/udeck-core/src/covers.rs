@@ -28,13 +28,20 @@ pub struct CoverTiers {
 }
 
 fn strip_topic_suffix_for_hash(artist: &str) -> String {
-    let trimmed = artist.trim();
+    let mut trimmed = artist.trim().to_string();
     let lower = trimmed.to_lowercase();
     if lower.ends_with(" - topic") && trimmed.len() >= 8 {
-        trimmed[..trimmed.len() - 8].trim().to_string()
-    } else {
-        trimmed.to_string()
+        trimmed = trimmed[..trimmed.len() - 8].trim().to_string();
     }
+    let lower2 = trimmed.to_lowercase();
+    if lower2.ends_with("vevo") && trimmed.len() > 4 {
+        let prefix = trimmed[..trimmed.len() - 4]
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-');
+        if !prefix.is_empty() {
+            trimmed = prefix.trim().to_string();
+        }
+    }
+    trimmed
 }
 
 /// Deterministic 24-hex-char cache key shared by all tracks of an album (or per-track for singles).
