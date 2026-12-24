@@ -52,6 +52,7 @@ import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
 import { TrackActionMenuSheet } from "./mobile/TrackActionMenuSheet";
+import { TrackCoverSheet } from "../features/covers/TrackCoverSheet";
 import { MobileArtistsView } from "./mobile/MobileArtistsView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
 import { MobileSheet } from "./mobile/MobileSheet";
@@ -266,6 +267,7 @@ export function LibraryViewImpl({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
   const [normalizeTrack, setNormalizeTrack] = useState<Track | null>(null);
+  const [coverTrack, setCoverTrack] = useState<Track | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
@@ -1908,6 +1910,7 @@ export function LibraryViewImpl({
             onToggleFavorite={toggleFavorite}
             onEditTags={(target) => setEditingTracks([target])}
             onNormalize={(target) => setNormalizeTrack(target)}
+            onChangeCover={(target) => setCoverTrack(target)}
             onReplaceTrack={onReplaceTrack}
             onRequestRemoveMissing={onRequestRemoveMissing}
             onRequestTrashTracks={onRequestTrashTracks}
@@ -1919,6 +1922,11 @@ export function LibraryViewImpl({
             onApply={async (trackId, patch) => {
               await onSaveTrackTags(trackId, patch);
             }}
+          />
+
+          <TrackCoverSheet
+            track={coverTrack}
+            onClose={() => setCoverTrack(null)}
           />
         </>
       )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ImageIcon, Loader2, Search } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { tauriInvoke } from "../../lib/tauriBridge";
@@ -16,11 +16,16 @@ export interface CoverCandidate {
   album_title: string;
   artist_name: string;
   score: number;
+  year?: number | null;
+  release_type?: string | null;
+  is_compilation?: boolean;
 }
 
 export interface CoverSearchPanelProps {
   album: string;
   artist: string;
+  trackTitle?: string;
+  singleTrackOnly?: boolean;
   trackIds: string[];
   onBack: () => void;
   onApplied?: () => void;
@@ -40,14 +45,45 @@ function sourceLabel(src: CoverSourceId): string {
   return "Deezer";
 }
 
+function formatReleaseTypeLabel(cand: CoverCandidate): string | null {
+  if (cand.is_compilation) return "Coletânea";
+  const raw = (cand.release_type ?? "").trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower === "album") return "Álbum";
+  if (lower === "compilation") return "Coletânea";
+  if (lower === "ep") return "EP";
+  if (lower === "single") return "Single";
+  return raw;
+}
+
+function sortAndDedupeCandidates(list: CoverCandidate[]): CoverCandidate[] {
+  const seen = new Set<string>();
+  const deduped: CoverCandidate[] = [];
+  for (const cand of list) {
+    const key = `${cand.id}::${cand.full_url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(cand);
+  }
+  return deduped.sort((a, b) => {
+    const compDiff = Number(Boolean(a.is_compilation)) - Number(Boolean(b.is_compilation));
+    if (compDiff !== 0) return compDiff;
+    return b.score - a.score;
+  });
+}
+
 export function CoverSearchPanel({
   album: initialAlbum,
   artist: initialArtist,
+  trackTitle: initialTrackTitle = "",
+  singleTrackOnly = false,
   trackIds,
   onBack,
   onApplied,
   onSelectCover,
 }: CoverSearchPanelProps) {
+  const [trackQuery, setTrackQuery] = useState(initialTrackTitle);
   const [albumQuery, setAlbumQuery] = useState(initialAlbum);
   const [artistQuery, setArtistQuery] = useState(initialArtist);
   const [sourceFilter, setSourceFilter] = useState<"all" | CoverSourceId>("all");
@@ -55,34 +91,128 @@ export function CoverSearchPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [embedInFiles, setEmbedInFiles] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [caaSearching, setCaaSearching] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    setTrackQuery(initialTrackTitle);
+    setAlbumQuery(initialAlbum);
+    setArtistQuery(initialArtist);
+  }, [initialTrackTitle, initialAlbum, initialArtist]);
+
+  useEffect(() => {
+    return () => {
+      searchSeqRef.current += 1;
+    };
+  }, []);
 
   const runSearch = useCallback(
-    async (nextAlbum: string, nextArtist: string, nextSource: "all" | CoverSourceId) => {
-      if (!nextAlbum.trim() && !nextArtist.trim()) return;
+    async (
+      nextTrack: string,
+      nextAlbum: string,
+      nextArtist: string,
+      nextSource: "all" | CoverSourceId,
+    ) => {
+      const cleanTrack = nextTrack.trim();
+      const cleanAlbum = nextAlbum.trim();
+      const cleanArtist = nextArtist.trim();
+      if (!cleanTrack && !cleanAlbum && !cleanArtist) return;
+
+      const seq = ++searchSeqRef.current;
       setSearching(true);
+      setCaaSearching(false);
       setError(null);
-      try {
-        const res = await tauriInvoke<CoverCandidate[]>("search_cover_candidates", {
-          album: nextAlbum.trim(),
-          artist: nextArtist.trim(),
-          sources: nextSource === "all" ? undefined : [nextSource],
+      setSelectedId(null);
+
+      if (nextSource !== "all") {
+        try {
+          const res = await tauriInvoke<CoverCandidate[]>("search_cover_candidates", {
+            album: cleanAlbum,
+            artist: cleanArtist,
+            track: cleanTrack || null,
+            sources: [nextSource],
+          });
+          if (searchSeqRef.current !== seq) return;
+          setCandidates(sortAndDedupeCandidates(Array.isArray(res) ? res : []));
+        } catch (err) {
+          if (searchSeqRef.current !== seq) return;
+          setError(err instanceof Error ? err.message : "Erro ao buscar capas.");
+        } finally {
+          if (searchSeqRef.current === seq) {
+            setSearching(false);
+          }
+        }
+        return;
+      }
+
+      // Progressive non-blocking search: show fast iTunes + Deezer immediately, then merge CAA
+      setCandidates([]);
+      setCaaSearching(true);
+      let accumulated: CoverCandidate[] = [];
+      let fastErr: unknown = null;
+      let caaErr: unknown = null;
+
+      const fastPromise = tauriInvoke<CoverCandidate[]>("search_cover_candidates", {
+        album: cleanAlbum,
+        artist: cleanArtist,
+        track: cleanTrack || null,
+        sources: ["itunes", "deezer"],
+      })
+        .then((res) => {
+          if (searchSeqRef.current !== seq) return;
+          const items = Array.isArray(res) ? res : [];
+          accumulated = sortAndDedupeCandidates([...accumulated, ...items]);
+          setCandidates(accumulated);
+        })
+        .catch((err) => {
+          fastErr = err;
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) {
+            setSearching(false);
+          }
         });
-        setCandidates(Array.isArray(res) ? res : []);
-        setSelectedId(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Erro ao buscar capas.");
-      } finally {
-        setSearching(false);
+
+      const caaPromise = Promise.race([
+        tauriInvoke<CoverCandidate[]>("search_cover_candidates", {
+          album: cleanAlbum,
+          artist: cleanArtist,
+          track: cleanTrack || null,
+          sources: ["coverartarchive"],
+        }),
+        new Promise<CoverCandidate[]>((_, reject) => {
+          window.setTimeout(() => reject(new Error("Tempo esgotado no CAA.")), 10_000);
+        }),
+      ])
+        .then((res) => {
+          if (searchSeqRef.current !== seq) return;
+          const items = Array.isArray(res) ? res : [];
+          accumulated = sortAndDedupeCandidates([...accumulated, ...items]);
+          setCandidates(accumulated);
+        })
+        .catch((err) => {
+          caaErr = err;
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) {
+            setCaaSearching(false);
+          }
+        });
+
+      await Promise.all([fastPromise, caaPromise]);
+      if (searchSeqRef.current !== seq) return;
+      if (accumulated.length === 0 && fastErr && caaErr) {
+        setError(fastErr instanceof Error ? fastErr.message : "Erro ao buscar capas.");
       }
     },
     [],
   );
 
   useEffect(() => {
-    void runSearch(initialAlbum, initialArtist, "all");
-  }, [initialAlbum, initialArtist, runSearch]);
+    void runSearch(initialTrackTitle, initialAlbum, initialArtist, "all");
+  }, [initialTrackTitle, initialAlbum, initialArtist, runSearch]);
 
   const selectedCand = candidates.find((c) => c.id === selectedId) ?? null;
 
@@ -101,6 +231,7 @@ export function CoverSearchPanel({
         album: albumQuery.trim() || initialAlbum,
         sourceUrl: selectedCand.full_url,
         embedInFiles,
+        singleTrackOnly,
       });
       onApplied?.();
     } catch (err) {
@@ -127,11 +258,26 @@ export function CoverSearchPanel({
 
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 sm:col-span-2">
+            <span className="text-[12px] font-medium text-text-muted">Música</span>
+            <ClearableInput
+              value={trackQuery}
+              onChange={(val) => {
+                searchSeqRef.current += 1;
+                setTrackQuery(val);
+              }}
+              placeholder="Nome da música"
+              ariaLabel="Música"
+            />
+          </label>
           <label className="flex flex-col gap-1">
             <span className="text-[12px] font-medium text-text-muted">Álbum</span>
             <ClearableInput
               value={albumQuery}
-              onChange={setAlbumQuery}
+              onChange={(val) => {
+                searchSeqRef.current += 1;
+                setAlbumQuery(val);
+              }}
               placeholder="Álbum"
               ariaLabel="Álbum"
             />
@@ -140,7 +286,10 @@ export function CoverSearchPanel({
             <span className="text-[12px] font-medium text-text-muted">Artista</span>
             <ClearableInput
               value={artistQuery}
-              onChange={setArtistQuery}
+              onChange={(val) => {
+                searchSeqRef.current += 1;
+                setArtistQuery(val);
+              }}
               placeholder="Artista"
               ariaLabel="Artista"
             />
@@ -155,7 +304,7 @@ export function CoverSearchPanel({
                 type="button"
                 onClick={() => {
                   setSourceFilter(chip.id);
-                  void runSearch(albumQuery, artistQuery, chip.id);
+                  void runSearch(trackQuery, albumQuery, artistQuery, chip.id);
                 }}
                 className={cn(
                   "min-h-[32px] rounded-full border px-3 text-[12px] font-medium transition-colors",
@@ -170,8 +319,7 @@ export function CoverSearchPanel({
           </div>
           <button
             type="button"
-            disabled={searching}
-            onClick={() => void runSearch(albumQuery, artistQuery, sourceFilter)}
+            onClick={() => void runSearch(trackQuery, albumQuery, artistQuery, sourceFilter)}
             className="secondary-button inline-flex min-h-[34px] items-center gap-1.5 px-3 text-[12px]"
           >
             <Search size={13} aria-hidden="true" />
@@ -179,16 +327,16 @@ export function CoverSearchPanel({
           </button>
         </div>
 
-        {searching && (
+        {(searching || caaSearching) && (
           <div className="flex items-center gap-2 text-[12px] text-text-muted">
             <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-            <span>Buscando capas…</span>
+            <span>{searching ? "Buscando capas…" : "Buscando no CAA…"}</span>
           </div>
         )}
 
         {error && <p className="m-0 text-[12px] text-red-400">{error}</p>}
 
-        {!searching && candidates.length === 0 && (
+        {!searching && !caaSearching && candidates.length === 0 && (
           <div className="flex flex-col items-center gap-1 rounded-[12px] border border-border bg-bg px-4 py-6 text-center text-[12px] text-text-muted">
             <ImageIcon size={20} aria-hidden="true" />
             <span>Nenhuma capa encontrada para esta busca.</span>
@@ -197,8 +345,15 @@ export function CoverSearchPanel({
 
         {candidates.length > 0 && (
           <div className="grid grid-cols-2 gap-2.5">
-            {candidates.slice(0, 6).map((cand) => {
+            {candidates.slice(0, 8).map((cand) => {
               const selected = cand.id === selectedId;
+              const typeLabel = formatReleaseTypeLabel(cand);
+              const metaParts = [
+                cand.year ? String(cand.year) : null,
+                typeLabel,
+                sourceLabel(cand.source),
+              ].filter(Boolean);
+
               return (
                 <button
                   key={cand.id}
@@ -223,11 +378,18 @@ export function CoverSearchPanel({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center justify-between gap-1 px-2 py-1.5 text-[11px] text-text-muted">
-                    <span className="truncate font-medium text-text">
-                      {cand.width}×{cand.height} · {sourceLabel(cand.source)}
+                  <div className="flex flex-col gap-0.5 px-2 py-1.5">
+                    <span className="truncate text-[11.5px] font-semibold text-text">
+                      {cand.album_title || cand.artist_name}
                     </span>
-                    <span className="shrink-0 tabular-nums">{cand.score}%</span>
+                    <div className="flex items-center justify-between gap-1 text-[10.5px] text-text-muted">
+                      <span className={cn("truncate", cand.is_compilation && "text-warning")}>
+                        {metaParts.join(" · ")}
+                      </span>
+                      <span className="shrink-0 tabular-nums">
+                        {cand.width}×{cand.height}
+                      </span>
+                    </div>
                   </div>
                 </button>
               );
