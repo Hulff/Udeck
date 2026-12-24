@@ -239,13 +239,24 @@ export function TrackTagEditorDrawer({
   const [mbQueryArtist, setMbQueryArtist] = useState<string>(initialArtist);
   const [mbQueryAlbum, setMbQueryAlbum] = useState<string>(initialAlbum);
   const [mbQueryCustom, setMbQueryCustom] = useState(false);
+  const mbRequestSeqRef = useRef(0);
+  const lastMbParamsKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    mbRequestSeqRef.current += 1;
+    lastMbParamsKeyRef.current = null;
     setMbQueryTitle(initialTitle);
     setMbQueryArtist(initialArtist);
     setMbQueryAlbum(initialAlbum);
     setMbQueryCustom(false);
+    setMusicBrainzBusy(false);
   }, [single?.id, initialTitle, initialArtist, initialAlbum]);
+
+  useEffect(() => {
+    return () => {
+      mbRequestSeqRef.current += 1;
+    };
+  }, []);
   const musicBrainzChanges = useMemo(() => getMusicBrainzFieldChanges(musicBrainzSuggestion), [musicBrainzSuggestion]);
   const isEnglish = (navigator.languages?.[0] ?? navigator.language ?? "pt").toLowerCase().startsWith("en");
   const unchangedCount = Math.max(0, 8 - musicBrainzChanges.length);
@@ -562,6 +573,15 @@ export function TrackTagEditorDrawer({
             {(() => {
               const runMusicBrainzSearch = async (forceRefresh = false) => {
                 if (!single || !suggestMusicBrainzMetadata) return;
+                const reqId = ++mbRequestSeqRef.current;
+                const searchTitle = (mbQueryCustom ? mbQueryTitle : title).trim();
+                const searchArtist = (mbQueryCustom ? mbQueryArtist : artist).trim();
+                const searchAlbum = (mbQueryCustom ? mbQueryAlbum : album).trim();
+                const paramsKey = JSON.stringify([single.id, searchTitle, searchArtist, searchAlbum]);
+                const paramsChanged = lastMbParamsKeyRef.current !== paramsKey;
+                lastMbParamsKeyRef.current = paramsKey;
+                const effectiveForce = forceRefresh || paramsChanged;
+
                 setMusicBrainzBusy(true);
                 setMusicBrainzSuggestion(null);
                 setAppliedActivityId(null);
@@ -571,18 +591,16 @@ export function TrackTagEditorDrawer({
                   const timeoutPromise = new Promise<never>((_, reject) => {
                     window.setTimeout(() => reject(new Error("Tempo esgotado ao consultar o MusicBrainz.")), 20_000);
                   });
-                  const searchTitle = mbQueryCustom ? mbQueryTitle.trim() : title.trim();
-                  const searchArtist = mbQueryCustom ? mbQueryArtist.trim() : artist.trim();
-                  const searchAlbum = mbQueryCustom ? mbQueryAlbum.trim() : album.trim();
                   const result = await Promise.race([
                     suggestMusicBrainzMetadata(single.id, {
-                      title: searchTitle || undefined,
-                      artist: searchArtist || undefined,
-                      album: searchAlbum || undefined,
-                      forceRefresh,
+                      title: searchTitle,
+                      artist: searchArtist,
+                      album: searchAlbum,
+                      forceRefresh: effectiveForce,
                     }),
                     timeoutPromise,
                   ]);
+                  if (mbRequestSeqRef.current !== reqId) return;
                   setMusicBrainzSuggestion(result);
                   const changes = getMusicBrainzFieldChanges(result);
                   setMusicBrainzSelected(Object.fromEntries(changes.map(({ key, before }) => [
@@ -590,10 +608,13 @@ export function TrackTagEditorDrawer({
                     key === "coverRef" ? !single?.has_cover : before === null || before === undefined || before === "",
                   ])));
                 } catch (err) {
+                  if (mbRequestSeqRef.current !== reqId) return;
                   setMusicBrainzSuggestion({ matched: false, failure: { reason: "catalog_unavailable" } });
                   setSubmitError(err instanceof Error ? err.message : "Não foi possível consultar o MusicBrainz.");
                 } finally {
-                  setMusicBrainzBusy(false);
+                  if (mbRequestSeqRef.current === reqId) {
+                    setMusicBrainzBusy(false);
+                  }
                 }
               };
               const showTuner = mbTuneOpen || Boolean(musicBrainzSuggestion && !musicBrainzSuggestion.matched);
@@ -857,6 +878,8 @@ export function TrackTagEditorDrawer({
                     onChange={(e) => {
                       markDirty("title");
                       setTitle(e.target.value);
+                      setMbQueryTitle(e.target.value);
+                      setMbQueryCustom(false);
                     }}
                   />
                   {errors.title && <small className="field-error mt-1 block">{errors.title}</small>}
@@ -873,6 +896,8 @@ export function TrackTagEditorDrawer({
                   onChange={(val) => {
                     markDirty("artist");
                     setArtist(val);
+                    setMbQueryArtist(val);
+                    setMbQueryCustom(false);
                   }}
                 />
               </div>
@@ -908,6 +933,8 @@ export function TrackTagEditorDrawer({
                   onChange={(val) => {
                     markDirty("album");
                     setAlbum(val);
+                    setMbQueryAlbum(val);
+                    setMbQueryCustom(false);
                   }}
                 />
               </div>

@@ -752,14 +752,14 @@ impl MusicBrainzClient {
         let base_url = format!("{}/recording", self.base_url);
         let cache_key = if album_active {
             format!(
-                "mb:recording:v2:{}:{}:{}",
+                "mb:recording:v3:{}:{}:{}",
                 normalize_text(&title_clean),
                 normalize_text(&artist_clean),
                 album_norm,
             )
         } else {
             format!(
-                "mb:recording:v2:{}:{}",
+                "mb:recording:v3:{}:{}",
                 normalize_text(&title_clean),
                 normalize_text(&artist_clean),
             )

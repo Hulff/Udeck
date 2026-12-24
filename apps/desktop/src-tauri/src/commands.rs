@@ -2354,13 +2354,13 @@ pub async fn suggest_musicbrainz_metadata(
         .get_track(&track_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Track not found: {track_id}"))?;
-    if let Some(t) = title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(t) = title.map(|s| s.trim().to_string()) {
         track.title = t;
     }
-    if let Some(a) = artist.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(a) = artist.map(|s| s.trim().to_string()) {
         track.artist = a;
     }
-    if let Some(al) = album.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(al) = album.map(|s| s.trim().to_string()) {
         track.album = al;
     }
     match tokio::time::timeout(
