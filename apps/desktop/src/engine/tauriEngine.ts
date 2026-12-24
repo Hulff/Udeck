@@ -221,6 +221,38 @@ function mapLibraryQueryResult(raw: Record<string, unknown> | null | undefined):
   };
 }
 
+function mapPlanSource(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const durationSec = typeof r.duration_sec === "number" ? r.duration_sec : null;
+  const durationMs =
+    typeof r.duration_ms === "number" ? r.duration_ms : durationSec !== null ? durationSec * 1000 : null;
+  return {
+    source_id: String(r.source_id ?? r.candidate_id ?? ""),
+    title: String(r.title ?? ""),
+    artist: String(r.artist ?? ""),
+    score: Number(r.score ?? 0),
+    duration_ms: durationMs,
+  };
+}
+
+function mapAlbumPlanResponse(raw: Record<string, unknown>): AlbumPlanResponse {
+  const rawTracks = Array.isArray(raw.tracks) ? (raw.tracks as Array<Record<string, unknown>>) : [];
+  const tracks = rawTracks.map((t) => {
+    const selectedSource = mapPlanSource(t.selected_source ?? t.chosen);
+    const alternatives = (Array.isArray(t.alternatives) ? t.alternatives : [])
+      .map(mapPlanSource)
+      .filter((x): x is Record<string, unknown> => x !== null);
+    return {
+      ...t,
+      found: selectedSource !== null,
+      selected_source: selectedSource,
+      alternatives,
+    };
+  });
+  return { ...raw, tracks } as unknown as AlbumPlanResponse;
+}
+
 function mapModelStatus(raw: Record<string, unknown> | null | undefined): ModelStatus {
   const r = raw ?? {};
   return {
@@ -740,14 +772,16 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async planAlbum(input: AlbumPlanRequest): Promise<AlbumPlanResponse> {
-      return tauriInvoke<AlbumPlanResponse>("plan_album", { input });
+      const raw = await tauriInvoke<Record<string, unknown>>("plan_album", { input });
+      return mapAlbumPlanResponse(raw);
     },
 
     async retryAlbumPlanTracks(planId: string, positions?: number[]): Promise<AlbumPlanResponse> {
-      return tauriInvoke<AlbumPlanResponse>("retry_album_plan_tracks", {
+      const raw = await tauriInvoke<Record<string, unknown>>("retry_album_plan_tracks", {
         planId,
         positions: positions ?? null,
       });
+      return mapAlbumPlanResponse(raw);
     },
 
     async confirmAlbum(input): Promise<AlbumConfirmResponse> {

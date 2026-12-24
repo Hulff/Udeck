@@ -3819,6 +3819,10 @@ export function App({
       const res = await engine.confirmAlbum({
         plan_id: currentPlan.plan.plan_id,
         selected_positions: currentPlan.selectedPositions,
+        candidate_overrides:
+          currentPlan.candidateOverrides && Object.keys(currentPlan.candidateOverrides).length > 0
+            ? currentPlan.candidateOverrides
+            : undefined,
         audio_format: preferredFormat,
         chat_id: activeChatIdRef.current,
       });

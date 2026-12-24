@@ -14,6 +14,7 @@ export interface AlbumPlanState {
   proposalSource?: "mode" | "rules" | "llm" | "default";
   selectedPositions: number[];
   manualPositions: Record<number, boolean>;
+  candidateOverrides?: Record<number, string>;
   artistInfo?: ArtistCandidate;
   latestKind?: "release" | "tracks";
   latestCount?: number;

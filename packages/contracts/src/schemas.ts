@@ -494,7 +494,7 @@ export const AlbumTrackItemSchema = z.object({
   year: z.number().int().nullable().optional(),
   release_date: z.string().nullable().optional(),
   date_precision: z.string().optional(),
-  match_status: z.enum(["found", "not_found", "error"]).optional(),
+  match_status: z.enum(["found", "not_found", "error", "low_confidence"]).optional(),
   search_error: z.string().nullable().optional(),
 });
 export type AlbumTrackItem = z.infer<typeof AlbumTrackItemSchema>;
