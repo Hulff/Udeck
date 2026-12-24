@@ -301,7 +301,7 @@ pub struct MusicBrainzClient {
 impl MusicBrainzClient {
     pub fn new(user_agent: String, cache_ttl_sec: i64) -> CoreResult<Self> {
         let http = Client::builder()
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(8))
             .build()
             .map_err(|e| CoreError::Download(format!("Failed to build HTTP client: {e}")))?;
         Ok(Self {
@@ -414,11 +414,18 @@ impl MusicBrainzClient {
             .await
             .map_err(|e| CoreError::Download(format!("MusicBrainz JSON decode failed: {e}")))?;
 
-        if !is_empty_catalog_response(&val) {
+        let empty = is_empty_catalog_response(&val);
+        let ttl = if !empty {
+            Some(self.cache_ttl_sec)
+        } else if cache_key.starts_with("mb:rg:") {
+            Some(60)
+        } else {
+            None
+        };
+        if let Some(ttl_sec) = ttl {
             if let Some(database) = db {
                 if let Ok(serialized) = serde_json::to_string(&val) {
-                    let _ =
-                        database.set_album_cache(cache_key, &serialized, now, now + self.cache_ttl_sec);
+                    let _ = database.set_album_cache(cache_key, &serialized, now, now + ttl_sec);
                 }
             }
         }
@@ -669,24 +676,33 @@ impl MusicBrainzClient {
         album_query: &str,
         artist: Option<&str>,
         limit: usize,
-        _deadline: Duration,
+        deadline: Duration,
     ) -> CoreResult<AlbumSearchOutcome> {
         let trimmed_album = album_query.trim();
         let trimmed_artist = artist.map(str::trim).filter(|s| !s.is_empty());
+        let deadline_at = tokio::time::Instant::now() + deadline;
+        let mut timed_out = false;
+        let mut partial = false;
 
         let mut candidates = Vec::new();
         if let Some(art) = trimmed_artist {
-            if let Ok(artist_hits) = self
-                .search_artist_release_groups(db, trimmed_album, art)
-                .await
+            match tokio::time::timeout_at(
+                deadline_at,
+                self.search_artist_release_groups(db, trimmed_album, art),
+            )
+            .await
             {
-                if !artist_hits.is_empty() {
+                Ok(Ok(artist_hits)) if !artist_hits.is_empty() => {
                     candidates = artist_hits;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    timed_out = true;
                 }
             }
         }
 
-        if candidates.is_empty() {
+        if candidates.is_empty() && !timed_out {
             let mut q = format!("releasegroup:\"{}\"", escape_lucene(trimmed_album));
             if let Some(art) = trimmed_artist {
                 q.push_str(&format!(" AND artist:\"{}\"", escape_lucene(art)));
@@ -698,8 +714,9 @@ impl MusicBrainzClient {
                 normalize_text(trimmed_album),
                 normalize_text(trimmed_artist.unwrap_or(""))
             );
-            let json = self
-                .get_json_cached_with_query(
+            match tokio::time::timeout_at(
+                deadline_at,
+                self.get_json_cached_with_query(
                     db,
                     &cache_key,
                     &base_url,
@@ -708,24 +725,33 @@ impl MusicBrainzClient {
                         ("limit", limit_str.as_str()),
                         ("fmt", "json"),
                     ],
-                )
-                .await?;
-            let rgs = json
-                .get("release-groups")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            candidates = rgs
-                .iter()
-                .filter_map(|rg| Self::parse_album_candidate(rg, album_query, ""))
-                .collect();
+                ),
+            )
+            .await
+            {
+                Ok(Ok(json)) => {
+                    let rgs = json
+                        .get("release-groups")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    candidates = rgs
+                        .iter()
+                        .filter_map(|rg| Self::parse_album_candidate(rg, album_query, ""))
+                        .collect();
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    timed_out = true;
+                }
+            }
         }
 
         let best_score = candidates
             .iter()
             .map(|c| c.score)
             .fold(0.0_f64, f64::max);
-        if (candidates.is_empty() || best_score < 85.0) && !trimmed_album.is_empty() {
+        if !timed_out && (candidates.is_empty() || best_score < 85.0) && !trimmed_album.is_empty() {
             let fuzzy_tokens: Vec<String> = trimmed_album
                 .split_whitespace()
                 .filter(|t| t.chars().count() >= 3)
@@ -744,8 +770,9 @@ impl MusicBrainzClient {
                     normalize_text(trimmed_album),
                     normalize_text(trimmed_artist.unwrap_or(""))
                 );
-                if let Ok(fuzzy_json) = self
-                    .get_json_cached_with_query(
+                match tokio::time::timeout_at(
+                    deadline_at,
+                    self.get_json_cached_with_query(
                         db,
                         &fuzzy_key,
                         &base_url,
@@ -754,24 +781,32 @@ impl MusicBrainzClient {
                             ("limit", limit_str.as_str()),
                             ("fmt", "json"),
                         ],
-                    )
-                    .await
+                    ),
+                )
+                .await
                 {
-                    let extra = fuzzy_json
-                        .get("release-groups")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut seen: HashSet<String> = candidates
-                        .iter()
-                        .map(|c| c.release_group_id.clone())
-                        .collect();
-                    for rg in &extra {
-                        if let Some(cand) = Self::parse_album_candidate(rg, album_query, "") {
-                            if seen.insert(cand.release_group_id.clone()) {
-                                candidates.push(cand);
+                    Ok(Ok(fuzzy_json)) => {
+                        let extra = fuzzy_json
+                            .get("release-groups")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut seen: HashSet<String> = candidates
+                            .iter()
+                            .map(|c| c.release_group_id.clone())
+                            .collect();
+                        for rg in &extra {
+                            if let Some(cand) = Self::parse_album_candidate(rg, album_query, "") {
+                                if seen.insert(cand.release_group_id.clone()) {
+                                    candidates.push(cand);
+                                }
                             }
                         }
+                    }
+                    Ok(Err(_)) => {}
+                    Err(_) => {
+                        timed_out = true;
+                        partial = !candidates.is_empty();
                     }
                 }
             }
@@ -795,8 +830,8 @@ impl MusicBrainzClient {
         Ok(AlbumSearchOutcome {
             candidates,
             suggested_query,
-            partial: false,
-            timed_out: false,
+            partial,
+            timed_out,
         })
     }
 
@@ -2127,5 +2162,52 @@ mod tests {
         assert!(!outcome.candidates.is_empty(), "expected fuzzy match for Way foward");
         assert_eq!(outcome.candidates[0].title, "Way Forward");
         assert_eq!(outcome.suggested_query.as_deref(), Some("Way Forward"));
+    }
+
+    #[tokio::test]
+    async fn search_albums_detailed_respects_deadline_and_returns_partial() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut req_idx = 0usize;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                req_idx += 1;
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                if req_idx == 1 {
+                    let body = r#"{"release-groups":[{"id":"rg-partial","title":"Way Forward Remix","primary-type":"Album","secondary-types":[],"first-release-date":"2023-01-01","artist-credit":[{"name":"Distant"}]}]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                } else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let body = r#"{"release-groups":[]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = MusicBrainzClient::with_base_url_for_test(format!("http://{addr}"));
+        let started = Instant::now();
+        let outcome = client
+            .search_albums_detailed(None, "Way foward", None, 8, Duration::from_millis(250))
+            .await
+            .expect("should return partial on deadline");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(outcome.timed_out);
+        assert!(outcome.partial);
+        assert_eq!(outcome.candidates.len(), 1);
+        assert_eq!(outcome.candidates[0].release_group_id, "rg-partial");
     }
 }
