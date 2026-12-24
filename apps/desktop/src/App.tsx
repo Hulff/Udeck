@@ -32,6 +32,7 @@ import {
 import { UdeckLogo } from "./components/UdeckLogo";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { useCoverPalette } from "./hooks/useCoverPalette";
+import { applyCoverCacheBuster, bumpCoverVersion } from "./lib/media";
 import { useIsMobile } from "./hooks/useIsMobile";
 import {
   DEFAULT_DESKTOP_CAPABILITIES,
@@ -449,7 +450,31 @@ export function App({
   const [mobileIncompleteTracks, setMobileIncompleteTracks] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
   useEffect(() => {
-    const onCoversUpdated = () => setLibraryRefreshSignal((n) => n + 1);
+    const onCoversUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ trackIds?: string[] }>).detail;
+      const trackIds = Array.isArray(detail?.trackIds) ? detail.trackIds : undefined;
+      bumpCoverVersion(trackIds);
+      setTrackCache((prev) => {
+        if (!trackIds || trackIds.length === 0) return prev;
+        let changed = false;
+        const next = new Map(prev);
+        for (const id of trackIds) {
+          const existing = next.get(id);
+          if (!existing) continue;
+          const refreshedCover = existing.coverRef
+            ? applyCoverCacheBuster(existing.coverRef)
+            : applyCoverCacheBuster(`https://udeck.localhost/cover/track/${encodeURIComponent(id)}`);
+          next.set(id, {
+            ...existing,
+            has_cover: true,
+            coverRef: refreshedCover,
+          });
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+      setLibraryRefreshSignal((n) => n + 1);
+    };
     window.addEventListener("udeck:covers-updated", onCoversUpdated);
     return () => window.removeEventListener("udeck:covers-updated", onCoversUpdated);
   }, []);
@@ -1781,10 +1806,30 @@ export function App({
     }
   }
 
+  const syncTracksEverywhere = useCallback((updatedTracks: Track[]) => {
+    if (updatedTracks.length === 0) return;
+    mergeTracksIntoCache(updatedTracks);
+    const byId = new Map(updatedTracks.map((t) => [t.id, t]));
+    setQueue((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (!item.trackId) return item;
+        const updated = byId.get(item.trackId);
+        if (!updated) return item;
+        if (item.title === updated.title && item.artist === updated.artist) {
+          return item;
+        }
+        changed = true;
+        return { ...item, title: updated.title, artist: updated.artist };
+      });
+      return changed ? next : prev;
+    });
+    setLibraryRefreshSignal((n) => n + 1);
+  }, [mergeTracksIntoCache]);
+
   async function handleSaveTrackTags(trackId: string, patch: TrackTagsPatch) {
     const updated = await engine.updateTrackTags(trackId, patch);
-    mergeTracksIntoCache([updated]);
-    setLibraryRefreshSignal((n) => n + 1);
+    syncTracksEverywhere([updated]);
     const acts = await engine.listActivity().catch(() => []);
     const latest = acts[0];
     notify.success({
@@ -1795,6 +1840,7 @@ export function App({
             retryLabel: "Desfazer",
             onRetry: async () => {
               await engine.undoActivity(latest.id);
+              bumpCoverVersion([trackId]);
               setLibraryRefreshSignal((n) => n + 1);
               notify.info({ title: "Edição desfeita", description: updated.title });
             },
@@ -1806,6 +1852,7 @@ export function App({
 
   async function handleUndoTrackTags(activityId: string) {
     await engine.undoActivity(activityId);
+    bumpCoverVersion();
     setLibraryRefreshSignal((n) => n + 1);
     notify.info({ title: "Edição desfeita", description: "Os valores anteriores e a capa foram restaurados." });
   }
@@ -1972,8 +2019,7 @@ export function App({
         });
       } else if (plan.type === "bulk_edit") {
         const res = await engine.bulkUpdateTags(plan.bulkPlan);
-        mergeTracksIntoCache(res.updated);
-        setLibraryRefreshSignal((n) => n + 1);
+        syncTracksEverywhere(res.updated);
         summary = `Tags atualizadas em ${res.updated.length} faixas`;
         notify.success({
           title: "Tags atualizadas em lote",
@@ -1981,6 +2027,7 @@ export function App({
           retryLabel: "Desfazer",
           onRetry: async () => {
             await engine.undoActivity(res.activityId);
+            bumpCoverVersion(res.updated.map((t) => t.id));
             setLibraryRefreshSignal((n) => n + 1);
             notify.info({ title: "Edição em lote desfeita" });
           },
@@ -4709,6 +4756,18 @@ export function App({
     };
   }, [engine, engineMode, connection, messages, trackCache, downloadJobs, mergeTracksIntoCache]);
 
+  const displayQueue = useMemo(
+    () =>
+      queue.map((item) => {
+        if (!item.trackId) return item;
+        const cached = tracksById.get(item.trackId);
+        if (!cached) return item;
+        if (cached.title === item.title && cached.artist === item.artist) return item;
+        return { ...item, title: cached.title, artist: cached.artist };
+      }),
+    [queue, tracksById],
+  );
+
   const matchedQueueEntry =
     (clock.songId ? queue.find((item) => getQueueItemSongId(item) === clock.songId) : undefined) ??
     (clock.trackId ? queue.find((item) => item.trackId === clock.trackId) : undefined) ??
@@ -5722,7 +5781,7 @@ export function App({
                 {page === "player" && (
                   <PlayerView
                     state={playerState}
-                    queue={queue}
+                    queue={displayQueue}
                     tracksById={tracksById}
                     onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
                     onTogglePlayPause={() => void handleTogglePlayPause()}
@@ -7198,7 +7257,7 @@ export function App({
         {showNowPlayingBar && (
           <NowPlayingBar
             state={playerState}
-            queue={queue}
+            queue={displayQueue}
             currentTrack={currentPlayingTrack}
             hasAttemptedPlayback={playbackAttempted}
             onTogglePlayPause={() => void handleTogglePlayPause()}
@@ -7274,7 +7333,7 @@ export function App({
             random={playerState.random}
             repeatMode={playerState.repeat ? (playerState.single ? "track" : "queue") : "off"}
             consume={playerState.consume}
-            queue={queue}
+            queue={displayQueue}
             activeTrackId={activeTrackId}
             resolveCoverRef={(item) =>
               (item.trackId ? tracksById.get(item.trackId)?.coverRef : null) ?? null
@@ -7316,7 +7375,7 @@ export function App({
           <MobileQueueSheet
             open={mobileQueueSheetOpen}
             onClose={() => setMobileQueueSheetOpen(false)}
-            queue={queue}
+            queue={displayQueue}
             activeTrackId={activeTrackId}
             consume={playerState.consume}
             onToggleConsume={() => void handleToggleConsume()}
@@ -7332,7 +7391,7 @@ export function App({
         <QueueDrawer
           open={queueDrawerOpen}
           onOpenChange={setQueueDrawerOpen}
-          queue={queue}
+          queue={displayQueue}
           activeTrackId={activeTrackId}
           isPlaying={clock.isPlaying}
           onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}

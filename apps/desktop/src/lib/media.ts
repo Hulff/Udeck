@@ -1,5 +1,50 @@
 const SAFE_API_COVER_RE = /^\/api\/(?:tracks|jobs|candidates)\/([^/?#]+)\/cover(\?[^#]*)?$/;
 
+const coverVersions = new Map<string, number>();
+let globalCoverVersion = 0;
+
+export function bumpCoverVersion(trackIds?: string[]): number {
+  globalCoverVersion += 1;
+  if (trackIds && trackIds.length > 0) {
+    for (const id of trackIds) {
+      if (id) coverVersions.set(id, globalCoverVersion);
+    }
+  }
+  return globalCoverVersion;
+}
+
+export function getCoverVersionForUrl(url: string): number {
+  const match = url.match(/\/cover\/track\/([^/?#]+)/i);
+  if (match && match[1]) {
+    let decoded = match[1];
+    try {
+      decoded = decodeURIComponent(match[1]);
+    } catch {
+      decoded = match[1];
+    }
+    const specific = coverVersions.get(decoded) ?? 0;
+    if (specific > 0) return specific;
+    return coverVersions.size === 0 ? globalCoverVersion : 0;
+  }
+  return globalCoverVersion;
+}
+
+export function applyCoverCacheBuster(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^(?:udeck:\/\/cover\/|https?:\/\/udeck\.localhost\/cover\/)/i.test(trimmed)) {
+    const rev = getCoverVersionForUrl(trimmed);
+    if (rev > 0) {
+      const [base, query = ""] = trimmed.split("?");
+      const params = new URLSearchParams(query);
+      params.set("v", String(rev));
+      return `${base}?${params.toString()}`;
+    }
+  }
+  return trimmed;
+}
+
 export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -15,7 +60,7 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
       ) {
         return null;
       }
-      return trimmed;
+      return applyCoverCacheBuster(trimmed);
     } catch {
       return null;
     }
@@ -24,10 +69,10 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
     return trimmed;
   }
   if (/^udeck:\/\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
-    return trimmed;
+    return applyCoverCacheBuster(trimmed);
   }
   if (/^https?:\/\/udeck\.localhost\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
-    return trimmed;
+    return applyCoverCacheBuster(trimmed);
   }
   const apiMatch = trimmed.match(SAFE_API_COVER_RE);
   if (apiMatch && apiMatch[1] !== "." && apiMatch[1] !== "..") {
@@ -50,6 +95,10 @@ export function toCoverSizeUrl(
     const [base, query = ""] = trimmed.split("?");
     const params = new URLSearchParams(query);
     params.set("size", size);
+    const rev = getCoverVersionForUrl(trimmed);
+    if (rev > 0) {
+      params.set("v", String(rev));
+    }
     return `${base}?${params.toString()}`;
   }
   return trimmed;

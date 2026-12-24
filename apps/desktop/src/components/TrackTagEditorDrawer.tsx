@@ -27,7 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TagSuggestionInput } from "@/components/TagSuggestionInput";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { toCoverSizeUrl } from "@/lib/media";
+import { bumpCoverVersion, toCoverSizeUrl } from "@/lib/media";
 import { isTauriRuntime, tauriInvoke } from "@/lib/tauriBridge";
 
 interface TrackTagEditorDrawerProps {
@@ -403,6 +403,7 @@ export function TrackTagEditorDrawer({
             if (isTauriRuntime()) throw err;
           }
           clearDecodedCoverCache();
+          bumpCoverVersion(tracks.map((t) => t.id));
           window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: tracks.map((t) => t.id) } }));
         } catch (err) {
           setSubmitError(err instanceof Error ? err.message : "Não foi possível gravar a capa.");
@@ -440,6 +441,7 @@ export function TrackTagEditorDrawer({
           if (isTauriRuntime()) throw err;
         }
         clearDecodedCoverCache();
+        bumpCoverVersion([single.id]);
         window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: [single.id] } }));
       }
       if (pendingLabel) {
@@ -811,7 +813,12 @@ export function TrackTagEditorDrawer({
                       if (partialPatch.albumArtist !== undefined) setAlbumArtist(partialPatch.albumArtist);
                       if (partialPatch.year !== undefined) setYearText(partialPatch.year === null ? "" : String(partialPatch.year));
                       if (partialPatch.trackNumber !== undefined) setTrackNumText(partialPatch.trackNumber === null ? "" : String(partialPatch.trackNumber));
-                      if (partialPatch.coverRef !== undefined) setCoverRef(partialPatch.coverRef ?? "");
+                      if (partialPatch.coverRef !== undefined) {
+                        setCoverRef(partialPatch.coverRef ?? "");
+                        clearDecodedCoverCache();
+                        bumpCoverVersion([single.id]);
+                        window.dispatchEvent(new CustomEvent("udeck:covers-updated", { detail: { trackIds: [single.id] } }));
+                      }
                       setAppliedChanges(selectedChanges);
                       setAppliedActivityId(activityId ?? "saved");
                     } catch (err) {

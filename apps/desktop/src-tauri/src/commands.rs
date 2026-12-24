@@ -948,6 +948,64 @@ pub async fn track_update_tags(
         }
     }
 
+    let mut next_has_cover = track.has_cover;
+    let cover_ref_url = str_any(&["coverRef", "cover_ref"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+
+    if let Some(ref url) = cover_ref_url {
+        if let Ok((raw_bytes, _mime)) = state.cover_search.download_cover_bytes(url).await {
+            if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&raw_bytes) {
+                let covers_dir = state
+                    .config
+                    .db_path()
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("covers");
+                let _ = std::fs::create_dir_all(&covers_dir);
+                let _ = std::fs::remove_file(covers_dir.join(format!("{}.bin", track.id)));
+                let eff_artist = audio_patch.artist.as_deref().unwrap_or(&track.artist);
+                let eff_album = audio_patch.album.as_deref().unwrap_or(&track.album);
+                let album_hash = udeck_core::covers::album_cover_hash(eff_artist, eff_album, &track.id);
+                let _ = std::fs::write(covers_dir.join(format!("{album_hash}_128.jpg")), &tiers.thumb_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("{album_hash}_600.jpg")), &tiers.full_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("track_{}_128.jpg", track.id)), &tiers.thumb_jpeg);
+                let _ = std::fs::write(covers_dir.join(format!("track_{}_600.jpg", track.id)), &tiers.full_jpeg);
+
+                if track.path.starts_with("content://") {
+                    if let Ok(bytes) = state.storage.read_bytes(&track.path).await {
+                        let codec_lower = track.codec.trim().to_ascii_lowercase();
+                        let ext = match codec_lower.as_str() {
+                            "" | "aac" | "mp4" => "m4a",
+                            "mpeg" => "mp3",
+                            other => other,
+                        };
+                        let staging_dir = state
+                            .config
+                            .db_path()
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join("tmp");
+                        let _ = std::fs::create_dir_all(&staging_dir);
+                        let temp_path =
+                            staging_dir.join(format!("udeck_mbcover_{}.{ext}", uuid::Uuid::new_v4()));
+                        if std::fs::write(&temp_path, &bytes).is_ok() {
+                            if udeck_core::covers::embed_cover_jpeg(&temp_path, &tiers.full_jpeg).is_ok() {
+                                if let Ok(updated_bytes) = std::fs::read(&temp_path) {
+                                    let _ = state.storage.write_bytes(&track.path, &updated_bytes).await;
+                                }
+                            }
+                            let _ = std::fs::remove_file(&temp_path);
+                        }
+                    }
+                } else {
+                    let _ = udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg);
+                }
+                next_has_cover = true;
+            }
+        }
+    }
+
     let db_patch = TrackMetadataPatch {
         title: audio_patch.title,
         artist: audio_patch.artist,
@@ -958,7 +1016,7 @@ pub async fn track_update_tags(
         year: opt_i64_any(&["year"]),
         genre: audio_patch.genre,
         labels: merged_labels,
-        has_cover: Some(track.has_cover),
+        has_cover: Some(next_has_cover),
     };
     let updated = state
         .db
@@ -2642,6 +2700,7 @@ pub async fn apply_album_cover(
 
     let mut updated_tracks = 0usize;
     for id in &track_ids {
+        let _ = std::fs::remove_file(covers_dir.join(format!("{id}.bin")));
         let _ = std::fs::write(covers_dir.join(format!("track_{id}_128.jpg")), &tiers.thumb_jpeg);
         let _ = std::fs::write(covers_dir.join(format!("track_{id}_600.jpg")), &tiers.full_jpeg);
         if embed_in_files {
