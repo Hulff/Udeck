@@ -226,9 +226,9 @@ impl Downloader for DesktopYtdlpDownloader {
         let search_expr = format!("ytsearch{bounded}:{query}");
         let mut cmd = self.base_command();
         cmd.args(["--dump-single-json", "--skip-download", &search_expr]);
-        let output = cmd
-            .output()
+        let output = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
             .await
+            .map_err(|_| CoreError::Download("yt-dlp search timed out after 15s".to_string()))?
             .map_err(|e| CoreError::Download(format!("yt-dlp search failed to start: {e}")))?;
 
         if !output.status.success() {

@@ -107,6 +107,203 @@ fn strip_channel_suffixes(text: &str) -> String {
     re.replace(text, "").trim().to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackMatchStatus {
+    Found,
+    LowConfidence,
+    NotFound,
+}
+
+impl TrackMatchStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Found => "found",
+            Self::LowConfidence => "low_confidence",
+            Self::NotFound => "not_found",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoredTrackSource {
+    pub candidate: SearchCandidate,
+    pub score: f64,
+    pub duration_delta_sec: Option<u32>,
+    #[serde(skip)]
+    pub relevance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackSourceMatch {
+    pub status: TrackMatchStatus,
+    pub chosen: Option<ScoredTrackSource>,
+    pub alternatives: Vec<ScoredTrackSource>,
+}
+
+fn strip_leading_artist_prefix(title: &str, expected_artist: &str) -> String {
+    let norm_artist = normalize_text(expected_artist);
+    if norm_artist.is_empty() {
+        return title.to_string();
+    }
+    if let Some((left, right)) = title.split_once(" - ") {
+        let norm_left = normalize_text(left);
+        if norm_left == norm_artist || norm_left.contains(&norm_artist) {
+            return right.trim().to_string();
+        }
+    }
+    title.to_string()
+}
+
+fn contains_penalty_phrase(norm_hay: &str, phrase: &str) -> bool {
+    if phrase.contains(' ') {
+        format!(" {norm_hay} ").contains(&format!(" {phrase} "))
+    } else {
+        norm_hay.split_whitespace().any(|w| w == phrase)
+    }
+}
+
+/// Unified album-track source matcher ported from the Python scoring rules:
+/// - ignores case, accents, punctuation, video/channel noise, and leading "Artist - "
+/// - prioritizes official audio ("- Topic", "official audio", "vevo") and close duration
+/// - penalizes live/ao vivo/karaoke/cover/slowed/sped up/reverb/remix/nightcore with word boundaries
+/// - keeps low-confidence matches as `LowConfidence` (pending) with alternatives instead of dropping
+pub fn match_track_sources(
+    expected_title: &str,
+    expected_artist: &str,
+    expected_duration_sec: Option<u32>,
+    candidates: &[SearchCandidate],
+    allow_live: bool,
+) -> TrackSourceMatch {
+    if candidates.is_empty() {
+        return TrackSourceMatch {
+            status: TrackMatchStatus::NotFound,
+            chosen: None,
+            alternatives: Vec::new(),
+        };
+    }
+
+    let norm_expected_title = normalize_text(&strip_video_suffixes(expected_title));
+    let norm_expected_artist = normalize_text(&strip_channel_suffixes(expected_artist));
+    let norm_expected_combined = normalize_text(&format!("{norm_expected_artist} {norm_expected_title}"));
+
+    let mut scored: Vec<ScoredTrackSource> = candidates
+        .iter()
+        .map(|cand| {
+            let clean_title = strip_video_suffixes(&strip_leading_artist_prefix(&cand.title, expected_artist));
+            let clean_artist = strip_channel_suffixes(&cand.artist);
+
+            let title_sim = title_similarity(expected_title, &clean_title);
+            let artist_sim = if norm_expected_artist.is_empty() {
+                100.0
+            } else {
+                title_similarity(expected_artist, &clean_artist)
+            };
+            let combined_sim = title_similarity(
+                &norm_expected_combined,
+                &format!("{clean_artist} {clean_title}"),
+            );
+            let mut score = (title_sim * 0.72 + artist_sim * 0.28).max(combined_sim);
+            let relevance = score;
+
+            let cand_artist_lower = cand.artist.to_ascii_lowercase();
+            let cand_title_lower = cand.title.to_ascii_lowercase();
+            if cand_artist_lower.ends_with("- topic")
+                || cand_title_lower.contains("official audio")
+                || cand_artist_lower.contains("vevo")
+            {
+                score += 15.0;
+            }
+
+            let duration_delta_sec = expected_duration_sec
+                .zip(cand.duration_sec)
+                .map(|(a, b)| a.abs_diff(b));
+            if let Some(delta) = duration_delta_sec {
+                if delta <= 5 {
+                    score += 20.0;
+                } else if delta <= 15 {
+                    score += 5.0;
+                } else if delta <= 25 {
+                    score -= 10.0;
+                } else {
+                    score -= 35.0;
+                }
+            }
+
+            let norm_raw_title = normalize_text(&cand.title);
+            let penalty_markers = [
+                "live",
+                "ao vivo",
+                "cover",
+                "karaoke",
+                "remix",
+                "sped up",
+                "slowed",
+                "reverb",
+                "nightcore",
+                "visualizer",
+                "8d",
+            ];
+            let penalized = penalty_markers.iter().any(|marker| {
+                if (*marker == "live" || *marker == "ao vivo") && allow_live {
+                    return false;
+                }
+                contains_penalty_phrase(&norm_raw_title, marker)
+                    && !contains_penalty_phrase(&norm_expected_title, marker)
+            });
+            if penalized {
+                score -= 30.0;
+            }
+
+            ScoredTrackSource {
+                candidate: cand.clone(),
+                score: score.clamp(0.0, 100.0),
+                duration_delta_sec,
+                relevance,
+            }
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| {
+                a.duration_delta_sec
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.duration_delta_sec.unwrap_or(u32::MAX))
+            })
+            .then_with(|| a.candidate.candidate_id.cmp(&b.candidate.candidate_id))
+    });
+
+    let best_idx = scored
+        .iter()
+        .position(|s| s.score >= 65.0 && s.duration_delta_sec.is_none_or(|d| d <= 15));
+
+    if let Some(idx) = best_idx {
+        let chosen = scored.remove(idx);
+        let alternatives = scored.into_iter().take(5).collect();
+        TrackSourceMatch {
+            status: TrackMatchStatus::Found,
+            chosen: Some(chosen),
+            alternatives,
+        }
+    } else if scored.iter().any(|s| s.relevance >= 60.0 || s.score >= 35.0) {
+        let alternatives = scored.into_iter().take(5).collect();
+        TrackSourceMatch {
+            status: TrackMatchStatus::LowConfidence,
+            chosen: None,
+            alternatives,
+        }
+    } else {
+        let alternatives = scored.into_iter().take(5).collect();
+        TrackSourceMatch {
+            status: TrackMatchStatus::NotFound,
+            chosen: None,
+            alternatives,
+        }
+    }
+}
+
 /// Score and rank search results against a MusicBrainz recording. Duration is
 /// required to be within three seconds when both sources provide it.
 pub fn score_search_candidates(
@@ -2450,5 +2647,55 @@ mod tests {
             .expect("empty editions should not error");
         assert!(empty_out.editions.is_empty());
         assert!(empty_out.tracks.is_empty());
+    }
+
+    #[test]
+    fn match_track_sources_handles_duration_word_boundaries_official_audio_and_low_confidence() {
+        let cand = |id: &str, title: &str, artist: &str, dur: Option<u32>| SearchCandidate {
+            candidate_id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            duration_sec: dur,
+        };
+
+        // 1. Duration delta 8s (previously killed by 3s cliff) + "- Topic" + accents/punctuation
+        let res1 = match_track_sources(
+            "Café & Açúcar",
+            "Artista Exemplo",
+            Some(200),
+            &[
+                cand("c-live", "Café & Açúcar (Ao Vivo)", "Artista Exemplo", Some(200)),
+                cand("c-topic", "Cafe e Acucar (Official Audio)", "Artista Exemplo - Topic", Some(208)),
+            ],
+            false,
+        );
+        assert_eq!(res1.status, TrackMatchStatus::Found);
+        assert_eq!(res1.chosen.as_ref().unwrap().candidate.candidate_id, "c-topic");
+
+        // 2. Word boundary: "Alive" must NOT be penalized as "live"
+        let res2 = match_track_sources(
+            "Alive",
+            "Pearl Jam",
+            Some(340),
+            &[
+                cand("c-karaoke", "Pearl Jam - Alive (Karaoke Version)", "Karaoke", Some(340)),
+                cand("c-ok", "Pearl Jam - Alive [Official Audio]", "Pearl Jam - Topic", Some(342)),
+            ],
+            false,
+        );
+        assert_eq!(res2.status, TrackMatchStatus::Found);
+        assert_eq!(res2.chosen.as_ref().unwrap().candidate.candidate_id, "c-ok");
+
+        // 3. Slowed / cover / live penalized -> low_confidence when only weak match exists
+        let res3 = match_track_sources(
+            "Do I Wanna Know?",
+            "Arctic Monkeys",
+            Some(272),
+            &[cand("c-slowed", "Do I Wanna Know? (Slowed + Reverb)", "Random", Some(310))],
+            false,
+        );
+        assert_eq!(res3.status, TrackMatchStatus::LowConfidence);
+        assert!(res3.chosen.is_none());
+        assert_eq!(res3.alternatives.len(), 1);
     }
 }

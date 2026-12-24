@@ -2184,29 +2184,46 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     );
                 }
             };
-            let mut ranked = candidates.into_iter().map(|c| {
-                let title_score = udeck_core::albums::title_similarity(&track.title, &c.title);
-                let artist_score = udeck_core::albums::title_similarity(&track.artist, &c.artist);
-                let duration_delta = track.duration_sec.zip(c.duration_sec.map(i64::from)).map(|(a,b)| (a-b).abs());
-                let mut score = title_score * 0.65 + artist_score * 0.35;
-                if c.title.to_lowercase().contains("official") || c.title.to_lowercase().contains("topic") { score += 8.0; }
-                let lower = c.title.to_lowercase();
-                if !track.title.to_lowercase().contains("live") && !allow_live && ["live", "cover", "remix", "lyrics", "lyric", "karaoke"].iter().any(|x| lower.contains(x)) { score -= 30.0; }
-                if duration_delta.is_some_and(|d| d > 3) { score -= (duration_delta.unwrap_or(0) as f64 * 3.0).min(35.0); }
-                (c, score, duration_delta)
-            }).collect::<Vec<_>>();
-            ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
-            let best = ranked.first().filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
+            let expected_dur = track.duration_sec.and_then(|s| u32::try_from(s).ok());
+            let matched = udeck_core::albums::match_track_sources(
+                &track.title,
+                &track.artist,
+                expected_dur,
+                &candidates,
+                allow_live,
+            );
+            let chosen_json = matched.chosen.as_ref().map(|s| {
+                serde_json::json!({
+                    "candidate_id": s.candidate.candidate_id,
+                    "title": s.candidate.title,
+                    "artist": s.candidate.artist,
+                    "duration_sec": s.candidate.duration_sec,
+                    "score": s.score,
+                })
+            });
+            let alternatives_json = matched
+                .alternatives
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "candidate_id": s.candidate.candidate_id,
+                        "title": s.candidate.title,
+                        "artist": s.candidate.artist,
+                        "duration_sec": s.candidate.duration_sec,
+                        "score": s.score,
+                    })
+                })
+                .collect::<Vec<_>>();
             (idx, serde_json::json!({
                 "position": track.position, "track_number": track.position, "disc": 1,
                 "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
                 "recording_id": track.recording_id,
                 "in_library": in_library,
-                "selected": best.is_some() && requested && !in_library,
-                "match_status": if best.is_some() { "found" } else { "not_found" },
+                "selected": matched.chosen.is_some() && requested && !in_library,
+                "match_status": matched.status.as_str(),
                 "search_error": null,
-                "chosen": best.map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})),
-                "alternatives": ranked.iter().skip(usize::from(best.is_some())).take(5).map(|(c,score,_)| serde_json::json!({"candidate_id":c.candidate_id,"title":c.title,"artist":c.artist,"duration_sec":c.duration_sec,"score":score})).collect::<Vec<_>>(),
+                "chosen": chosen_json,
+                "alternatives": alternatives_json,
             }))
         });
     }
@@ -2311,66 +2328,41 @@ pub async fn retry_album_plan_tracks(
                         return (idx, updated_tr);
                     }
                 };
-                let mut ranked = candidates
-                    .into_iter()
-                    .map(|c| {
-                        let title_score = udeck_core::albums::title_similarity(&title, &c.title);
-                        let artist_score = udeck_core::albums::title_similarity(&artist, &c.artist);
-                        let duration_delta = duration_sec
-                            .zip(c.duration_sec.map(i64::from))
-                            .map(|(a, b)| (a - b).abs());
-                        let mut score = title_score * 0.65 + artist_score * 0.35;
-                        if c.title.to_lowercase().contains("official")
-                            || c.title.to_lowercase().contains("topic")
-                        {
-                            score += 8.0;
-                        }
-                        let lower = c.title.to_lowercase();
-                        if !title.to_lowercase().contains("live")
-                            && !allow_live
-                            && ["live", "cover", "remix", "lyrics", "lyric", "karaoke"]
-                                .iter()
-                                .any(|x| lower.contains(x))
-                        {
-                            score -= 30.0;
-                        }
-                        if duration_delta.is_some_and(|d| d > 3) {
-                            score -= (duration_delta.unwrap_or(0) as f64 * 3.0).min(35.0);
-                        }
-                        (c, score, duration_delta)
-                    })
-                    .collect::<Vec<_>>();
-                ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-                let best = ranked
-                    .first()
-                    .filter(|x| x.1 >= 62.0 && x.2.is_none_or(|d| d <= 3));
-                updated_tr["selected"] = Value::Bool(best.is_some() && !in_library);
-                updated_tr["match_status"] =
-                    Value::String(if best.is_some() { "found" } else { "not_found" }.into());
+                let expected_dur = duration_sec.and_then(|s| u32::try_from(s).ok());
+                let matched = udeck_core::albums::match_track_sources(
+                    &title,
+                    &artist,
+                    expected_dur,
+                    &candidates,
+                    allow_live,
+                );
+                updated_tr["selected"] = Value::Bool(matched.chosen.is_some() && !in_library);
+                updated_tr["match_status"] = Value::String(matched.status.as_str().into());
                 updated_tr["search_error"] = Value::Null;
-                updated_tr["chosen"] = best
-                    .map(|(c, score, _)| {
+                updated_tr["chosen"] = matched
+                    .chosen
+                    .as_ref()
+                    .map(|s| {
                         serde_json::json!({
-                            "candidate_id": c.candidate_id,
-                            "title": c.title,
-                            "artist": c.artist,
-                            "duration_sec": c.duration_sec,
-                            "score": score,
+                            "candidate_id": s.candidate.candidate_id,
+                            "title": s.candidate.title,
+                            "artist": s.candidate.artist,
+                            "duration_sec": s.candidate.duration_sec,
+                            "score": s.score,
                         })
                     })
                     .unwrap_or(Value::Null);
                 updated_tr["alternatives"] = Value::Array(
-                    ranked
+                    matched
+                        .alternatives
                         .iter()
-                        .skip(usize::from(best.is_some()))
-                        .take(5)
-                        .map(|(c, score, _)| {
+                        .map(|s| {
                             serde_json::json!({
-                                "candidate_id": c.candidate_id,
-                                "title": c.title,
-                                "artist": c.artist,
-                                "duration_sec": c.duration_sec,
-                                "score": score,
+                                "candidate_id": s.candidate.candidate_id,
+                                "title": s.candidate.title,
+                                "artist": s.candidate.artist,
+                                "duration_sec": s.candidate.duration_sec,
+                                "score": s.score,
                             })
                         })
                         .collect(),
