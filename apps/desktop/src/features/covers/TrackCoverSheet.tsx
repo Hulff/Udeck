@@ -11,13 +11,21 @@ import { buildTrackNormalizationPlan } from "../normalization/trackNormalization
 
 export interface TrackCoverSheetProps {
   track: Track | null;
+  suggestedCoverUrl?: string | null;
+  suggestedCoverLabel?: string | null;
   onClose: () => void;
   onApplied?: () => void;
 }
 
 type SheetStep = "main" | "search" | "preview";
 
-export function TrackCoverSheet({ track, onClose, onApplied }: TrackCoverSheetProps) {
+export function TrackCoverSheet({
+  track,
+  suggestedCoverUrl = null,
+  suggestedCoverLabel = null,
+  onClose,
+  onApplied,
+}: TrackCoverSheetProps) {
   const [step, setStep] = useState<SheetStep>("main");
   const [pendingCover, setPendingCover] = useState<{
     previewUrl: string;
@@ -30,11 +38,20 @@ export function TrackCoverSheet({ track, onClose, onApplied }: TrackCoverSheetPr
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setStep("main");
-    setPendingCover(null);
+    if (track && suggestedCoverUrl) {
+      setStep("preview");
+      setPendingCover({
+        previewUrl: suggestedCoverUrl,
+        sourceUrl: suggestedCoverUrl,
+        label: suggestedCoverLabel ?? "Capa sugerida (MusicBrainz)",
+      });
+    } else {
+      setStep("main");
+      setPendingCover(null);
+    }
     setSaving(false);
     setError(null);
-  }, [track?.id]);
+  }, [track?.id, suggestedCoverUrl, suggestedCoverLabel]);
 
   const cleanedTrackTitle = useMemo(() => {
     if (!track) return "";

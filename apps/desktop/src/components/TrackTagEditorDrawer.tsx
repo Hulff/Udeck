@@ -10,7 +10,8 @@ import {
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
-import { ArrowRight, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowRight, Disc3, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { CoverImage } from "@/components/CoverImage";
 import { Button } from "@/components/ui/button";
 import { ClearableInput } from "@/components/ui/ClearableInput";
 import { clearDecodedCoverCache } from "@/components/DeferredCover";
@@ -33,6 +34,8 @@ interface TrackTagEditorDrawerProps {
   tracks: Track[];
   suggestMetadata: (field: MetadataSuggestField, query: string) => Promise<string[]>;
   onClose: () => void;
+  section?: "all" | "info";
+  onOpenSuggestedCover?: (coverUrl: string, label: string) => void;
   onSaveSingle: (trackId: string, patch: TrackTagsPatch) => Promise<string | null | void>;
   onUndoSingle?: (activityId: string) => Promise<void>;
   suggestMusicBrainzMetadata?: (
@@ -162,7 +165,7 @@ function formatMusicBrainzValue(value: unknown): string {
 function applyReleaseOptionToSuggestion(
   suggestion: MusicBrainzMetadataSuggestion | null,
   selectedReleaseId: string | null,
-  hasExistingCover: boolean,
+  _hasExistingCover: boolean,
 ): MusicBrainzMetadataSuggestion | null {
   if (!suggestion?.matched || !suggestion.after || !suggestion.patch) return suggestion;
   if (!selectedReleaseId || !suggestion.releaseOptions?.length) return suggestion;
@@ -172,9 +175,9 @@ function applyReleaseOptionToSuggestion(
   const nextAlbum = opt.title;
   const nextAlbumArtist = opt.albumArtist || suggestion.after.albumArtist;
   const nextYear = opt.year ?? suggestion.after.year ?? null;
-  const nextTrackNum = opt.trackNumber ?? suggestion.after.trackNumber ?? null;
+  const nextTrackNum = opt.trackNumber ?? null;
   const nextDiscNum = opt.discNumber ?? suggestion.after.discNumber ?? null;
-  const nextCoverRef = opt.coverUrl && !hasExistingCover ? opt.coverUrl : opt.coverUrl ?? suggestion.patch.coverRef;
+  const nextCoverRef = opt.coverUrl ?? null;
 
   return {
     ...suggestion,
@@ -213,6 +216,8 @@ export function TrackTagEditorDrawer({
   onUndoSingle,
   suggestMusicBrainzMetadata,
   onRequestBulkConfirm,
+  section = "all",
+  onOpenSuggestedCover,
 }: TrackTagEditorDrawerProps) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const direction = isDesktop ? "right" : "bottom";
@@ -452,8 +457,10 @@ export function TrackTagEditorDrawer({
     if (!isBulk || dirtyFields.has("year")) patch.year = parsedYear;
     if (!isBulk || dirtyFields.has("trackNumber")) patch.trackNumber = parsedTrackNum;
     if (!isBulk || dirtyFields.has("discNumber")) patch.discNumber = parsedDiscNum;
-    if (!isBulk || dirtyFields.has("genre")) patch.genre = genre;
-    if (!isBulk) patch.labels = effectiveLabels;
+    if (section !== "info") {
+      if (!isBulk || dirtyFields.has("genre")) patch.genre = genre;
+      if (!isBulk) patch.labels = effectiveLabels;
+    }
 
     const validation = validateTrackTagsPatch(patch);
     const mergedErrors = { ...validation.errors, ...localErrors };
@@ -847,8 +854,10 @@ export function TrackTagEditorDrawer({
                 )}
 
                 {musicBrainzChanges.length > 0 && (
-                  <div className="grid gap-1.5" aria-label="Campos que serão atualizados">
-                    {musicBrainzChanges.map(({ key, label, before, after }) => (
+                  <div className="grid min-w-0 gap-1.5" aria-label="Campos que serão atualizados">
+                    {musicBrainzChanges
+                      .filter(({ key }) => !(section === "info" && key === "coverRef"))
+                      .map(({ key, label, before, after }) => (
                       <label key={key} className="flex min-h-[44px] min-w-0 cursor-pointer items-start gap-2 rounded-[8px] border border-border bg-bg px-2.5 py-2 text-xs">
                         <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-accent" checked={Boolean(musicBrainzSelected[key])} onChange={(event) => setMusicBrainzSelected((current) => ({ ...current, [key]: event.target.checked }))} aria-label={`${isEnglish ? "Apply" : "Aplicar"} ${label}`} />
                         <span className="grid min-w-0 flex-1 gap-1">
@@ -860,9 +869,9 @@ export function TrackTagEditorDrawer({
                             {formatMusicBrainzValue(after)}
                           </strong>
                           {key === "coverRef" && effectiveMusicBrainzSuggestion.patch?.coverRef && <>
-                            {single?.coverRef && <img src={single.coverRef} alt={isEnglish ? "Current cover" : "Capa atual"} className="h-10 w-10 rounded object-cover" />}
+                            {single?.coverRef && <CoverImage src={single.coverRef} alt={isEnglish ? "Current cover" : "Capa atual"} className="h-10 w-10 rounded object-cover" fallback={<Disc3 size={16} className="text-text-muted" />} />}
                             <ArrowRight size={13} className="shrink-0 text-text-muted" aria-hidden="true" />
-                            <img src={effectiveMusicBrainzSuggestion.patch.coverRef} alt={isEnglish ? "New MusicBrainz cover" : "Nova capa do MusicBrainz"} className="h-10 w-10 rounded object-cover" onLoad={(event) => setNewCoverDimensions(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight} px`)} />
+                            <CoverImage src={effectiveMusicBrainzSuggestion.patch.coverRef} alt={isEnglish ? "New MusicBrainz cover" : "Nova capa do MusicBrainz"} className="h-10 w-10 rounded object-cover" fallback={<Disc3 size={16} className="text-text-muted" />} />
                             {newCoverDimensions && <small className="text-text-muted">{newCoverDimensions}</small>}
                           </>}
                         </div>
@@ -870,6 +879,35 @@ export function TrackTagEditorDrawer({
                         </span>
                       </label>
                     ))}
+                  </div>
+                )}
+
+                {section === "info" && effectiveMusicBrainzSuggestion.patch?.coverRef && onOpenSuggestedCover && (
+                  <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-bg px-2.5 py-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CoverImage
+                        src={effectiveMusicBrainzSuggestion.patch.coverRef}
+                        alt={isEnglish ? "Suggested cover" : "Capa sugerida"}
+                        className="h-9 w-9 shrink-0 rounded object-cover"
+                        fallback={<Disc3 size={16} className="text-text-muted" />}
+                      />
+                      <span className="truncate text-xs text-text-muted">
+                        {isEnglish ? "Suggested cover available" : "Capa sugerida disponível"}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="min-h-[36px] shrink-0 text-xs"
+                      onClick={() => {
+                        const url = effectiveMusicBrainzSuggestion.patch?.coverRef;
+                        if (url) {
+                          onOpenSuggestedCover(url, String(effectiveMusicBrainzSuggestion.after?.album ?? "Capa sugerida"));
+                        }
+                      }}
+                    >
+                      Ver capa sugerida
+                    </Button>
                   </div>
                 )}
 
@@ -1065,9 +1103,11 @@ export function TrackTagEditorDrawer({
               </div>
             </section>
 
-            <section className="space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Classificação</h3>
+            {section !== "info" && (
+              <>
+                <section className="space-y-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h3 className="m-0 text-[12px] font-semibold tracking-normal text-text">Classificação</h3>
                 <span className="text-[11px] text-text-muted">Altera o arquivo</span>
               </div>
 
@@ -1154,6 +1194,8 @@ export function TrackTagEditorDrawer({
                 )}
               </div>
             </section>
+              </>
+            )}
 
             {submitError && (
               <p

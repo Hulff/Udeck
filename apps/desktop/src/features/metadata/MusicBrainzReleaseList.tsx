@@ -51,7 +51,7 @@ export function MusicBrainzReleaseList({
   if (options.length === 0) return null;
 
   return (
-    <div className="grid gap-1.5" data-testid="musicbrainz-release-options">
+    <div className="grid min-w-0 gap-1.5" data-testid="musicbrainz-release-options">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-semibold text-text">
           {isEnglish
@@ -65,7 +65,7 @@ export function MusicBrainzReleaseList({
         )}
       </div>
 
-      <div className="grid max-h-[220px] gap-1.5 overflow-y-auto pr-0.5">
+      <div className="grid min-w-0 gap-1.5">
         {options.map((opt) => {
           const isSelected = selectedReleaseId === opt.releaseId;
           const typeLabel = formatReleaseTypeLabel(opt, isEnglish);
@@ -89,7 +89,7 @@ export function MusicBrainzReleaseList({
               aria-pressed={isSelected}
               onClick={() => onSelect(opt)}
               className={cn(
-                "flex min-h-[52px] w-full items-center gap-2.5 rounded-[9px] border px-2.5 py-1.5 text-left transition-colors",
+                "flex min-h-[52px] w-full min-w-0 items-center gap-2.5 rounded-[9px] border px-2.5 py-1.5 text-left transition-colors",
                 isSelected
                   ? "border-accent bg-accent/10"
                   : "border-border bg-bg hover:border-border-strong",

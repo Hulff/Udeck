@@ -53,6 +53,7 @@ import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
 import { MobileAlbumsView } from "./mobile/MobileAlbumsView";
 import { TrackActionMenuSheet } from "./mobile/TrackActionMenuSheet";
+import { TrackClassificationSheet } from "./mobile/TrackClassificationSheet";
 import { TrackCoverSheet } from "../features/covers/TrackCoverSheet";
 import { MobileArtistsView } from "./mobile/MobileArtistsView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
@@ -271,6 +272,8 @@ export function LibraryViewImpl({
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
   const [normalizeTrack, setNormalizeTrack] = useState<Track | null>(null);
   const [coverTrack, setCoverTrack] = useState<Track | null>(null);
+  const [classificationTrack, setClassificationTrack] = useState<Track | null>(null);
+  const [suggestedCover, setSuggestedCover] = useState<{ url: string; label: string } | null>(null);
   const [sortSheetOpen, setSortSheetOpen] = useState<boolean>(false);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
@@ -1832,11 +1835,20 @@ export function LibraryViewImpl({
       {editingTracks && editingTracks.length > 0 && (
         <TrackTagEditorDrawer
           tracks={editingTracks}
+          section={isMobile && editingTracks.length === 1 ? "info" : "all"}
           suggestMetadata={suggestMetadata}
           suggestMusicBrainzMetadata={suggestMusicBrainzMetadata}
           onClose={() => setEditingTracks(null)}
           onSaveSingle={onSaveTrackTags}
           onUndoSingle={onUndoTrackTags}
+          onOpenSuggestedCover={(url, label) => {
+            const target = editingTracks[0];
+            setEditingTracks(null);
+            if (target) {
+              setSuggestedCover({ url, label });
+              setCoverTrack(target);
+            }
+          }}
           onRequestBulkConfirm={(plan, targetTracks) => {
             setEditingTracks(null);
             onRequestBulkEditPlan(plan, targetTracks);
@@ -1926,8 +1938,12 @@ export function LibraryViewImpl({
             onEnqueueTracks={onEnqueueTracks}
             onToggleFavorite={toggleFavorite}
             onEditTags={(target) => setEditingTracks([target])}
+            onEditClassification={(target) => setClassificationTrack(target)}
             onNormalize={(target) => setNormalizeTrack(target)}
-            onChangeCover={(target) => setCoverTrack(target)}
+            onChangeCover={(target) => {
+              setSuggestedCover(null);
+              setCoverTrack(target);
+            }}
             onReplaceTrack={onReplaceTrack}
             onRequestRemoveMissing={onRequestRemoveMissing}
             onRequestTrashTracks={onRequestTrashTracks}
@@ -1941,9 +1957,22 @@ export function LibraryViewImpl({
             }}
           />
 
+          <TrackClassificationSheet
+            track={classificationTrack}
+            onClose={() => setClassificationTrack(null)}
+            onSave={async (trackId, patch) => {
+              await onSaveTrackTags(trackId, patch);
+            }}
+          />
+
           <TrackCoverSheet
             track={coverTrack}
-            onClose={() => setCoverTrack(null)}
+            suggestedCoverUrl={suggestedCover?.url ?? null}
+            suggestedCoverLabel={suggestedCover?.label ?? null}
+            onClose={() => {
+              setCoverTrack(null);
+              setSuggestedCover(null);
+            }}
           />
         </>
       )}

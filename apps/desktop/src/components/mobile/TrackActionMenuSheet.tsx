@@ -19,6 +19,7 @@ export interface TrackActionMenuSheetProps {
   onEnqueueTracks?: (trackIds: string[], mode: "next" | "end") => void;
   onToggleFavorite: (trackId: string) => void;
   onEditTags: (track: Track) => void;
+  onEditClassification?: (track: Track) => void;
   onNormalize: (track: Track) => void;
   onChangeCover?: (track: Track) => void;
   onReplaceTrack?: (track: Track) => void;
@@ -33,6 +34,7 @@ export function TrackActionMenuSheet({
   onEnqueueTracks,
   onToggleFavorite,
   onEditTags,
+  onEditClassification,
   onNormalize,
   onChangeCover,
   onReplaceTrack,
@@ -92,8 +94,8 @@ export function TrackActionMenuSheet({
             />
             <ActionMenuItem
               icon={<Pencil size={18} />}
-              label="Editar tags"
-              description="Título, artista, álbum etc. (altera o arquivo)"
+              label="Editar informações"
+              description="Título, artistas, álbum, ano, faixa, disco"
               testId="track-menu-edit-tags"
               onClick={() => {
                 const target = track;
@@ -101,6 +103,19 @@ export function TrackActionMenuSheet({
                 onEditTags(target);
               }}
             />
+            {onEditClassification && (
+              <ActionMenuItem
+                icon={<Sparkles size={18} />}
+                label="Classificação e etiquetas"
+                description="Gênero e etiquetas (só biblioteca)"
+                testId="track-menu-edit-classification"
+                onClick={() => {
+                  const target = track;
+                  onClose();
+                  onEditClassification(target);
+                }}
+              />
+            )}
             <ActionMenuItem
               icon={<Sparkles size={18} />}
               label="Normalizar"
