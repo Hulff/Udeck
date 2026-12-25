@@ -135,10 +135,120 @@ class SafStorage(private val context: Context) {
 
     fun writeBytesBase64(fileUriString: String, dataBase64: String) {
         val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
-        context.contentResolver.openOutputStream(Uri.parse(fileUriString), "wt")?.use {
-            it.write(bytes)
-            it.flush()
-        } ?: error("Unable to open SAF output stream for $fileUriString")
+        val tempSrc = File.createTempFile("udeck_b64_", ".tmp", context.cacheDir)
+        try {
+            tempSrc.writeBytes(bytes)
+            writeFileToUri(fileUriString, tempSrc.absolutePath)
+        } finally {
+            runCatching { tempSrc.delete() }
+        }
+    }
+
+    fun copyUriToFile(fileUriString: String, destPath: String): Long {
+        val destFile = File(destPath)
+        destFile.parentFile?.mkdirs()
+        val tempDest = File(destFile.parentFile ?: context.cacheDir, "${destFile.name}.part")
+        var totalBytes = 0L
+        val buffer = ByteArray(64 * 1024)
+        try {
+            val input = context.contentResolver.openInputStream(Uri.parse(fileUriString))
+                ?: error("Unable to open SAF input stream for $fileUriString")
+            input.use { src ->
+                tempDest.outputStream().use { dst ->
+                    while (true) {
+                        val read = src.read(buffer)
+                        if (read <= 0) break
+                        dst.write(buffer, 0, read)
+                        totalBytes += read
+                    }
+                    dst.flush()
+                }
+            }
+            if (totalBytes <= 0L) {
+                error("SAF source file is empty: $fileUriString")
+            }
+            if (!tempDest.renameTo(destFile)) {
+                tempDest.copyTo(destFile, overwrite = true)
+                runCatching { tempDest.delete() }
+            }
+            return totalBytes
+        } catch (err: Exception) {
+            runCatching { tempDest.delete() }
+            throw err
+        }
+    }
+
+    fun writeFileToUri(fileUriString: String, srcPath: String): Long {
+        val srcFile = File(srcPath)
+        if (!srcFile.exists() || !srcFile.isFile) {
+            error("Source staging file does not exist: $srcPath")
+        }
+        val expectedSize = srcFile.length()
+        if (expectedSize <= 0L) {
+            error("Source staging file is empty: $srcPath")
+        }
+        val uri = Uri.parse(fileUriString)
+        val buffer = ByteArray(64 * 1024)
+        val backupFile = File.createTempFile("udeck_saf_bak_", ".tmp", context.cacheDir)
+        var hasBackup = false
+        try {
+            // Backup current SAF content before opening destination for write
+            val existingInput = context.contentResolver.openInputStream(uri)
+            if (existingInput != null) {
+                existingInput.use { src ->
+                    backupFile.outputStream().use { bak ->
+                        var bakBytes = 0L
+                        while (true) {
+                            val read = src.read(buffer)
+                            if (read <= 0) break
+                            bak.write(buffer, 0, read)
+                            bakBytes += read
+                        }
+                        bak.flush()
+                        hasBackup = bakBytes > 0L
+                    }
+                }
+            }
+
+            try {
+                val out = context.contentResolver.openOutputStream(uri, "w")
+                    ?: error("Unable to open SAF output stream for $fileUriString")
+                var writtenBytes = 0L
+                out.use { dst ->
+                    srcFile.inputStream().use { src ->
+                        while (true) {
+                            val read = src.read(buffer)
+                            if (read <= 0) break
+                            dst.write(buffer, 0, read)
+                            writtenBytes += read
+                        }
+                        dst.flush()
+                    }
+                }
+                if (writtenBytes != expectedSize) {
+                    error("Short SAF write: expected $expectedSize bytes, wrote $writtenBytes")
+                }
+                return writtenBytes
+            } catch (writeErr: Exception) {
+                if (hasBackup) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri, "w")?.use { restoreOut ->
+                            backupFile.inputStream().use { bakIn ->
+                                while (true) {
+                                    val read = bakIn.read(buffer)
+                                    if (read <= 0) break
+                                    restoreOut.write(buffer, 0, read)
+                                }
+                                restoreOut.flush()
+                            }
+                        }
+                    }
+                }
+                throw writeErr
+            }
+        } finally {
+            runCatching { backupFile.delete() }
+        }
     }
 
     fun stageToTempForLofty(fileUriString: String): File {

@@ -1,7 +1,9 @@
+use std::path::Path;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +19,26 @@ pub trait Storage: Send + Sync {
     async fn list_audio_files(&self, root: &str) -> CoreResult<Vec<StorageEntry>>;
     async fn read_bytes(&self, path: &str) -> CoreResult<Vec<u8>>;
     async fn write_bytes(&self, path: &str, data: &[u8]) -> CoreResult<()>;
+
+    async fn copy_to_local_file(&self, path: &str, dest_path: &Path) -> CoreResult<()> {
+        let bytes = self.read_bytes(path).await?;
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| CoreError::Storage(e.to_string()))?;
+        }
+        std::fs::write(dest_path, &bytes).map_err(|e| CoreError::Storage(e.to_string()))
+    }
+
+    async fn write_from_local_file(&self, path: &str, src_path: &Path) -> CoreResult<()> {
+        let meta = std::fs::metadata(src_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        if meta.len() == 0 {
+            return Err(CoreError::Storage(format!(
+                "Refusing to write empty file to {path}"
+            )));
+        }
+        let bytes = std::fs::read(src_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        self.write_bytes(path, &bytes).await
+    }
+
     async fn move_to_trash(&self, path: &str, trash_dir: &str) -> CoreResult<String>;
     async fn restore_from_trash(&self, trashed_path: &str, original_path: &str) -> CoreResult<()>;
     async fn ensure_mpdignore(&self, trash_dir: &str) -> CoreResult<()>;

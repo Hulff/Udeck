@@ -73,6 +73,28 @@ impl Storage for AndroidSafStorage {
             .map_err(CoreError::Storage)
     }
 
+    async fn copy_to_local_file(&self, path: &str, dest_path: &std::path::Path) -> CoreResult<()> {
+        self.app
+            .udeck_android()
+            .saf_copy_to_file(SafCopyToFileRequest {
+                file_uri: path.to_string(),
+                dest_path: dest_path.to_string_lossy().into_owned(),
+            })
+            .await
+            .map_err(CoreError::Storage)
+    }
+
+    async fn write_from_local_file(&self, path: &str, src_path: &std::path::Path) -> CoreResult<()> {
+        self.app
+            .udeck_android()
+            .saf_write_from_file(SafWriteFromFileRequest {
+                file_uri: path.to_string(),
+                src_path: src_path.to_string_lossy().into_owned(),
+            })
+            .await
+            .map_err(CoreError::Storage)
+    }
+
     async fn move_to_trash(&self, path: &str, trash_dir: &str) -> CoreResult<String> {
         let root_tree_uri = trash_dir.trim_end_matches("/.trash").to_string();
         let res = self
