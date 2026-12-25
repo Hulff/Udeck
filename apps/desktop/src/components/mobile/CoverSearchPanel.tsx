@@ -199,7 +199,7 @@ export function CoverSearchPanel({
       // Progressive non-blocking search: show fast iTunes + Deezer immediately, then merge CAA
       setCandidates([]);
       setCaaSearching(true);
-      let accumulated: CoverCandidate[] = [];
+      let accumulated: GroupedCoverCandidate[] = [];
       let fastErr: unknown = null;
       let caaErr: unknown = null;
 

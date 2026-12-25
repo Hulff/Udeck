@@ -108,9 +108,16 @@ function getHumanErrorMessage(job: DownloadJob): string | null {
   return sanitizeDiagnosticLine(raw);
 }
 
+type DownloadJobWithMeta = DownloadJob & {
+  artist?: string | null;
+  album?: string | null;
+  batchTitle?: string | null;
+};
+
 function formatCleanTrackTitle(job: DownloadJob): string {
+  const meta = job as DownloadJobWithMeta;
   let title = (job.query ?? "").trim();
-  const artist = (job.artist ?? "").trim();
+  const artist = (meta.artist ?? "").trim();
   if (artist) {
     const escaped = artist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const artistPrefix = new RegExp(`^${escaped}\\s+[-–—]\\s+`, "i");
@@ -127,7 +134,8 @@ function formatCleanTrackTitle(job: DownloadJob): string {
 }
 
 function getCompletedAlbumKey(job: DownloadJob): string {
-  return (job.album ?? job.batchTitle ?? "").trim() || "Avulsas";
+  const meta = job as DownloadJobWithMeta;
+  return (meta.album ?? meta.batchTitle ?? "").trim() || "Avulsas";
 }
 
 function slugifyAlbumKey(album: string): string {
