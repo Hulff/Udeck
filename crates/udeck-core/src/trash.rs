@@ -16,6 +16,42 @@ struct TrashedItemState {
     trashed_path: String,
 }
 
+fn build_trash_activity_entry(
+    targets: &[String],
+    moved_states: &[TrashedItemState],
+    retention_days: u32,
+    now_opt: Option<i64>,
+) -> CoreResult<ActivityLogRecord> {
+    let now = now_opt.unwrap_or_else(|| Utc::now().timestamp());
+    let expires_at = now + i64::from(retention_days) * 86_400;
+    Ok(ActivityLogRecord {
+        id: Uuid::new_v4().to_string(),
+        action: "move_to_trash".to_string(),
+        targets_json: serde_json::to_string(targets)
+            .map_err(|e| CoreError::Database(e.to_string()))?,
+        before_state_json: serde_json::to_string(moved_states)
+            .map_err(|e| CoreError::Database(e.to_string()))?,
+        created_at: now,
+        expires_at,
+        undone: false,
+    })
+}
+
+fn persist_partial_trash_activity(
+    db: &Database,
+    targets: &[String],
+    moved_states: &[TrashedItemState],
+    retention_days: u32,
+    now_opt: Option<i64>,
+) {
+    if moved_states.is_empty() {
+        return;
+    }
+    if let Ok(entry) = build_trash_activity_entry(targets, moved_states, retention_days, now_opt) {
+        let _ = db.insert_activity(&entry);
+    }
+}
+
 pub async fn move_tracks_to_trash(
     db: &Database,
     storage: &dyn Storage,
@@ -31,36 +67,44 @@ pub async fn move_tracks_to_trash(
     let mut targets = Vec::new();
 
     for tid in track_ids {
-        let Some(track) = db.get_track(tid)? else {
-            continue;
+        let track = match db.get_track(tid) {
+            Ok(Some(t)) => t,
+            Ok(None) => continue,
+            Err(err) => {
+                persist_partial_trash_activity(db, &targets, &moved_states, retention_days, now_opt);
+                return Err(err);
+            }
         };
         let trashed_path = if track.path.starts_with("content://") || Path::new(&track.path).exists() {
-            storage.move_to_trash(&track.path, &trash_str).await?
+            match storage.move_to_trash(&track.path, &trash_str).await {
+                Ok(p) => p,
+                Err(err) => {
+                    persist_partial_trash_activity(
+                        db,
+                        &targets,
+                        &moved_states,
+                        retention_days,
+                        now_opt,
+                    );
+                    return Err(err);
+                }
+            }
         } else {
             track.path.clone()
         };
-        db.delete_track(&track.id)?;
         targets.push(track.id.clone());
         moved_states.push(TrashedItemState {
             original_path: track.path.clone(),
             trashed_path,
-            track,
+            track: track.clone(),
         });
+        if let Err(err) = db.delete_track(&track.id) {
+            persist_partial_trash_activity(db, &targets, &moved_states, retention_days, now_opt);
+            return Err(err);
+        }
     }
 
-    let now = now_opt.unwrap_or_else(|| Utc::now().timestamp());
-    let expires_at = now + i64::from(retention_days) * 86_400;
-    let entry = ActivityLogRecord {
-        id: Uuid::new_v4().to_string(),
-        action: "move_to_trash".to_string(),
-        targets_json: serde_json::to_string(&targets)
-            .map_err(|e| CoreError::Database(e.to_string()))?,
-        before_state_json: serde_json::to_string(&moved_states)
-            .map_err(|e| CoreError::Database(e.to_string()))?,
-        created_at: now,
-        expires_at,
-        undone: false,
-    };
+    let entry = build_trash_activity_entry(&targets, &moved_states, retention_days, now_opt)?;
     db.insert_activity(&entry)?;
     Ok(entry)
 }

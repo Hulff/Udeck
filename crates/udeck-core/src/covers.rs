@@ -5,16 +5,16 @@ use std::sync::OnceLock;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
-use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Tag, TagExt};
+use lofty::tag::Tag;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::error::{CoreError, CoreResult};
 use crate::rules::normalize_text;
+use crate::tags::save_tag_atomically;
 
 pub const MAX_COVER_BYTES: usize = 5 * 1024 * 1024;
 pub const THUMB_MAX_DIM: u32 = 256;
@@ -282,8 +282,7 @@ pub fn embed_cover_jpeg(path: &Path, jpeg_bytes: &[u8]) -> CoreResult<()> {
     tag.remove_picture_type(PictureType::CoverFront);
     tag.push_picture(picture);
 
-    tag.save_to_path(path, WriteOptions::default())
-        .map_err(|e| CoreError::Storage(format!("Failed to save embedded cover: {e}")))?;
+    save_tag_atomically(path, tag, "Failed to save embedded cover")?;
     Ok(())
 }
 
@@ -297,8 +296,7 @@ pub fn remove_embedded_cover(path: &Path) -> CoreResult<()> {
         while !tag.pictures().is_empty() {
             tag.remove_picture(0);
         }
-        tag.save_to_path(path, WriteOptions::default())
-            .map_err(|e| CoreError::Storage(format!("Failed to remove embedded cover: {e}")))?;
+        save_tag_atomically(path, tag, "Failed to remove embedded cover")?;
     }
     Ok(())
 }
