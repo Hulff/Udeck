@@ -57,16 +57,62 @@ function formatReleaseTypeLabel(cand: CoverCandidate): string | null {
   return raw;
 }
 
-function sortAndDedupeCandidates(list: CoverCandidate[]): CoverCandidate[] {
-  const seen = new Set<string>();
-  const deduped: CoverCandidate[] = [];
-  for (const cand of list) {
-    const key = `${cand.id}::${cand.full_url}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(cand);
+export interface GroupedCoverCandidate extends CoverCandidate {
+  sources: CoverSourceId[];
+}
+
+function normalizeCoverUrl(raw: string): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    return `${u.origin}${u.pathname}`.replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return trimmed.split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase();
   }
-  return deduped.sort((a, b) => {
+}
+
+function sortAndDedupeCandidates(list: CoverCandidate[]): GroupedCoverCandidate[] {
+  const grouped = new Map<string, GroupedCoverCandidate>();
+  const urlKeyToGroupKey = new Map<string, string>();
+  for (const cand of list) {
+    const fullNorm = normalizeCoverUrl(cand.full_url);
+    const previewNorm = normalizeCoverUrl(cand.preview_url);
+    const metaKey = `${cand.artist_name.trim().toLowerCase()}|${cand.album_title.trim().toLowerCase()}|${cand.width}x${cand.height}`;
+    const existingKey =
+      (fullNorm && urlKeyToGroupKey.get(`f:${fullNorm}`)) ||
+      (previewNorm && urlKeyToGroupKey.get(`p:${previewNorm}`)) ||
+      urlKeyToGroupKey.get(`m:${metaKey}`) ||
+      null;
+
+    if (existingKey && grouped.has(existingKey)) {
+      const target = grouped.get(existingKey)!;
+      if (!target.sources.includes(cand.source)) {
+        target.sources.push(cand.source);
+      }
+      if (cand.score > target.score || cand.width * cand.height > target.width * target.height) {
+        grouped.set(existingKey, {
+          ...cand,
+          id: target.id,
+          sources: target.sources,
+        });
+      }
+      if (fullNorm) urlKeyToGroupKey.set(`f:${fullNorm}`, existingKey);
+      if (previewNorm) urlKeyToGroupKey.set(`p:${previewNorm}`, existingKey);
+      urlKeyToGroupKey.set(`m:${metaKey}`, existingKey);
+      continue;
+    }
+
+    const key = fullNorm || previewNorm || `${cand.id}::${cand.full_url}`;
+    grouped.set(key, {
+      ...cand,
+      sources: [cand.source],
+    });
+    if (fullNorm) urlKeyToGroupKey.set(`f:${fullNorm}`, key);
+    if (previewNorm) urlKeyToGroupKey.set(`p:${previewNorm}`, key);
+    urlKeyToGroupKey.set(`m:${metaKey}`, key);
+  }
+  return Array.from(grouped.values()).sort((a, b) => {
     const compDiff = Number(Boolean(a.is_compilation)) - Number(Boolean(b.is_compilation));
     if (compDiff !== 0) return compDiff;
     return b.score - a.score;
@@ -87,11 +133,12 @@ export function CoverSearchPanel({
   const [albumQuery, setAlbumQuery] = useState(initialAlbum);
   const [artistQuery, setArtistQuery] = useState(initialArtist);
   const [sourceFilter, setSourceFilter] = useState<"all" | CoverSourceId>("all");
-  const [candidates, setCandidates] = useState<CoverCandidate[]>([]);
+  const [candidates, setCandidates] = useState<GroupedCoverCandidate[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [embedInFiles, setEmbedInFiles] = useState(false);
   const [searching, setSearching] = useState(false);
   const [caaSearching, setCaaSearching] = useState(false);
+  const [formCollapsed, setFormCollapsed] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const searchSeqRef = useRef(0);
@@ -135,7 +182,9 @@ export function CoverSearchPanel({
             sources: [nextSource],
           });
           if (searchSeqRef.current !== seq) return;
-          setCandidates(sortAndDedupeCandidates(Array.isArray(res) ? res : []));
+          const nextList = sortAndDedupeCandidates(Array.isArray(res) ? res : []);
+          setCandidates(nextList);
+          if (nextList.length > 0) setFormCollapsed(true);
         } catch (err) {
           if (searchSeqRef.current !== seq) return;
           setError(err instanceof Error ? err.message : "Erro ao buscar capas.");
@@ -165,6 +214,7 @@ export function CoverSearchPanel({
           const items = Array.isArray(res) ? res : [];
           accumulated = sortAndDedupeCandidates([...accumulated, ...items]);
           setCandidates(accumulated);
+          if (accumulated.length > 0) setFormCollapsed(true);
         })
         .catch((err) => {
           fastErr = err;
@@ -257,74 +307,94 @@ export function CoverSearchPanel({
       </div>
 
       <div className="flex flex-col gap-3 px-4 py-3">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 sm:col-span-2">
-            <span className="text-[12px] font-medium text-text-muted">Música</span>
-            <ClearableInput
-              value={trackQuery}
-              onChange={(val) => {
-                searchSeqRef.current += 1;
-                setTrackQuery(val);
-              }}
-              placeholder="Nome da música"
-              ariaLabel="Música"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-text-muted">Álbum</span>
-            <ClearableInput
-              value={albumQuery}
-              onChange={(val) => {
-                searchSeqRef.current += 1;
-                setAlbumQuery(val);
-              }}
-              placeholder="Álbum"
-              ariaLabel="Álbum"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-text-muted">Artista</span>
-            <ClearableInput
-              value={artistQuery}
-              onChange={(val) => {
-                searchSeqRef.current += 1;
-                setArtistQuery(val);
-              }}
-              placeholder="Artista"
-              ariaLabel="Artista"
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {SOURCE_CHIPS.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => {
-                  setSourceFilter(chip.id);
-                  void runSearch(trackQuery, albumQuery, artistQuery, chip.id);
-                }}
-                className={cn(
-                  "min-h-[32px] rounded-full border px-3 text-[12px] font-medium transition-colors",
-                  sourceFilter === chip.id
-                    ? "border-accent bg-accent/15 text-accent"
-                    : "border-border bg-bg text-text-muted hover:text-text",
-                )}
-              >
-                {chip.label}
-              </button>
-            ))}
+        {formCollapsed ? (
+          <div className="flex items-center justify-between gap-2 rounded-[10px] border border-border-strong bg-bg px-3 py-2">
+            <span className="min-w-0 truncate text-[12px] text-text-muted">
+              {[albumQuery || trackQuery, artistQuery].filter(Boolean).join(" · ") || "Busca atual"}
+            </span>
+            <button
+              type="button"
+              data-testid="cover-search-toggle-form"
+              onClick={() => setFormCollapsed(false)}
+              className="secondary-button inline-flex min-h-[34px] shrink-0 items-center gap-1.5 px-2.5 text-[12px]"
+            >
+              <Search size={13} aria-hidden="true" />
+              <span>Alterar busca</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void runSearch(trackQuery, albumQuery, artistQuery, sourceFilter)}
-            className="secondary-button inline-flex min-h-[34px] items-center gap-1.5 px-3 text-[12px]"
-          >
-            <Search size={13} aria-hidden="true" />
-            <span>Buscar</span>
-          </button>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 sm:col-span-2">
+                <span className="text-[12px] font-medium text-text-muted">Música</span>
+                <ClearableInput
+                  value={trackQuery}
+                  onChange={(val) => {
+                    searchSeqRef.current += 1;
+                    setTrackQuery(val);
+                  }}
+                  placeholder="Nome da música"
+                  ariaLabel="Música"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[12px] font-medium text-text-muted">Álbum</span>
+                <ClearableInput
+                  value={albumQuery}
+                  onChange={(val) => {
+                    searchSeqRef.current += 1;
+                    setAlbumQuery(val);
+                  }}
+                  placeholder="Álbum"
+                  ariaLabel="Álbum"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[12px] font-medium text-text-muted">Artista</span>
+                <ClearableInput
+                  value={artistQuery}
+                  onChange={(val) => {
+                    searchSeqRef.current += 1;
+                    setArtistQuery(val);
+                  }}
+                  placeholder="Artista"
+                  ariaLabel="Artista"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => void runSearch(trackQuery, albumQuery, artistQuery, sourceFilter)}
+                className="secondary-button inline-flex min-h-[34px] items-center gap-1.5 px-3 text-[12px]"
+              >
+                <Search size={13} aria-hidden="true" />
+                <span>Buscar</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SOURCE_CHIPS.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => {
+                setSourceFilter(chip.id);
+                void runSearch(trackQuery, albumQuery, artistQuery, chip.id);
+              }}
+              className={cn(
+                "min-h-[32px] rounded-full border px-3 text-[12px] font-medium transition-colors",
+                sourceFilter === chip.id
+                  ? "border-accent bg-accent/15 text-accent"
+                  : "border-border-strong bg-bg text-text-muted hover:text-text",
+              )}
+            >
+              {chip.label}
+            </button>
+          ))}
         </div>
 
         {(searching || caaSearching) && (
@@ -348,10 +418,11 @@ export function CoverSearchPanel({
             {candidates.slice(0, 8).map((cand) => {
               const selected = cand.id === selectedId;
               const typeLabel = formatReleaseTypeLabel(cand);
+              const sourcesText = cand.sources.map(sourceLabel).join(" + ");
               const metaParts = [
                 cand.year ? String(cand.year) : null,
                 typeLabel,
-                sourceLabel(cand.source),
+                sourcesText,
               ].filter(Boolean);
 
               return (
@@ -359,10 +430,13 @@ export function CoverSearchPanel({
                   key={cand.id}
                   type="button"
                   data-testid="cover-candidate-card"
+                  aria-pressed={selected}
                   onClick={() => setSelectedId(cand.id)}
                   className={cn(
-                    "relative flex flex-col overflow-hidden rounded-[10px] border bg-bg text-left transition-colors",
-                    selected ? "border-accent ring-2 ring-accent/40" : "border-border hover:border-border-strong",
+                    "relative flex flex-col overflow-hidden rounded-[10px] bg-bg text-left transition-colors",
+                    selected
+                      ? "border-2 border-accent ring-2 ring-accent/50"
+                      : "border border-border-strong hover:border-accent/60",
                   )}
                 >
                   <div className="relative aspect-square w-full overflow-hidden bg-surface">
@@ -373,8 +447,9 @@ export function CoverSearchPanel({
                       loading="lazy"
                     />
                     {selected && (
-                      <span className="absolute top-1.5 right-1.5 grid h-6 w-6 place-items-center rounded-full bg-accent text-on-accent">
-                        <Check size={14} />
+                      <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-on-accent">
+                        <Check size={12} aria-hidden="true" />
+                        <span>Selecionada</span>
                       </span>
                     )}
                   </div>
@@ -420,9 +495,9 @@ export function CoverSearchPanel({
         </button>
         <button
           type="button"
-          disabled={!selectedCand || applying}
+          disabled={!selectedCand || applying || searching}
           onClick={() => void handleApply()}
-          className="primary-button min-h-[44px] flex-1 text-[13px] disabled:opacity-45"
+          className="primary-button min-h-[44px] flex-1 text-[13px] disabled:cursor-not-allowed disabled:opacity-45"
         >
           {applying ? "Aplicando…" : onSelectCover ? "Usar capa" : "Aplicar capa"}
         </button>
