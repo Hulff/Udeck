@@ -224,16 +224,6 @@ export function DownloadQueuePanel({
       else completedByAlbum.set(key, { album, jobs: [entry.job] });
       continue;
     }
-    if (entry.type === "batch" && entry.jobs.every((j) => j.status === "done")) {
-      for (const j of entry.jobs) {
-        const album = getCompletedAlbumKey(j);
-        const key = album.toLowerCase();
-        const existing = completedByAlbum.get(key);
-        if (existing) existing.jobs.push(j);
-        else completedByAlbum.set(key, { album, jobs: [j] });
-      }
-      continue;
-    }
     activeEntries.push(entry);
   }
   const completedAlbumGroups = Array.from(completedByAlbum.entries());
@@ -513,7 +503,8 @@ export function DownloadQueuePanel({
           <div className="grid gap-1.5 pt-1" data-testid="completed-downloads-section">
             <span className="text-[11px] font-medium text-text-muted px-0.5">Concluídos</span>
             {completedAlbumGroups.map(([albumKey, group]) => {
-              const isOpen = Boolean(expandedCompletedAlbums[albumKey]);
+              const hasWarning = group.jobs.some((j) => j.musicbrainz_duration_match === false);
+              const isOpen = expandedCompletedAlbums[albumKey] ?? hasWarning;
               const slug = slugifyAlbumKey(group.album);
               return (
                 <article
@@ -532,18 +523,41 @@ export function DownloadQueuePanel({
                       <span className="shrink-0 text-[11px] text-text-muted tabular-nums">
                         {group.jobs.length} {group.jobs.length === 1 ? "faixa" : "faixas"}
                       </span>
+                      <span className="shrink-0 text-[11px] text-accent">Concluído</span>
                     </div>
                     {isOpen ? <ChevronDown size={15} className="shrink-0 text-text-muted" /> : <ChevronRight size={15} className="shrink-0 text-text-muted" />}
                   </button>
                   {isOpen && (
-                    <ul className="m-0 list-none border-t border-border pt-1.5 grid gap-1 p-0">
+                    <ul className="m-0 list-none border-t border-border pt-1.5 grid gap-1.5 p-0">
                       {group.jobs.map((job) => (
                         <li
                           key={job.job_id}
-                          className="flex items-center justify-between gap-2 text-[12px] text-text min-w-0"
+                          data-testid={`download-job-${job.job_id}`}
+                          className="grid gap-1 text-[12px] text-text min-w-0"
                         >
-                          <span className="truncate">{formatCleanTrackTitle(job)}</span>
-                          <span className="shrink-0 text-[11px] text-accent">Concluído</span>
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span className="truncate">{formatCleanTrackTitle(job)}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[11px] text-accent">Concluído</span>
+                              {job.trackId && onReplaceJob && (
+                                <button
+                                  type="button"
+                                  className="secondary-button min-h-[44px] px-3 text-[12px]"
+                                  onClick={() => onReplaceJob(job)}
+                                  disabled={hasOpenPlan}
+                                  title={`Substituir ${job.query}`}
+                                >
+                                  Substituir
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {job.musicbrainz_duration_match === false && (
+                            <p className="text-[11px] text-warning m-0 leading-snug" role="status">
+                              Duração diferente do MusicBrainz: catálogo {formatDuration((job.musicbrainz_duration_ms ?? 0) / 1000)};
+                              arquivo {formatDuration(job.musicbrainz_duration_sec)}.
+                            </p>
+                          )}
                         </li>
                       ))}
                     </ul>
