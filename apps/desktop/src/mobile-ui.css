@@ -1,7 +1,12 @@
 :root {
   --mobile-header-h: 56px;
   --mobile-nav-h: 64px;
-  --mobile-bottom-offset: calc(var(--mobile-nav-h) + env(safe-area-inset-bottom) + 20px);
+  --floating-player-clearance: 0px;
+  --mobile-bottom-offset: calc(var(--mobile-nav-h) + env(safe-area-inset-bottom) + 20px + var(--floating-player-clearance, 0px));
+}
+
+.has-floating-player {
+  --floating-player-clearance: 68px;
 }
 
 @keyframes mobile-vinyl-rotate {
@@ -382,7 +387,7 @@
 
   [data-vaul-drawer][data-vaul-drawer-direction="bottom"] {
     background: var(--color-surface);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: calc(env(safe-area-inset-bottom) + var(--floating-player-clearance, 0px));
   }
 
   .app-ambient-backdrop,
@@ -432,6 +437,16 @@
     overflow-y: visible;
   }
 
+  .download-job .job-progress {
+    width: 100%;
+    display: block;
+  }
+
+  .download-job-main {
+    width: 100%;
+    min-width: 0;
+  }
+
   .mobile-downloads-page .empty-panel {
     margin: 16px;
     padding: 32px 20px;
@@ -451,6 +466,7 @@
   .conversation {
     width: 100%;
     padding: 12px;
+    padding-bottom: calc(16px + var(--floating-player-clearance, 0px));
     align-items: flex-start;
   }
 
@@ -532,7 +548,7 @@
     padding: 0 6px 0 10px;
     border-radius: 12px;
     background: var(--color-bg);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-strong);
     display: flex;
     align-items: center;
     gap: 6px;
@@ -646,7 +662,7 @@
     padding: 0 6px 0 12px;
     border-radius: 12px;
     background: var(--color-surface);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-strong);
     color: var(--color-text-muted);
     min-width: 0;
   }
@@ -676,6 +692,16 @@
 
   .mobile-composer [data-testid="intent-mode-toggle"] {
     margin-top: 0;
+  }
+
+  .modal-backdrop {
+    padding: 0;
+    align-items: flex-end;
+  }
+
+  .plan-footer {
+    margin-top: 0;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
 
   .library-album-card,

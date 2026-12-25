@@ -1,16 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Track, TrackTagsPatch } from "@udeck/contracts";
 import { Plus, Tag, X } from "lucide-react";
 import { MobileSheet } from "./MobileSheet";
 
+function dedupeSuggestions(items: string[] | undefined): string[] {
+  if (!items || items.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
 export interface TrackClassificationSheetProps {
   track: Track | null;
+  existingGenres?: string[];
+  existingLabels?: string[];
   onClose: () => void;
   onSave: (trackId: string, patch: TrackTagsPatch) => Promise<void>;
 }
 
 export function TrackClassificationSheet({
   track,
+  existingGenres,
+  existingLabels,
   onClose,
   onSave,
 }: TrackClassificationSheetProps) {
@@ -19,6 +38,16 @@ export function TrackClassificationSheet({
   const [labelInput, setLabelInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const genreSuggestions = useMemo(() => {
+    const currentKey = genre.trim().toLowerCase();
+    return dedupeSuggestions(existingGenres).filter((g) => g.toLowerCase() !== currentKey);
+  }, [existingGenres, genre]);
+
+  const labelSuggestions = useMemo(() => {
+    const selected = new Set(labels.map((l) => l.trim().toLowerCase()));
+    return dedupeSuggestions(existingLabels).filter((l) => !selected.has(l.toLowerCase()));
+  }, [existingLabels, labels]);
 
   useEffect(() => {
     if (!track) return;
@@ -29,13 +58,13 @@ export function TrackClassificationSheet({
     setError(null);
   }, [track?.id]);
 
-  const addLabel = () => {
-    const clean = labelInput.trim();
+  const addLabel = (value?: string) => {
+    const clean = (value ?? labelInput).trim();
     if (!clean) return;
     if (!labels.some((l) => l.toLowerCase() === clean.toLowerCase())) {
       setLabels((cur) => [...cur, clean]);
     }
-    setLabelInput("");
+    if (value === undefined) setLabelInput("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -82,8 +111,23 @@ export function TrackClassificationSheet({
               value={genre}
               onChange={(e) => setGenre(e.target.value)}
               placeholder="Ex.: Rock, Indie, Eletrônica"
-              className="min-h-[44px] w-full rounded-[10px] border border-border bg-bg px-3 text-[13px] text-text outline-none focus:border-accent"
+              className="min-h-[44px] w-full rounded-[10px] border border-border-strong bg-bg px-3 text-[13px] text-text outline-none focus:border-accent"
             />
+            {genreSuggestions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1" aria-label="Sugestões de gênero">
+                {genreSuggestions.slice(0, 12).map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    data-testid={`genre-suggestion-${suggestion.toLowerCase().replace(/\s+/g, "-")}`}
+                    onClick={() => setGenre(suggestion)}
+                    className="inline-flex min-h-[32px] items-center rounded-full border border-border-strong bg-surface-raised px-2.5 text-[12px] text-text hover:border-accent hover:text-accent"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -108,12 +152,28 @@ export function TrackClassificationSheet({
               <button
                 type="button"
                 aria-label="Adicionar etiqueta"
-                onClick={addLabel}
-                className="inline-grid h-[44px] w-[44px] shrink-0 place-items-center rounded-[10px] border border-border bg-surface-raised text-text hover:border-accent"
+                onClick={() => addLabel()}
+                className="inline-grid h-[44px] w-[44px] shrink-0 place-items-center rounded-[10px] border border-border-strong bg-surface-raised text-text hover:border-accent"
               >
                 <Plus size={16} aria-hidden="true" />
               </button>
             </div>
+            {labelSuggestions.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1" aria-label="Sugestões de etiquetas">
+                {labelSuggestions.slice(0, 16).map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    data-testid={`label-suggestion-${suggestion.toLowerCase().replace(/\s+/g, "-")}`}
+                    onClick={() => addLabel(suggestion)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-border-strong bg-surface-raised px-2.5 text-[12px] text-text hover:border-accent hover:text-accent"
+                  >
+                    <Plus size={11} aria-hidden="true" />
+                    <span>{suggestion}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             {labels.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {labels.map((lbl) => (

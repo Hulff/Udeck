@@ -339,9 +339,9 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     // Expand batch and verify tracks are ordered 1..12
     fireEvent.click(within(rail).getByRole("button", { name: "Alternar faixas de BE NOT AFRAID" }));
     const titles = within(rail)
-      .getAllByText(/^Polyphia - Track \d+$/)
+      .getAllByText(/^Track \d+$/)
       .map((el) => el.textContent);
-    expect(titles).toEqual(Array.from({ length: 12 }, (_, i) => `Polyphia - Track ${i + 1}`));
+    expect(titles).toEqual(Array.from({ length: 12 }, (_, i) => `Track ${i + 1}`));
 
     // Clicking "Cancelar lote" opens confirmation Plan Card before invoking cancelBatch
     fireEvent.click(within(rail).getByRole("button", { name: "Cancelar lote" }));
@@ -1854,10 +1854,13 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(parseIntentSpy).toHaveBeenCalledTimes(intentCallsBeforeCorrection);
     expect(searchSpy.mock.calls.some(([query]) => query === "Under Pressure remasterizada")).toBe(true);
 
-    const turn1SourcesTrigger = screen.getByTestId("ai-sources-trigger");
-    expect(turn1SourcesTrigger).toHaveTextContent("1 fonte");
-    fireEvent.click(turn1SourcesTrigger);
-    expect(within(screen.getByTestId("ai-source-youtube")).getByText("YouTube")).toBeInTheDocument();
+    const latestTurn1Summary = screen.getAllByTestId("action-summary").at(-1)!;
+    const latestTurn1Trigger = within(latestTurn1Summary).getByTestId("ai-reasoning-trigger");
+    if (latestTurn1Trigger.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(latestTurn1Trigger);
+    }
+    expect(within(latestTurn1Summary).getByText("YouTube")).toBeInTheDocument();
+    expect(within(latestTurn1Summary).getByTestId("ai-source-youtube")).toBeInTheDocument();
 
     // Turn 2: MusicBrainz album turn (auto-opens AlbumPlanCard)
     fireEvent.change(input, { target: { value: "álbum BE NOT AFRAID do Polyphia" } });
@@ -1873,11 +1876,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.click(within(albumDialog).getByText("Cancelar"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-    const sourceTriggers = screen.getAllByTestId("ai-sources-trigger");
-    const turn2SourcesTrigger = sourceTriggers[sourceTriggers.length - 1];
-    expect(turn2SourcesTrigger).toHaveTextContent("2 fontes");
-    fireEvent.click(turn2SourcesTrigger);
-    expect(screen.getAllByTestId("ai-source-musicbrainz").length).toBeGreaterThanOrEqual(1);
+    expect(within(albumSummary).getByTestId("call-chip")).toHaveTextContent("2 fontes");
+    expect(within(albumSummary).getAllByTestId("ai-source-musicbrainz").length).toBeGreaterThanOrEqual(1);
 
     // Turn 3: Fallback cascade turn (youtube_top3) without leaking YouTube URLs/IDs into Sources
     fireEvent.change(input, { target: { value: "aquela musica eletrônica" } });
@@ -1885,11 +1885,11 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     expect(await screen.findByText("Música Eletrônica Mix")).toBeInTheDocument();
     expect(screen.queryByText("Raciocínio parcial antes do fallback.")).not.toBeInTheDocument();
-    const allSourcesTriggers = screen.getAllByTestId("ai-sources-trigger");
-    const turn3SourcesTrigger = allSourcesTriggers[allSourcesTriggers.length - 1];
-    expect(turn3SourcesTrigger).toHaveTextContent("1 fonte");
-    fireEvent.click(turn3SourcesTrigger);
-    const sourcesContent = screen.getAllByTestId("ai-sources-content").at(-1)!;
+    const turn3Summary = screen.getAllByTestId("action-summary").at(-1)!;
+    const turn3ReasoningTrigger = within(turn3Summary).getByTestId("ai-reasoning-trigger");
+    expect(within(turn3Summary).getByTestId("call-chip")).toHaveTextContent("1 fonte");
+    fireEvent.click(turn3ReasoningTrigger);
+    const sourcesContent = within(turn3Summary).getByTestId("ai-sources-content");
     expect(within(sourcesContent).getByText("YouTube")).toBeInTheDocument();
     expect(sourcesContent.textContent).not.toContain("dQw4w9WgXcQ");
     expect(sourcesContent.textContent).not.toContain("youtube.com");
@@ -2007,15 +2007,18 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     });
 
     expect(await screen.findByText("Adele Hello Official Audio")).toBeInTheDocument();
+    const doneSummary = screen.getByTestId("action-summary");
+    const doneTrigger = within(doneSummary).getByTestId("ai-reasoning-trigger");
     await waitFor(() => {
-      expect(trigger).toHaveTextContent("Pensou");
-      expect(within(trigger).getByTestId("call-chip")).toHaveAttribute("data-status", "completed");
-      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(doneTrigger).toHaveTextContent("Pensou");
+      expect(within(doneTrigger).getByTestId("call-chip")).toHaveAttribute("data-status", "completed");
+      expect(doneTrigger).toHaveAttribute("aria-expanded", "false");
     });
-    fireEvent.click(trigger);
-    expect(within(summary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
-    expect(within(summary).getByText(/Comparei com a biblioteca/)).toBeInTheDocument();
-    const steps = within(summary).getAllByRole("listitem");
+    fireEvent.click(doneTrigger);
+    expect(within(doneSummary).getByText(/Consultei o catálogo de faixas/)).toBeInTheDocument();
+    expect(within(doneSummary).getByText(/Comparei com a biblioteca/)).toBeInTheDocument();
+    const stepsList = doneSummary.querySelector("ol")!;
+    const steps = within(stepsList).getAllByRole("listitem");
     expect(steps.length).toBeGreaterThanOrEqual(3);
     steps.forEach((step) => expect(step).toHaveTextContent(/\d+ ms|\d+,\d{2} s/));
   });
@@ -2045,7 +2048,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.change(input, { target: { value: "Faixa inexistente" } });
     fireEvent.submit(input.closest("form")!);
 
-    const summary = await screen.findByTestId("action-summary");
+    expect(await screen.findAllByText("falha no catálogo")).toHaveLength(2);
+    const summary = screen.getByTestId("action-summary");
     const trigger = within(summary).getByTestId("ai-reasoning-trigger");
     await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
     fireEvent.click(trigger);
@@ -2055,7 +2059,6 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(within(summary).queryByText(/Consultei o catálogo/)).not.toBeInTheDocument();
     expect(within(summary).queryByText(/Comparei com a biblioteca/)).not.toBeInTheDocument();
     expect(screen.queryByText("Esse raciocínio nunca deve aparecer.")).not.toBeInTheDocument();
-    expect(await screen.findAllByText("falha no catálogo")).toHaveLength(2);
   });
 
   it("SUB-02: exposes Substituir only on completed DownloadQueuePanel items with trackId and runs substitution flow", async () => {
@@ -2093,6 +2096,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     render(<App initialEngineMode="demo" initialIntentMode="hybrid" engineOverride={engine} />);
     const rail = await screen.findByTestId("downloads-rail");
+    const completedGroup = within(rail).getByTestId("completed-album-group-avulsas");
+    fireEvent.click(within(completedGroup).getByRole("button", { name: /Avulsas/i }));
     const doneWithTrackCard = within(rail).getByTestId("download-job-job-done-with-track");
     const doneNoTrackCard = within(rail).getByTestId("download-job-job-done-no-track");
 
