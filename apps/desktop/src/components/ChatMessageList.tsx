@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useIsMobile } from "../hooks/useIsMobile";
 import {
   ArrowDown,
@@ -42,7 +42,7 @@ import { CoverImage } from "./CoverImage";
 import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
-import { Source, Sources, SourcesContent, SourcesTrigger } from "./ai-elements/sources";
+import { Source } from "./ai-elements/sources";
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -117,25 +117,36 @@ function formatCandidateDate(cand: AlbumCandidate): string {
   return cand.year ? String(cand.year) : "";
 }
 
-function renderAiElements(msg: AppChatMessage, onCorrectIntentChip?: ChatMessageListProps["onCorrectIntentChip"]) {
+function renderAiElements(
+  msg: AppChatMessage,
+  onCorrectIntentChip?: ChatMessageListProps["onCorrectIntentChip"],
+  options?: {
+    activeQueryMeta?: ReactNode;
+    searchingStatus?: ReactNode;
+  },
+) {
   const sources = msg.sources ?? [];
   const hasSources = sources.length > 0;
   const summary = msg.actionSummary;
-  if (!summary && !hasSources) return null;
+  const activeQueryMeta = options?.activeQueryMeta ?? null;
+  const searchingStatus = options?.searchingStatus ?? null;
+  if (!summary && !hasSources && !activeQueryMeta && !searchingStatus) return null;
 
   return (
     <div className="grid gap-2" data-testid={`ai-elements-${msg.id}`}>
-      {summary && <Reasoning
+      <Reasoning
         isStreaming={Boolean(msg.loading)}
         hasError={Boolean(msg.errorMessage || msg.status === "failed")}
-        durationMs={summary.durationMs}
+        durationMs={summary?.durationMs}
         sourceCount={sources.length}
         data-testid="action-summary"
       >
         <ReasoningTrigger />
         <ReasoningContent>
           <div className="grid gap-3 pb-2">
-            {summary.explanationEvent && <section className="grid gap-1.5 text-[13px] leading-relaxed" aria-label="Entendi">
+            {activeQueryMeta}
+            {searchingStatus}
+            {summary?.explanationEvent && <section className="grid gap-1.5 text-[13px] leading-relaxed" aria-label="Entendi">
               <span className="text-[11px] text-text-muted">
                 {summary.explanationEvent.payload.source === "local_model" ? "Fonte: modelo local" : "Fonte: regras"}
               </span>
@@ -143,7 +154,7 @@ function renderAiElements(msg: AppChatMessage, onCorrectIntentChip?: ChatMessage
                 {summary.explanationEvent.payload.sentences.map((sentence, index) => <p key={`${index}-${sentence}`} className="m-0">{sentence}</p>)}
               </div>
             </section>}
-            {summary.chips.length > 0 && onCorrectIntentChip && <details className="group">
+            {summary && summary.chips.length > 0 && onCorrectIntentChip && <details className="group">
               <summary data-testid="intent-summary-edit-toggle" className="flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 text-[12px] text-text-muted hover:text-text [&::-webkit-details-marker]:hidden">
                 Corrigir campos
                 <ChevronDown size={12} aria-hidden="true" className="transition-transform group-open:rotate-180" />
@@ -155,36 +166,38 @@ function renderAiElements(msg: AppChatMessage, onCorrectIntentChip?: ChatMessage
                   if (input instanceof HTMLInputElement) onCorrectIntentChip(msg, chip.key, input.value);
                 }}>
                   <label htmlFor={`intent-${msg.id}-${chip.key}`} className="w-28 text-[11px] text-text-muted">{chip.label}</label>
-                  <input id={`intent-${msg.id}-${chip.key}`} aria-label={`Novo valor para ${chip.label}`} name="value" className="min-h-[44px] w-40 rounded-md border border-border bg-surface px-3 text-[13px] text-text" defaultValue={chip.value} />
+                  <input id={`intent-${msg.id}-${chip.key}`} aria-label={`Novo valor para ${chip.label}`} name="value" className="min-h-[44px] w-40 rounded-md border border-border-strong bg-surface px-3 text-[13px] text-text" defaultValue={chip.value} />
                   <button type="submit" className="secondary-button min-h-[44px] px-3">Aplicar</button>
                 </form>)}
               </div>
             </details>}
-            {summary.steps.length > 0 && <ol className="m-0 grid list-none gap-2 p-0 text-[12px] text-text-muted">
+            {summary && summary.steps.length > 0 && <ol className="m-0 grid list-none gap-2 p-0 text-[12px] text-text-muted">
               {summary.steps.map((step, index) => <li key={`${step.key}-${index}`} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-x-2">
                 <CheckCircle2 size={14} aria-hidden="true" className="relative top-0.5 text-text-muted/80" />
                 <span>{step.label}{step.detail ? ` · ${step.detail}` : ""}</span>
                 {step.durationMs != null && <span className="shrink-0 text-[11px] tabular-nums text-text-muted/80">{formatActionDuration(step.durationMs)}</span>}
               </li>)}
             </ol>}
+            {hasSources && (
+              <div className="grid gap-1.5 border-t border-border pt-2" data-testid="ai-sources">
+                <span className="text-[11px] font-medium text-text-muted">
+                  Fontes ({sources.length})
+                </span>
+                <ul data-testid="ai-sources-content" className="m-0 grid list-none gap-1.5 p-0">
+                  {sources.map((src) => (
+                    <Source
+                      key={`${src.provider}:${src.id}`}
+                      provider={src.provider}
+                      label={src.label}
+                      detail={src.detail}
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </ReasoningContent>
-      </Reasoning>}
-      {hasSources && (
-        <Sources>
-          <SourcesTrigger count={sources.length} />
-          <SourcesContent>
-            {sources.map((src) => (
-              <Source
-                key={`${src.provider}:${src.id}`}
-                provider={src.provider}
-                label={src.label}
-                detail={src.detail}
-              />
-            ))}
-          </SourcesContent>
-        </Sources>
-      )}
+      </Reasoning>
     </div>
   );
 }
@@ -760,16 +773,18 @@ export function ChatMessageList({
 
             // Loading state for pending turn
             if (msg.loading) {
-              const aiElements = renderAiElements(msg, onCorrectIntentChip);
+              const searchingStatus = (
+                <div className="rounded-[10px] border border-border bg-surface px-3 py-2 text-[13px] text-text-muted flex items-center gap-2.5">
+                  <RefreshCw size={15} className="spin-icon text-accent shrink-0" aria-hidden="true" />
+                  <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
+                </div>
+              );
+              const aiElements = renderAiElements(msg, onCorrectIntentChip, {
+                activeQueryMeta: renderActiveQueryBar(),
+                searchingStatus,
+              });
               return (
                 <div key={msg.id} data-testid={`app-turn-${msg.id}`} className="grid gap-2.5">
-                  <div className="grid gap-2">
-                    {renderActiveQueryBar()}
-                    <div className="rounded-[12px] border border-border bg-surface px-4 py-3 text-[13px] text-text-muted flex items-center gap-2.5">
-                      <RefreshCw size={15} className="spin-icon text-accent shrink-0" />
-                      <span>{msg.text || `Buscando “${msg.normalizedQuery}”…`}</span>
-                    </div>
-                  </div>
                   {aiElements}
                   {isMobile && (
                     <div className="grid gap-2" data-testid="chat-loading-skeleton" aria-label="Carregando resultados">

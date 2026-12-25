@@ -1854,10 +1854,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     expect(parseIntentSpy).toHaveBeenCalledTimes(intentCallsBeforeCorrection);
     expect(searchSpy.mock.calls.some(([query]) => query === "Under Pressure remasterizada")).toBe(true);
 
-    const turn1SourcesTrigger = screen.getByTestId("ai-sources-trigger");
-    expect(turn1SourcesTrigger).toHaveTextContent("1 fonte");
-    fireEvent.click(turn1SourcesTrigger);
-    expect(within(screen.getByTestId("ai-source-youtube")).getByText("YouTube")).toBeInTheDocument();
+    expect(within(firstSummary).getByText("YouTube")).toBeInTheDocument();
+    expect(within(firstSummary).getByTestId("ai-source-youtube")).toBeInTheDocument();
 
     // Turn 2: MusicBrainz album turn (auto-opens AlbumPlanCard)
     fireEvent.change(input, { target: { value: "álbum BE NOT AFRAID do Polyphia" } });
@@ -1873,11 +1871,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     fireEvent.click(within(albumDialog).getByText("Cancelar"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-    const sourceTriggers = screen.getAllByTestId("ai-sources-trigger");
-    const turn2SourcesTrigger = sourceTriggers[sourceTriggers.length - 1];
-    expect(turn2SourcesTrigger).toHaveTextContent("2 fontes");
-    fireEvent.click(turn2SourcesTrigger);
-    expect(screen.getAllByTestId("ai-source-musicbrainz").length).toBeGreaterThanOrEqual(1);
+    expect(within(albumSummary).getByTestId("call-chip")).toHaveTextContent("2 fontes");
+    expect(within(albumSummary).getAllByTestId("ai-source-musicbrainz").length).toBeGreaterThanOrEqual(1);
 
     // Turn 3: Fallback cascade turn (youtube_top3) without leaking YouTube URLs/IDs into Sources
     fireEvent.change(input, { target: { value: "aquela musica eletrônica" } });
@@ -1885,11 +1880,11 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
 
     expect(await screen.findByText("Música Eletrônica Mix")).toBeInTheDocument();
     expect(screen.queryByText("Raciocínio parcial antes do fallback.")).not.toBeInTheDocument();
-    const allSourcesTriggers = screen.getAllByTestId("ai-sources-trigger");
-    const turn3SourcesTrigger = allSourcesTriggers[allSourcesTriggers.length - 1];
-    expect(turn3SourcesTrigger).toHaveTextContent("1 fonte");
-    fireEvent.click(turn3SourcesTrigger);
-    const sourcesContent = screen.getAllByTestId("ai-sources-content").at(-1)!;
+    const turn3Summary = screen.getAllByTestId("action-summary").at(-1)!;
+    const turn3ReasoningTrigger = within(turn3Summary).getByTestId("ai-reasoning-trigger");
+    expect(within(turn3Summary).getByTestId("call-chip")).toHaveTextContent("1 fonte");
+    fireEvent.click(turn3ReasoningTrigger);
+    const sourcesContent = within(turn3Summary).getByTestId("ai-sources-content");
     expect(within(sourcesContent).getByText("YouTube")).toBeInTheDocument();
     expect(sourcesContent.textContent).not.toContain("dQw4w9WgXcQ");
     expect(sourcesContent.textContent).not.toContain("youtube.com");
