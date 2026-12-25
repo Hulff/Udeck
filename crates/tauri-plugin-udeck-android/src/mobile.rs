@@ -48,6 +48,24 @@ impl<R: Runtime> UdeckAndroid<R> {
         Ok(())
     }
 
+    pub async fn saf_copy_to_file(&self, req: SafCopyToFileRequest) -> Result<(), String> {
+        let _: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("safCopyToFile", req)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub async fn saf_write_from_file(&self, req: SafWriteFromFileRequest) -> Result<(), String> {
+        let _: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("safWriteFromFile", req)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub async fn saf_move_to_trash(&self, req: SafMoveRequest) -> Result<SafMoveResponse, String> {
         self.0
             .run_mobile_plugin_async("safMoveToTrash", req)

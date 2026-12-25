@@ -110,16 +110,80 @@ fn strip_topic_suffix(raw: &str) -> String {
     trimmed.to_string()
 }
 
-#[cfg(target_os = "android")]
-fn sanitize_imported_album(album: &str, artist: &str) -> String {
-    let cleaned = strip_topic_suffix(album);
-    if cleaned.is_empty()
-        || (!artist.is_empty() && cleaned.eq_ignore_ascii_case(artist))
-    {
-        String::new()
-    } else {
-        cleaned
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn sanitize_imported_album(album: &str, _artist: &str) -> String {
+    strip_topic_suffix(album)
+}
+
+fn needs_saf_topic_cleanup(ex: &TrackRecord) -> bool {
+    ex.artist.to_ascii_lowercase().ends_with(" - topic")
+}
+
+fn resolve_saf_track_fields(
+    existing: Option<&TrackRecord>,
+    extracted_genre: &str,
+    extracted_disc_number: Option<i64>,
+    extracted_is_live: bool,
+) -> (String, Vec<String>, Option<i64>, bool) {
+    let genre = existing
+        .map(|t| t.genre.trim())
+        .filter(|g| !g.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| extracted_genre.to_string());
+    let labels = existing.map(|t| t.labels.clone()).unwrap_or_default();
+    let disc_number = existing.and_then(|t| t.disc_number).or(extracted_disc_number);
+    let is_live = existing.map(|t| t.is_live).unwrap_or(false) || extracted_is_live;
+    (genre, labels, disc_number, is_live)
+}
+
+fn compute_post_tag_write_file_size(current_size: i64, written_size: Option<i64>) -> i64 {
+    written_size.filter(|s| *s > 0).unwrap_or(current_size)
+}
+
+async fn modify_saf_file_via_staging<F>(
+    storage: &dyn udeck_core::ports::Storage,
+    saf_uri: &str,
+    staging_dir: &Path,
+    prefix: &str,
+    ext: &str,
+    mutator: F,
+) -> Result<i64, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    std::fs::create_dir_all(staging_dir).map_err(|e| e.to_string())?;
+    let temp_path = staging_dir.join(format!("{prefix}_{}.{ext}", uuid::Uuid::new_v4()));
+
+    if let Err(err) = storage.copy_to_local_file(saf_uri, &temp_path).await {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err.to_string());
     }
+
+    if let Err(err) = mutator(&temp_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    let new_size = match std::fs::metadata(&temp_path) {
+        Ok(meta) if meta.len() > 0 => meta.len(),
+        Ok(_) => {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err("Staged SAF file is empty after update".to_string());
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err.to_string());
+        }
+    };
+
+    let write_res = storage
+        .write_from_local_file(saf_uri, &temp_path)
+        .await
+        .map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&temp_path);
+    write_res?;
+
+    Ok(i64::try_from(new_size).unwrap_or(0))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,8 +435,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
 
             let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
             if let Some(ref ex) = existing {
-                let needs_topic_cleanup = ex.artist.to_ascii_lowercase().ends_with(" - topic")
-                    || (!ex.album.is_empty() && ex.album.eq_ignore_ascii_case(&ex.artist));
+                let needs_topic_cleanup = needs_saf_topic_cleanup(ex);
                 let cache_exists = state
                     .config
                     .db_path()
@@ -656,6 +719,8 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 st.etapa = "gravar_banco".to_string();
             }
 
+            let (genre, labels, disc_number, is_live) =
+                resolve_saf_track_fields(existing.as_ref(), "", None, false);
             let track = TrackRecord {
                 id: track_id,
                 path: entry.path.clone(),
@@ -664,17 +729,17 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 album,
                 album_artist,
                 track_number,
-                disc_number: None,
+                disc_number,
                 year,
-                genre: String::new(),
-                labels: Vec::new(),
+                genre,
+                labels,
                 duration_sec,
                 bitrate_kbps,
                 codec,
                 file_size_bytes: file_size,
                 has_cover,
-                fingerprint: None,
-                is_live: false,
+                fingerprint: existing.as_ref().and_then(|t| t.fingerprint.clone()),
+                is_live,
                 status: "present".to_string(),
                 created_at: existing
                     .as_ref()
@@ -908,43 +973,42 @@ pub async fn track_update_tags(
         || audio_patch.year.is_some()
         || audio_patch.genre.is_some();
 
+    let mut updated_file_size_bytes: Option<i64> = None;
+    let staging_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("tmp");
+    let codec_lower = track.codec.trim().to_ascii_lowercase();
+    let audio_ext = match codec_lower.as_str() {
+        "" | "aac" | "mp4" => "m4a",
+        "mpeg" => "mp3",
+        other => other,
+    };
+
     if has_audio_changes {
         if track.path.starts_with("content://") {
-            let bytes = state
-                .storage
-                .read_bytes(&track.path)
-                .await
-                .map_err(|e| e.to_string())?;
-            let codec_lower = track.codec.trim().to_ascii_lowercase();
-            let ext = match codec_lower.as_str() {
-                "" | "aac" | "mp4" => "m4a",
-                "mpeg" => "mp3",
-                other => other,
-            };
-            let staging_dir = state
-                .config
-                .db_path()
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("tmp");
-            std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
-            let temp_path = staging_dir.join(format!("udeck_tag_{}.{ext}", uuid::Uuid::new_v4()));
-            std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
-            let write_res = write_audio_tags(&temp_path, &audio_patch);
-            if let Err(err) = write_res {
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(err.to_string());
-            }
-            let updated_bytes = std::fs::read(&temp_path);
-            let _ = std::fs::remove_file(&temp_path);
-            let updated_bytes = updated_bytes.map_err(|e| e.to_string())?;
-            state
-                .storage
-                .write_bytes(&track.path, &updated_bytes)
-                .await
-                .map_err(|e| e.to_string())?;
+            let patch_ref = &audio_patch;
+            let new_size = modify_saf_file_via_staging(
+                state.storage.as_ref(),
+                &track.path,
+                &staging_dir,
+                "udeck_tag",
+                audio_ext,
+                |temp_path| {
+                    write_audio_tags(temp_path, patch_ref)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                },
+            )
+            .await?;
+            updated_file_size_bytes = Some(new_size);
         } else {
             write_audio_tags(Path::new(&track.path), &audio_patch).map_err(|e| e.to_string())?;
+            updated_file_size_bytes = std::fs::metadata(&track.path)
+                .ok()
+                .and_then(|m| i64::try_from(m.len()).ok());
         }
     }
 
@@ -973,33 +1037,26 @@ pub async fn track_update_tags(
                 let _ = std::fs::write(covers_dir.join(format!("track_{}_1000.jpg", track.id)), &tiers.full_jpeg);
 
                 if track.path.starts_with("content://") {
-                    if let Ok(bytes) = state.storage.read_bytes(&track.path).await {
-                        let codec_lower = track.codec.trim().to_ascii_lowercase();
-                        let ext = match codec_lower.as_str() {
-                            "" | "aac" | "mp4" => "m4a",
-                            "mpeg" => "mp3",
-                            other => other,
-                        };
-                        let staging_dir = state
-                            .config
-                            .db_path()
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join("tmp");
-                        let _ = std::fs::create_dir_all(&staging_dir);
-                        let temp_path =
-                            staging_dir.join(format!("udeck_mbcover_{}.{ext}", uuid::Uuid::new_v4()));
-                        if std::fs::write(&temp_path, &bytes).is_ok() {
-                            if udeck_core::covers::embed_cover_jpeg(&temp_path, &tiers.full_jpeg).is_ok() {
-                                if let Ok(updated_bytes) = std::fs::read(&temp_path) {
-                                    let _ = state.storage.write_bytes(&track.path, &updated_bytes).await;
-                                }
-                            }
-                            let _ = std::fs::remove_file(&temp_path);
-                        }
-                    }
+                    let full_jpeg = &tiers.full_jpeg;
+                    let new_size = modify_saf_file_via_staging(
+                        state.storage.as_ref(),
+                        &track.path,
+                        &staging_dir,
+                        "udeck_mbcover",
+                        audio_ext,
+                        |temp_path| {
+                            udeck_core::covers::embed_cover_jpeg(temp_path, full_jpeg)
+                                .map_err(|e| e.to_string())
+                        },
+                    )
+                    .await?;
+                    updated_file_size_bytes = Some(new_size);
                 } else {
-                    let _ = udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg);
+                    udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg)
+                        .map_err(|e| e.to_string())?;
+                    updated_file_size_bytes = std::fs::metadata(&track.path)
+                        .ok()
+                        .and_then(|m| i64::try_from(m.len()).ok());
                 }
                 next_has_cover = true;
             }
@@ -1018,11 +1075,16 @@ pub async fn track_update_tags(
         labels: merged_labels,
         has_cover: Some(next_has_cover),
     };
-    let updated = state
+    let mut updated = state
         .db
         .update_track_metadata(&track_id, &db_patch)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Faixa não encontrada após atualização.".to_string())?;
+    let next_file_size = compute_post_tag_write_file_size(updated.file_size_bytes, updated_file_size_bytes);
+    if next_file_size != updated.file_size_bytes {
+        updated.file_size_bytes = next_file_size;
+        state.db.upsert_track(&updated).map_err(|e| e.to_string())?;
+    }
     let now = chrono::Utc::now().timestamp();
     let _ = state.db.insert_activity(&ActivityLogRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -2552,21 +2614,50 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 year: album_year.map(Some),
                                 genre: None,
                             };
-                            if out_path.starts_with("content://") {
-                                if let Ok(bytes) = storage.read_bytes(out_path).await {
-                                    let _ = std::fs::create_dir_all(&staging_dir);
-                                    let temp_path = staging_dir.join(format!("udeck_alb_{}.{format_name}", uuid::Uuid::new_v4()));
-                                    if std::fs::write(&temp_path, &bytes).is_ok() {
-                                        let _ = write_audio_tags(&temp_path, &tag_patch);
-                                        if let Ok(updated) = std::fs::read(&temp_path) {
-                                            let _ = storage.write_bytes(out_path, &updated).await;
-                                        }
-                                        let _ = std::fs::remove_file(&temp_path);
+                            let file_size_bytes = if out_path.starts_with("content://") {
+                                let patch_ref = &tag_patch;
+                                match modify_saf_file_via_staging(
+                                    storage.as_ref(),
+                                    out_path,
+                                    &staging_dir,
+                                    "udeck_alb",
+                                    format_name,
+                                    |temp_path| {
+                                        write_audio_tags(temp_path, patch_ref)
+                                            .map(|_| ())
+                                            .map_err(|e| e.to_string())
+                                    },
+                                )
+                                .await
+                                {
+                                    Ok(sz) => sz,
+                                    Err(err) => {
+                                        let _ = jobs_mgr.update_status(
+                                            &job_id,
+                                            "failed",
+                                            0.0,
+                                            Some(out_path),
+                                            Some(&format!("Falha ao gravar tags SAF: {err}")),
+                                        );
+                                        continue;
                                     }
                                 }
                             } else {
-                                let _ = write_audio_tags(Path::new(out_path), &tag_patch);
-                            }
+                                if let Err(err) = write_audio_tags(Path::new(out_path), &tag_patch) {
+                                    let _ = jobs_mgr.update_status(
+                                        &job_id,
+                                        "failed",
+                                        0.0,
+                                        Some(out_path),
+                                        Some(&format!("Falha ao gravar tags: {err}")),
+                                    );
+                                    continue;
+                                }
+                                std::fs::metadata(out_path)
+                                    .ok()
+                                    .and_then(|m| i64::try_from(m.len()).ok())
+                                    .unwrap_or(0)
+                            };
 
                             let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
                             let record = TrackRecord {
@@ -2584,7 +2675,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 duration_sec: 0,
                                 bitrate_kbps: 0,
                                 codec: format_name.to_string(),
-                                file_size_bytes: 0,
+                                file_size_bytes,
                                 has_cover: false,
                                 fingerprint: None,
                                 is_live: false,
@@ -2666,6 +2757,23 @@ pub async fn suggest_musicbrainz_metadata(
     }
 }
 
+fn compute_suggested_trash_indices(
+    copy_count: usize,
+    verdict: Option<&udeck_core::duplicates::DuplicateVerdict>,
+) -> Vec<usize> {
+    let Some(v) = verdict else {
+        return Vec::new();
+    };
+    if v.actions.is_empty() {
+        return Vec::new();
+    }
+    v.actions
+        .iter()
+        .map(|a| a.target_index)
+        .filter(|idx| *idx < copy_count && *idx != v.keep_index)
+        .collect()
+}
+
 #[tauri::command]
 pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String> {
     let tracks = state.db.list_tracks("", false).map_err(|e| e.to_string())?;
@@ -2703,9 +2811,7 @@ pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String
             "possible"
         };
         let rule_winner_index = verdict.as_ref().map(|v| v.keep_index).unwrap_or(0);
-        let suggested_trash_indices: Vec<usize> = (0..copies.len())
-            .filter(|idx| *idx != rule_winner_index)
-            .collect();
+        let suggested_trash_indices = compute_suggested_trash_indices(copies.len(), verdict.as_ref());
         let mapped_copies: Vec<Value> = copies
             .iter()
             .enumerate()
@@ -3001,33 +3107,31 @@ pub async fn apply_album_cover(
         if embed_in_files {
             if let Ok(Some(tr)) = state.db.get_track(id) {
                 if tr.path.starts_with("content://") {
-                    if let Ok(bytes) = state.storage.read_bytes(&tr.path).await {
-                        let codec_lower = tr.codec.trim().to_ascii_lowercase();
-                        let ext = match codec_lower.as_str() {
-                            "" | "aac" | "mp4" => "m4a",
-                            "mpeg" => "mp3",
-                            other => other,
-                        };
-                        let _ = std::fs::create_dir_all(&staging_dir);
-                        let temp_path =
-                            staging_dir.join(format!("udeck_cover_{}.{ext}", uuid::Uuid::new_v4()));
-                        if std::fs::write(&temp_path, &bytes).is_ok() {
-                            if udeck_core::covers::embed_cover_jpeg(&temp_path, &tiers.full_jpeg)
-                                .is_ok()
-                            {
-                                if let Ok(updated_bytes) = std::fs::read(&temp_path) {
-                                    let _ =
-                                        state.storage.write_bytes(&tr.path, &updated_bytes).await;
-                                }
-                            }
-                            let _ = std::fs::remove_file(&temp_path);
-                        }
-                    }
+                    let codec_lower = tr.codec.trim().to_ascii_lowercase();
+                    let ext = match codec_lower.as_str() {
+                        "" | "aac" | "mp4" => "m4a",
+                        "mpeg" => "mp3",
+                        other => other,
+                    };
+                    let full_jpeg = &tiers.full_jpeg;
+                    modify_saf_file_via_staging(
+                        state.storage.as_ref(),
+                        &tr.path,
+                        &staging_dir,
+                        "udeck_cover",
+                        ext,
+                        |temp_path| {
+                            udeck_core::covers::embed_cover_jpeg(temp_path, full_jpeg)
+                                .map_err(|e| e.to_string())
+                        },
+                    )
+                    .await?;
                 } else {
-                    let _ = udeck_core::covers::embed_cover_jpeg(
+                    udeck_core::covers::embed_cover_jpeg(
                         std::path::Path::new(&tr.path),
                         &tiers.full_jpeg,
-                    );
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -3088,6 +3192,12 @@ pub async fn batch_fetch_missing_covers(
     let mut updated = 0usize;
     let mut skipped = 0usize;
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let staging_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("tmp");
     let covers_dir = state
         .config
         .db_path()
@@ -3131,11 +3241,35 @@ pub async fn batch_fetch_missing_covers(
                         );
                         if embed_in_files {
                             if let Ok(Some(tr)) = state.db.get_track(id) {
-                                if !tr.path.starts_with("content://") {
-                                    let _ = udeck_core::covers::embed_cover_jpeg(
+                                if tr.path.starts_with("content://") {
+                                    let codec_lower = tr.codec.trim().to_ascii_lowercase();
+                                    let ext = match codec_lower.as_str() {
+                                        "" | "aac" | "mp4" => "m4a",
+                                        "mpeg" => "mp3",
+                                        other => other,
+                                    };
+                                    let full_jpeg = &tiers.full_jpeg;
+                                    modify_saf_file_via_staging(
+                                        state.storage.as_ref(),
+                                        &tr.path,
+                                        &staging_dir,
+                                        "udeck_batchcover",
+                                        ext,
+                                        |temp_path| {
+                                            udeck_core::covers::embed_cover_jpeg(
+                                                temp_path,
+                                                full_jpeg,
+                                            )
+                                            .map_err(|e| e.to_string())
+                                        },
+                                    )
+                                    .await?;
+                                } else {
+                                    udeck_core::covers::embed_cover_jpeg(
                                         std::path::Path::new(&tr.path),
                                         &tiers.full_jpeg,
-                                    );
+                                    )
+                                    .map_err(|e| e.to_string())?;
                                 }
                             }
                         }
@@ -3173,4 +3307,204 @@ pub async fn batch_fetch_missing_covers(
         updated,
         skipped,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(artist: &str, album: &str) -> TrackRecord {
+        TrackRecord {
+            id: "t1".to_string(),
+            path: "content://com.android.providers/tree/1/doc/a.m4a".to_string(),
+            title: "Song".to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            album_artist: artist.to_string(),
+            track_number: Some(1),
+            disc_number: Some(2),
+            year: Some(2024),
+            genre: "Rock".to_string(),
+            labels: vec!["fav".to_string(), "roadtrip".to_string()],
+            duration_sec: 200,
+            bitrate_kbps: 256,
+            codec: "m4a".to_string(),
+            file_size_bytes: 1_000_000,
+            has_cover: true,
+            fingerprint: Some("fp-123".to_string()),
+            is_live: true,
+            status: "present".to_string(),
+            created_at: 100,
+        }
+    }
+
+    #[test]
+    fn f03_sanitize_imported_album_preserves_self_titled() {
+        assert_eq!(sanitize_imported_album("Weezer", "Weezer"), "Weezer");
+        assert_eq!(sanitize_imported_album("Metallica - Topic", "Metallica"), "Metallica");
+        let self_titled = sample_track("Weezer", "Weezer");
+        assert!(!needs_saf_topic_cleanup(&self_titled));
+    }
+
+    #[test]
+    fn f03_saf_scan_preserves_existing_user_fields() {
+        let existing = sample_track("Artist", "Album");
+        let (genre, labels, disc_number, is_live) =
+            resolve_saf_track_fields(Some(&existing), "", None, false);
+        assert_eq!(genre, "Rock");
+        assert_eq!(labels, vec!["fav".to_string(), "roadtrip".to_string()]);
+        assert_eq!(disc_number, Some(2));
+        assert!(is_live);
+    }
+
+    #[test]
+    fn f03_track_update_tags_updates_file_size() {
+        assert_eq!(compute_post_tag_write_file_size(1_000_000, Some(1_250_000)), 1_250_000);
+        assert_eq!(compute_post_tag_write_file_size(1_000_000, Some(0)), 1_000_000);
+        assert_eq!(compute_post_tag_write_file_size(1_000_000, None), 1_000_000);
+    }
+
+    #[test]
+    fn f08_duplicates_list_honors_empty_verdict_actions() {
+        let verdict = udeck_core::duplicates::DuplicateVerdict {
+            keep_index: 0,
+            confidence: 0.7,
+            reason: "Mixed live and studio copies; no action.".to_string(),
+            actions: Vec::new(),
+        };
+        assert_eq!(compute_suggested_trash_indices(2, Some(&verdict)), Vec::<usize>::new());
+        assert_eq!(compute_suggested_trash_indices(2, None), Vec::<usize>::new());
+    }
+
+    struct MockSafStorage {
+        initial: Vec<u8>,
+        fail_write: bool,
+        written: Mutex<Option<Vec<u8>>>,
+        copy_calls: Mutex<usize>,
+        write_file_calls: Mutex<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl udeck_core::ports::Storage for MockSafStorage {
+        async fn list_audio_files(&self, _root: &str) -> udeck_core::error::CoreResult<Vec<udeck_core::ports::StorageEntry>> {
+            Ok(Vec::new())
+        }
+        async fn read_bytes(&self, _path: &str) -> udeck_core::error::CoreResult<Vec<u8>> {
+            Ok(self.initial.clone())
+        }
+        async fn write_bytes(&self, _path: &str, data: &[u8]) -> udeck_core::error::CoreResult<()> {
+            if self.fail_write {
+                return Err(udeck_core::error::CoreError::Storage("simulated SAF write failure".to_string()));
+            }
+            *self.written.lock().unwrap() = Some(data.to_vec());
+            Ok(())
+        }
+        async fn copy_to_local_file(&self, _path: &str, dest_path: &Path) -> udeck_core::error::CoreResult<()> {
+            *self.copy_calls.lock().unwrap() += 1;
+            std::fs::write(dest_path, &self.initial)
+                .map_err(|e| udeck_core::error::CoreError::Storage(e.to_string()))
+        }
+        async fn write_from_local_file(&self, _path: &str, src_path: &Path) -> udeck_core::error::CoreResult<()> {
+            *self.write_file_calls.lock().unwrap() += 1;
+            if self.fail_write {
+                return Err(udeck_core::error::CoreError::Storage("simulated SAF write failure".to_string()));
+            }
+            let bytes = std::fs::read(src_path)
+                .map_err(|e| udeck_core::error::CoreError::Storage(e.to_string()))?;
+            *self.written.lock().unwrap() = Some(bytes);
+            Ok(())
+        }
+        async fn move_to_trash(&self, _path: &str, _trash_dir: &str) -> udeck_core::error::CoreResult<String> {
+            Ok(String::new())
+        }
+        async fn restore_from_trash(&self, _trashed_path: &str, _original_path: &str) -> udeck_core::error::CoreResult<()> {
+            Ok(())
+        }
+        async fn ensure_mpdignore(&self, _trash_dir: &str) -> udeck_core::error::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn f02_saf_staging_streams_updates_and_propagates_errors() {
+        let dir = std::env::temp_dir().join(format!("udeck_f02_test_{}", uuid::Uuid::new_v4()));
+
+        // Success path
+        let ok_storage = MockSafStorage {
+            initial: b"original-audio".to_vec(),
+            fail_write: false,
+            written: Mutex::new(None),
+            copy_calls: Mutex::new(0),
+            write_file_calls: Mutex::new(0),
+        };
+        let new_size = modify_saf_file_via_staging(
+            &ok_storage,
+            "content://tree/doc/track.m4a",
+            &dir,
+            "udeck_test",
+            "m4a",
+            |path| {
+                let mut data = std::fs::read(path).map_err(|e| e.to_string())?;
+                data.extend_from_slice(b"-tagged");
+                std::fs::write(path, &data).map_err(|e| e.to_string())
+            },
+        )
+        .await
+        .expect("staging write should succeed");
+        assert_eq!(new_size, b"original-audio-tagged".len() as i64);
+        assert_eq!(*ok_storage.copy_calls.lock().unwrap(), 1);
+        assert_eq!(*ok_storage.write_file_calls.lock().unwrap(), 1);
+        assert_eq!(
+            ok_storage.written.lock().unwrap().as_deref(),
+            Some(b"original-audio-tagged".as_slice())
+        );
+
+        // Write failure propagation
+        let fail_storage = MockSafStorage {
+            initial: b"original-audio".to_vec(),
+            fail_write: true,
+            written: Mutex::new(None),
+            copy_calls: Mutex::new(0),
+            write_file_calls: Mutex::new(0),
+        };
+        let err = modify_saf_file_via_staging(
+            &fail_storage,
+            "content://tree/doc/track.m4a",
+            &dir,
+            "udeck_fail",
+            "m4a",
+            |path| std::fs::write(path, b"updated").map_err(|e| e.to_string()),
+        )
+        .await
+        .expect_err("write error must propagate");
+        assert!(err.contains("simulated SAF write failure"));
+
+        // Empty output rejected before calling write_from_local_file
+        let empty_storage = MockSafStorage {
+            initial: b"original-audio".to_vec(),
+            fail_write: false,
+            written: Mutex::new(None),
+            copy_calls: Mutex::new(0),
+            write_file_calls: Mutex::new(0),
+        };
+        let empty_err = modify_saf_file_via_staging(
+            &empty_storage,
+            "content://tree/doc/track.m4a",
+            &dir,
+            "udeck_empty",
+            "m4a",
+            |path| std::fs::write(path, b"").map_err(|e| e.to_string()),
+        )
+        .await
+        .expect_err("empty file must be rejected");
+        assert!(empty_err.contains("empty"));
+        assert_eq!(*empty_storage.write_file_calls.lock().unwrap(), 0);
+
+        // Temp directory must have no leftover staging files
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .collect();
+        assert!(leftovers.is_empty(), "expected no leftover temp files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

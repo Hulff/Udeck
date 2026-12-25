@@ -121,6 +121,28 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun safCopyToFile(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val bytesCopied = saf.copyUriToFile(args.getString("fileUri"), args.getString("destPath"))
+                JSObject().put("bytesCopied", bytesCopied)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun safWriteFromFile(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val bytesWritten = saf.writeFileToUri(args.getString("fileUri"), args.getString("srcPath"))
+                JSObject().put("bytesWritten", bytesWritten)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
     fun safMoveToTrash(invoke: Invoke) {
         thread {
             runCatching {

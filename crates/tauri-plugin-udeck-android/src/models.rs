@@ -48,6 +48,20 @@ pub struct SafWriteRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SafCopyToFileRequest {
+    pub file_uri: String,
+    pub dest_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafWriteFromFileRequest {
+    pub file_uri: String,
+    pub src_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SafMoveRequest {
     pub root_tree_uri: String,
     pub file_uri: String,
