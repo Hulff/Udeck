@@ -361,11 +361,15 @@ export function ChatMessageList({
                 (j) => getJobBatchId(j) === outcome.batchId && j.status === "needs_review",
               );
               const hasFailures = outcome.status === "completed_with_errors" && outcome.failedJobs.length > 0;
+              const batchJobs = downloadJobs.filter((j) => getJobBatchId(j) === outcome.batchId);
+              const doneBatchTrackIds = batchJobs
+                .filter((j) => j.status === "done" && typeof j.trackId === "string" && j.trackId.trim().length > 0)
+                .map((j) => j.trackId!.trim());
               const batchTrackIds =
                 outcome.completed > 0
                   ? resolveBatchTrackIds
-                    ? resolveBatchTrackIds(outcome.batchId)
-                    : [outcome.batchId]
+                    ? resolveBatchTrackIds(outcome.batchId).filter((id) => id.trim().length > 0)
+                    : doneBatchTrackIds
                   : [];
               const canPlayBatch =
                 batchTrackIds.length > 0 && Boolean(onPlayTracks || onPlayTrackByTitleOrId || onEnqueueTracks);

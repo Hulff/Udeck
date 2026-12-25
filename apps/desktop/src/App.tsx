@@ -4671,7 +4671,9 @@ export function App({
         continue;
       }
       const match = findLibraryTrackForTitle(job.query, cachedTracks, job.output_path);
-      ids.push(match ? match.id : (job.output_path || job.query || job.job_id));
+      if (match?.id) {
+        ids.push(match.id);
+      }
     }
     return ids;
   }
