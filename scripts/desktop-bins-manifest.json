@@ -7,8 +7,10 @@
         {
           "name": "yt-dlp",
           "filename": "yt-dlp",
-          "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux",
-          "sha256": null,
+          "version": "2026.12.12",
+          "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux",
+          "sha256": "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a",
+          "sha256Source": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS",
           "minBytes": 1048576,
           "smokeArgs": ["--version"],
           "license": "Unlicense",
@@ -17,9 +19,11 @@
         {
           "name": "ffmpeg",
           "filename": "ffmpeg",
-          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+          "version": "autobuild-2026-12-25-12-42",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-25-12-42/ffmpeg-N-130772-g8f210b5753-linux64-gpl.tar.xz",
           "archiveExtract": "ffmpeg",
-          "sha256": null,
+          "sha256": "5b5a0178745ab9026878c7eca7ef41dbe52a5209d19a3c8ed04f184b28c594f3",
+          "sha256Source": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-25-12-42/checksums.sha256",
           "minBytes": 5242880,
           "smokeArgs": ["-version"],
           "license": "GPL-3.0",
@@ -28,11 +32,10 @@
         {
           "name": "qjs",
           "filename": "qjs",
-          "githubRelease": {
-            "repo": "quickjs-ng/quickjs",
-            "assetRegex": "^qjs-linux-x86_64$"
-          },
-          "sha256": null,
+          "version": "v0.19.0",
+          "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/qjs-linux-x86_64",
+          "sha256": "a3ccc5e977de30b9441a9100fa07479f2e307330d9df6cd62dec0ea7e14393cb",
+          "sha256Source": "https://api.github.com/repos/quickjs-ng/quickjs/releases/tags/v0.19.0",
           "minBytes": 102400,
           "smokeArgs": ["-e", "console.log(1)"],
           "smokeExpectedStdout": "1",
@@ -42,14 +45,12 @@
         {
           "name": "llama-server",
           "filename": "llama-server",
-          "githubRelease": {
-            "repo": "ggml-org/llama.cpp",
-            "tag": "b13526",
-            "assetRegex": "^llama-b.*-bin-ubuntu-x64\\.tar\\.gz$"
-          },
+          "version": "b13526",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13526/llama-b13526-bin-ubuntu-x64.tar.gz",
           "archiveExtract": "llama-server",
           "copySiblingLibs": true,
-          "sha256": null,
+          "sha256": "517848f4ca9a4cee721bbfda48c410cc899716a2832d7dfb4edb7f57fdddde96",
+          "sha256Source": "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13526",
           "minBytes": 8192,
           "smokeArgs": ["--version"],
           "license": "MIT",
@@ -63,8 +64,10 @@
         {
           "name": "yt-dlp",
           "filename": "yt-dlp.exe",
-          "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
-          "sha256": null,
+          "version": "2026.12.12",
+          "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+          "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
+          "sha256Source": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS",
           "minBytes": 1048576,
           "smokeArgs": ["--version"],
           "license": "Unlicense",
@@ -73,9 +76,11 @@
         {
           "name": "ffmpeg",
           "filename": "ffmpeg.exe",
-          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+          "version": "autobuild-2026-12-25-12-42",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-25-12-42/ffmpeg-N-130772-g8f210b5753-win64-gpl.zip",
           "archiveExtract": "ffmpeg.exe",
-          "sha256": null,
+          "sha256": "77e315478a8118f4806b07c2f1bf0f27ca05159281533ca31fc6337de8a3c2b9",
+          "sha256Source": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-25-12-42/checksums.sha256",
           "minBytes": 5242880,
           "smokeArgs": ["-version"],
           "license": "GPL-3.0",
@@ -84,11 +89,10 @@
         {
           "name": "qjs",
           "filename": "qjs.exe",
-          "githubRelease": {
-            "repo": "quickjs-ng/quickjs",
-            "assetRegex": "^qjs-windows-x86_64\\.exe$"
-          },
-          "sha256": null,
+          "version": "v0.19.0",
+          "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/qjs-windows-x86_64.exe",
+          "sha256": "b1315b129faab4fd7fa466946289f33446917476e86cbb5ad523124318e6628c",
+          "sha256Source": "https://api.github.com/repos/quickjs-ng/quickjs/releases/tags/v0.19.0",
           "minBytes": 102400,
           "smokeArgs": ["-e", "console.log(1)"],
           "smokeExpectedStdout": "1",
@@ -98,14 +102,12 @@
         {
           "name": "llama-server",
           "filename": "llama-server.exe",
-          "githubRelease": {
-            "repo": "ggml-org/llama.cpp",
-            "tag": "b13526",
-            "assetRegex": "^llama-b.*-bin-win-cpu-x64\\.zip$"
-          },
+          "version": "b13526",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13526/llama-b13526-bin-win-cpu-x64.zip",
           "archiveExtract": "llama-server.exe",
           "copySiblingLibs": true,
-          "sha256": null,
+          "sha256": "143ba3c139075cff930f65b2a8a042e4fdfbb1494df7d594e785d2d8a5477be2",
+          "sha256Source": "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13526",
           "minBytes": 8192,
           "smokeArgs": ["--version"],
           "license": "MIT",

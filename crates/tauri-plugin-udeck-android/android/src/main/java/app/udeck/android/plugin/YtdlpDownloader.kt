@@ -37,6 +37,12 @@ data class YtdlpCookiesStatus(
 class YtdlpDownloader(private val context: Context) {
     companion object {
         private const val MAX_COOKIES_BYTES = 512 * 1024
+        private const val YTDLP_FALLBACK_TAG = "2026.12.12"
+        private const val YTDLP_FALLBACK_URL =
+            "https://github.com/yt-dlp/yt-dlp/releases/download/$YTDLP_FALLBACK_TAG/yt-dlp"
+        // Official SHA-256 from https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/SHA2-256SUMS
+        private const val YTDLP_FALLBACK_SHA256 =
+            "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
         private val YOUTUBE_COOKIE_DOMAINS = listOf(
             "youtube.com",
             "youtu.be",
@@ -231,8 +237,21 @@ class YtdlpDownloader(private val context: Context) {
         return if (!verAfter.isNullOrBlank()) "$fallbackStatus (yt-dlp $verAfter)" else fallbackStatus
     }
 
+    private fun sha256Hex(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun downloadYtDlpDirectFallback(primaryErr: Throwable?): String {
-        val url = java.net.URL("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp")
+        val url = java.net.URL(YTDLP_FALLBACK_URL)
         val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 15_000
@@ -256,6 +275,14 @@ class YtdlpDownloader(private val context: Context) {
             if (!tmpFile.exists() || tmpFile.length() < 100_000L) {
                 tmpFile.delete()
                 throw IllegalStateException("Arquivo yt-dlp baixado inválido", primaryErr)
+            }
+            val actualSha256 = sha256Hex(tmpFile)
+            if (!actualSha256.equals(YTDLP_FALLBACK_SHA256, ignoreCase = true)) {
+                tmpFile.delete()
+                throw IllegalStateException(
+                    "SHA-256 inválido para yt-dlp $YTDLP_FALLBACK_TAG: esperado $YTDLP_FALLBACK_SHA256, recebido $actualSha256",
+                    primaryErr,
+                )
             }
             if (finalFile.exists()) finalFile.delete()
             if (!tmpFile.renameTo(finalFile)) {

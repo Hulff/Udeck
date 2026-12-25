@@ -16,6 +16,60 @@ function defaultTarget() {
     : "x86_64-unknown-linux-gnu";
 }
 
+export const SHA256_RE = /^[0-9a-f]{64}$/i;
+
+export function validateManifestItem(item, target = "unknown") {
+  const label = `${target}/${item?.name ?? "unnamed"}`;
+  if (!item || typeof item !== "object") {
+    throw new Error(`Invalid manifest entry for ${label}`);
+  }
+  if (typeof item.sha256 !== "string" || !SHA256_RE.test(item.sha256.trim())) {
+    throw new Error(
+      `Manifest entry ${label} must define a valid 64-character hex sha256 (got ${JSON.stringify(item.sha256)})`,
+    );
+  }
+  if (typeof item.url === "string") {
+    if (/\/latest(\/|$|\?)/i.test(item.url)) {
+      throw new Error(`Manifest entry ${label} must not use a mutable /latest/ URL: ${item.url}`);
+    }
+  } else if (item.githubRelease && typeof item.githubRelease === "object") {
+    const { tag } = item.githubRelease;
+    if (typeof tag !== "string" || !tag.trim() || tag.trim().toLowerCase() === "latest") {
+      throw new Error(
+        `Manifest entry ${label} githubRelease must pin a concrete tag (got ${JSON.stringify(tag)})`,
+      );
+    }
+  } else {
+    throw new Error(`Manifest entry ${label} has neither url nor githubRelease`);
+  }
+}
+
+export function validateManifest(manifest) {
+  if (!manifest || typeof manifest !== "object" || !manifest.targets || typeof manifest.targets !== "object") {
+    throw new Error("Invalid desktop binaries manifest structure");
+  }
+  for (const [target, cfg] of Object.entries(manifest.targets)) {
+    if (!cfg || !Array.isArray(cfg.binaries)) {
+      throw new Error(`Invalid binaries list for target ${target}`);
+    }
+    for (const item of cfg.binaries) {
+      validateManifestItem(item, target);
+    }
+  }
+}
+
+export function verifySha256Buffer(buffer, expectedHex, label = "artifact") {
+  if (typeof expectedHex !== "string" || !SHA256_RE.test(expectedHex.trim())) {
+    throw new Error(`Missing or invalid expected SHA-256 for ${label}: ${JSON.stringify(expectedHex)}`);
+  }
+  const actual = crypto.createHash("sha256").update(buffer).digest("hex");
+  const expected = expectedHex.trim().toLowerCase();
+  if (actual.toLowerCase() !== expected) {
+    throw new Error(`SHA-256 mismatch for ${label}: expected ${expected}, got ${actual}`);
+  }
+  return actual;
+}
+
 function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
   hash.update(fs.readFileSync(filePath));
@@ -93,9 +147,12 @@ export function verifyBinaryFile(filePath, { target, minBytes = 102400, sha256 =
     }
   }
 
-  if (sha256) {
+  if (sha256 !== null && sha256 !== undefined) {
+    if (typeof sha256 !== "string" || !SHA256_RE.test(sha256.trim())) {
+      throw new Error(`Invalid expected SHA-256 for ${filePath}: ${JSON.stringify(sha256)}`);
+    }
     const actual = sha256File(filePath);
-    if (actual.toLowerCase() !== sha256.toLowerCase()) {
+    if (actual.toLowerCase() !== sha256.trim().toLowerCase()) {
       throw new Error(`SHA-256 mismatch for ${filePath}: expected ${sha256}, got ${actual}`);
     }
   }
@@ -148,6 +205,7 @@ function parseArgs(argv) {
 function main() {
   const { target, skipSmoke } = parseArgs(process.argv.slice(2));
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  validateManifest(manifest);
   const targetCfg = manifest.targets?.[target];
   if (!targetCfg || !Array.isArray(targetCfg.binaries)) {
     console.error(`Unknown target triple in manifest: ${target}`);
@@ -156,10 +214,12 @@ function main() {
   const outDir = path.join(baseOutDir, targetCfg.platformDir);
   for (const item of targetCfg.binaries) {
     const binPath = path.join(outDir, item.filename);
+    // For archived items, item.sha256 pins the downloaded archive digest (checked in fetch-desktop-bins.mjs).
+    const fileSha256 = item.archiveExtract ? null : item.sha256;
     verifyBinaryFile(binPath, {
       target,
       minBytes: item.minBytes ?? 102400,
-      sha256: item.sha256 ?? null,
+      sha256: fileSha256,
     });
     if (!skipSmoke) {
       runSmokeTest(binPath, item, target);
