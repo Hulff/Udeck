@@ -1687,10 +1687,12 @@ export function App({
   async function prepareDuplicatePlan(group: DuplicateGroup) {
     setBusy(true);
     try {
-      const targetIndices =
-        Array.isArray(group.suggested_trash_indices) && group.suggested_trash_indices.length > 0
-          ? group.suggested_trash_indices
-          : group.copies.map((c) => c.index).filter((idx) => idx !== group.rule_winner_index);
+      const targetIndices = Array.isArray(group.suggested_trash_indices)
+        ? group.suggested_trash_indices
+        : group.copies.map((c) => c.index).filter((idx) => idx !== group.rule_winner_index);
+      if (targetIndices.length === 0) {
+        throw new Error("Nenhuma ação segura recomendada para este grupo.");
+      }
       const actions = targetIndices
         .map((targetIndex) => {
           const target = group.copies.find((copy) => copy.index === targetIndex);
@@ -6248,20 +6250,26 @@ export function App({
                           </div>
                         </div>
                         <div className="action-checks">
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={trashSelectedByGroup[group.group_id] ?? true}
-                              onChange={(event) =>
-                                setTrashSelectedByGroup((current) => ({
-                                  ...current,
-                                  [group.group_id]: event.target.checked,
-                                }))
-                              }
-                            />{" "}
-                            Mover a cópia candidata para .trash
-                          </label>
-                          <small>Reversível por 30 dias · nada é apagado</small>
+                          {suggestedTrash.length === 0 ? (
+                            <small role="status">Nenhuma ação segura recomendada para este grupo.</small>
+                          ) : (
+                            <>
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={trashSelectedByGroup[group.group_id] ?? true}
+                                  onChange={(event) =>
+                                    setTrashSelectedByGroup((current) => ({
+                                      ...current,
+                                      [group.group_id]: event.target.checked,
+                                    }))
+                                  }
+                                />{" "}
+                                Mover a cópia candidata para .trash
+                              </label>
+                              <small>Reversível por 30 dias · nada é apagado</small>
+                            </>
+                          )}
                           <button
                             type="button"
                             className="primary-button"
