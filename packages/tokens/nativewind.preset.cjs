@@ -5,14 +5,14 @@ module.exports = {
         bg: '#0F1214',
         surface: '#181C20',
         'surface-raised': '#262C32',
-        border: '#262C32',
-        'border-strong': '#3A434B',
+        border: '#353E47',
+        'border-strong': '#48525C',
         text: '#E8ECEF',
         'text-muted': '#9AA4AD',
         accent: '#3DD6B0',
         'on-accent': '#06231C',
         warning: '#F5B94A',
-        'neutral-badge': '#6B7680'
+        'neutral-badge': '#95A0A9'
       },
       borderRadius: {
         'nav-item': '8px',
