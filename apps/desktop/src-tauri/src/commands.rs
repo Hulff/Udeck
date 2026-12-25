@@ -2700,6 +2700,23 @@ pub async fn suggest_musicbrainz_metadata(
     }
 }
 
+fn compute_suggested_trash_indices(
+    copy_count: usize,
+    verdict: Option<&udeck_core::duplicates::DuplicateVerdict>,
+) -> Vec<usize> {
+    let Some(v) = verdict else {
+        return Vec::new();
+    };
+    if v.actions.is_empty() {
+        return Vec::new();
+    }
+    v.actions
+        .iter()
+        .map(|a| a.target_index)
+        .filter(|idx| *idx < copy_count && *idx != v.keep_index)
+        .collect()
+}
+
 #[tauri::command]
 pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String> {
     let tracks = state.db.list_tracks("", false).map_err(|e| e.to_string())?;
@@ -2737,9 +2754,7 @@ pub fn duplicates_list(state: State<'_, CoreState>) -> Result<Vec<Value>, String
             "possible"
         };
         let rule_winner_index = verdict.as_ref().map(|v| v.keep_index).unwrap_or(0);
-        let suggested_trash_indices: Vec<usize> = (0..copies.len())
-            .filter(|idx| *idx != rule_winner_index)
-            .collect();
+        let suggested_trash_indices = compute_suggested_trash_indices(copies.len(), verdict.as_ref());
         let mapped_copies: Vec<Value> = copies
             .iter()
             .enumerate()
@@ -3262,5 +3277,17 @@ mod tests {
         assert_eq!(compute_post_tag_write_file_size(1_000_000, Some(1_250_000)), 1_250_000);
         assert_eq!(compute_post_tag_write_file_size(1_000_000, Some(0)), 1_000_000);
         assert_eq!(compute_post_tag_write_file_size(1_000_000, None), 1_000_000);
+    }
+
+    #[test]
+    fn f08_duplicates_list_honors_empty_verdict_actions() {
+        let verdict = udeck_core::duplicates::DuplicateVerdict {
+            keep_index: 0,
+            confidence: 0.7,
+            reason: "Mixed live and studio copies; no action.".to_string(),
+            actions: Vec::new(),
+        };
+        assert_eq!(compute_suggested_trash_indices(2, Some(&verdict)), Vec::<usize>::new());
+        assert_eq!(compute_suggested_trash_indices(2, None), Vec::<usize>::new());
     }
 }

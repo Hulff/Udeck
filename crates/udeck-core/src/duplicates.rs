@@ -8,7 +8,7 @@ use crate::error::{CoreError, CoreResult};
 fn codec_tier(codec: &str) -> CoreResult<u8> {
     match codec {
         "flac" | "alac" | "wav" => Ok(0),
-        "opus" | "m4a" | "aac" => Ok(1),
+        "opus" | "m4a" | "aac" | "ogg" => Ok(1),
         "mp3" => Ok(2),
         _ => Err(CoreError::Validation(format!(
             "Unsupported duplicate codec: {codec}"
@@ -21,6 +21,7 @@ fn codec_order(codec: &str) -> u8 {
         "flac" | "opus" | "mp3" => 0,
         "alac" | "m4a" => 1,
         "wav" | "aac" => 2,
+        "ogg" => 3,
         _ => 9,
     }
 }
@@ -234,5 +235,37 @@ mod tests {
         let v = duplicate_verdict(&copies).expect("ok").expect("some");
         assert_eq!(v.keep_index, 0);
         assert!(v.actions.is_empty());
+    }
+
+    #[test]
+    fn f08_ogg_vs_flac_prefers_flac() {
+        let copies = vec![
+            VerdictCopyInput {
+                index: 0,
+                codec: "ogg".into(),
+                kbps: 192.0,
+                src_kbps: None,
+                live: false,
+                tags: true,
+                cover: true,
+                mb: Some(5.0),
+                file_size_bytes: None,
+            },
+            VerdictCopyInput {
+                index: 1,
+                codec: "flac".into(),
+                kbps: 900.0,
+                src_kbps: None,
+                live: false,
+                tags: true,
+                cover: true,
+                mb: Some(25.0),
+                file_size_bytes: None,
+            },
+        ];
+        let v = duplicate_verdict(&copies).expect("ogg must be supported").expect("some");
+        assert_eq!(v.keep_index, 1);
+        assert_eq!(v.actions.len(), 1);
+        assert_eq!(v.actions[0].target_index, 0);
     }
 }
