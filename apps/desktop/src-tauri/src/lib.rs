@@ -57,7 +57,11 @@ pub fn run() {
                 .join("Udeck");
 
             #[cfg(not(target_os = "android"))]
-            let core_state = state::CoreState::bootstrap(data_dir, music_dir)?;
+            let core_state = state::CoreState::bootstrap(
+                data_dir,
+                music_dir,
+                app.path().resource_dir().ok(),
+            )?;
             #[cfg(target_os = "android")]
             let core_state = state::CoreState::bootstrap_android(app.handle().clone(), data_dir, music_dir)?;
 

@@ -68,6 +68,75 @@ impl ScanControl {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BundledBinaries {
+    pub ytdlp: Option<PathBuf>,
+    pub ffmpeg: Option<PathBuf>,
+    pub js_runtime_arg: Option<String>,
+    pub llama_server: Option<PathBuf>,
+}
+
+#[cfg(not(target_os = "android"))]
+fn find_bundled_bin_dir(roots: &[PathBuf]) -> Option<PathBuf> {
+    let platform_subdir = if cfg!(windows) {
+        "win-x64"
+    } else {
+        "linux-x64"
+    };
+    for root in roots {
+        let candidates = [
+            root.join("resources").join("bin").join(platform_subdir),
+            root.join("resources").join("bin"),
+            root.join("bin").join(platform_subdir),
+            root.join("bin"),
+        ];
+        if let Some(found) = candidates.into_iter().find(|p| p.is_dir()) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn resolve_bundled_binaries(
+    resource_dir: Option<&std::path::Path>,
+    exe_dir: Option<&std::path::Path>,
+) -> BundledBinaries {
+    let mut roots = Vec::new();
+    if let Some(dir) = resource_dir {
+        roots.push(dir.to_path_buf());
+    }
+    if let Some(dir) = exe_dir {
+        roots.push(dir.to_path_buf());
+    }
+    let bin_dir = find_bundled_bin_dir(&roots);
+    let ytdlp_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let qjs_name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
+    let llama_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+    BundledBinaries {
+        ytdlp: bin_dir
+            .as_ref()
+            .map(|d| d.join(ytdlp_name))
+            .filter(|p| p.is_file()),
+        ffmpeg: bin_dir
+            .as_ref()
+            .map(|d| d.join(ffmpeg_name))
+            .filter(|p| p.is_file()),
+        js_runtime_arg: bin_dir
+            .as_ref()
+            .map(|d| d.join(qjs_name))
+            .filter(|p| p.is_file())
+            .map(|p| format!("quickjs:{}", p.to_string_lossy())),
+        llama_server: bin_dir
+            .as_ref()
+            .map(|d| d.join(llama_name))
+            .filter(|p| p.is_file()),
+    }
+}
+
 pub struct CoreState {
     pub config: AppConfig,
     pub capabilities: RuntimeCapabilities,
@@ -96,7 +165,11 @@ pub struct CoreState {
 
 impl CoreState {
     #[cfg(not(target_os = "android"))]
-    pub fn bootstrap(data_dir: PathBuf, music_dir: PathBuf) -> Result<Self, String> {
+    pub fn bootstrap(
+        data_dir: PathBuf,
+        music_dir: PathBuf,
+        resource_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let config = AppConfig::new(data_dir, music_dir);
         config.ensure_dirs().map_err(|e| e.to_string())?;
         let db = Arc::new(Database::open(&config.db_path()).map_err(|e| e.to_string())?);
@@ -128,51 +201,19 @@ impl CoreState {
         let player: Arc<dyn Player> = switchable_player.clone();
 
         #[cfg(not(target_os = "android"))]
-        let (bundled_ytdlp, bundled_ffmpeg, js_runtime_arg, bundled_llama_server) = {
+        let bundled = {
             let exe_dir = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-            let platform_subdir = if cfg!(windows) {
-                "win-x64"
-            } else {
-                "linux-x64"
-            };
-            let bin_dir = exe_dir.as_ref().and_then(|d| {
-                let platform_res = d.join("resources").join("bin").join(platform_subdir);
-                if platform_res.is_dir() {
-                    return Some(platform_res);
-                }
-                let res = d.join("resources").join("bin");
-                if res.is_dir() {
-                    Some(res)
-                } else {
-                    let local = d.join("bin");
-                    local.is_dir().then_some(local)
-                }
-            });
-            let ytdlp_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-            let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-            let qjs_name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
-            let llama_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-            let bundled_yt = bin_dir
-                .as_ref()
-                .map(|d| d.join(ytdlp_name))
-                .filter(|p| p.is_file());
-            let bundled_ff = bin_dir
-                .as_ref()
-                .map(|d| d.join(ffmpeg_name))
-                .filter(|p| p.is_file());
-            let qjs_rt = bin_dir
-                .as_ref()
-                .map(|d| d.join(qjs_name))
-                .filter(|p| p.is_file())
-                .map(|p| format!("quickjs:{}", p.to_string_lossy()));
-            let bundled_llama = bin_dir
-                .as_ref()
-                .map(|d| d.join(llama_name))
-                .filter(|p| p.is_file());
-            (bundled_yt, bundled_ff, qjs_rt, bundled_llama)
+            resolve_bundled_binaries(resource_dir.as_deref(), exe_dir.as_deref())
         };
+        #[cfg(not(target_os = "android"))]
+        let (bundled_ytdlp, bundled_ffmpeg, js_runtime_arg, bundled_llama_server) = (
+            bundled.ytdlp,
+            bundled.ffmpeg,
+            bundled.js_runtime_arg,
+            bundled.llama_server,
+        );
 
         #[cfg(not(target_os = "android"))]
         let downloader: Arc<dyn Downloader> = Arc::new(
@@ -283,5 +324,46 @@ impl CoreState {
             cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_bundled_binaries_from_resource_dir_when_exe_dir_is_usr_bin() {
+        let base = std::env::temp_dir().join(format!("udeck_f04_test_{}", uuid::Uuid::new_v4()));
+        let exe_dir = base.join("usr").join("bin");
+        let resource_dir = base.join("usr").join("lib").join("Udeck");
+        let platform_subdir = if cfg!(windows) {
+            "win-x64"
+        } else {
+            "linux-x64"
+        };
+        let bin_dir = resource_dir.join("resources").join("bin").join(platform_subdir);
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+
+        let ytdlp_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+        let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let qjs_name = if cfg!(windows) { "qjs.exe" } else { "qjs" };
+        let llama_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+        for name in [ytdlp_name, ffmpeg_name, qjs_name, llama_name] {
+            std::fs::write(bin_dir.join(name), b"stub").unwrap();
+        }
+
+        let resolved = resolve_bundled_binaries(Some(&resource_dir), Some(&exe_dir));
+
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(resolved.ytdlp, Some(bin_dir.join(ytdlp_name)));
+        assert_eq!(resolved.ffmpeg, Some(bin_dir.join(ffmpeg_name)));
+        assert_eq!(
+            resolved.js_runtime_arg,
+            Some(format!("quickjs:{}", bin_dir.join(qjs_name).to_string_lossy()))
+        );
+        assert_eq!(resolved.llama_server, Some(bin_dir.join(llama_name)));
     }
 }
