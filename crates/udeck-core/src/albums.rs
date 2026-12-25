@@ -2075,10 +2075,25 @@ pub fn build_recording_suggestion_from_json(
                 rel_artist_norm.as_str(),
                 "various artists" | "varios artistas"
             );
-            let is_compilation = is_various
-                || secondary_types
-                    .iter()
-                    .any(|s| s.eq_ignore_ascii_case("compilation"));
+            let is_secondary = is_various
+                || secondary_types.iter().any(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "compilation"
+                            | "live"
+                            | "remix"
+                            | "soundtrack"
+                            | "demo"
+                            | "dj-mix"
+                            | "spokenword"
+                            | "interview"
+                            | "audio drama"
+                            | "audiobook"
+                    )
+                });
+            let status_str = rel.get("status").and_then(Value::as_str).unwrap_or("");
+            let is_non_official = !status_str.is_empty() && !status_str.eq_ignore_ascii_case("official");
+            let is_compilation = is_secondary || is_non_official;
             let is_own_artist = !is_various
                 && ((!rec_artist_norm.is_empty() && rel_artist_norm == rec_artist_norm)
                     || (!track_artist_norm.is_empty() && rel_artist_norm == track_artist_norm));
@@ -2139,6 +2154,7 @@ pub fn build_recording_suggestion_from_json(
         }
     }
 
+    let track_album_norm = normalize_text(&track.album);
     release_options.sort_by(|a, b| {
         let tier = |r: &ReleaseOptionInternal| -> u8 {
             if r.is_own_artist && !r.is_compilation {
@@ -2154,9 +2170,15 @@ pub fn build_recording_suggestion_from_json(
                 5
             }
         };
+        let album_match = |r: &ReleaseOptionInternal| -> u8 {
+            u8::from(!track_album_norm.is_empty() && normalize_text(&r.title) == track_album_norm)
+        };
         tier(a)
             .cmp(&tier(b))
+            .then_with(|| album_match(b).cmp(&album_match(a)))
             .then_with(|| a.year.unwrap_or(9999).cmp(&b.year.unwrap_or(9999)))
+            .then_with(|| a.disc_number.unwrap_or(99).cmp(&b.disc_number.unwrap_or(99)))
+            .then_with(|| a.track_number.unwrap_or(999).cmp(&b.track_number.unwrap_or(999)))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
 
@@ -2913,5 +2935,73 @@ mod tests {
         assert_eq!(analysis.tracks[0].status, AlbumAnalysisTrackStatus::InLibrary);
         assert_eq!(analysis.tracks[1].status, AlbumAnalysisTrackStatus::PossibleDuplicate);
         assert_eq!(analysis.tracks[2].status, AlbumAnalysisTrackStatus::Missing);
+    }
+
+    #[test]
+    fn do_i_wanna_know_prefers_am_studio_track_1_over_live_track_13() {
+        let track = crate::db::TrackRecord {
+            id: "t-diwk".into(),
+            path: "/m/diwk.m4a".into(),
+            title: "Do I Wanna Know?".into(),
+            artist: "Arctic Monkeys".into(),
+            album: "AM".into(),
+            album_artist: "Arctic Monkeys".into(),
+            track_number: Some(13),
+            disc_number: Some(1),
+            year: Some(2013),
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 272,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 1024,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 0,
+        };
+        let before = serde_json::json!({
+            "title": track.title,
+            "artist": track.artist,
+            "albumArtist": track.album_artist,
+            "album": track.album,
+            "year": 2013,
+            "trackNumber": 13,
+            "discNumber": 1,
+            "hasCover": false,
+        });
+        let json = serde_json::json!({
+            "recordings": [{
+                "id": "rec-diwk",
+                "score": 100,
+                "title": "Do I Wanna Know?",
+                "length": 272000,
+                "artist-credit": [{"name": "Arctic Monkeys"}],
+                "releases": [
+                    {
+                        "id": "rel-live",
+                        "title": "Live at the Royal Albert Hall",
+                        "status": "Official",
+                        "date": "2013-01-01",
+                        "artist-credit": [{"name": "Arctic Monkeys"}],
+                        "release-group": {"id": "rg-live", "primary-type": "Album", "secondary-types": ["Live"]},
+                        "media": [{"position": 1, "track": [{"number": "13"}]}]
+                    },
+                    {
+                        "id": "rel-am",
+                        "title": "AM",
+                        "status": "Official",
+                        "date": "2013-09-09",
+                        "artist-credit": [{"name": "Arctic Monkeys"}],
+                        "release-group": {"id": "rg-am", "primary-type": "Album", "secondary-types": []},
+                        "media": [{"position": 1, "track": [{"number": "1"}]}]
+                    }
+                ]
+            }]
+        });
+        let out = build_recording_suggestion_from_json(&json, &track, &before);
+        assert_eq!(out["selectedReleaseId"], "rel-am");
+        assert_eq!(out["patch"]["trackNumber"], 1);
     }
 }
