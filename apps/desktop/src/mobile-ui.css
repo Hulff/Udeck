@@ -437,6 +437,16 @@
     overflow-y: visible;
   }
 
+  .download-job .job-progress {
+    width: 100%;
+    display: block;
+  }
+
+  .download-job-main {
+    width: 100%;
+    min-width: 0;
+  }
+
   .mobile-downloads-page .empty-panel {
     margin: 16px;
     padding: 32px 20px;

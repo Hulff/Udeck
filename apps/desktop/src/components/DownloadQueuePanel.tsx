@@ -108,6 +108,37 @@ function getHumanErrorMessage(job: DownloadJob): string | null {
   return sanitizeDiagnosticLine(raw);
 }
 
+function formatCleanTrackTitle(job: DownloadJob): string {
+  let title = (job.query ?? "").trim();
+  const artist = (job.artist ?? "").trim();
+  if (artist) {
+    const escaped = artist.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const artistPrefix = new RegExp(`^${escaped}\\s+[-–—]\\s+`, "i");
+    title = title.replace(artistPrefix, "");
+  } else {
+    const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (dashMatch) title = dashMatch[2];
+  }
+  title = title
+    .replace(/\s*[\[(](?:official\s*(?:audio|video|music\s*video|lyric\s*video|visualizer)|lyrics?|audio|visualizer|hd|4k)[\])]\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return title || (job.query ?? "").trim();
+}
+
+function getCompletedAlbumKey(job: DownloadJob): string {
+  return (job.album ?? job.batchTitle ?? "").trim() || "Avulsas";
+}
+
+function slugifyAlbumKey(album: string): string {
+  return album
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "avulsas";
+}
+
 function downloadStatusLabel(status: DownloadJob["status"]) {
   const labels: Record<DownloadJob["status"], string> = {
     queued: "Na fila",
@@ -164,6 +195,7 @@ export function DownloadQueuePanel({
 }: DownloadQueuePanelProps) {
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
   const [expandedBatches, setExpandedBatches] = useState<Record<string, boolean>>({});
+  const [expandedCompletedAlbums, setExpandedCompletedAlbums] = useState<Record<string, boolean>>({});
   const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
   if (jobs.length === 0) {
@@ -172,6 +204,31 @@ export function DownloadQueuePanel({
 
   const orderedEntries = groupDownloadEntries(jobs);
   const topLevelCount = orderedEntries.length;
+
+  const activeEntries: GroupedDownloadEntry[] = [];
+  const completedByAlbum = new Map<string, { album: string; jobs: DownloadJob[] }>();
+  for (const entry of orderedEntries) {
+    if (entry.type === "single" && entry.job.status === "done") {
+      const album = getCompletedAlbumKey(entry.job);
+      const key = album.toLowerCase();
+      const existing = completedByAlbum.get(key);
+      if (existing) existing.jobs.push(entry.job);
+      else completedByAlbum.set(key, { album, jobs: [entry.job] });
+      continue;
+    }
+    if (entry.type === "batch" && entry.jobs.every((j) => j.status === "done")) {
+      for (const j of entry.jobs) {
+        const album = getCompletedAlbumKey(j);
+        const key = album.toLowerCase();
+        const existing = completedByAlbum.get(key);
+        if (existing) existing.jobs.push(j);
+        else completedByAlbum.set(key, { album, jobs: [j] });
+      }
+      continue;
+    }
+    activeEntries.push(entry);
+  }
+  const completedAlbumGroups = Array.from(completedByAlbum.entries());
 
   const renderSingleCard = (job: DownloadJob) => {
     const isFailed = job.status === "error" || job.status === "failed";
@@ -191,10 +248,12 @@ export function DownloadQueuePanel({
         ? YOUTUBE_AUTH_FRIENDLY_MESSAGE
         : getHumanErrorMessage(job);
 
+    const cleanTitle = formatCleanTrackTitle(job);
+
     return (
-      <article className="download-job" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
-        <div className="download-job-main">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <article className="download-job w-full min-w-0 flex-col items-stretch" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
+        <div className="download-job-main w-full min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 w-full">
             <div className="w-10 h-10 rounded-[8px] bg-surface-raised border border-border overflow-hidden shrink-0 grid place-items-center text-text-muted">
               <CoverImage
                 src={job.coverRef}
@@ -203,9 +262,9 @@ export function DownloadQueuePanel({
                 fallback={<Music2 size={16} aria-hidden="true" />}
               />
             </div>
-            <div className="min-w-0 flex-1 grid gap-1">
+            <div className="min-w-0 flex-1 grid gap-1 w-full">
               <div className="download-job-title">
-                <strong>{job.query}</strong>
+                <strong title={job.query}>{cleanTitle}</strong>
                 <div className="download-job-badges">
                   <span className={`job-status ${job.status}`}>{downloadStatusLabel(stageKey)}</span>
                   <span className="job-format-progress">
@@ -215,17 +274,17 @@ export function DownloadQueuePanel({
                   </span>
                 </div>
               </div>
-              <div
-                className={`job-progress ${isIndeterminate ? "indeterminate" : ""}`}
-                role="progressbar"
-                aria-label={`Progresso de ${job.query}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={isIndeterminate ? undefined : pct}
-              >
-                <span style={isIndeterminate ? undefined : { width: `${pct}%` }} />
-              </div>
             </div>
+          </div>
+          <div
+            className={`job-progress w-full ${isIndeterminate ? "indeterminate" : ""}`}
+            role="progressbar"
+            aria-label={`Progresso de ${cleanTitle}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={isIndeterminate ? undefined : pct}
+          >
+            <span style={isIndeterminate ? undefined : { width: `${pct}%` }} />
           </div>
           {isNeedsReview && (
             <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
@@ -376,7 +435,7 @@ export function DownloadQueuePanel({
         </div>
       </header>
       <div className="download-list">
-        {orderedEntries.map((entry) => {
+        {activeEntries.map((entry) => {
           if (entry.type === "single") return renderSingleCard(entry.job);
           const { batchId, jobs: batchJobs } = entry;
           const derived = deriveDownloadBatch(batchId, batchJobs);
@@ -418,7 +477,7 @@ export function DownloadQueuePanel({
                     {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                   </button>
                 </div>
-                <div className="job-progress my-0" role="progressbar" aria-label={`Progresso de ${title}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={avgPct}>
+                <div className="job-progress w-full my-0" role="progressbar" aria-label={`Progresso de ${title}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={avgPct}>
                   <span style={{ width: `${avgPct}%` }} />
                 </div>
                 {activeCount > 0 && (
@@ -442,6 +501,50 @@ export function DownloadQueuePanel({
             </article>
           );
         })}
+        {completedAlbumGroups.length > 0 && (
+          <div className="grid gap-1.5 pt-1" data-testid="completed-downloads-section">
+            <span className="text-[11px] font-medium text-text-muted px-0.5">Concluídos</span>
+            {completedAlbumGroups.map(([albumKey, group]) => {
+              const isOpen = Boolean(expandedCompletedAlbums[albumKey]);
+              const slug = slugifyAlbumKey(group.album);
+              return (
+                <article
+                  key={`done-album-${albumKey}`}
+                  data-testid={`completed-album-group-${slug}`}
+                  className="rounded-[10px] border border-border-strong bg-surface px-3 py-2 grid gap-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setExpandedCompletedAlbums((c) => ({ ...c, [albumKey]: !isOpen }))}
+                    className="flex min-h-[36px] w-full items-center justify-between gap-2 text-left bg-transparent border-0 p-0 text-text cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 flex items-center gap-2">
+                      <span className="truncate text-[13px] font-semibold">{group.album}</span>
+                      <span className="shrink-0 text-[11px] text-text-muted tabular-nums">
+                        {group.jobs.length} {group.jobs.length === 1 ? "faixa" : "faixas"}
+                      </span>
+                    </div>
+                    {isOpen ? <ChevronDown size={15} className="shrink-0 text-text-muted" /> : <ChevronRight size={15} className="shrink-0 text-text-muted" />}
+                  </button>
+                  {isOpen && (
+                    <ul className="m-0 list-none border-t border-border pt-1.5 grid gap-1 p-0">
+                      {group.jobs.map((job) => (
+                        <li
+                          key={job.job_id}
+                          className="flex items-center justify-between gap-2 text-[12px] text-text min-w-0"
+                        >
+                          <span className="truncate">{formatCleanTrackTitle(job)}</span>
+                          <span className="shrink-0 text-[11px] text-accent">Concluído</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
     </section>
   );
