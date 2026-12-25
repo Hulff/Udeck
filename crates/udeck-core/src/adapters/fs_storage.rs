@@ -113,7 +113,14 @@ impl Storage for FsStorage {
     }
 
     async fn restore_from_trash(&self, trashed_path: &str, original_path: &str) -> CoreResult<()> {
-        Self::move_with_fallback(Path::new(trashed_path), Path::new(original_path))
+        let dst = Path::new(original_path);
+        if dst.symlink_metadata().is_ok() {
+            return Err(CoreError::Storage(format!(
+                "Cannot restore from trash: destination already exists at {}",
+                dst.display()
+            )));
+        }
+        Self::move_with_fallback(Path::new(trashed_path), dst)
     }
 
     async fn ensure_mpdignore(&self, trash_dir: &str) -> CoreResult<()> {
