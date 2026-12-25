@@ -1,7 +1,12 @@
 :root {
   --mobile-header-h: 56px;
   --mobile-nav-h: 64px;
-  --mobile-bottom-offset: calc(var(--mobile-nav-h) + env(safe-area-inset-bottom) + 20px);
+  --floating-player-clearance: 0px;
+  --mobile-bottom-offset: calc(var(--mobile-nav-h) + env(safe-area-inset-bottom) + 20px + var(--floating-player-clearance, 0px));
+}
+
+.has-floating-player {
+  --floating-player-clearance: 68px;
 }
 
 @keyframes mobile-vinyl-rotate {
@@ -382,7 +387,7 @@
 
   [data-vaul-drawer][data-vaul-drawer-direction="bottom"] {
     background: var(--color-surface);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: calc(env(safe-area-inset-bottom) + var(--floating-player-clearance, 0px));
   }
 
   .app-ambient-backdrop,
@@ -451,6 +456,7 @@
   .conversation {
     width: 100%;
     padding: 12px;
+    padding-bottom: calc(16px + var(--floating-player-clearance, 0px));
     align-items: flex-start;
   }
 

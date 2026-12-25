@@ -187,6 +187,19 @@ export const PlayerPod = memo(function PlayerPod({
     setPos((prev) => clampPos(prev.x, prev.y));
   }, [layoutKey]);
 
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (hasOpenOverlay) {
+      root.classList.remove("has-floating-player");
+      return;
+    }
+    root.classList.add("has-floating-player");
+    return () => {
+      root.classList.remove("has-floating-player");
+    };
+  }, [hasOpenOverlay]);
+
   const handlePointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (e.button !== 0 && e.pointerType === "mouse") return;
