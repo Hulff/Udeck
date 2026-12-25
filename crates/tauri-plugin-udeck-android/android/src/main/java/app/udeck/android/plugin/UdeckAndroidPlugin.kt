@@ -55,6 +55,13 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("${err.javaClass.simpleName}: $detail\n${traceLines.joinToString("\nCaused by: ")}")
     }
 
+    override fun load(webView: android.webkit.WebView) {
+        super.load(webView)
+        thread {
+            runCatching { saf.recoverPendingWrites() }
+        }
+    }
+
     @Command
     fun safPickFolder(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {

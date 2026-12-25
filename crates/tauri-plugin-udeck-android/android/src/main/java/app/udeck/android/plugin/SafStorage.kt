@@ -10,6 +10,224 @@ import android.util.Base64
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+internal interface SafWriteBackend {
+    fun openInput(uriString: String): InputStream?
+    fun openWriteOutput(uriString: String): Pair<FileOutputStream, AutoCloseable>
+}
+
+internal object SafAtomicWriter {
+    private const val BUFFER_BYTES = 64 * 1024
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(BUFFER_BYTES)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeStreamWithTruncateAndSync(
+        src: InputStream,
+        dst: FileOutputStream,
+        expectedSize: Long?,
+    ): Long {
+        val buf = ByteArray(BUFFER_BYTES)
+        var written = 0L
+        val channel = dst.channel
+        channel.position(0L)
+        while (true) {
+            val n = src.read(buf)
+            if (n <= 0) break
+            dst.write(buf, 0, n)
+            written += n
+        }
+        dst.flush()
+        channel.truncate(written)
+        dst.fd.sync()
+        if (expectedSize != null && written != expectedSize) {
+            error("Short SAF write: expected $expectedSize bytes, wrote $written")
+        }
+        val finalSize = channel.size()
+        if (finalSize != written) {
+            error("SAF truncate mismatch: expected size $written bytes, got $finalSize")
+        }
+        return written
+    }
+
+    private fun writeJournalAtomically(
+        journalFile: File,
+        uriString: String,
+        backupFile: File,
+        originalSize: Long,
+        originalSha256: String,
+    ) {
+        val tmpJournal = File(journalFile.parentFile, "${journalFile.name}.tmp")
+        val content = buildString {
+            append("uri=").append(uriString).append('\n')
+            append("backup=").append(backupFile.name).append('\n')
+            append("size=").append(originalSize).append('\n')
+            append("sha256=").append(originalSha256).append('\n')
+        }.toByteArray(Charsets.UTF_8)
+        FileOutputStream(tmpJournal).use { out ->
+            out.write(content)
+            out.flush()
+            out.fd.sync()
+        }
+        if (!tmpJournal.renameTo(journalFile)) {
+            tmpJournal.copyTo(journalFile, overwrite = true)
+            runCatching { tmpJournal.delete() }
+        }
+    }
+
+    private fun restoreFromBackup(
+        backend: SafWriteBackend,
+        uriString: String,
+        backupFile: File,
+        expectedSize: Long,
+        expectedSha256: String,
+    ) {
+        if (!backupFile.exists() || backupFile.length() != expectedSize) {
+            error("Durable backup missing or wrong size for $uriString")
+        }
+        val actualSha = sha256Hex(backupFile)
+        if (!actualSha.equals(expectedSha256, ignoreCase = true)) {
+            error("Durable backup SHA-256 mismatch for $uriString")
+        }
+        val (restoreOut, closeable) = backend.openWriteOutput(uriString)
+        closeable.use {
+            restoreOut.use { dst ->
+                FileInputStream(backupFile).use { src ->
+                    writeStreamWithTruncateAndSync(src, dst, expectedSize)
+                }
+            }
+        }
+    }
+
+    fun writeFileWithBackup(
+        backend: SafWriteBackend,
+        pendingDir: File,
+        uriString: String,
+        srcFile: File,
+        simulateCrashBeforeFinish: (() -> Unit)? = null,
+    ): Long {
+        if (!srcFile.exists() || !srcFile.isFile) {
+            error("Source staging file does not exist: ${srcFile.absolutePath}")
+        }
+        val expectedSize = srcFile.length()
+        if (expectedSize <= 0L) {
+            error("Source staging file is empty: ${srcFile.absolutePath}")
+        }
+        pendingDir.mkdirs()
+
+        val txId = UUID.randomUUID().toString()
+        val backupFile = File(pendingDir, "$txId.bak")
+        val journalFile = File(pendingDir, "$txId.pending")
+        var hasJournal = false
+        var originalSize = 0L
+        var originalSha256 = ""
+
+        val existingInput = backend.openInput(uriString)
+        if (existingInput != null) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(BUFFER_BYTES)
+            existingInput.use { src ->
+                FileOutputStream(backupFile).use { bak ->
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n <= 0) break
+                        bak.write(buf, 0, n)
+                        digest.update(buf, 0, n)
+                        originalSize += n
+                    }
+                    bak.flush()
+                    bak.fd.sync()
+                }
+            }
+            if (originalSize > 0L) {
+                originalSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                writeJournalAtomically(journalFile, uriString, backupFile, originalSize, originalSha256)
+                hasJournal = true
+            } else {
+                runCatching { backupFile.delete() }
+            }
+        }
+
+        try {
+            val (out, closeable) = backend.openWriteOutput(uriString)
+            val writtenBytes = closeable.use {
+                out.use { dst ->
+                    FileInputStream(srcFile).use { src ->
+                        val result = writeStreamWithTruncateAndSync(src, dst, expectedSize)
+                        simulateCrashBeforeFinish?.invoke()
+                        result
+                    }
+                }
+            }
+            if (hasJournal) {
+                runCatching { journalFile.delete() }
+                runCatching { backupFile.delete() }
+            }
+            return writtenBytes
+        } catch (writeErr: Exception) {
+            if (hasJournal) {
+                val restoreRes = runCatching {
+                    restoreFromBackup(backend, uriString, backupFile, originalSize, originalSha256)
+                }
+                if (restoreRes.isSuccess) {
+                    runCatching { journalFile.delete() }
+                    runCatching { backupFile.delete() }
+                }
+            }
+            throw writeErr
+        }
+    }
+
+    fun recoverPendingWrites(backend: SafWriteBackend, pendingDir: File): Int {
+        if (!pendingDir.exists() || !pendingDir.isDirectory) return 0
+        val journals = pendingDir.listFiles { file -> file.isFile && file.name.endsWith(".pending") }
+            ?: return 0
+        var recovered = 0
+        for (journal in journals) {
+            val fields = runCatching {
+                journal.readLines(Charsets.UTF_8)
+                    .mapNotNull { line ->
+                        val idx = line.indexOf('=')
+                        if (idx <= 0) null else line.substring(0, idx) to line.substring(idx + 1)
+                    }
+                    .toMap()
+            }.getOrNull() ?: continue
+
+            val uriString = fields["uri"] ?: continue
+            val backupName = fields["backup"] ?: continue
+            val originalSize = fields["size"]?.toLongOrNull() ?: continue
+            val originalSha256 = fields["sha256"] ?: continue
+            if (backupName.contains('/') || backupName.contains('\\') || backupName.contains("..")) {
+                continue
+            }
+            val backupFile = File(pendingDir, backupName)
+            val res = runCatching {
+                restoreFromBackup(backend, uriString, backupFile, originalSize, originalSha256)
+            }
+            if (res.isSuccess) {
+                runCatching { journal.delete() }
+                runCatching { backupFile.delete() }
+                recovered++
+            }
+        }
+        return recovered
+    }
+}
 
 data class SafAudioEntry(
     val path: String,
@@ -178,77 +396,36 @@ class SafStorage(private val context: Context) {
         }
     }
 
-    fun writeFileToUri(fileUriString: String, srcPath: String): Long {
-        val srcFile = File(srcPath)
-        if (!srcFile.exists() || !srcFile.isFile) {
-            error("Source staging file does not exist: $srcPath")
-        }
-        val expectedSize = srcFile.length()
-        if (expectedSize <= 0L) {
-            error("Source staging file is empty: $srcPath")
-        }
-        val uri = Uri.parse(fileUriString)
-        val buffer = ByteArray(64 * 1024)
-        val backupFile = File.createTempFile("udeck_saf_bak_", ".tmp", context.cacheDir)
-        var hasBackup = false
-        try {
-            // Backup current SAF content before opening destination for write
-            val existingInput = context.contentResolver.openInputStream(uri)
-            if (existingInput != null) {
-                existingInput.use { src ->
-                    backupFile.outputStream().use { bak ->
-                        var bakBytes = 0L
-                        while (true) {
-                            val read = src.read(buffer)
-                            if (read <= 0) break
-                            bak.write(buffer, 0, read)
-                            bakBytes += read
-                        }
-                        bak.flush()
-                        hasBackup = bakBytes > 0L
-                    }
-                }
-            }
+    private val pendingWriteDir by lazy { File(context.noBackupFilesDir, "udeck_saf_pending") }
 
-            try {
-                val out = context.contentResolver.openOutputStream(uri, "w")
-                    ?: error("Unable to open SAF output stream for $fileUriString")
-                var writtenBytes = 0L
-                out.use { dst ->
-                    srcFile.inputStream().use { src ->
-                        while (true) {
-                            val read = src.read(buffer)
-                            if (read <= 0) break
-                            dst.write(buffer, 0, read)
-                            writtenBytes += read
-                        }
-                        dst.flush()
-                    }
-                }
-                if (writtenBytes != expectedSize) {
-                    error("Short SAF write: expected $expectedSize bytes, wrote $writtenBytes")
-                }
-                return writtenBytes
-            } catch (writeErr: Exception) {
-                if (hasBackup) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri, "w")?.use { restoreOut ->
-                            backupFile.inputStream().use { bakIn ->
-                                while (true) {
-                                    val read = bakIn.read(buffer)
-                                    if (read <= 0) break
-                                    restoreOut.write(buffer, 0, read)
-                                }
-                                restoreOut.flush()
-                            }
-                        }
-                    }
-                }
-                throw writeErr
-            }
-        } finally {
-            runCatching { backupFile.delete() }
+    private val safWriteBackend = object : SafWriteBackend {
+        override fun openInput(uriString: String): InputStream? =
+            context.contentResolver.openInputStream(Uri.parse(uriString))
+
+        override fun openWriteOutput(uriString: String): Pair<FileOutputStream, AutoCloseable> {
+            val uri = Uri.parse(uriString)
+            val pfd = context.contentResolver.openFileDescriptor(uri, "w")
+                ?: error("Unable to open SAF file descriptor for $uriString")
+            return FileOutputStream(pfd.fileDescriptor) to pfd
         }
+    }
+
+    fun recoverPendingWrites(): Int {
+        val count = SafAtomicWriter.recoverPendingWrites(safWriteBackend, pendingWriteDir)
+        if (count > 0) {
+            UdeckDebugLog.w(context, "saf.recover restored=$count")
+        }
+        return count
+    }
+
+    fun writeFileToUri(fileUriString: String, srcPath: String): Long {
+        recoverPendingWrites()
+        return SafAtomicWriter.writeFileWithBackup(
+            backend = safWriteBackend,
+            pendingDir = pendingWriteDir,
+            uriString = fileUriString,
+            srcFile = File(srcPath),
+        )
     }
 
     fun stageToTempForLofty(fileUriString: String): File {

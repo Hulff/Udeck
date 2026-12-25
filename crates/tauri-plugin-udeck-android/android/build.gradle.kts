@@ -31,4 +31,5 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
 }
