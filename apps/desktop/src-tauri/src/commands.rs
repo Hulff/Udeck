@@ -2417,6 +2417,7 @@ pub struct ConfirmAlbumInput {
     pub audio_format: Option<DownloadFormat>,
     pub chat_id: Option<String>,
     pub candidate_overrides: Option<std::collections::HashMap<usize, String>>,
+    pub embed_cover: Option<bool>,
 }
 
 #[tauri::command]
@@ -2444,6 +2445,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
     let format = input.audio_format.unwrap_or_else(|| serde_json::from_value(payload["audio_format"].clone()).unwrap_or(DownloadFormat::M4a));
     let format_name = match format { DownloadFormat::M4a => "m4a", DownloadFormat::Opus => "opus", DownloadFormat::Mp3 => "mp3" };
     let overrides = input.candidate_overrides.unwrap_or_default();
+    let embed_cover = input.embed_cover.unwrap_or(true);
 
     let mut jobs = Vec::new();
     let mut pending_downloads = Vec::new();
@@ -2472,7 +2474,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
         job.musicbrainz_release_id = payload["release_id"].as_str().map(str::to_string);
         job.musicbrainz_recording_id = track["recording_id"].as_str().map(str::to_string);
         job.musicbrainz_duration_ms = track["duration_ms"].as_i64();
-        job.musicbrainz_duration_match = Some(track["chosen"]["duration_sec"].as_i64().zip(track["duration_ms"].as_i64().map(|ms| ms / 1000)).is_some_and(|(a,b)| (a-b).abs() <= 3));
+        job.musicbrainz_duration_match = Some(embed_cover && track["chosen"]["duration_sec"].as_i64().zip(track["duration_ms"].as_i64().map(|ms| ms / 1000)).is_some_and(|(a,b)| (a-b).abs() <= 15));
         state.db.save_job(&job).map_err(|e| e.to_string())?;
         jobs.push(job);
         pending_downloads.push((job_id, query, candidate_id.to_string(), title, track_artist, pos));

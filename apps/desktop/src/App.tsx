@@ -2531,7 +2531,7 @@ export function App({
         editions: tracksRes.editions,
         inferredSlots: opts?.inferredSlots ?? [],
         proposalSource: opts?.proposalSource,
-        selectedPositions: planRes.tracks.filter((t) => t.selected !== false).map((t) => t.position),
+        selectedPositions: planRes.tracks.filter((t) => !t.in_library && t.selected !== false).map((t) => t.position),
         manualPositions: {},
       });
     } catch (error) {
@@ -2655,7 +2655,7 @@ export function App({
         editions: [],
         inferredSlots,
         proposalSource,
-        selectedPositions: planRes.tracks.filter((t) => t.selected !== false).map((t) => t.position),
+        selectedPositions: planRes.tracks.filter((t) => !t.in_library && t.selected !== false).map((t) => t.position),
         manualPositions: {},
         artistInfo: latest.artist,
         latestKind: latest.kind,
@@ -3823,6 +3823,7 @@ export function App({
           currentPlan.candidateOverrides && Object.keys(currentPlan.candidateOverrides).length > 0
             ? currentPlan.candidateOverrides
             : undefined,
+        embed_cover: currentPlan.embedCover ?? true,
         audio_format: preferredFormat,
         chat_id: activeChatIdRef.current,
       });
@@ -7889,6 +7890,20 @@ export function App({
                 requestId: albumPlan.requestId ?? "",
               });
             }
+          }}
+          onPickSource={(position, sourceId) => {
+            setAlbumPlan((current) => {
+              if (!current) return null;
+              return {
+                ...current,
+                candidateOverrides: { ...(current.candidateOverrides ?? {}), [position]: sourceId },
+                selectedPositions: [...new Set([...current.selectedPositions, position])].sort((a, b) => a - b),
+                manualPositions: { ...current.manualPositions, [position]: true },
+              };
+            });
+          }}
+          onToggleEmbedCover={(embed) => {
+            setAlbumPlan((current) => (current ? { ...current, embedCover: embed } : null));
           }}
           onToggleTrack={(position, checked) => {
             setAlbumPlan((current) => {
