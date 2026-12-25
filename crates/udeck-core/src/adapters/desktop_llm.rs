@@ -17,6 +17,10 @@ use crate::ports::{LlmEngine, LlmStatus};
 pub const DEFAULT_MODEL_FILENAME: &str = "udeck-qwen3-0.6b-q8_0.gguf";
 pub const DEFAULT_MODEL_URL: &str =
     "https://www.kaggle.com/api/v1/datasets/download/hulff96dev/udeck-model-v4/udeck-qwen3-0.6b-q8_0.gguf";
+/// Pinned SHA-256 of `udeck-qwen3-0.6b-q8_0.gguf` (639,446,880 bytes; MD5 `60689ed15d94ffc43329f6c040c8efa7`
+/// matching the Kaggle dataset `etag` / `x-goog-hash: md5=YGie0V2U/8QzKfbAQMjvpw==` header).
+pub const DEFAULT_MODEL_SHA256: &str =
+    "cc1bc5791c35b6744fad6939f043be25dc80925ee630e356e93d8adbf5c2af95";
 const TARGET_CTX: u32 = 1024;
 const RAM_GUARD_MULTIPLIER: f64 = 1.6;
 
@@ -255,7 +259,7 @@ pub struct DesktopLlamaEngine {
     llm_url: String,
     model_path: PathBuf,
     server_bin: Option<PathBuf>,
-    expected_model_sha256: Option<String>,
+    expected_model_sha256: String,
     min_ram_mb: u64,
     http: Client,
     state: Mutex<LlmRuntimeState>,
@@ -273,7 +277,9 @@ impl DesktopLlamaEngine {
             server_bin: None,
             expected_model_sha256: std::env::var("UDECK_MODEL_SHA256")
                 .ok()
-                .filter(|v| !v.trim().is_empty()),
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| DEFAULT_MODEL_SHA256.to_string()),
             min_ram_mb: 1200,
             http,
             state: Mutex::new(LlmRuntimeState {
@@ -293,8 +299,15 @@ impl DesktopLlamaEngine {
     }
 
     pub fn with_expected_model_sha256(mut self, sha256: Option<String>) -> Self {
-        self.expected_model_sha256 = sha256.filter(|v| !v.trim().is_empty());
+        self.expected_model_sha256 = sha256
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_MODEL_SHA256.to_string());
         self
+    }
+
+    pub fn expected_model_sha256(&self) -> &str {
+        &self.expected_model_sha256
     }
 
     pub fn has_enough_ram(&self) -> bool {
@@ -501,10 +514,6 @@ impl DesktopLlamaEngine {
             return Ok(false);
         }
 
-        if let Some(ref expected_sha256) = self.expected_model_sha256 {
-            verify_downloaded_file_sha256(&part_path, expected_sha256)?;
-        }
-
         let mut magic = [0u8; 4];
         {
             let mut f = File::open(&part_path)
@@ -530,6 +539,13 @@ impl DesktopLlamaEngine {
                     return Err("No .gguf file found inside downloaded archive".to_string());
                 }
             };
+            if let Err(err) =
+                verify_downloaded_file_sha256(&extracted_gguf, &self.expected_model_sha256)
+            {
+                let _ = std::fs::remove_dir_all(&extract_dir);
+                let _ = std::fs::remove_file(&part_path);
+                return Err(err);
+            }
             let _ = std::fs::remove_file(&self.model_path);
             if std::fs::rename(&extracted_gguf, &self.model_path).is_err() {
                 std::fs::copy(&extracted_gguf, &self.model_path)
@@ -538,6 +554,7 @@ impl DesktopLlamaEngine {
             let _ = std::fs::remove_dir_all(&extract_dir);
             let _ = std::fs::remove_file(&part_path);
         } else if &magic == b"GGUF" {
+            verify_downloaded_file_sha256(&part_path, &self.expected_model_sha256)?;
             let _ = std::fs::remove_file(&self.model_path);
             if std::fs::rename(&part_path, &self.model_path).is_err() {
                 std::fs::copy(&part_path, &self.model_path)
@@ -780,6 +797,25 @@ mod tests {
         assert_eq!(actual_match.unwrap(), true);
         let mismatch = verify_file_sha256(&path, &"0".repeat(64));
         assert_eq!(mismatch.unwrap(), false);
+    }
+
+    #[test]
+    fn default_model_sha256_is_always_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = DesktopLlamaEngine::new(
+            "http://127.0.0.1:8080".to_string(),
+            dir.path().join("model.gguf"),
+            false,
+        )
+        .unwrap()
+        .with_expected_model_sha256(None);
+        assert_eq!(engine.expected_model_sha256(), DEFAULT_MODEL_SHA256);
+
+        let fake = dir.path().join("model.gguf.part");
+        std::fs::write(&fake, b"GGUFcorrupted").unwrap();
+        let err = verify_downloaded_file_sha256(&fake, engine.expected_model_sha256());
+        assert!(err.is_err());
+        assert!(!fake.exists());
     }
 
     #[test]
