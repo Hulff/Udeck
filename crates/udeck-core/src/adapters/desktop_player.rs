@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rodio::buffer::SamplesBuffer;
+use rodio::Source;
 use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -43,6 +44,10 @@ struct SafeOpusDecoder {
     raw: *mut OpusDecoderOpaque,
     channels: usize,
 }
+
+// SAFETY: `OpusDecoderOpaque` is owned exclusively by `SafeOpusDecoder` and
+// never aliased or accessed concurrently across threads.
+unsafe impl Send for SafeOpusDecoder {}
 
 impl SafeOpusDecoder {
     fn new(sample_rate: i32, channels: usize) -> CoreResult<Self> {
@@ -100,108 +105,233 @@ impl DecodedAudio {
     }
 }
 
-/// Decode `.opus` (via libopus) or `.m4a`/`.mp3`/`.flac`/`.wav` (via symphonia) starting from `seek_to`.
-pub fn decode_audio_file(path: &Path, seek_to: Option<Duration>) -> CoreResult<DecodedAudio> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+enum AudioDecoder {
+    Opus(SafeOpusDecoder),
+    Symphonia(Box<dyn Decoder>),
+}
 
-    let mut hint = Hint::new();
-    if !ext.is_empty() {
-        hint.with_extension(&ext);
+/// Incremental `rodio::Source` backed by Symphonia's `FormatReader` + decoder
+/// (or libopus for Opus streams). Only decodes one packet at a time into RAM
+/// and uses native `FormatReader::seek` instead of buffering the whole track.
+pub struct StreamingAudioSource {
+    format: Box<dyn FormatReader>,
+    track_id: u32,
+    decoder: AudioDecoder,
+    sample_rate: u32,
+    channels: u16,
+    current_frame: Vec<f32>,
+    cursor: usize,
+    total_duration: Option<Duration>,
+    finished: bool,
+}
+
+impl StreamingAudioSource {
+    pub fn open(path: &Path, seek_to: Option<Duration>) -> CoreResult<Self> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let file = File::open(path)?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+        let mut hint = Hint::new();
+        if !ext.is_empty() {
+            hint.with_extension(&ext);
+        }
+
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                mss,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| CoreError::Playback(format!("Failed to probe audio: {e}")))?;
+
+        let mut format = probed.format;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .ok_or_else(|| CoreError::Playback("No audio track found".into()))?
+            .clone();
+
+        let track_id = track.id;
+        let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
+        let is_opus = track.codec_params.codec == CODEC_TYPE_OPUS || ext == "opus";
+        let sample_rate = if is_opus {
+            48_000
+        } else {
+            track.codec_params.sample_rate.unwrap_or(48_000)
+        };
+        let total_duration = match (track.codec_params.n_frames, track.codec_params.time_base) {
+            (Some(frames), Some(tb)) => {
+                let t = tb.calc_time(frames);
+                Some(Duration::new(t.seconds, (t.frac * 1_000_000_000.0) as u32))
+            }
+            _ => None,
+        };
+
+        if let Some(pos) = seek_to {
+            let _ = format.seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::from(pos),
+                    track_id: Some(track_id),
+                },
+            );
+        }
+
+        let decoder = if is_opus {
+            AudioDecoder::Opus(SafeOpusDecoder::new(48_000, channels)?)
+        } else {
+            let dec = symphonia::default::get_codecs()
+                .make(&track.codec_params, &DecoderOptions::default())
+                .map_err(|e| CoreError::Playback(format!("Decoder init failed: {e}")))?;
+            AudioDecoder::Symphonia(dec)
+        };
+
+        Ok(Self {
+            format,
+            track_id,
+            decoder,
+            sample_rate,
+            channels: channels as u16,
+            current_frame: Vec::new(),
+            cursor: 0,
+            total_duration,
+            finished: false,
+        })
     }
 
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|e| CoreError::Playback(format!("Failed to probe audio: {e}")))?;
-
-    let mut format = probed.format;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or_else(|| CoreError::Playback("No audio track found".into()))?
-        .clone();
-
-    let track_id = track.id;
-    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
-    let sample_rate = track.codec_params.sample_rate.unwrap_or(48_000);
-
-    if let Some(pos) = seek_to {
-        let _ = format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time: Time::from(pos),
-                track_id: Some(track_id),
-            },
-        );
+    pub fn seek(&mut self, pos: Duration) -> CoreResult<()> {
+        self.format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::from(pos),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|e| CoreError::Playback(format!("Seek failed: {e}")))?;
+        if let AudioDecoder::Symphonia(ref mut dec) = self.decoder {
+            dec.reset();
+        }
+        self.current_frame.clear();
+        self.cursor = 0;
+        self.finished = false;
+        Ok(())
     }
 
-    let mut samples = Vec::new();
-    if track.codec_params.codec == CODEC_TYPE_OPUS || ext == "opus" {
-        let mut decoder = SafeOpusDecoder::new(48_000, channels)?;
+    #[cfg(test)]
+    fn buffer_len(&self) -> usize {
+        self.current_frame.len()
+    }
+
+    fn decode_next_packet(&mut self) -> bool {
         loop {
-            match format.next_packet() {
+            match self.format.next_packet() {
                 Ok(packet) => {
-                    if packet.track_id() == track_id {
-                        samples.extend(decoder.decode_packet(packet.buf())?);
+                    if packet.track_id() != self.track_id {
+                        continue;
+                    }
+                    match &mut self.decoder {
+                        AudioDecoder::Opus(dec) => match dec.decode_packet(packet.buf()) {
+                            Ok(pcm) => {
+                                if !pcm.is_empty() {
+                                    self.current_frame = pcm;
+                                    self.cursor = 0;
+                                    return true;
+                                }
+                            }
+                            Err(_) => {
+                                self.finished = true;
+                                return false;
+                            }
+                        },
+                        AudioDecoder::Symphonia(dec) => {
+                            if let Ok(decoded) = dec.decode(&packet) {
+                                let mut buf = SampleBuffer::<f32>::new(
+                                    decoded.capacity() as u64,
+                                    *decoded.spec(),
+                                );
+                                buf.copy_interleaved_ref(decoded);
+                                let samples = buf.samples();
+                                if !samples.is_empty() {
+                                    self.current_frame.clear();
+                                    self.current_frame.extend_from_slice(samples);
+                                    self.cursor = 0;
+                                    return true;
+                                }
+                            }
+                        }
                     }
                 }
                 Err(SymphoniaError::IoError(err))
                     if err.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    break;
+                    self.finished = true;
+                    return false;
                 }
-                Err(SymphoniaError::ResetRequired) => continue,
-                Err(err) => return Err(CoreError::Playback(format!("Opus read error: {err}"))),
-            }
-        }
-        return Ok(DecodedAudio {
-            sample_rate: 48_000,
-            channels: channels as u16,
-            samples,
-        });
-    }
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| CoreError::Playback(format!("Decoder init failed: {e}")))?;
-
-    loop {
-        match format.next_packet() {
-            Ok(packet) => {
-                if packet.track_id() != track_id {
+                Err(SymphoniaError::ResetRequired) => {
+                    if let AudioDecoder::Symphonia(ref mut dec) = self.decoder {
+                        dec.reset();
+                    }
                     continue;
                 }
-                if let Ok(decoded) = decoder.decode(&packet) {
-                    let mut buf =
-                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-                    buf.copy_interleaved_ref(decoded);
-                    samples.extend_from_slice(buf.samples());
+                Err(_) => {
+                    self.finished = true;
+                    return false;
                 }
             }
-            Err(SymphoniaError::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(SymphoniaError::ResetRequired) => continue,
-            Err(err) => return Err(CoreError::Playback(format!("Audio read error: {err}"))),
         }
     }
+}
 
+impl Iterator for StreamingAudioSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        while self.cursor >= self.current_frame.len() {
+            if self.finished || !self.decode_next_packet() {
+                return None;
+            }
+        }
+        let sample = self.current_frame[self.cursor];
+        self.cursor += 1;
+        Some(sample)
+    }
+}
+
+impl Source for StreamingAudioSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        let remaining = self.current_frame.len().saturating_sub(self.cursor);
+        (remaining > 0).then_some(remaining)
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.total_duration
+    }
+}
+
+/// Decode `.opus` (via libopus) or `.m4a`/`.mp3`/`.flac`/`.wav` (via symphonia) starting from `seek_to`.
+pub fn decode_audio_file(path: &Path, seek_to: Option<Duration>) -> CoreResult<DecodedAudio> {
+    let source = StreamingAudioSource::open(path, seek_to)?;
+    let sample_rate = source.sample_rate();
+    let channels = source.channels();
+    let samples: Vec<f32> = source.collect();
     Ok(DecodedAudio {
         sample_rate,
-        channels: channels as u16,
+        channels,
         samples,
     })
 }
@@ -250,10 +380,10 @@ fn spawn_audio_thread(
                             let Some((_, ref handle)) = stream else {
                                 continue;
                             };
-                            if let Ok(decoded) = decode_audio_file(&path, seek_to) {
+                            if let Ok(source) = StreamingAudioSource::open(&path, seek_to) {
                                 if let Ok(new_sink) = rodio::Sink::try_new(handle) {
                                     new_sink.set_volume(volume.clamp(0.0, 1.0));
-                                    new_sink.append(decoded.into_rodio_source());
+                                    new_sink.append(source);
                                     if start_paused {
                                         new_sink.pause();
                                     } else {
@@ -336,10 +466,10 @@ fn spawn_audio_thread(
                         sink = None;
                         if let Some((path, volume)) = next_play {
                             if let Some((_, ref handle)) = stream {
-                                if let Ok(decoded) = decode_audio_file(&path, None) {
+                                if let Ok(source) = StreamingAudioSource::open(&path, None) {
                                     if let Ok(new_sink) = rodio::Sink::try_new(handle) {
                                         new_sink.set_volume(volume.clamp(0.0, 1.0));
-                                        new_sink.append(decoded.into_rodio_source());
+                                        new_sink.append(source);
                                         new_sink.play();
                                         sink = Some(new_sink);
                                     }
@@ -961,5 +1091,77 @@ mod tests {
         assert_eq!(decoded.sample_rate, 48_000);
         assert!(!decoded.samples.is_empty());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn streams_audio_incrementally_and_seeks_natively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let flac_path = dir.path().join("tone.flac");
+        let opus_path = dir.path().join("tone.opus");
+
+        let flac_status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                flac_path.to_str().expect("utf8"),
+            ])
+            .status()
+            .expect("ffmpeg flac");
+        assert!(flac_status.success());
+
+        let opus_status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:a",
+                "libopus",
+                opus_path.to_str().expect("utf8"),
+            ])
+            .status()
+            .expect("ffmpeg opus");
+        assert!(opus_status.success());
+
+        // 1. Symphonia (FLAC) streams packet-by-packet without buffering full PCM
+        let mut flac_src = StreamingAudioSource::open(&flac_path, None).expect("open flac");
+        assert_eq!(flac_src.buffer_len(), 0, "must not eagerly decode whole track");
+        assert!(flac_src.next().is_some());
+        let first_packet_buf = flac_src.buffer_len();
+        assert!(
+            first_packet_buf > 0 && first_packet_buf < 20_000,
+            "expected bounded single-packet buffer, got {first_packet_buf}"
+        );
+        flac_src
+            .seek(Duration::from_secs(1))
+            .expect("native symphonia seek");
+        assert_eq!(flac_src.buffer_len(), 0, "seek must discard stale buffer");
+        let remaining_flac = flac_src.count();
+        assert!(
+            remaining_flac > 0 && remaining_flac < 60_000,
+            "expected ~1s remaining after seek, got {remaining_flac} samples"
+        );
+
+        // 2. Opus streams packet-by-packet without buffering full PCM
+        let mut opus_src = StreamingAudioSource::open(&opus_path, None).expect("open opus");
+        assert_eq!(opus_src.buffer_len(), 0, "must not eagerly decode whole opus track");
+        assert!(opus_src.next().is_some());
+        let opus_buf = opus_src.buffer_len();
+        assert!(
+            opus_buf > 0 && opus_buf < 20_000,
+            "expected bounded opus packet buffer, got {opus_buf}"
+        );
+        opus_src
+            .seek(Duration::from_secs(1))
+            .expect("native opus seek");
+        let remaining_opus = opus_src.count();
+        assert!(
+            remaining_opus > 0 && remaining_opus < 60_000,
+            "expected ~1s remaining after opus seek, got {remaining_opus} samples"
+        );
     }
 }

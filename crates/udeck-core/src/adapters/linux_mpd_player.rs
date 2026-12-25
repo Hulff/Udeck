@@ -49,9 +49,14 @@ impl LinuxMpdPlayer {
         Ok(())
     }
 
-    fn quote_arg(arg: &str) -> String {
+    fn quote_arg(arg: &str) -> CoreResult<String> {
+        if arg.contains(['\n', '\r', '\0']) {
+            return Err(CoreError::Validation(
+                "Argumento MPD contém caractere de controle proibido (\\r, \\n ou \\0).".into(),
+            ));
+        }
         let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("\"{escaped}\"")
+        Ok(format!("\"{escaped}\""))
     }
 
     async fn send_commands(&self, commands: &[String]) -> CoreResult<Vec<(String, String)>> {
@@ -290,7 +295,7 @@ impl Player for LinuxMpdPlayer {
         for tid in &track_ids {
             if let Some(t) = self.db.get_track(tid)? {
                 let uri = self.track_to_mpd_uri(&t.path)?;
-                cmds.push(format!("add {}", Self::quote_arg(&uri)));
+                cmds.push(format!("add {}", Self::quote_arg(&uri)?));
             }
         }
         if !track_ids.is_empty() {
@@ -306,7 +311,7 @@ impl Player for LinuxMpdPlayer {
         for tid in &track_ids {
             if let Some(t) = self.db.get_track(tid)? {
                 let uri = self.track_to_mpd_uri(&t.path)?;
-                cmds.push(format!("add {}", Self::quote_arg(&uri)));
+                cmds.push(format!("add {}", Self::quote_arg(&uri)?));
             }
         }
         if !cmds.is_empty() {
@@ -510,5 +515,22 @@ mod tests {
         assert!(log.iter().any(|c| c == "update"), "expected update, got {log:?}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quote_arg_rejects_control_characters() {
+        for bad in ["track.mp3\"\nkill\n", "\r", "\0", "track\r.mp3", "track\0.mp3"] {
+            let err = LinuxMpdPlayer::quote_arg(bad).expect_err(&format!(
+                "expected Validation error for {bad:?}"
+            ));
+            assert!(
+                matches!(err, CoreError::Validation(_)),
+                "expected CoreError::Validation, got {err:?}"
+            );
+        }
+        assert_eq!(
+            LinuxMpdPlayer::quote_arg(r#"Udeck/a "b" \c.opus"#).unwrap(),
+            r#""Udeck/a \"b\" \\c.opus""#
+        );
     }
 }
