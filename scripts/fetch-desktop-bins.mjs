@@ -4,7 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyBinaryFile } from "./verify-desktop-bins.mjs";
+import {
+  validateManifestItem,
+  verifyBinaryFile,
+  verifySha256Buffer,
+} from "./verify-desktop-bins.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -42,30 +46,152 @@ function buildGithubHeaders() {
   return headers;
 }
 
-async function resolveDownloadUrl(item) {
+export async function resolveDownloadUrl(item) {
+  validateManifestItem(item);
   if (item.url) {
     return { url: item.url, label: item.url };
   }
   if (item.githubRelease) {
     const { repo, assetRegex, tag } = item.githubRelease;
-    const apiUrl = tag
-      ? `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`
-      : `https://api.github.com/repos/${repo}/releases/latest`;
+    const apiUrl = `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`;
     const resp = await fetch(apiUrl, { headers: buildGithubHeaders() });
     if (!resp.ok) {
-      throw new Error(`GitHub release lookup failed (${resp.status}) for ${repo}`);
+      throw new Error(`GitHub release lookup failed (${resp.status}) for ${repo}@${tag}`);
     }
     const release = await resp.json();
     const re = new RegExp(assetRegex);
     const asset = (release.assets ?? []).find((a) => re.test(a.name));
     if (!asset) {
       throw new Error(
-        `No asset matching ${assetRegex} in ${repo}@${release.tag_name ?? "latest"}`,
+        `No asset matching ${assetRegex} in ${repo}@${release.tag_name ?? tag}`,
       );
     }
     return { url: asset.browser_download_url, label: `${repo}@${release.tag_name}/${asset.name}` };
   }
   throw new Error(`Binary ${item.name} has neither url nor githubRelease`);
+}
+
+export function isUnsafeArchiveEntryPath(entryPath) {
+  if (typeof entryPath !== "string" || entryPath.length === 0) {
+    return true;
+  }
+  if (entryPath.includes("\0")) {
+    return true;
+  }
+  const normalized = entryPath.replace(/\\/g, "/");
+  if (normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized)) {
+    return true;
+  }
+  const segments = normalized.split("/");
+  return segments.some((seg) => seg === "..");
+}
+
+function isWithinDir(baseDir, candidatePath) {
+  const rel = path.relative(baseDir, candidatePath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function validateZipEntries(archivePath, extractDir) {
+  const listOut = execFileSync("unzip", ["-Z", "-1", archivePath], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const rawLine of listOut.split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (!entry) continue;
+    if (isUnsafeArchiveEntryPath(entry)) {
+      throw new Error(`Unsafe archive entry path in ${archivePath}: ${entry}`);
+    }
+    const resolved = path.resolve(extractDir, entry);
+    if (!isWithinDir(extractDir, resolved)) {
+      throw new Error(`Archive entry escapes destination directory: ${entry}`);
+    }
+  }
+  const verboseOut = execFileSync("unzip", ["-Z", "-l", archivePath], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const rawLine of verboseOut.split(/\r?\n/)) {
+    const line = rawLine.trimStart();
+    if (/^l[rwxstST-]{9}\s/.test(line)) {
+      throw new Error(`Unsafe symlink entry rejected in zip archive ${archivePath}: ${line}`);
+    }
+  }
+}
+
+function validateTarEntries(archivePath, extractDir) {
+  const verboseOut = execFileSync("tar", ["-tvf", archivePath], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const rawLine of verboseOut.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const typeChar = line[0];
+    if (typeChar === "l" || typeChar === "h") {
+      throw new Error(`Unsafe link entry rejected in tar archive ${archivePath}: ${line}`);
+    }
+  }
+
+  const listOut = execFileSync("tar", ["-tf", archivePath], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const rawLine of listOut.split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (!entry) continue;
+    if (isUnsafeArchiveEntryPath(entry)) {
+      throw new Error(`Unsafe archive entry path in ${archivePath}: ${entry}`);
+    }
+    const resolved = path.resolve(extractDir, entry);
+    if (!isWithinDir(extractDir, resolved)) {
+      throw new Error(`Archive entry escapes destination directory: ${entry}`);
+    }
+  }
+}
+
+function assertExtractedTreeSafe(extractDir) {
+  const realBase = fs.realpathSync(extractDir);
+  const stack = [realBase];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    const entries = fs.readdirSync(current, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      const lstat = fs.lstatSync(full);
+      if (lstat.isSymbolicLink()) {
+        const realTarget = fs.realpathSync(full);
+        if (!isWithinDir(realBase, realTarget)) {
+          throw new Error(`Extracted symlink escapes destination directory: ${full} -> ${realTarget}`);
+        }
+        continue;
+      }
+      if (!isWithinDir(realBase, fs.realpathSync(full))) {
+        throw new Error(`Extracted path escapes destination directory: ${full}`);
+      }
+      if (lstat.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
+}
+
+export function extractArchiveSafely(archivePath, extractDir) {
+  fs.mkdirSync(extractDir, { recursive: true });
+  const absExtract = path.resolve(extractDir);
+  const lower = archivePath.toLowerCase();
+  if (lower.endsWith(".zip")) {
+    validateZipEntries(archivePath, absExtract);
+    execFileSync("unzip", ["-q", "-o", archivePath, "-d", absExtract], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } else {
+    validateTarEntries(archivePath, absExtract);
+    execFileSync("tar", ["-xf", archivePath, "-C", absExtract], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+  assertExtractedTreeSafe(absExtract);
 }
 
 function findFileRecursive(dir, filename) {
@@ -111,6 +237,10 @@ async function main() {
     process.exit(1);
   }
 
+  for (const item of targetCfg.binaries) {
+    validateManifestItem(item, target);
+  }
+
   const outDir = path.join(baseOutDir, targetCfg.platformDir);
   console.log(`Udeck desktop binary manifest (target=${target}, dir=${targetCfg.platformDir}, dryRun=${dryRun}):`);
   if (!dryRun) {
@@ -120,13 +250,16 @@ async function main() {
   for (const item of targetCfg.binaries) {
     const dest = path.join(outDir, item.filename);
     if (dryRun) {
-      const source = item.url ?? `${item.githubRelease?.repo}:${item.githubRelease?.assetRegex}`;
-      console.log(`  - ${item.name} (${item.license}) [${source}] -> ${path.relative(repoRoot, dest)}`);
+      const source = item.url ?? `${item.githubRelease?.repo}@${item.githubRelease?.tag}:${item.githubRelease?.assetRegex}`;
+      console.log(`  - ${item.name} (${item.license}) [${source}] sha256=${item.sha256} -> ${path.relative(repoRoot, dest)}`);
       continue;
     }
 
     const { url, label } = await resolveDownloadUrl(item);
     const buf = await downloadToBuffer(url, item.name);
+
+    // Verify SHA-256 of the downloaded bytes BEFORE extracting or installing.
+    verifySha256Buffer(buf, item.sha256, `${item.name} (${label})`);
 
     if (item.archiveExtract) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `udeck-bin-${item.name}-`));
@@ -134,9 +267,8 @@ async function main() {
         const archiveName = path.basename(new URL(url).pathname) || `${item.name}.archive`;
         const archivePath = path.join(tmpDir, archiveName);
         const extractDir = path.join(tmpDir, "extracted");
-        fs.mkdirSync(extractDir, { recursive: true });
         fs.writeFileSync(archivePath, buf);
-        execFileSync("tar", ["-xf", archivePath, "-C", extractDir], { stdio: "inherit" });
+        extractArchiveSafely(archivePath, extractDir);
         const found = findFileRecursive(extractDir, item.archiveExtract);
         if (!found) {
           throw new Error(`Could not find ${item.archiveExtract} inside archive ${label}`);
@@ -164,7 +296,7 @@ async function main() {
     verifyBinaryFile(dest, {
       target,
       minBytes: item.minBytes ?? 102400,
-      sha256: item.sha256 ?? null,
+      sha256: item.archiveExtract ? null : item.sha256,
     });
 
     const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
@@ -172,7 +304,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

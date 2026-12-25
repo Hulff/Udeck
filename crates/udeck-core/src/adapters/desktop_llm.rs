@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,12 @@ const TARGET_CTX: u32 = 1024;
 const RAM_GUARD_MULTIPLIER: f64 = 1.6;
 
 pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> CoreResult<bool> {
+    let expected = expected_hex.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CoreError::Llm(format!(
+            "Invalid expected SHA-256 hex digest: {expected}"
+        )));
+    }
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
@@ -36,7 +42,183 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> CoreResult<bool> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    Ok(digest.eq_ignore_ascii_case(expected_hex.trim()))
+    Ok(digest.eq_ignore_ascii_case(expected))
+}
+
+/// Verify a downloaded file against `expected_hex`; deletes the file and returns `Err` on mismatch or error.
+pub fn verify_downloaded_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    match verify_file_sha256(path, expected_hex) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            let _ = std::fs::remove_file(path);
+            Err(format!(
+                "SHA-256 mismatch for downloaded file {}",
+                path.display()
+            ))
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(path);
+            Err(format!(
+                "SHA-256 verification failed for {}: {err}",
+                path.display()
+            ))
+        }
+    }
+}
+
+pub fn is_unsafe_archive_entry(entry: &str) -> bool {
+    if entry.is_empty() || entry.contains('\0') {
+        return true;
+    }
+    let normalized = entry.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return true;
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    Path::new(&normalized).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
+}
+
+fn configure_hidden_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Validate archive entries before extraction: rejects `..`, absolute paths, Windows drive prefixes, symlinks, and hardlinks.
+pub fn validate_archive_entries_safe(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
+    let mut tv_cmd = Command::new("tar");
+    tv_cmd
+        .arg("-tvf")
+        .arg(archive_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_window(&mut tv_cmd);
+    let tv_out = tv_cmd
+        .output()
+        .map_err(|e| format!("Failed to inspect archive entries with tar -tvf: {e}"))?;
+    if !tv_out.status.success() {
+        let stderr = String::from_utf8_lossy(&tv_out.stderr);
+        return Err(format!("Failed to list archive metadata: {stderr}"));
+    }
+    let tv_stdout = String::from_utf8_lossy(&tv_out.stdout);
+    for raw_line in tv_stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let first = line.as_bytes()[0];
+        if first == b'l' || first == b'h' {
+            return Err(format!(
+                "Unsafe link entry rejected in archive {}: {line}",
+                archive_path.display()
+            ));
+        }
+    }
+
+    let mut t_cmd = Command::new("tar");
+    t_cmd
+        .arg("-tf")
+        .arg(archive_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_window(&mut t_cmd);
+    let t_out = t_cmd
+        .output()
+        .map_err(|e| format!("Failed to list archive paths with tar -tf: {e}"))?;
+    if !t_out.status.success() {
+        let stderr = String::from_utf8_lossy(&t_out.stderr);
+        return Err(format!("Failed to list archive paths: {stderr}"));
+    }
+    let t_stdout = String::from_utf8_lossy(&t_out.stdout);
+    let base = std::fs::canonicalize(extract_dir)
+        .unwrap_or_else(|_| extract_dir.to_path_buf());
+    for raw_line in t_stdout.lines() {
+        let entry = raw_line.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if is_unsafe_archive_entry(entry) {
+            return Err(format!(
+                "Unsafe archive entry path rejected in {}: {entry}",
+                archive_path.display()
+            ));
+        }
+        let candidate = base.join(entry);
+        if !candidate.starts_with(&base) {
+            return Err(format!(
+                "Archive entry escapes destination directory: {entry}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn assert_extracted_tree_within_dir(base: &Path, current: &Path) -> Result<(), String> {
+    let entries = std::fs::read_dir(current)
+        .map_err(|e| format!("Failed to inspect extracted directory {}: {e}", current.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read extracted entry: {e}"))?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Failed to stat extracted entry {}: {e}", path.display()))?;
+        let resolved = std::fs::canonicalize(&path).map_err(|e| {
+            format!(
+                "Failed to canonicalize extracted entry {}: {e}",
+                path.display()
+            )
+        })?;
+        if !resolved.starts_with(base) {
+            return Err(format!(
+                "Extracted entry escapes destination directory: {} -> {}",
+                path.display(),
+                resolved.display()
+            ));
+        }
+        if meta.file_type().is_dir() {
+            assert_extracted_tree_within_dir(base, &path)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn extract_archive_safely(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(extract_dir)
+        .map_err(|e| format!("Failed to create extract dir: {e}"))?;
+    validate_archive_entries_safe(archive_path, extract_dir)?;
+
+    let mut cmd = Command::new("tar");
+    cmd.arg("-xf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(extract_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    configure_hidden_window(&mut cmd);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run tar to extract archive: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to extract archive: {stderr}"));
+    }
+
+    let base = std::fs::canonicalize(extract_dir)
+        .map_err(|e| format!("Failed to canonicalize extract dir: {e}"))?;
+    assert_extracted_tree_within_dir(&base, &base)
 }
 
 /// Build the exact llama-server payload required by Udeck's fine-tuned Qwen3-0.6B LoRA:
@@ -73,6 +255,7 @@ pub struct DesktopLlamaEngine {
     llm_url: String,
     model_path: PathBuf,
     server_bin: Option<PathBuf>,
+    expected_model_sha256: Option<String>,
     min_ram_mb: u64,
     http: Client,
     state: Mutex<LlmRuntimeState>,
@@ -88,6 +271,9 @@ impl DesktopLlamaEngine {
             llm_url,
             model_path,
             server_bin: None,
+            expected_model_sha256: std::env::var("UDECK_MODEL_SHA256")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
             min_ram_mb: 1200,
             http,
             state: Mutex::new(LlmRuntimeState {
@@ -103,6 +289,11 @@ impl DesktopLlamaEngine {
 
     pub fn with_server_bin(mut self, server_bin: Option<PathBuf>) -> Self {
         self.server_bin = server_bin;
+        self
+    }
+
+    pub fn with_expected_model_sha256(mut self, sha256: Option<String>) -> Self {
+        self.expected_model_sha256 = sha256.filter(|v| !v.trim().is_empty());
         self
     }
 
@@ -310,6 +501,10 @@ impl DesktopLlamaEngine {
             return Ok(false);
         }
 
+        if let Some(ref expected_sha256) = self.expected_model_sha256 {
+            verify_downloaded_file_sha256(&part_path, expected_sha256)?;
+        }
+
         let mut magic = [0u8; 4];
         {
             let mut f = File::open(&part_path)
@@ -321,33 +516,20 @@ impl DesktopLlamaEngine {
         if &magic == b"PK\x03\x04" {
             let extract_dir = parent.join(".extract_tmp");
             let _ = std::fs::remove_dir_all(&extract_dir);
-            std::fs::create_dir_all(&extract_dir)
-                .map_err(|e| format!("Failed to create extract dir: {e}"))?;
-
-            let mut cmd = Command::new("tar");
-            cmd.arg("-xf")
-                .arg(&part_path)
-                .arg("-C")
-                .arg(&extract_dir)
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Failed to run tar to extract model ZIP: {e}"))?;
-            if !out.status.success() {
-                let stderr = String::from_utf8_lossy(&out.stderr);
+            if let Err(err) = extract_archive_safely(&part_path, &extract_dir) {
                 let _ = std::fs::remove_dir_all(&extract_dir);
                 let _ = std::fs::remove_file(&part_path);
-                return Err(format!("Failed to extract model ZIP: {stderr}"));
+                return Err(err);
             }
 
-            let extracted_gguf = find_gguf_in_dir(&extract_dir)
-                .ok_or_else(|| "No .gguf file found inside downloaded archive".to_string())?;
+            let extracted_gguf = match find_gguf_in_dir(&extract_dir) {
+                Some(path) => path,
+                None => {
+                    let _ = std::fs::remove_dir_all(&extract_dir);
+                    let _ = std::fs::remove_file(&part_path);
+                    return Err("No .gguf file found inside downloaded archive".to_string());
+                }
+            };
             let _ = std::fs::remove_file(&self.model_path);
             if std::fs::rename(&extracted_gguf, &self.model_path).is_err() {
                 std::fs::copy(&extracted_gguf, &self.model_path)
@@ -589,14 +771,88 @@ mod tests {
         assert!(payload.get("response_format").is_none());
         assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
 
-        let path = std::env::temp_dir().join("udeck_sha256_test.bin");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("udeck_sha256_test.bin");
         std::fs::write(&path, b"udeck").unwrap();
-        // echo -n "udeck" | sha256sum -> a6d6f67d...
-        let ok = verify_file_sha256(
-            &path,
-            "3d1607c934e440c6a43e162e491c484c47272924de5044df42862d07f95c9c43",
+        let expected_udeck_sha256 =
+            "f3d91165be6cf89722e16bf16bffe69d1ee80db75bfcd4bd7a357f6467b7496a";
+        let actual_match = verify_file_sha256(&path, expected_udeck_sha256);
+        assert_eq!(actual_match.unwrap(), true);
+        let mismatch = verify_file_sha256(&path, &"0".repeat(64));
+        assert_eq!(mismatch.unwrap(), false);
+    }
+
+    #[test]
+    fn verify_downloaded_file_sha256_removes_file_on_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.gguf.part");
+        std::fs::write(&path, b"corrupted-model").unwrap();
+
+        let err = verify_downloaded_file_sha256(&path, &"f".repeat(64)).unwrap_err();
+        assert!(err.contains("mismatch"), "unexpected error: {err}");
+        assert!(!path.exists(), "corrupted file must be deleted on mismatch");
+    }
+
+    #[test]
+    fn is_unsafe_archive_entry_rejects_traversal_and_absolute_paths() {
+        assert!(is_unsafe_archive_entry("../escape.gguf"));
+        assert!(is_unsafe_archive_entry("sub/../../escape.gguf"));
+        assert!(is_unsafe_archive_entry("/etc/passwd"));
+        assert!(is_unsafe_archive_entry("C:\\Windows\\System32\\cmd.exe"));
+        assert!(is_unsafe_archive_entry("bad\0name.gguf"));
+        assert!(!is_unsafe_archive_entry("models/udeck.gguf"));
+    }
+
+    #[test]
+    fn extract_archive_safely_rejects_tar_slip_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let extract_dir = dir.path().join("extract");
+        std::fs::create_dir_all(&extract_dir).unwrap();
+
+        // Tar with '../escape.txt'
+        let evil_tar = dir.path().join("evil.tar");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                "import io, tarfile, sys\nwith tarfile.open(sys.argv[1], 'w') as tf:\n  d=b'pwn'\n  i=tarfile.TarInfo('../escape.txt')\n  i.size=len(d)\n  tf.addfile(i, io.BytesIO(d))\n",
+                evil_tar.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let err = extract_archive_safely(&evil_tar, &extract_dir).unwrap_err();
+        assert!(err.to_lowercase().contains("unsafe"), "unexpected err: {err}");
+        assert!(!dir.path().join("escape.txt").exists());
+
+        // Tar with symlink escaping extract_dir
+        let link_tar = dir.path().join("link.tar");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                "import tarfile, sys\nwith tarfile.open(sys.argv[1], 'w') as tf:\n  i=tarfile.TarInfo('badlink')\n  i.type=tarfile.SYMTYPE\n  i.linkname='../../etc/passwd'\n  tf.addfile(i)\n",
+                link_tar.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let err = extract_archive_safely(&link_tar, &extract_dir).unwrap_err();
+        assert!(err.to_lowercase().contains("link"), "unexpected err: {err}");
+
+        // Benign tar extracts cleanly
+        let good_tar = dir.path().join("good.tar");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                "import io, tarfile, sys\nwith tarfile.open(sys.argv[1], 'w') as tf:\n  d=b'ok'\n  i=tarfile.TarInfo('sub/model.gguf')\n  i.size=len(d)\n  tf.addfile(i, io.BytesIO(d))\n",
+                good_tar.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        extract_archive_safely(&good_tar, &extract_dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(extract_dir.join("sub/model.gguf")).unwrap(),
+            "ok"
         );
-        assert!(ok.is_ok());
-        let _ = std::fs::remove_file(path);
     }
 }
