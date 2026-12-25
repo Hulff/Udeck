@@ -110,16 +110,34 @@ fn strip_topic_suffix(raw: &str) -> String {
     trimmed.to_string()
 }
 
-#[cfg(target_os = "android")]
-fn sanitize_imported_album(album: &str, artist: &str) -> String {
-    let cleaned = strip_topic_suffix(album);
-    if cleaned.is_empty()
-        || (!artist.is_empty() && cleaned.eq_ignore_ascii_case(artist))
-    {
-        String::new()
-    } else {
-        cleaned
-    }
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn sanitize_imported_album(album: &str, _artist: &str) -> String {
+    strip_topic_suffix(album)
+}
+
+fn needs_saf_topic_cleanup(ex: &TrackRecord) -> bool {
+    ex.artist.to_ascii_lowercase().ends_with(" - topic")
+}
+
+fn resolve_saf_track_fields(
+    existing: Option<&TrackRecord>,
+    extracted_genre: &str,
+    extracted_disc_number: Option<i64>,
+    extracted_is_live: bool,
+) -> (String, Vec<String>, Option<i64>, bool) {
+    let genre = existing
+        .map(|t| t.genre.trim())
+        .filter(|g| !g.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| extracted_genre.to_string());
+    let labels = existing.map(|t| t.labels.clone()).unwrap_or_default();
+    let disc_number = existing.and_then(|t| t.disc_number).or(extracted_disc_number);
+    let is_live = existing.map(|t| t.is_live).unwrap_or(false) || extracted_is_live;
+    (genre, labels, disc_number, is_live)
+}
+
+fn compute_post_tag_write_file_size(current_size: i64, written_size: Option<i64>) -> i64 {
+    written_size.filter(|s| *s > 0).unwrap_or(current_size)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,8 +389,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
 
             let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
             if let Some(ref ex) = existing {
-                let needs_topic_cleanup = ex.artist.to_ascii_lowercase().ends_with(" - topic")
-                    || (!ex.album.is_empty() && ex.album.eq_ignore_ascii_case(&ex.artist));
+                let needs_topic_cleanup = needs_saf_topic_cleanup(ex);
                 let cache_exists = state
                     .config
                     .db_path()
@@ -656,6 +673,8 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 st.etapa = "gravar_banco".to_string();
             }
 
+            let (genre, labels, disc_number, is_live) =
+                resolve_saf_track_fields(existing.as_ref(), "", None, false);
             let track = TrackRecord {
                 id: track_id,
                 path: entry.path.clone(),
@@ -664,17 +683,17 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 album,
                 album_artist,
                 track_number,
-                disc_number: None,
+                disc_number,
                 year,
-                genre: String::new(),
-                labels: Vec::new(),
+                genre,
+                labels,
                 duration_sec,
                 bitrate_kbps,
                 codec,
                 file_size_bytes: file_size,
                 has_cover,
-                fingerprint: None,
-                is_live: false,
+                fingerprint: existing.as_ref().and_then(|t| t.fingerprint.clone()),
+                is_live,
                 status: "present".to_string(),
                 created_at: existing
                     .as_ref()
@@ -908,6 +927,7 @@ pub async fn track_update_tags(
         || audio_patch.year.is_some()
         || audio_patch.genre.is_some();
 
+    let mut updated_file_size_bytes: Option<i64> = None;
     if has_audio_changes {
         if track.path.starts_with("content://") {
             let bytes = state
@@ -938,6 +958,7 @@ pub async fn track_update_tags(
             let updated_bytes = std::fs::read(&temp_path);
             let _ = std::fs::remove_file(&temp_path);
             let updated_bytes = updated_bytes.map_err(|e| e.to_string())?;
+            updated_file_size_bytes = i64::try_from(updated_bytes.len()).ok();
             state
                 .storage
                 .write_bytes(&track.path, &updated_bytes)
@@ -945,6 +966,9 @@ pub async fn track_update_tags(
                 .map_err(|e| e.to_string())?;
         } else {
             write_audio_tags(Path::new(&track.path), &audio_patch).map_err(|e| e.to_string())?;
+            updated_file_size_bytes = std::fs::metadata(&track.path)
+                .ok()
+                .and_then(|m| i64::try_from(m.len()).ok());
         }
     }
 
@@ -992,6 +1016,7 @@ pub async fn track_update_tags(
                         if std::fs::write(&temp_path, &bytes).is_ok() {
                             if udeck_core::covers::embed_cover_jpeg(&temp_path, &tiers.full_jpeg).is_ok() {
                                 if let Ok(updated_bytes) = std::fs::read(&temp_path) {
+                                    updated_file_size_bytes = i64::try_from(updated_bytes.len()).ok();
                                     let _ = state.storage.write_bytes(&track.path, &updated_bytes).await;
                                 }
                             }
@@ -999,7 +1024,11 @@ pub async fn track_update_tags(
                         }
                     }
                 } else {
-                    let _ = udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg);
+                    if udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg).is_ok() {
+                        updated_file_size_bytes = std::fs::metadata(&track.path)
+                            .ok()
+                            .and_then(|m| i64::try_from(m.len()).ok());
+                    }
                 }
                 next_has_cover = true;
             }
@@ -1018,11 +1047,16 @@ pub async fn track_update_tags(
         labels: merged_labels,
         has_cover: Some(next_has_cover),
     };
-    let updated = state
+    let mut updated = state
         .db
         .update_track_metadata(&track_id, &db_patch)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Faixa não encontrada após atualização.".to_string())?;
+    let next_file_size = compute_post_tag_write_file_size(updated.file_size_bytes, updated_file_size_bytes);
+    if next_file_size != updated.file_size_bytes {
+        updated.file_size_bytes = next_file_size;
+        state.db.upsert_track(&updated).map_err(|e| e.to_string())?;
+    }
     let now = chrono::Utc::now().timestamp();
     let _ = state.db.insert_activity(&ActivityLogRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -3173,4 +3207,60 @@ pub async fn batch_fetch_missing_covers(
         updated,
         skipped,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(artist: &str, album: &str) -> TrackRecord {
+        TrackRecord {
+            id: "t1".to_string(),
+            path: "content://com.android.providers/tree/1/doc/a.m4a".to_string(),
+            title: "Song".to_string(),
+            artist: artist.to_string(),
+            album: album.to_string(),
+            album_artist: artist.to_string(),
+            track_number: Some(1),
+            disc_number: Some(2),
+            year: Some(2024),
+            genre: "Rock".to_string(),
+            labels: vec!["fav".to_string(), "roadtrip".to_string()],
+            duration_sec: 200,
+            bitrate_kbps: 256,
+            codec: "m4a".to_string(),
+            file_size_bytes: 1_000_000,
+            has_cover: true,
+            fingerprint: Some("fp-123".to_string()),
+            is_live: true,
+            status: "present".to_string(),
+            created_at: 100,
+        }
+    }
+
+    #[test]
+    fn f03_sanitize_imported_album_preserves_self_titled() {
+        assert_eq!(sanitize_imported_album("Weezer", "Weezer"), "Weezer");
+        assert_eq!(sanitize_imported_album("Metallica - Topic", "Metallica"), "Metallica");
+        let self_titled = sample_track("Weezer", "Weezer");
+        assert!(!needs_saf_topic_cleanup(&self_titled));
+    }
+
+    #[test]
+    fn f03_saf_scan_preserves_existing_user_fields() {
+        let existing = sample_track("Artist", "Album");
+        let (genre, labels, disc_number, is_live) =
+            resolve_saf_track_fields(Some(&existing), "", None, false);
+        assert_eq!(genre, "Rock");
+        assert_eq!(labels, vec!["fav".to_string(), "roadtrip".to_string()]);
+        assert_eq!(disc_number, Some(2));
+        assert!(is_live);
+    }
+
+    #[test]
+    fn f03_track_update_tags_updates_file_size() {
+        assert_eq!(compute_post_tag_write_file_size(1_000_000, Some(1_250_000)), 1_250_000);
+        assert_eq!(compute_post_tag_write_file_size(1_000_000, Some(0)), 1_000_000);
+        assert_eq!(compute_post_tag_write_file_size(1_000_000, None), 1_000_000);
+    }
 }
