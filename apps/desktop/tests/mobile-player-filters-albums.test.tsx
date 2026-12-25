@@ -261,7 +261,7 @@ describe("Milestone 2 — MobileAlbumsView", () => {
     expect(within(sheet).getByRole("button", { name: /tocar álbum/i })).toBeInTheDocument();
     expect(within(sheet).getByRole("button", { name: /^fila$/i })).toBeInTheDocument();
     const editBtn = within(sheet).getByRole("button", { name: /^editar$/i });
-    const mbBtn = within(sheet).getByRole("button", { name: /^musicbrainz$/i });
+    const mbBtn = within(sheet).getByRole("button", { name: /^analisar álbum$/i });
     const selectBtn = within(sheet).getByRole("button", { name: /^selecionar$/i });
     expect(editBtn.parentElement?.className).toContain("grid-cols-3");
     expect(mbBtn.parentElement).toBe(editBtn.parentElement);
@@ -278,7 +278,7 @@ describe("Milestone 2 — MobileAlbumsView", () => {
     expect(within(sheet).getByText("Track Two")).toBeInTheDocument();
 
     // Click MusicBrainz -> dedicated sub-view with Voltar, ClearableInput, and score 100 -> 100%
-    fireEvent.click(within(sheet).getByRole("button", { name: /^musicbrainz$/i }));
+    fireEvent.click(within(sheet).getByRole("button", { name: /^analisar álbum$/i }));
     expect(within(sheet).getByRole("button", { name: /voltar/i })).toBeInTheDocument();
     expect(within(sheet).queryByText("Track Two")).toBeNull();
 

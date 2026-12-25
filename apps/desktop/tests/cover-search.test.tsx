@@ -244,22 +244,16 @@ describe("MobileAlbumsView cover search & MusicBrainz CAA integration", () => {
     // Voltar -> main
     fireEvent.click(within(sheet).getByRole("button", { name: /voltar/i }));
 
-    // 2. MusicBrainz -> Diff -> CAA cover preview
-    fireEvent.click(within(sheet).getByRole("button", { name: /^musicbrainz$/i }));
+    // 2. Analisar álbum -> read-only analyze_library_album
+    fireEvent.click(within(sheet).getByRole("button", { name: /^analisar álbum$/i }));
     const candItem = await within(sheet).findByRole("button", { name: /Bluesman.*100%/i });
     fireEvent.click(candItem);
 
     await waitFor(() => {
-      expect(tauriInvoke).toHaveBeenCalledWith("search_cover_candidates", {
-        album: "Bluesman",
-        artist: "Baco Exu do Blues",
-        mbid: "rg-bluesman",
-        sources: ["coverartarchive"],
+      expect(tauriInvoke).toHaveBeenCalledWith("analyze_library_album", {
+        releaseGroupId: "rg-bluesman",
+        releaseId: null,
       });
     });
-
-    expect(
-      await within(sheet).findByRole("checkbox", { name: /Aplicar capa do Cover Art Archive/i }),
-    ).toBeInTheDocument();
   });
 });

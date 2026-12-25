@@ -5986,6 +5986,13 @@ export function App({
                       coverBackfillBusy={busy}
                       onTracksLoaded={mergeTracksIntoCache}
                       onPlayTracks={playbackEngine ? libraryPlayTracksFn : undefined}
+                      onDownloadMissingTracks={(candidate, releaseId, missingPositions) => {
+                        void navigate("chat");
+                        void openAlbumPlan(candidate, {
+                          releaseId: releaseId ?? undefined,
+                          include: missingPositions,
+                        });
+                      }}
                       onEnqueueTracks={playbackEngine ? libraryEnqueueTracksFn : undefined}
                       onNavigateNewDownload={handleNavigateNewDownload}
                       activeTrackId={activeTrackId}

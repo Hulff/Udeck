@@ -7,6 +7,7 @@ import {
   normalizeLibraryText,
   normalizeTrackFormat,
   trackHasCompleteTags,
+  type AlbumCandidate,
   type BulkEditPlan,
   type LibraryAddedPreset,
   type LibraryFilters,
@@ -201,6 +202,7 @@ export interface LibraryViewProps {
   onTogglePlayPause?: () => void;
   onOpenFullPlayer?: () => void;
   onScrollActivity?: (scrolling: boolean) => void;
+  onDownloadMissingTracks?: (candidate: AlbumCandidate, releaseId: string | null, missingPositions: number[]) => void;
 }
 
 export function LibraryViewImpl({
@@ -231,6 +233,7 @@ export function LibraryViewImpl({
   onTogglePlayPause: _onTogglePlayPause,
   onOpenFullPlayer: _onOpenFullPlayer,
   onScrollActivity,
+  onDownloadMissingTracks,
 }: LibraryViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>(() => loadPersistedLibraryFilters());
   const [searchDraft, setSearchDraft] = useState<string>(() => loadPersistedLibraryFilters().q);
@@ -1764,6 +1767,7 @@ export function LibraryViewImpl({
             onOpenActions={handleOpenTrackActions}
             onEditTracks={(ts) => setEditingTracks(ts)}
             onRefreshLibrary={() => void reload()}
+            onDownloadMissingTracks={onDownloadMissingTracks}
           />
         )}
 
