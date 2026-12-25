@@ -1,12 +1,91 @@
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
 
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Atomically persist a `lofty` tag to `path`:
+/// 1. Copy `path` to a unique temporary file in the same directory (preserving extension & permissions).
+/// 2. Apply `tag.save_to_path` to the temporary copy.
+/// 3. `sync_all()` (`fsync`) the temporary file.
+/// 4. Atomically `rename` the temporary file over `path` (and best-effort sync parent directory on Unix).
+/// If any step fails, the temporary file is removed and `path` remains untouched.
+pub(crate) fn save_tag_atomically(path: &Path, tag: &Tag, error_context: &str) -> CoreResult<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let orig_meta = fs::metadata(path)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|s| !s.is_empty());
+    let tmp_name = match ext {
+        Some(ext) => format!(".udeck-tmp-{}.{ext}", Uuid::new_v4()),
+        None => format!(".udeck-tmp-{}", Uuid::new_v4()),
+    };
+    let tmp_path = parent.join(tmp_name);
+
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+    {
+        let mut src = File::open(path)?;
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        io::copy(&mut src, &mut dst)?;
+        drop(dst);
+    }
+
+    fs::set_permissions(&tmp_path, orig_meta.permissions())?;
+
+    tag.save_to_path(&tmp_path, WriteOptions::default())
+        .map_err(|e| CoreError::Storage(format!("{error_context}: {e}")))?;
+
+    {
+        let tmp_file = OpenOptions::new().read(true).write(true).open(&tmp_path)?;
+        tmp_file.sync_all()?;
+    }
+
+    fs::rename(&tmp_path, path)?;
+    guard.disarm();
+
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioMetadata {
@@ -146,8 +225,7 @@ pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioM
         }
     }
 
-    tag.save_to_path(path, WriteOptions::default())
-        .map_err(|e| CoreError::Storage(format!("Failed to save audio tags: {e}")))?;
+    save_tag_atomically(path, tag, "Failed to save audio tags")?;
 
     read_audio_metadata(path)
 }

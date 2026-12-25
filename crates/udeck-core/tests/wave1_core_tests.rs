@@ -1,10 +1,14 @@
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use udeck_core::adapters::FsStorage;
+use udeck_core::covers::{embed_cover_jpeg, has_embedded_cover, read_embedded_cover, remove_embedded_cover};
 use udeck_core::db::{Database, TrackRecord};
 use udeck_core::ports::{Storage, StorageEntry};
+use udeck_core::tags::{read_audio_metadata, write_audio_tags, AudioTagPatch};
 use udeck_core::trash::move_tracks_to_trash;
 use udeck_core::{CoreError, CoreResult};
 
@@ -151,4 +155,131 @@ async fn move_tracks_to_trash_preserves_activity_log_on_partial_batch_failure() 
     let targets: Vec<String> =
         serde_json::from_str(&activities[0].targets_json).expect("parse targets_json");
     assert_eq!(targets, vec!["t1".to_string()]);
+}
+
+fn generate_synthetic_audio_and_cover(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
+    let audio = dir.join("synthetic.m4a");
+    let st = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:a",
+            "aac",
+            audio.to_str().expect("utf8 path"),
+        ])
+        .status()
+        .expect("ffmpeg audio");
+    assert!(st.success(), "ffmpeg audio generation failed");
+
+    let img = dir.join("cover.jpg");
+    let img_st = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=32x32",
+            "-frames:v",
+            "1",
+            img.to_str().expect("utf8 path"),
+        ])
+        .status()
+        .expect("ffmpeg jpeg");
+    assert!(img_st.success(), "ffmpeg jpeg generation failed");
+    let jpeg = fs::read(&img).expect("read jpeg");
+    fs::remove_file(&img).expect("remove temp cover");
+    (audio, jpeg)
+}
+
+#[cfg(unix)]
+#[test]
+fn write_audio_tags_and_covers_replace_file_atomically_without_residuals() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (audio, jpeg) = generate_synthetic_audio_and_cover(temp.path());
+
+    let ino_before_tags = fs::metadata(&audio).expect("meta").ino();
+    let patch = AudioTagPatch {
+        title: Some("Atomic Title".into()),
+        artist: Some("Atomic Artist".into()),
+        ..Default::default()
+    };
+    let meta = write_audio_tags(&audio, &patch).expect("write_audio_tags");
+    assert_eq!(meta.title, "Atomic Title");
+    assert_eq!(meta.artist, "Atomic Artist");
+    let ino_after_tags = fs::metadata(&audio).expect("meta").ino();
+    assert_ne!(
+        ino_before_tags, ino_after_tags,
+        "write_audio_tags must atomically rename a temp file instead of writing in-place"
+    );
+
+    embed_cover_jpeg(&audio, &jpeg).expect("embed_cover_jpeg");
+    let ino_after_embed = fs::metadata(&audio).expect("meta").ino();
+    assert_ne!(
+        ino_after_tags, ino_after_embed,
+        "embed_cover_jpeg must atomically rename a temp file instead of writing in-place"
+    );
+    assert!(has_embedded_cover(&audio));
+    let (embedded, _) = read_embedded_cover(&audio)
+        .expect("read_embedded_cover")
+        .expect("cover present");
+    assert_eq!(embedded, jpeg);
+
+    remove_embedded_cover(&audio).expect("remove_embedded_cover");
+    let ino_after_remove = fs::metadata(&audio).expect("meta").ino();
+    assert_ne!(
+        ino_after_embed, ino_after_remove,
+        "remove_embedded_cover must atomically rename a temp file instead of writing in-place"
+    );
+    assert!(!has_embedded_cover(&audio));
+
+    let files: Vec<String> = fs::read_dir(temp.path())
+        .expect("read_dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        files,
+        vec!["synthetic.m4a".to_string()],
+        "no residual temporary files should remain in directory"
+    );
+
+    // Tags must remain intact after cover operations
+    let final_meta = read_audio_metadata(&audio).expect("final meta");
+    assert_eq!(final_meta.title, "Atomic Title");
+    assert_eq!(final_meta.artist, "Atomic Artist");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_audio_tags_preserves_original_and_cleans_temp_on_readonly_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (audio, _) = generate_synthetic_audio_and_cover(temp.path());
+    let original_bytes = fs::read(&audio).expect("read original");
+
+    fs::set_permissions(&audio, fs::Permissions::from_mode(0o444)).expect("chmod 444");
+    let patch = AudioTagPatch {
+        title: Some("Should Fail".into()),
+        ..Default::default()
+    };
+    let res = write_audio_tags(&audio, &patch);
+    fs::set_permissions(&audio, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+
+    assert!(res.is_err(), "expected failure on read-only target file");
+    assert_eq!(fs::read(&audio).expect("read after fail"), original_bytes);
+
+    let files: Vec<String> = fs::read_dir(temp.path())
+        .expect("read_dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        files,
+        vec!["synthetic.m4a".to_string()],
+        "no residual temporary files should remain after failed write"
+    );
 }
