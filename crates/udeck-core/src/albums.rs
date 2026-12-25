@@ -109,6 +109,179 @@ fn strip_channel_suffixes(text: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AlbumAnalysisTrackStatus {
+    InLibrary,
+    PossibleDuplicate,
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumAnalysisTrack {
+    pub position: usize,
+    pub title: String,
+    pub artist: String,
+    pub duration_sec: Option<i64>,
+    pub recording_id: Option<String>,
+    pub status: AlbumAnalysisTrackStatus,
+    pub matched_track_id: Option<String>,
+    pub matched_title: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumAnalysisResult {
+    pub release_group_id: String,
+    pub release_id: String,
+    pub title: String,
+    pub artist: String,
+    pub have_count: usize,
+    pub total_count: usize,
+    pub missing_count: usize,
+    pub possible_duplicate_count: usize,
+    pub editions: Vec<AlbumEditionInfo>,
+    pub tracks: Vec<AlbumAnalysisTrack>,
+}
+
+/// Read-only comparison of MusicBrainz album tracks against the local library.
+/// Priority: (1) MusicBrainz recording ID, (2) normalized title + artist + duration (±15s),
+/// (3) borderline title similarity (>= 72%) flagged as `PossibleDuplicate`.
+pub fn analyze_album_against_library(
+    mb_tracks: &[AlbumTrackItem],
+    library_tracks: &[crate::db::TrackRecord],
+    library_recording_ids: Option<&std::collections::HashMap<String, String>>,
+) -> AlbumAnalysisResult {
+    let active_lib: Vec<&crate::db::TrackRecord> = library_tracks
+        .iter()
+        .filter(|t| !t.status.eq_ignore_ascii_case("missing"))
+        .collect();
+
+    let mut tracks = Vec::with_capacity(mb_tracks.len());
+    let mut have_count = 0usize;
+    let mut missing_count = 0usize;
+    let mut possible_duplicate_count = 0usize;
+
+    for mb in mb_tracks {
+        // 1. Exact ID match
+        let id_match = mb.recording_id.as_deref().and_then(|rec_id| {
+            library_recording_ids.and_then(|map| {
+                active_lib
+                    .iter()
+                    .find(|t| map.get(&t.id).map(String::as_str) == Some(rec_id))
+                    .copied()
+            })
+        });
+
+        if let Some(lib) = id_match {
+            have_count += 1;
+            tracks.push(AlbumAnalysisTrack {
+                position: mb.position,
+                title: mb.title.clone(),
+                artist: mb.artist.clone(),
+                duration_sec: mb.duration_sec,
+                recording_id: mb.recording_id.clone(),
+                status: AlbumAnalysisTrackStatus::InLibrary,
+                matched_track_id: Some(lib.id.clone()),
+                matched_title: Some(lib.title.clone()),
+                reason: Some("musicbrainz_id".to_string()),
+            });
+            continue;
+        }
+
+        // 2. Title + artist + duration match, or borderline possible duplicate
+        let mut best_in_lib: Option<(&crate::db::TrackRecord, f64)> = None;
+        let mut best_dup: Option<(&crate::db::TrackRecord, f64, &'static str)> = None;
+
+        for lib in &active_lib {
+            let t_sim = title_similarity(&mb.title, &lib.title);
+            if t_sim < 72.0 {
+                continue;
+            }
+            let a_sim = if mb.artist.trim().is_empty() || lib.artist.trim().is_empty() {
+                100.0
+            } else {
+                title_similarity(&mb.artist, &lib.artist)
+            };
+            let dur_ok = match (mb.duration_sec, lib.duration_sec) {
+                (Some(a), b) if a > 0 && b > 0 => (a - b).abs() <= 15,
+                _ => true,
+            };
+
+            if t_sim >= 88.0 && a_sim >= 75.0 && dur_ok {
+                if best_in_lib.is_none_or(|(_, s)| t_sim > s) {
+                    best_in_lib = Some((lib, t_sim));
+                }
+            } else {
+                let reason = if !dur_ok {
+                    "duration_mismatch"
+                } else if a_sim < 75.0 {
+                    "artist_mismatch"
+                } else {
+                    "fuzzy_title"
+                };
+                if best_dup.is_none_or(|(_, s, _)| t_sim > s) {
+                    best_dup = Some((lib, t_sim, reason));
+                }
+            }
+        }
+
+        if let Some((lib, _)) = best_in_lib {
+            have_count += 1;
+            tracks.push(AlbumAnalysisTrack {
+                position: mb.position,
+                title: mb.title.clone(),
+                artist: mb.artist.clone(),
+                duration_sec: mb.duration_sec,
+                recording_id: mb.recording_id.clone(),
+                status: AlbumAnalysisTrackStatus::InLibrary,
+                matched_track_id: Some(lib.id.clone()),
+                matched_title: Some(lib.title.clone()),
+                reason: Some("metadata_match".to_string()),
+            });
+        } else if let Some((lib, _, reason)) = best_dup {
+            possible_duplicate_count += 1;
+            tracks.push(AlbumAnalysisTrack {
+                position: mb.position,
+                title: mb.title.clone(),
+                artist: mb.artist.clone(),
+                duration_sec: mb.duration_sec,
+                recording_id: mb.recording_id.clone(),
+                status: AlbumAnalysisTrackStatus::PossibleDuplicate,
+                matched_track_id: Some(lib.id.clone()),
+                matched_title: Some(lib.title.clone()),
+                reason: Some(reason.to_string()),
+            });
+        } else {
+            missing_count += 1;
+            tracks.push(AlbumAnalysisTrack {
+                position: mb.position,
+                title: mb.title.clone(),
+                artist: mb.artist.clone(),
+                duration_sec: mb.duration_sec,
+                recording_id: mb.recording_id.clone(),
+                status: AlbumAnalysisTrackStatus::Missing,
+                matched_track_id: None,
+                matched_title: None,
+                reason: None,
+            });
+        }
+    }
+
+    AlbumAnalysisResult {
+        release_group_id: String::new(),
+        release_id: String::new(),
+        title: String::new(),
+        artist: String::new(),
+        have_count,
+        total_count: tracks.len(),
+        missing_count,
+        possible_duplicate_count,
+        editions: Vec::new(),
+        tracks,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrackMatchStatus {
     Found,
     LowConfidence,
@@ -2697,5 +2870,48 @@ mod tests {
         assert_eq!(res3.status, TrackMatchStatus::LowConfidence);
         assert!(res3.chosen.is_none());
         assert_eq!(res3.alternatives.len(), 1);
+    }
+
+    #[test]
+    fn analyze_album_against_library_matches_by_id_then_metadata_and_flags_possible_duplicates() {
+        let mk_lib = |id: &str, title: &str, artist: &str, dur: i64| crate::db::TrackRecord {
+            id: id.into(),
+            path: format!("/m/{id}.m4a"),
+            title: title.into(),
+            artist: artist.into(),
+            album: "AM".into(),
+            album_artist: "Arctic Monkeys".into(),
+            track_number: None,
+            disc_number: None,
+            year: Some(2013),
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: dur,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 1000,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 0,
+        };
+        let lib = vec![
+            mk_lib("lib-1", "Do I Wanna Know?", "Arctic Monkeys", 272),
+            mk_lib("lib-2", "R U Mine? (Live)", "Arctic Monkeys", 260),
+        ];
+        let mb_tracks = vec![
+            AlbumTrackItem { position: 1, title: "Do I Wanna Know?".into(), artist: "Arctic Monkeys".into(), duration_sec: Some(272), recording_id: Some("rec-1".into()) },
+            AlbumTrackItem { position: 2, title: "R U Mine?".into(), artist: "Arctic Monkeys".into(), duration_sec: Some(201), recording_id: Some("rec-2".into()) },
+            AlbumTrackItem { position: 3, title: "One for the Road".into(), artist: "Arctic Monkeys".into(), duration_sec: Some(206), recording_id: Some("rec-3".into()) },
+        ];
+        let analysis = analyze_album_against_library(&mb_tracks, &lib, None);
+        assert_eq!(analysis.total_count, 3);
+        assert_eq!(analysis.have_count, 1);
+        assert_eq!(analysis.possible_duplicate_count, 1);
+        assert_eq!(analysis.missing_count, 1);
+        assert_eq!(analysis.tracks[0].status, AlbumAnalysisTrackStatus::InLibrary);
+        assert_eq!(analysis.tracks[1].status, AlbumAnalysisTrackStatus::PossibleDuplicate);
+        assert_eq!(analysis.tracks[2].status, AlbumAnalysisTrackStatus::Missing);
     }
 }

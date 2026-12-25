@@ -2057,6 +2057,31 @@ pub async fn album_tracks_detailed(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn analyze_library_album(
+    state: State<'_, CoreState>,
+    release_group_id: String,
+    release_id: Option<String>,
+) -> Result<udeck_core::albums::AlbumAnalysisResult, String> {
+    let outcome = state
+        .musicbrainz
+        .get_album_tracks_detailed(Some(&state.db), &release_group_id, release_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    let library_tracks = state.db.list_tracks("", false).map_err(|e| e.to_string())?;
+    let mut analysis = udeck_core::albums::analyze_album_against_library(
+        &outcome.tracks,
+        &library_tracks,
+        None,
+    );
+    analysis.release_group_id = outcome.release_group_id;
+    analysis.release_id = outcome.release_id;
+    analysis.title = outcome.title;
+    analysis.artist = outcome.artist;
+    analysis.editions = outcome.editions;
+    Ok(analysis)
+}
+
 #[derive(Deserialize)]
 pub struct AlbumPlanInput {
     pub release_group_id: Option<String>,
