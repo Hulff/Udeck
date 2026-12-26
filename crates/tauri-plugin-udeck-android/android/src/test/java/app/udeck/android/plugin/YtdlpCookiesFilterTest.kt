@@ -1,6 +1,11 @@
 package app.udeck.android.plugin
 
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,6 +61,30 @@ class YtdlpCookiesFilterTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             YtdlpDownloader.filterYoutubeCookies(".example.com\tTRUE\t/\tTRUE\t1799999999\tSID\t123\n")
+        }
+    }
+
+    @Test
+    fun copyCookiesForJobIsolatesCopyFromMasterFile() {
+        val tempRoot = Files.createTempDirectory("udeck-cookies-job-test").toFile()
+        try {
+            val master = File(tempRoot, "master/cookies.txt")
+            val staging = File(tempRoot, "staging-1")
+            assertNull(YtdlpDownloader.copyCookiesForJob(master, staging))
+
+            master.parentFile.mkdirs()
+            val content = ".youtube.com\tTRUE\t/\tTRUE\t1799999999\tLOGIN_INFO\tmaster_val\n"
+            master.writeText(content)
+
+            val jobCopy = YtdlpDownloader.copyCookiesForJob(master, staging)
+            assertNotNull(jobCopy)
+            assertEquals(content, jobCopy!!.readText())
+            assertFalse(jobCopy.absolutePath == master.absolutePath)
+
+            jobCopy.writeText("")
+            assertEquals(content, master.readText())
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 }

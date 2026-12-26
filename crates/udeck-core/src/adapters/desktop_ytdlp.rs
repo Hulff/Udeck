@@ -27,6 +27,14 @@ impl Drop for TempFileGuard {
     }
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn create_private_temp_file(path: &Path) -> CoreResult<TempFileGuard> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -194,12 +202,42 @@ impl DesktopYtdlpDownloader {
         self.ytdlp_dir.join("cookies.txt")
     }
 
-    fn apply_cookies_if_present(&self, cmd: &mut Command) {
-        let path = self.cookies_path();
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if meta.is_file() && meta.len() > 0 {
-                cmd.args(["--cookies", &path.to_string_lossy()]);
-            }
+    fn stage_job_cookies(&self, staging_dir: &Path) -> CoreResult<Option<PathBuf>> {
+        let master = self.cookies_path();
+        let Ok(meta) = std::fs::metadata(&master) else {
+            return Ok(None);
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(staging_dir)?;
+        let staged = staging_dir.join("cookies.txt");
+        let bytes = std::fs::read(&master)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let _ = std::fs::remove_file(&staged);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        use std::io::Write;
+        let mut file = opts.open(&staged)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(&bytes)?;
+        Ok(Some(staged))
+    }
+
+    fn apply_staged_cookies(cmd: &mut Command, staged: Option<&Path>) {
+        if let Some(path) = staged {
+            cmd.args(["--cookies", &path.to_string_lossy()]);
         }
     }
 
@@ -476,6 +514,7 @@ impl Downloader for DesktopYtdlpDownloader {
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         let staging_dir = std::env::temp_dir().join(format!("udeck_dl_staging_{job_id}"));
         std::fs::create_dir_all(&staging_dir)?;
+        let _staging_guard = TempDirGuard(staging_dir.clone());
 
         let fmt_str = match request.format {
             DownloadFormat::M4a => "m4a",
@@ -483,22 +522,15 @@ impl Downloader for DesktopYtdlpDownloader {
             DownloadFormat::Mp3 => "mp3",
         };
         let template = staging_dir.join("%(title)s.%(ext)s");
+        let staged_cookies = self.stage_job_cookies(&staging_dir)?;
         let mut cmd = self.base_command();
-        self.apply_cookies_if_present(&mut cmd);
+        Self::apply_staged_cookies(&mut cmd, staged_cookies.as_deref());
         let dl_args = build_download_args(fmt_str, &template, &source_url);
         cmd.args(&dl_args);
 
-        let output_res = self.run_tracked_command(&job_id, cmd).await;
-        let output = match output_res {
-            Ok(out) => out,
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&staging_dir);
-                return Err(err);
-            }
-        };
+        let output = self.run_tracked_command(&job_id, cmd).await?;
 
         if !output.status.success() {
-            let _ = std::fs::remove_dir_all(&staging_dir);
             let stderr_tail = String::from_utf8_lossy(&output.stderr)
                 .lines()
                 .rev()
@@ -522,13 +554,9 @@ impl Downloader for DesktopYtdlpDownloader {
         let final_path = match printed_path {
             Some(staged_str) => {
                 let moved = move_staged_file_to_dir(Path::new(&staged_str), out_dir);
-                let _ = std::fs::remove_dir_all(&staging_dir);
                 Some(moved?.to_string_lossy().into_owned())
             }
-            None => {
-                let _ = std::fs::remove_dir_all(&staging_dir);
-                None
-            }
+            None => None,
         };
 
         Ok(DownloadProgress {
@@ -542,8 +570,12 @@ impl Downloader for DesktopYtdlpDownloader {
     async fn preview_audio(&self, candidate_id: &str) -> CoreResult<Vec<u8>> {
         self.validate_runtime_binaries()?;
         let source_url = self.resolve_ephemeral_url(candidate_id)?;
+        let preview_dir = std::env::temp_dir().join(format!("udeck_preview_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&preview_dir)?;
+        let _preview_guard = TempDirGuard(preview_dir.clone());
+        let staged_cookies = self.stage_job_cookies(&preview_dir)?;
         let mut cmd = self.base_command();
-        self.apply_cookies_if_present(&mut cmd);
+        Self::apply_staged_cookies(&mut cmd, staged_cookies.as_deref());
         cmd.args(["-f", "bestaudio", "-o", "-", &source_url]);
         let output = cmd
             .output()
@@ -645,9 +677,11 @@ mod tests {
         std::fs::create_dir_all(&ytdlp_dir).unwrap();
 
         let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), None, None);
+        let staging_dir = dir.path().join("staging");
 
         let mut cmd_without = dl.base_command();
-        dl.apply_cookies_if_present(&mut cmd_without);
+        let staged_without = dl.stage_job_cookies(&staging_dir).unwrap();
+        DesktopYtdlpDownloader::apply_staged_cookies(&mut cmd_without, staged_without.as_deref());
         let args_without: Vec<String> = cmd_without
             .as_std()
             .get_args()
@@ -659,14 +693,15 @@ mod tests {
         std::fs::write(&cookies_file, ".youtube.com\tTRUE\t/\tTRUE\t1799999999\tPREF\tf6=400\n").unwrap();
 
         let mut cmd_with = dl.base_command();
-        dl.apply_cookies_if_present(&mut cmd_with);
+        let staged_with = dl.stage_job_cookies(&staging_dir).unwrap().unwrap();
+        DesktopYtdlpDownloader::apply_staged_cookies(&mut cmd_with, Some(&staged_with));
         let args_with: Vec<String> = cmd_with
             .as_std()
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
         let idx = args_with.iter().position(|a| a == "--cookies").expect("--cookies flag missing");
-        assert_eq!(args_with.get(idx + 1).map(String::as_str), Some(cookies_file.to_string_lossy().as_ref()));
+        assert_eq!(args_with.get(idx + 1).map(String::as_str), Some(staged_with.to_string_lossy().as_ref()));
     }
 
     #[test]
@@ -812,5 +847,35 @@ mod tests {
             }
         }
         assert!(!path.exists(), ".extract temp file must be removed on drop");
+    }
+
+    #[test]
+    fn stage_job_cookies_isolates_per_job_copy_from_master() {
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp_dir = dir.path().join("yt-dlp");
+        let staging_dir = dir.path().join("staging_job_1");
+        std::fs::create_dir_all(&ytdlp_dir).unwrap();
+
+        let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), None, None);
+        assert!(dl.stage_job_cookies(&staging_dir).unwrap().is_none());
+
+        let master = dl.cookies_path();
+        let master_content = ".youtube.com\tTRUE\t/\tTRUE\t1799999999\tLOGIN_INFO\tmaster_val\n";
+        std::fs::write(&master, master_content).unwrap();
+
+        let staged = dl.stage_job_cookies(&staging_dir).unwrap().expect("staged cookies path");
+        assert_ne!(staged, master);
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), master_content);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Simulate yt-dlp mutating or truncating its per-job cookie copy
+        std::fs::write(&staged, "").unwrap();
+        assert_eq!(std::fs::read_to_string(&master).unwrap(), master_content);
     }
 }

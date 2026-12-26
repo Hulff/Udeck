@@ -115,6 +115,16 @@ class YtdlpDownloader(private val context: Context) {
             return filtered
         }
 
+        internal fun copyCookiesForJob(masterFile: File, stagingDir: File): File? {
+            if (!masterFile.isFile || masterFile.length() <= 0L) return null
+            if (!stagingDir.exists()) {
+                stagingDir.mkdirs()
+            }
+            val dest = File(stagingDir, "cookies.txt")
+            masterFile.copyTo(dest, overwrite = true)
+            return dest.takeIf { it.isFile && it.length() > 0L }
+        }
+
         internal fun validateYoutubeUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim()
             val uri = try {
@@ -193,6 +203,8 @@ class YtdlpDownloader(private val context: Context) {
     }
 
     private fun cookiesFile(): File = File(context.noBackupFilesDir, "yt-dlp/cookies.txt")
+
+    private fun stageCookiesForJob(stagingDir: File): File? = copyCookiesForJob(cookiesFile(), stagingDir)
 
     private fun isYoutubeOrGoogleDomain(domain: String): Boolean {
         val normalized = domain.trim().trimStart('.').lowercase()
@@ -522,28 +534,31 @@ class YtdlpDownloader(private val context: Context) {
 
     fun previewAudioBase64(candidateId: String): String {
         init()
-        val stagingDir = File(context.cacheDir, "ytdlp_preview").apply {
+        val stagingDir = File(context.cacheDir, "ytdlp_preview_${UUID.randomUUID()}").apply {
             mkdirs()
-            listFiles()?.forEach { it.delete() }
         }
-        val target = resolveValidatedSource(candidateId)
-        val cookies = cookiesFile().takeIf { it.isFile && it.length() > 0L }
-        val request = YoutubeDLRequest(target).apply {
-            addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
-            addOption("--hls-prefer-native")
-            addOption("--no-playlist")
-            addOption("--download-sections", "*0-30")
-            if (cookies != null) {
-                addOption("--cookies", cookies.absolutePath)
+        try {
+            val target = resolveValidatedSource(candidateId)
+            val cookies = stageCookiesForJob(stagingDir)
+            val request = YoutubeDLRequest(target).apply {
+                addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
+                addOption("--hls-prefer-native")
+                addOption("--no-playlist")
+                addOption("--download-sections", "*0-30")
+                if (cookies != null) {
+                    addOption("--cookies", cookies.absolutePath)
+                }
+                addOption("-o", File(stagingDir, "preview.%(ext)s").absolutePath)
             }
-            addOption("-o", File(stagingDir, "preview.%(ext)s").absolutePath)
+            YoutubeDL.getInstance().execute(request, null, null)
+            val file = stagingDir.listFiles()
+                ?.filter { it.isFile && it.name != "cookies.txt" }
+                ?.maxByOrNull { it.lastModified() }
+                ?: error("Preview audio file not produced")
+            return Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        } finally {
+            runCatching { stagingDir.deleteRecursively() }
         }
-        YoutubeDL.getInstance().execute(request, null, null)
-        val file = stagingDir.listFiles()?.maxByOrNull { it.lastModified() }
-            ?: error("Preview audio file not produced")
-        val bytes = file.readBytes()
-        file.delete()
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     fun version(): String {
@@ -596,7 +611,7 @@ class YtdlpDownloader(private val context: Context) {
         try {
             val dlStartMs = SystemClock.elapsedRealtime()
             val extractorClient = "default"
-            val cookies = cookiesFile().takeIf { it.isFile && it.length() > 0L }
+            val cookies = stageCookiesForJob(stagingDir)
             val outputTemplate = File(stagingDir, "%(title)s.%(ext)s").absolutePath
             val cliArgs = buildList {
                 addAll(
