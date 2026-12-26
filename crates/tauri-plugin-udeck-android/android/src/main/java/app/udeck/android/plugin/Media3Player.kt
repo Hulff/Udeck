@@ -1,9 +1,11 @@
 package app.udeck.android.plugin
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -93,8 +95,19 @@ class Media3Player(
                 Intent(context, PlaybackService::class.java),
             )
         }.onFailure { err ->
-            Log.w("UdeckMedia3Player", "Failed to start foreground PlaybackService: ${err.message}")
-            throw IllegalStateException("Unable to start foreground PlaybackService", err)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && err is ForegroundServiceStartNotAllowedException) {
+                Log.w(
+                    "UdeckMedia3Player",
+                    "ForegroundServiceStartNotAllowedException suppressed; falling back to bound PlaybackService",
+                    err,
+                )
+            } else {
+                Log.w(
+                    "UdeckMedia3Player",
+                    "Failed to start foreground PlaybackService; falling back to bound service: ${err.message}",
+                    err,
+                )
+            }
         }
     }
 
