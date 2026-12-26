@@ -667,6 +667,13 @@ pub struct AlbumEditionInfo {
     pub score: i32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AlbumLookupTimings {
+    pub musicbrainz_editions_ms: u64,
+    pub musicbrainz_tracks_ms: u64,
+    pub musicbrainz_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbumTracksOutcome {
     pub release_group_id: String,
@@ -679,6 +686,10 @@ pub struct AlbumTracksOutcome {
     pub editions: Vec<AlbumEditionInfo>,
     pub tracks: Vec<AlbumTrackItem>,
     pub cover_url: Option<String>,
+    #[serde(default)]
+    pub fallback_edition_used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings_ms: Option<AlbumLookupTimings>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1402,6 +1413,7 @@ impl MusicBrainzClient {
         release_group_id: &str,
         preferred_release_id: Option<&str>,
     ) -> CoreResult<AlbumTracksOutcome> {
+        let total_start = Instant::now();
         let rg_id = release_group_id.trim();
         if rg_id.is_empty() {
             return Ok(AlbumTracksOutcome {
@@ -1415,8 +1427,11 @@ impl MusicBrainzClient {
                 editions: Vec::new(),
                 tracks: Vec::new(),
                 cover_url: None,
+                fallback_edition_used: false,
+                timings_ms: Some(AlbumLookupTimings::default()),
             });
         }
+        let editions_start = Instant::now();
         let url = format!("{}/release", self.base_url);
         let cache_key = format!("mb:rg_tracks:v2:{rg_id}");
         let json = self
@@ -1432,6 +1447,9 @@ impl MusicBrainzClient {
                 ],
             )
             .await?;
+        let musicbrainz_editions_ms = editions_start.elapsed().as_millis() as u64;
+
+        let tracks_start = Instant::now();
         let releases = json
             .get("releases")
             .and_then(Value::as_array)
@@ -1488,6 +1506,8 @@ impl MusicBrainzClient {
                 "https://coverartarchive.org/release-group/{rg_id}/front-250"
             ))
         };
+        let musicbrainz_tracks_ms = tracks_start.elapsed().as_millis() as u64;
+        let musicbrainz_ms = total_start.elapsed().as_millis() as u64;
 
         Ok(AlbumTracksOutcome {
             release_group_id: rg_id.to_string(),
@@ -1500,6 +1520,12 @@ impl MusicBrainzClient {
             editions,
             tracks: chosen_tracks,
             cover_url,
+            fallback_edition_used: false,
+            timings_ms: Some(AlbumLookupTimings {
+                musicbrainz_editions_ms,
+                musicbrainz_tracks_ms,
+                musicbrainz_ms,
+            }),
         })
     }
 

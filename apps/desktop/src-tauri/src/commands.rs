@@ -2166,14 +2166,28 @@ fn normalize_album_match_key(raw: &str) -> String {
         .to_lowercase()
 }
 
-#[tauri::command]
-pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> Result<Value, String> {
+const ALBUM_SEARCH_CONCURRENCY: usize = 5;
+
+async fn plan_album_core(
+    db: &udeck_core::db::Database,
+    musicbrainz: &udeck_core::albums::MusicBrainzClient,
+    downloader: Arc<dyn udeck_core::ports::Downloader>,
+    input: AlbumPlanInput,
+) -> Result<Value, String> {
     use udeck_core::albums::AlbumTrackItem;
     use udeck_core::db::PlanConfirmationRecord;
     use uuid::Uuid;
 
+    let total_start = Instant::now();
     let rg_id = input.release_group_id.clone().unwrap_or_default();
     let mut inferred_year = input.year;
+    let mut effective_release_id = input.release_id.clone();
+    let mut editions_json: Vec<Value> = Vec::new();
+    let mut fallback_edition_used = false;
+    let mut musicbrainz_editions_ms: u64 = 0;
+    let mut musicbrainz_tracks_ms: u64 = 0;
+    let mut musicbrainz_ms: u64 = 0;
+
     let source_tracks = if let Some(rows) = input.tracks {
         rows.into_iter().filter_map(|v| {
             if inferred_year.is_none() {
@@ -2189,11 +2203,46 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
             })
         }).collect::<Vec<_>>()
     } else {
-        state.musicbrainz.get_album_tracks(Some(&state.db), &rg_id).await.map_err(|e| e.to_string())?
+        let mb_start = Instant::now();
+        let outcome = musicbrainz
+            .get_album_tracks_detailed(Some(db), &rg_id, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        musicbrainz_ms = mb_start.elapsed().as_millis() as u64;
+        if let Some(ref t) = outcome.timings_ms {
+            musicbrainz_editions_ms = t.musicbrainz_editions_ms;
+            musicbrainz_tracks_ms = t.musicbrainz_tracks_ms;
+            musicbrainz_ms = t.musicbrainz_ms.max(musicbrainz_ms);
+        }
+        if inferred_year.is_none() {
+            inferred_year = outcome.year;
+        }
+        if !outcome.release_id.is_empty() {
+            effective_release_id = Some(outcome.release_id.clone());
+        }
+        fallback_edition_used = outcome.fallback_edition_used;
+        editions_json = outcome
+            .editions
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "release_id": e.release_id,
+                    "title": e.title,
+                    "track_count": e.track_count,
+                    "date": e.date,
+                    "country": e.country,
+                    "disambiguation": e.disambiguation,
+                    "is_standard": e.is_standard,
+                })
+            })
+            .collect();
+        outcome.tracks
     };
-    if source_tracks.is_empty() { return Err("Álbum sem faixas para planejar".into()); }
+    if source_tracks.is_empty() {
+        return Err("Álbum sem faixas para planejar".into());
+    }
 
-    let existing_tracks = state.db.list_tracks("", false).unwrap_or_default();
+    let existing_tracks = db.list_tracks("", false).unwrap_or_default();
     let existing_keys: std::collections::HashSet<(String, String)> = existing_tracks
         .iter()
         .map(|t| (normalize_album_match_key(&t.artist), normalize_album_match_key(&t.title)))
@@ -2203,12 +2252,13 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
         .map(|t| normalize_album_match_key(&t.title))
         .collect();
 
+    let yt_start = Instant::now();
     let allow_live = input.allow_live.unwrap_or(false);
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(ALBUM_SEARCH_CONCURRENCY));
     let mut join_set = tokio::task::JoinSet::new();
     for (idx, track) in source_tracks.into_iter().enumerate() {
         let permit_sem = sem.clone();
-        let downloader = state.downloader.clone();
+        let downloader = downloader.clone();
         let include = input.include.clone();
         let exclude = input.exclude.clone();
         let range = input.range;
@@ -2231,6 +2281,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                 Err(e) => {
                     return (
                         idx,
+                        0u64,
                         serde_json::json!({
                             "position": track.position, "track_number": track.position, "disc": 1,
                             "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
@@ -2245,10 +2296,12 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     );
                 }
             };
+            let track_search_start = Instant::now();
             let query = format!("{} {}", track.artist, track.title).trim().to_string();
             let candidates = match downloader.search(&query, 8).await {
                 Ok(c) => c,
                 Err(e) => {
+                    let track_ms = track_search_start.elapsed().as_millis() as u64;
                     let msg = e.to_string();
                     let err_label = if msg.to_uppercase().contains("AUTH") || msg.contains("Sign in") {
                         "YOUTUBE_AUTH_REQUIRED".to_string()
@@ -2257,6 +2310,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     };
                     return (
                         idx,
+                        track_ms,
                         serde_json::json!({
                             "position": track.position, "track_number": track.position, "disc": 1,
                             "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
@@ -2271,6 +2325,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     );
                 }
             };
+            let track_ms = track_search_start.elapsed().as_millis() as u64;
             let expected_dur = track.duration_sec.and_then(|s| u32::try_from(s).ok());
             let matched = udeck_core::albums::match_track_sources(
                 &track.title,
@@ -2301,7 +2356,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     })
                 })
                 .collect::<Vec<_>>();
-            (idx, serde_json::json!({
+            (idx, track_ms, serde_json::json!({
                 "position": track.position, "track_number": track.position, "disc": 1,
                 "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
                 "recording_id": track.recording_id,
@@ -2321,8 +2376,10 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
             indexed.push(item);
         }
     }
-    indexed.sort_by_key(|(idx, _)| *idx);
-    let tracks: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
+    indexed.sort_by_key(|(idx, _, _)| *idx);
+    let per_track_ms: Vec<u64> = indexed.iter().map(|(_, ms, _)| *ms).collect();
+    let tracks: Vec<Value> = indexed.into_iter().map(|(_, _, v)| v).collect();
+    let youtube_search_ms = yt_start.elapsed().as_millis() as u64;
 
     if !tracks.is_empty()
         && tracks
@@ -2341,9 +2398,56 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
         .filter(|t| matches!(t["match_status"].as_str(), Some("error") | Some("not_found")))
         .count();
     let selected_duration_ms: i64 = tracks.iter().filter(|t| t["selected"] == true).filter_map(|t| t["duration_ms"].as_i64()).sum();
-    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":inferred_year,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"failed_count":failed_count,"selected_duration_ms":selected_duration_ms});
-    state.db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
+    let total_ms = total_start.elapsed().as_millis() as u64;
+    let timings_ms = serde_json::json!({
+        "musicbrainz_editions_ms": musicbrainz_editions_ms,
+        "musicbrainz_tracks_ms": musicbrainz_tracks_ms,
+        "musicbrainz_ms": musicbrainz_ms,
+        "youtube_search_ms": youtube_search_ms,
+        "total_ms": total_ms,
+        "per_track_ms": per_track_ms,
+    });
+    crate::debug_log::log_debug(format!(
+        "plan_album timings album={:?} artist={:?} rg_id={:?} release_id={:?} editions={} tracks={} mb_editions_ms={} mb_tracks_ms={} mb_ms={} yt_ms={} total_ms={} concurrency={}",
+        input.title.as_deref().unwrap_or(""),
+        input.artist.as_deref().unwrap_or(""),
+        input.release_group_id.as_deref().unwrap_or(""),
+        effective_release_id.as_deref().unwrap_or(""),
+        editions_json.len(),
+        tracks.len(),
+        musicbrainz_editions_ms,
+        musicbrainz_tracks_ms,
+        musicbrainz_ms,
+        youtube_search_ms,
+        total_ms,
+        ALBUM_SEARCH_CONCURRENCY,
+    ));
+    let response = serde_json::json!({
+        "plan_id": plan_id,
+        "expires_at": expires_at,
+        "release_group_id": input.release_group_id,
+        "release_id": effective_release_id,
+        "editions": editions_json,
+        "fallback_edition_used": fallback_edition_used,
+        "timings_ms": timings_ms,
+        "title": input.title.unwrap_or_default(),
+        "artist": input.artist.unwrap_or_default(),
+        "year": inferred_year,
+        "allow_live": allow_live,
+        "audio_format": input.audio_format.unwrap_or(DownloadFormat::M4a),
+        "tracks": tracks,
+        "selected_count": selected_count,
+        "total_count": tracks.len(),
+        "failed_count": failed_count,
+        "selected_duration_ms": selected_duration_ms,
+    });
+    db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
     Ok(response)
+}
+
+#[tauri::command]
+pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> Result<Value, String> {
+    plan_album_core(&state.db, &state.musicbrainz, state.downloader.clone(), input).await
 }
 
 #[tauri::command]
@@ -3506,5 +3610,75 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "expected no leftover temp files");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct DelayedMockDownloader {
+        delay_ms: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl udeck_core::ports::Downloader for DelayedMockDownloader {
+        async fn search(&self, query: &str, _limit: usize) -> udeck_core::error::CoreResult<Vec<SearchCandidate>> {
+            tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+            Ok(vec![SearchCandidate {
+                candidate_id: format!("cand-{query}"),
+                title: query.to_string(),
+                artist: "Arctic Monkeys".to_string(),
+                duration_sec: Some(200),
+            }])
+        }
+        async fn download(&self, _req: DownloadRequest) -> udeck_core::error::CoreResult<udeck_core::ports::DownloadProgress> {
+            Err(udeck_core::error::CoreError::Download("unused".into()))
+        }
+        async fn preview_audio(&self, _candidate_id: &str) -> udeck_core::error::CoreResult<Vec<u8>> {
+            Err(udeck_core::error::CoreError::Download("unused".into()))
+        }
+        async fn update_runtime(&self) -> udeck_core::error::CoreResult<String> {
+            Ok("ok".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_album_benchmark_concurrency() {
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let mb = udeck_core::albums::MusicBrainzClient::new("UdeckTest/1.0".into(), 60).expect("mb");
+        let downloader = Arc::new(DelayedMockDownloader { delay_ms: 150 });
+        let tracks: Vec<Value> = (1..=12)
+            .map(|i| {
+                serde_json::json!({
+                    "position": i,
+                    "title": format!("Track {i}"),
+                    "artist": "Arctic Monkeys",
+                    "duration_ms": 200_000,
+                })
+            })
+            .collect();
+        let res = plan_album_core(
+            &db,
+            &mb,
+            downloader,
+            AlbumPlanInput {
+                release_group_id: Some("rg-am".into()),
+                release_id: Some("rel-std".into()),
+                title: Some("AM".into()),
+                artist: Some("Arctic Monkeys".into()),
+                year: Some(2013),
+                tracks: Some(tracks),
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect("plan_album_core");
+        let timings = &res["timings_ms"];
+        eprintln!(
+            "BENCH concurrency={ALBUM_SEARCH_CONCURRENCY} youtube_search_ms={} total_ms={} per_track_ms={}",
+            timings["youtube_search_ms"], timings["total_ms"], timings["per_track_ms"]
+        );
+        assert_eq!(timings["per_track_ms"].as_array().unwrap().len(), 12);
+        assert_eq!(res["total_count"], 12);
     }
 }
