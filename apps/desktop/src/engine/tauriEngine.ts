@@ -402,7 +402,44 @@ function mapIntentProposal(raw: Record<string, unknown> | null | undefined): Int
   };
 }
 
+const LOCAL_CHATS_STORAGE_KEY = "udeck.tauri.chats.v1";
+
+interface LocalChatStore {
+  sessions: Record<string, ChatDetail>;
+}
+
+function loadLocalChatStore(): LocalChatStore {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_CHATS_STORAGE_KEY);
+    if (!raw) return { sessions: {} };
+    const parsed = JSON.parse(raw) as Partial<LocalChatStore>;
+    if (parsed && typeof parsed.sessions === "object" && parsed.sessions !== null) {
+      return { sessions: parsed.sessions };
+    }
+  } catch {
+    // Ignore storage parse/access errors in restricted environments.
+  }
+  return { sessions: {} };
+}
+
+function saveLocalChatStore(store: LocalChatStore): void {
+  try {
+    window.localStorage.setItem(LOCAL_CHATS_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore quota/storage errors.
+  }
+}
+
 export function createTauriEngine(): PrototypePlaybackEngine {
+  const knownJobs = new Map<string, DownloadJob>();
+
+  const trackJob = (job: DownloadJob | null | undefined): DownloadJob => {
+    if (job && job.job_id) {
+      knownJobs.set(job.job_id, job);
+    }
+    return job as DownloadJob;
+  };
+
   return {
     getCapabilities(): Promise<RuntimeCapabilities> {
       return getRuntimeCapabilities();
@@ -448,37 +485,53 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       const candidateId =
         (input as { candidate_id?: string }).candidate_id || input.source_url || input.query;
       const replaceTrackId = input.replaceTrackId ?? input.replace_track_id ?? null;
-      return tauriInvoke<DownloadJob>("download_start", {
+      const job = await tauriInvoke<DownloadJob>("download_start", {
         query: input.query,
         candidateId,
         format: input.format ?? "m4a",
         chatId: input.chatId ?? null,
         replaceTrackId,
       });
+      return trackJob(job);
     },
 
-    cancelDownload(jobId) {
-      return tauriInvoke<DownloadJob>("download_cancel", { jobId });
+    async cancelDownload(jobId) {
+      return trackJob(await tauriInvoke<DownloadJob>("download_cancel", { jobId }));
     },
 
-    retryDownload(jobId) {
-      return tauriInvoke<DownloadJob>("download_retry", { jobId });
+    async retryDownload(jobId) {
+      return trackJob(await tauriInvoke<DownloadJob>("download_retry", { jobId }));
     },
 
-    retryJob(jobId) {
-      return tauriInvoke<DownloadJob>("download_retry", { jobId });
+    async retryJob(jobId) {
+      return trackJob(await tauriInvoke<DownloadJob>("download_retry", { jobId }));
     },
 
-    async retryFailed() {
-      return [];
+    async retryFailed(batchId: string) {
+      const targets = Array.from(knownJobs.values()).filter((job) => {
+        const jobBatch = (job as { batch_id?: string | null }).batch_id;
+        const inBatch = !batchId || jobBatch === batchId;
+        const status = String(job.status ?? "").toLowerCase();
+        return inBatch && (status === "failed" || status === "cancelled" || status === "error");
+      });
+      const updated: DownloadJob[] = [];
+      for (const job of targets) {
+        try {
+          const res = await tauriInvoke<DownloadJob>("download_retry", { jobId: job.job_id });
+          updated.push(trackJob(res));
+        } catch {
+          // Continue retrying remaining jobs in the batch.
+        }
+      }
+      return updated;
     },
 
-    skipJob(jobId) {
-      return tauriInvoke<DownloadJob>("download_skip", { jobId });
+    async skipJob(jobId) {
+      return trackJob(await tauriInvoke<DownloadJob>("download_skip", { jobId }));
     },
 
     async resolveReview(jobId, action: ReviewAction) {
-      return tauriInvoke<DownloadJob>("download_retry", { jobId, action });
+      return trackJob(await tauriInvoke<DownloadJob>("download_retry", { jobId, action }));
     },
 
     subscribeDownloads(onEvent) {
@@ -497,7 +550,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
                 : 0;
         const progress = pctRaw >= 0 ? Math.min(100, Math.round(pctRaw)) : 0;
         const status = String(raw.status ?? (progress >= 100 ? "completed" : "downloading")) as DownloadJob["status"];
-        onEvent({
+        const job: DownloadJob = {
           ...(raw as unknown as DownloadJob),
           job_id: jobId,
           query: String(raw.query ?? raw.title ?? "Download"),
@@ -505,7 +558,9 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           status,
           progress,
           stage: typeof raw.stage === "string" ? raw.stage : undefined,
-        });
+        };
+        trackJob(job);
+        onEvent(job);
       });
     },
 
@@ -580,9 +635,17 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     async deleteDownloadJob(jobId: string) {
       await tauriInvoke<boolean>("download_delete_job", { jobId });
+      knownJobs.delete(jobId);
     },
 
-    async clearDownloadLogs() {},
+    async clearDownloadLogs() {
+      for (const [id, job] of knownJobs.entries()) {
+        const status = String(job.status ?? "").toLowerCase();
+        if (status === "completed" || status === "failed" || status === "cancelled" || status === "skipped") {
+          knownJobs.delete(id);
+        }
+      }
+    },
 
     async removeTrackFromIndex(trackId: string) {
       const plan = await tauriInvoke<PlanCard>("trash_plan", { trackIds: [trackId] });
@@ -856,12 +919,34 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return tauriInvoke<AlbumConfirmResponse>("confirm_album", { input });
     },
 
-    async cancelBatch() {
-      return [];
+    async cancelBatch(batchId: string) {
+      const targets = Array.from(knownJobs.values()).filter((job) => {
+        const jobBatch = (job as { batch_id?: string | null }).batch_id;
+        const inBatch = !batchId || jobBatch === batchId;
+        const status = String(job.status ?? "").toLowerCase();
+        return (
+          inBatch &&
+          (status === "queued" ||
+            status === "downloading" ||
+            status === "converting" ||
+            status === "waiting_review" ||
+            status === "paused")
+        );
+      });
+      const updated: DownloadJob[] = [];
+      for (const job of targets) {
+        try {
+          const res = await tauriInvoke<DownloadJob>("download_cancel", { jobId: job.job_id });
+          updated.push(trackJob(res));
+        } catch {
+          // Continue cancelling remaining jobs in the batch.
+        }
+      }
+      return updated;
     },
 
-    async retryBatch() {
-      return [];
+    async retryBatch(batchId: string) {
+      return this.retryFailed(batchId);
     },
 
     async setIntentMode(mode: IntentEngineMode) {
@@ -996,29 +1081,76 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async listChats(): Promise<ChatListResponse> {
-      return { items: [], nextCursor: null, total: 0 };
+      try {
+        const remote = await tauriInvoke<LocalChatStore | null>("chat_state_get");
+        if (remote && typeof remote.sessions === "object" && remote.sessions !== null) {
+          saveLocalChatStore(remote);
+        }
+      } catch {
+        // Fallback silently to localStorage while backend command is not registered.
+      }
+      const store = loadLocalChatStore();
+      const items: ChatSession[] = Object.values(store.sessions)
+        .map((detail) => detail.session)
+        .filter((s): s is ChatSession => Boolean(s && s.id))
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      return { items, nextCursor: null, total: items.length };
     },
 
     async createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession> {
       const now = new Date().toISOString();
-      return {
+      const session: ChatSession = {
         id: crypto.randomUUID(),
         title: input?.title ?? input?.firstMessage ?? "Nova conversa",
         createdAt: now,
         updatedAt: now,
         messageCount: 0,
       };
+      const store = loadLocalChatStore();
+      store.sessions[session.id] = {
+        session,
+        messages: [],
+      };
+      saveLocalChatStore(store);
+      void tauriInvoke("chat_state_save", { state: store }).catch(() => undefined);
+      return session;
     },
 
-    async getChat(): Promise<ChatDetail | null> {
-      return null;
+    async getChat(id: string): Promise<ChatDetail | null> {
+      const store = loadLocalChatStore();
+      return store.sessions[id] ?? null;
     },
 
     async renameChat(id: string, title: string): Promise<ChatSession> {
-      return { id, title } as unknown as ChatSession;
+      const store = loadLocalChatStore();
+      const now = new Date().toISOString();
+      const existing = store.sessions[id];
+      const nextSession: ChatSession = existing
+        ? { ...existing.session, title, updatedAt: now }
+        : {
+            id,
+            title,
+            createdAt: now,
+            updatedAt: now,
+            messageCount: 0,
+          };
+      store.sessions[id] = {
+        ...(existing ?? { messages: [] }),
+        session: nextSession,
+      };
+      saveLocalChatStore(store);
+      void tauriInvoke("chat_state_save", { state: store }).catch(() => undefined);
+      return nextSession;
     },
 
-    async deleteChat(): Promise<void> {},
+    async deleteChat(id: string): Promise<void> {
+      const store = loadLocalChatStore();
+      if (id in store.sessions) {
+        delete store.sessions[id];
+        saveLocalChatStore(store);
+        void tauriInvoke("chat_state_save", { state: store }).catch(() => undefined);
+      }
+    },
 
     async listChatEvents(chatId: string): Promise<ChatEventsResponse> {
       const items = await tauriInvoke<ChatEventsResponse["items"]>("chat_list_events", {
@@ -1032,7 +1164,20 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       };
     },
 
-    async setChatContext(_chatId: string, ctx: ChatContext): Promise<ChatContext> {
+    async setChatContext(chatId: string, ctx: ChatContext): Promise<ChatContext> {
+      const store = loadLocalChatStore();
+      const existing = store.sessions[chatId];
+      if (existing) {
+        store.sessions[chatId] = {
+          ...existing,
+          session: {
+            ...existing.session,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+        saveLocalChatStore(store);
+        void tauriInvoke("chat_state_save", { state: store }).catch(() => undefined);
+      }
       return ctx;
     },
 
@@ -1180,8 +1325,8 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       );
     },
 
-    async enqueue(trackIds: string[], _mode: EnqueueMode) {
-      await tauriInvoke<Record<string, unknown>>("player_enqueue", { trackIds });
+    async enqueue(trackIds: string[], mode: EnqueueMode) {
+      await tauriInvoke<Record<string, unknown>>("player_enqueue", { trackIds, mode });
       return this.getQueue();
     },
 

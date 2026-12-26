@@ -5528,7 +5528,15 @@ export function App({
                         proposalSource: msg.intentSlotsHint?.source,
                       });
                     }}
-                    onUpdateEmptyAlbumArtist={() => undefined}
+                    onUpdateEmptyAlbumArtist={(msgId, artist) => {
+                      updateAppMessageById(msgId, (m) => ({
+                        ...m,
+                        intentSlotsHint: {
+                          ...(m.intentSlotsHint ?? {}),
+                          artist: artist.trim() || undefined,
+                        },
+                      }));
+                    }}
                     onRetryEmptyAlbumSearch={(msg, artist) => {
                       abortAllInFlight();
                       const nextReqId = makeId("req");
