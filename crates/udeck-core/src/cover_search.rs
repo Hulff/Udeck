@@ -554,6 +554,8 @@ struct CaaImage {
 
 #[derive(Deserialize)]
 struct CaaThumbnails {
+    #[serde(rename = "1200", default)]
+    px1200: String,
     #[serde(rename = "500", default)]
     px500: String,
     #[serde(default)]
@@ -572,9 +574,20 @@ pub fn parse_caa_release_json(
         if !img.front {
             continue;
         }
-        let thumb_500 = img
-            .thumbnails
-            .as_ref()
+        let thumbs = img.thumbnails.as_ref();
+        let (full_url, width, height) = if let Some(t) = thumbs.filter(|t| !t.px1200.is_empty()) {
+            (t.px1200.clone(), 1200, 1200)
+        } else if let Some(t) = thumbs.filter(|t| !t.px500.is_empty()) {
+            (t.px500.clone(), 500, 500)
+        } else if let Some(t) = thumbs.filter(|t| !t.large.is_empty()) {
+            (t.large.clone(), 500, 500)
+        } else {
+            (img.image.clone(), 1000, 1000)
+        };
+        if full_url.is_empty() {
+            continue;
+        }
+        let preview_url = thumbs
             .and_then(|t| {
                 if !t.px500.is_empty() {
                     Some(t.px500.clone())
@@ -584,17 +597,14 @@ pub fn parse_caa_release_json(
                     None
                 }
             })
-            .unwrap_or_else(|| img.image.clone());
-        if thumb_500.is_empty() {
-            continue;
-        }
+            .unwrap_or_else(|| full_url.clone());
         out.push(CoverCandidate {
-            id: candidate_id("caa", &thumb_500),
+            id: candidate_id("caa", &full_url),
             source: CoverSource::CoverArtArchive,
-            preview_url: thumb_500.clone(),
-            full_url: thumb_500,
-            width: 500,
-            height: 500,
+            preview_url,
+            full_url,
+            width,
+            height,
             album_title: query_album.to_string(),
             artist_name: query_artist.to_string(),
             score: 100,
@@ -1101,5 +1111,44 @@ mod tests {
             let ip: IpAddr = raw.parse().expect("valid ip");
             assert!(!is_blocked_ip(ip), "expected allowed IP: {raw}");
         }
+    }
+
+    #[test]
+    fn parse_caa_release_json_prefers_1200_for_full_and_500_for_preview() {
+        let json = r#"{
+            "images": [{
+                "front": true,
+                "image": "https://coverartarchive.org/release/r1/front.jpg",
+                "thumbnails": {
+                    "500": "https://coverartarchive.org/release/r1/front-500.jpg",
+                    "1200": "https://coverartarchive.org/release/r1/front-1200.jpg",
+                    "large": "https://coverartarchive.org/release/r1/front-large.jpg"
+                }
+            }]
+        }"#;
+        let cands = parse_caa_release_json(json, "Artist", "Album").expect("parse CAA");
+        assert_eq!(cands.len(), 1);
+        assert_eq!(
+            cands[0].full_url,
+            "https://coverartarchive.org/release/r1/front-1200.jpg"
+        );
+        assert_eq!(
+            cands[0].preview_url,
+            "https://coverartarchive.org/release/r1/front-500.jpg"
+        );
+        assert_eq!((cands[0].width, cands[0].height), (1200, 1200));
+
+        let json_no_1200 = r#"{
+            "images": [{
+                "front": true,
+                "image": "https://coverartarchive.org/release/r2/front.jpg",
+                "thumbnails": {
+                    "500": "https://coverartarchive.org/release/r2/front-500.jpg"
+                }
+            }]
+        }"#;
+        let cands2 = parse_caa_release_json(json_no_1200, "Artist", "Album").expect("parse CAA 500");
+        assert_eq!(cands2[0].full_url, "https://coverartarchive.org/release/r2/front-500.jpg");
+        assert_eq!((cands2[0].width, cands2[0].height), (500, 500));
     }
 }

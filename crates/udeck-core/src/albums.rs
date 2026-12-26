@@ -997,7 +997,7 @@ impl MusicBrainzClient {
         let rg_id = rg.get("id")?.as_str()?.to_string();
         Some(AlbumCandidate {
             cover_url: Some(format!(
-                "https://coverartarchive.org/release-group/{rg_id}/front-250"
+                "https://coverartarchive.org/release-group/{rg_id}/front-500"
             )),
             release_group_id: rg_id,
             score,
@@ -1759,11 +1759,11 @@ impl MusicBrainzClient {
 
         let cover_url = if !chosen_release_id.is_empty() {
             Some(format!(
-                "https://coverartarchive.org/release/{chosen_release_id}/front-250"
+                "https://coverartarchive.org/release/{chosen_release_id}/front-1200"
             ))
         } else if !effective_rg_id.is_empty() {
             Some(format!(
-                "https://coverartarchive.org/release-group/{effective_rg_id}/front-250"
+                "https://coverartarchive.org/release-group/{effective_rg_id}/front-1200"
             ))
         } else {
             None
@@ -2421,8 +2421,8 @@ pub fn build_recording_suggestion_from_json(
 
             let cover_url = rg_id
                 .as_ref()
-                .map(|g| format!("https://coverartarchive.org/release-group/{g}/front-250"))
-                .unwrap_or_else(|| format!("https://coverartarchive.org/release/{rid}/front-250"));
+                .map(|g| format!("https://coverartarchive.org/release-group/{g}/front-1200"))
+                .unwrap_or_else(|| format!("https://coverartarchive.org/release/{rid}/front-1200"));
 
             release_options.push(ReleaseOptionInternal {
                 release_id: rid,
@@ -2773,7 +2773,7 @@ mod tests {
         assert_eq!(suggestion["patch"]["trackNumber"], 7);
         assert_eq!(
             suggestion["patch"]["coverRef"],
-            "https://coverartarchive.org/release-group/rg-1/front-250"
+            "https://coverartarchive.org/release-group/rg-1/front-1200"
         );
 
         let within_30s_json = serde_json::json!({
