@@ -84,7 +84,7 @@ jobs:
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-36" "build-tools;35.0.0"
+          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
           NDK="$ANDROID_HOME/ndk/27.2.12479018"
           echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
@@ -103,6 +103,8 @@ jobs:
           gen = Path("src-tauri/gen/android")
           app_gradle = gen / "app/build.gradle.kts"
           txt = app_gradle.read_text()
+          if re.search(r"compileSdk\s*=\s*\d+", txt):
+              txt = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 36", txt)
           txt = txt.replace("minSdk = 24", "minSdk = 26")
           if re.search(r"targetSdk\s*=\s*\d+", txt):
               txt = re.sub(r"targetSdk\s*=\s*\d+", "targetSdk = 36", txt)

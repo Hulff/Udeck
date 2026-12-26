@@ -118,7 +118,7 @@ jobs:
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-36" "build-tools;35.0.0"
+          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
@@ -137,14 +137,17 @@ jobs:
               bg.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#090D0E</color>\n</resources>\n')
           app_gradle = gen / "app/build.gradle.kts"
           txt = app_gradle.read_text()
+          if re.search(r"compileSdk\s*=\s*\d+", txt):
+              txt = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 36", txt)
           txt = txt.replace("minSdk = 24", "minSdk = 26")
           if re.search(r"targetSdk\s*=\s*\d+", txt):
               txt = re.sub(r"targetSdk\s*=\s*\d+", "targetSdk = 36", txt)
           else:
               txt = txt.replace("minSdk = 26", "minSdk = 26\n        targetSdk = 36", 1)
+          txt = re.sub(r"(optimization\s*\{\s*enable\s*=\s*)true", r"\1false", txt)
           txt = txt.replace("isMinifyEnabled = true", "isMinifyEnabled = false")
           txt = txt.replace("isShrinkResources = true", "isShrinkResources = false")
-          if "isMinifyEnabled" not in txt:
+          if "optimization" not in txt and "isMinifyEnabled" not in txt:
               txt = txt.replace(
                   'getByName("release") {',
                   'getByName("release") {\n            isMinifyEnabled = false\n            isShrinkResources = false',
@@ -163,6 +166,9 @@ jobs:
                   1,
               )
           app_gradle.write_text(txt)
+          assert "compileSdk = 36" in txt, "Failed to pin compileSdk = 36"
+          assert "targetSdk = 36" in txt, "Failed to pin targetSdk = 36"
+          assert ("enable = false" in txt or "isMinifyEnabled = false" in txt), "Failed to disable minification"
           manifest = gen / "app/src/main/AndroidManifest.xml"
           if manifest.exists():
               mtxt = manifest.read_text()
@@ -191,7 +197,7 @@ jobs:
             APK=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           fi
           test -n "$APK"
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           : "${ANDROID_KEYSTORE_BASE64:?Missing secret ANDROID_KEYSTORE_BASE64 (persistent release keystore, base64 encoded)}"
           : "${ANDROID_KEYSTORE_PASSWORD:?Missing secret ANDROID_KEYSTORE_PASSWORD}"
           : "${ANDROID_KEY_ALIAS:?Missing secret ANDROID_KEY_ALIAS}"
@@ -199,11 +205,12 @@ jobs:
           KEYSTORE="$RUNNER_TEMP/udeck-release.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           chmod 600 "$KEYSTORE"
-          "$BUILD_TOOLS/zipalign" -f -v -p 4 "$APK" /tmp/udeck-aligned.apk
+          "$BUILD_TOOLS/zipalign" -f -v -P 16 4 "$APK" /tmp/udeck-aligned.apk
           OUT_APK="udeck-${{ github.ref_name }}-arm64-v8a.apk"
           "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$OUT_APK" /tmp/udeck-aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
           "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
+          sha256sum "$OUT_APK"
       - name: Upload signed Android APK artifact
         uses: actions/upload-artifact@v4
         with:
