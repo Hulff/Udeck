@@ -7,7 +7,7 @@ use crate::db::TrackRecord;
 use crate::error::{CoreError, CoreResult};
 use crate::security::fold_text;
 
-const ALLOWED_FORMATS: &[&str] = &["m4a", "opus", "mp3"];
+const ALLOWED_FORMATS: &[&str] = &["m4a", "opus", "mp3", "flac", "ogg"];
 const ALLOWED_STATUSES: &[&str] = &["all", "present", "duplicates", "missing", "incomplete_tags"];
 const ALLOWED_SORTS: &[&str] = &["recent", "title", "artist", "album", "duration", "size"];
 const ALLOWED_ORDERS: &[&str] = &["asc", "desc"];
@@ -80,6 +80,10 @@ pub fn normalize_track_format(track: &TrackRecord) -> Option<&'static str> {
         Some("opus")
     } else if codec == "mp3" || path.ends_with(".mp3") {
         Some("mp3")
+    } else if codec == "flac" || path.ends_with(".flac") {
+        Some("flac")
+    } else if codec == "ogg" || codec == "vorbis" || path.ends_with(".ogg") || path.ends_with(".oga") {
+        Some("ogg")
     } else {
         None
     }
@@ -206,7 +210,7 @@ fn query_library_tracks_inner(
         let low = fmt.trim().to_ascii_lowercase();
         if !ALLOWED_FORMATS.contains(&low.as_str()) {
             return Err(CoreError::Validation(format!(
-                "Formato inválido: {fmt}. Use m4a, opus ou mp3."
+                "Formato inválido: {fmt}. Use m4a, opus, mp3, flac ou ogg."
             )));
         }
         format_set.insert(low);
@@ -600,5 +604,38 @@ mod tests {
         )
         .expect("ids query succeeds");
         assert_eq!(ids, vec!["3".to_string(), "1".to_string()]);
+    }
+
+    #[test]
+    fn allows_flac_and_ogg_format_filters() {
+        let tracks = vec![
+            sample_track("1", "Song Flac", "Artist", "flac", 100),
+            sample_track("2", "Song Ogg", "Artist", "ogg", 200),
+            sample_track("3", "Song M4a", "Artist", "m4a", 300),
+        ];
+
+        let flac_res = query_library_tracks(
+            &tracks,
+            &LibraryQueryParams {
+                formats: Some(vec!["flac".into()]),
+                ..Default::default()
+            },
+            &HashSet::new(),
+        )
+        .expect("flac filter should succeed");
+        assert_eq!(flac_res.total, 1);
+        assert_eq!(flac_res.items[0].id, "1");
+
+        let ogg_res = query_library_tracks(
+            &tracks,
+            &LibraryQueryParams {
+                formats: Some(vec!["ogg".into()]),
+                ..Default::default()
+            },
+            &HashSet::new(),
+        )
+        .expect("ogg filter should succeed");
+        assert_eq!(ogg_res.total, 1);
+        assert_eq!(ogg_res.items[0].id, "2");
     }
 }

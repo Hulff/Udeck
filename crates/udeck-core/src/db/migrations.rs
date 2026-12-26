@@ -8,7 +8,7 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::error::{CoreError, CoreResult};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 const BASE_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -108,6 +108,25 @@ CREATE TABLE IF NOT EXISTS chat_events (
     ref_job_id TEXT,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    payload_json TEXT,
+    seq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+);
 "#;
 
 const TRACK_EXTRA_COLS: &[(&str, &str)] = &[
@@ -118,6 +137,7 @@ const TRACK_EXTRA_COLS: &[(&str, &str)] = &[
     ("year", "INTEGER"),
     ("genre", "TEXT NOT NULL DEFAULT ''"),
     ("labels_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("mtime_ms", "INTEGER"),
 ];
 
 const JOB_EXTRA_COLS: &[(&str, &str)] = &[
@@ -183,17 +203,23 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
     let mut created_backup = None;
     if user_version < CURRENT_SCHEMA_VERSION {
         if let Some(path) = db_path {
+            // Flush WAL into the main DB file before copying the pre-migration backup.
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             created_backup = backup_before_migration(path)?;
         }
     }
 
-    conn.execute_batch(BASE_SCHEMA_SQL)
+    let tx = conn
+        .unchecked_transaction()
         .map_err(|e| CoreError::Database(e.to_string()))?;
 
-    let track_cols = table_columns(conn, "tracks")?;
+    tx.execute_batch(BASE_SCHEMA_SQL)
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+
+    let track_cols = table_columns(&tx, "tracks")?;
     for (col_name, col_def) in TRACK_EXTRA_COLS {
         if !track_cols.contains(*col_name) {
-            conn.execute(
+            tx.execute(
                 &format!("ALTER TABLE tracks ADD COLUMN {col_name} {col_def}"),
                 [],
             )
@@ -201,10 +227,10 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
         }
     }
 
-    let job_cols = table_columns(conn, "download_jobs")?;
+    let job_cols = table_columns(&tx, "download_jobs")?;
     for (col_name, col_def) in JOB_EXTRA_COLS {
         if !job_cols.contains(*col_name) {
-            conn.execute(
+            tx.execute(
                 &format!("ALTER TABLE download_jobs ADD COLUMN {col_name} {col_def}"),
                 [],
             )
@@ -213,17 +239,30 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
     }
 
     if user_version < 2 {
-        migrate_v2_unify_album_artists(conn)?;
+        migrate_v2_unify_album_artists(&tx)?;
     }
 
     if user_version < 3 {
-        migrate_v3_strip_vevo_and_unify_artists(conn)?;
+        migrate_v3_strip_vevo_and_unify_artists(&tx)?;
+    }
+
+    if user_version < 4 {
+        migrate_v4_indexes_and_mtime(&tx)?;
+    } else {
+        ensure_secondary_indexes(&tx)?;
+    }
+
+    if user_version < 5 {
+        migrate_v5_chat_sessions(&tx)?;
     }
 
     if user_version < CURRENT_SCHEMA_VERSION {
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
             .map_err(|e| CoreError::Database(e.to_string()))?;
     }
+
+    tx.commit()
+        .map_err(|e| CoreError::Database(e.to_string()))?;
 
     Ok(created_backup)
 }
@@ -350,6 +389,59 @@ pub fn migrate_v2_unify_album_artists(conn: &Connection) -> CoreResult<()> {
 pub fn migrate_v3_strip_vevo_and_unify_artists(conn: &Connection) -> CoreResult<()> {
     unify_artist_column(conn, "album_artist")?;
     unify_artist_column(conn, "artist")?;
+    Ok(())
+}
+
+pub fn ensure_secondary_indexes(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
+        CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+        CREATE INDEX IF NOT EXISTS idx_tracks_status ON tracks(status);
+        CREATE INDEX IF NOT EXISTS idx_download_jobs_album_batch_id ON download_jobs(album_batch_id);
+        "#,
+    )
+    .map_err(|e| CoreError::Database(e.to_string()))?;
+    Ok(())
+}
+
+pub fn migrate_v4_indexes_and_mtime(conn: &Connection) -> CoreResult<()> {
+    let track_cols = table_columns(conn, "tracks")?;
+    if !track_cols.contains("mtime_ms") {
+        conn.execute("ALTER TABLE tracks ADD COLUMN mtime_ms INTEGER", [])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+    }
+    ensure_secondary_indexes(conn)?;
+    Ok(())
+}
+
+pub fn migrate_v5_chat_sessions(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            text TEXT NOT NULL,
+            payload_json TEXT,
+            seq INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_session_seq
+            ON chat_messages(session_id, seq);
+        "#,
+    )
+    .map_err(|e| CoreError::Database(e.to_string()))?;
     Ok(())
 }
 

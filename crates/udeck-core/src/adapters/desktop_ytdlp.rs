@@ -34,6 +34,35 @@ pub fn build_extract_browser_cookies_args(
     ])
 }
 
+pub fn move_staged_file_to_dir(staged: &Path, out_dir: &Path) -> CoreResult<PathBuf> {
+    if !staged.is_file() {
+        return Err(CoreError::Download(format!(
+            "Arquivo temporário baixado não encontrado: {}",
+            staged.display()
+        )));
+    }
+    let file_name = staged
+        .file_name()
+        .ok_or_else(|| CoreError::Download("Nome de arquivo inválido após download".into()))?;
+    std::fs::create_dir_all(out_dir)?;
+    let dest = out_dir.join(file_name);
+    if std::fs::rename(staged, &dest).is_ok() {
+        return Ok(dest);
+    }
+    // Cross-device fallback: copy into temp file inside out_dir, then atomic rename.
+    let tmp_dest = out_dir.join(format!(".udeck_tmp_{}", Uuid::new_v4().simple()));
+    if let Err(err) = std::fs::copy(staged, &tmp_dest) {
+        let _ = std::fs::remove_file(&tmp_dest);
+        return Err(CoreError::Io(err));
+    }
+    if let Err(err) = std::fs::rename(&tmp_dest, &dest) {
+        let _ = std::fs::remove_file(&tmp_dest);
+        return Err(CoreError::Io(err));
+    }
+    let _ = std::fs::remove_file(staged);
+    Ok(dest)
+}
+
 pub fn build_download_args(fmt_str: &str, template: &Path, source_url: &str) -> Vec<String> {
     vec![
         "-x".to_string(),
@@ -414,23 +443,34 @@ impl Downloader for DesktopYtdlpDownloader {
         let out_dir = Path::new(&request.output_dir);
         std::fs::create_dir_all(out_dir)?;
 
+        let job_id = request
+            .job_id
+            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+        let staging_dir = std::env::temp_dir().join(format!("udeck_dl_staging_{job_id}"));
+        std::fs::create_dir_all(&staging_dir)?;
+
         let fmt_str = match request.format {
             DownloadFormat::M4a => "m4a",
             DownloadFormat::Opus => "opus",
             DownloadFormat::Mp3 => "mp3",
         };
-        let template = out_dir.join("%(title)s.%(ext)s");
+        let template = staging_dir.join("%(title)s.%(ext)s");
         let mut cmd = self.base_command();
         self.apply_cookies_if_present(&mut cmd);
         let dl_args = build_download_args(fmt_str, &template, &source_url);
         cmd.args(&dl_args);
 
-        let job_id = request
-            .job_id
-            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
-        let output = self.run_tracked_command(&job_id, cmd).await?;
+        let output_res = self.run_tracked_command(&job_id, cmd).await;
+        let output = match output_res {
+            Ok(out) => out,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
 
         if !output.status.success() {
+            let _ = std::fs::remove_dir_all(&staging_dir);
             let stderr_tail = String::from_utf8_lossy(&output.stderr)
                 .lines()
                 .rev()
@@ -451,11 +491,23 @@ impl Downloader for DesktopYtdlpDownloader {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
+        let final_path = match printed_path {
+            Some(staged_str) => {
+                let moved = move_staged_file_to_dir(Path::new(&staged_str), out_dir);
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                Some(moved?.to_string_lossy().into_owned())
+            }
+            None => {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                None
+            }
+        };
+
         Ok(DownloadProgress {
             job_id,
             stage: "completed".to_string(),
             percent: Some(100.0),
-            output_path: printed_path,
+            output_path: final_path,
         })
     }
 

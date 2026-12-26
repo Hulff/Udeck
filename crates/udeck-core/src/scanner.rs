@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use std::time::UNIX_EPOCH;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -45,6 +47,8 @@ pub fn reconcile_library(
     let mut added = 0usize;
     let mut restored = 0usize;
     let mut errors = Vec::new();
+    let mut pending_upserts: Vec<(TrackRecord, Option<i64>)> = Vec::new();
+    let mut pending_status_updates: Vec<(String, String)> = Vec::new();
 
     for entry_res in WalkDir::new(music_dir)
         .follow_links(false)
@@ -72,13 +76,20 @@ pub fn reconcile_library(
         let path_str = path.to_string_lossy().into_owned();
         seen_paths.insert(path_str.clone());
 
-        let file_size = match fs::metadata(path) {
-            Ok(m) => m.len() as i64,
+        let fs_meta = match fs::metadata(path) {
+            Ok(m) => m,
             Err(err) => {
                 errors.push(format!("{path_str}: {err}"));
                 continue;
             }
         };
+        let file_size = fs_meta.len() as i64;
+        let modified_ms = fs_meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+
         let existing = match db.get_track_by_path(&path_str) {
             Ok(ex) => ex,
             Err(err) => {
@@ -87,13 +98,14 @@ pub fn reconcile_library(
             }
         };
         if let Some(ref ex) = existing {
-            if ex.file_size_bytes == file_size {
+            let stored_mtime = db.get_track_mtime_ms(&path_str).ok().flatten();
+            let unchanged = ex.file_size_bytes == file_size
+                && modified_ms.is_some()
+                && stored_mtime == modified_ms;
+            if unchanged {
                 if ex.status != "present" {
-                    if let Err(err) = db.mark_track_status(&ex.id, "present") {
-                        errors.push(format!("{path_str}: {err}"));
-                    } else {
-                        restored += 1;
-                    }
+                    pending_status_updates.push((ex.id.clone(), "present".to_string()));
+                    restored += 1;
                 }
                 continue;
             }
@@ -167,25 +179,30 @@ pub fn reconcile_library(
             created_at,
         };
 
-        if let Err(err) = db.upsert_track(&record) {
-            errors.push(format!("{}: {err}", record.path));
-            continue;
-        }
         if existing.is_none() {
             added += 1;
         } else if existing.as_ref().map(|e| e.status.as_str()) != Some("present") {
             restored += 1;
         }
+        pending_upserts.push((record, modified_ms));
+    }
+
+    if !pending_upserts.is_empty() {
+        db.upsert_tracks_batch(&pending_upserts)?;
     }
 
     let mut missing = 0usize;
     for track in db.list_tracks("", true)? {
         if !seen_paths.contains(&track.path) && !Path::new(&track.path).is_file() {
             if track.status != "missing" {
-                db.mark_track_status(&track.id, "missing")?;
+                pending_status_updates.push((track.id.clone(), "missing".to_string()));
             }
             missing += 1;
         }
+    }
+
+    if !pending_status_updates.is_empty() {
+        db.mark_tracks_status_batch(&pending_status_updates)?;
     }
 
     Ok(ReconcileStats {

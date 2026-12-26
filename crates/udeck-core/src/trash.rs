@@ -340,13 +340,33 @@ pub async fn replace_track_safely(
 
     db.replace_track_in_place(&old.id, &new_track)?;
 
+    let mut trashed_old_path: Option<String> = None;
     if !paths_refer_to_same_file(&old.path, &new_track.path) {
         let trash_str = trash_dir.to_string_lossy().into_owned();
         if old.path.starts_with("content://") || Path::new(&old.path).is_file() {
             let _ = storage.ensure_mpdignore(&trash_str).await;
-            let _ = storage.move_to_trash(&old.path, &trash_str).await;
+            if let Ok(tp) = storage.move_to_trash(&old.path, &trash_str).await {
+                trashed_old_path = Some(tp);
+            }
         }
     }
+
+    let now = Utc::now().timestamp();
+    let _ = db.insert_activity(&ActivityLogRecord {
+        id: Uuid::new_v4().to_string(),
+        action: "replace_track".to_string(),
+        targets_json: serde_json::to_string(&vec![old.id.clone()])
+            .unwrap_or_else(|_| "[]".to_string()),
+        before_state_json: serde_json::to_string(&serde_json::json!({
+            "old_track": old,
+            "new_path": new_track.path,
+            "trashed_path": trashed_old_path,
+        }))
+        .unwrap_or_else(|_| "{}".to_string()),
+        created_at: now,
+        expires_at: now + 30 * 86_400,
+        undone: false,
+    });
 
     Ok(old.id)
 }

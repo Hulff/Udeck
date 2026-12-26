@@ -13,9 +13,28 @@ use crate::error::{CoreError, CoreResult};
 use crate::rules::duplicate_group_key;
 use crate::security::fold_text;
 pub use models::{
-    ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord,
-    IntentDiagnosticRecord, PlanConfirmationRecord, TrackMetadataPatch, TrackRecord,
+    ActivityLogRecord, ChatEventRecord, ChatMessageRecord, ChatSessionRecord, ChatStateSnapshot,
+    ChatThreadRecord, DownloadJobRecord, IntentDiagnosticRecord, PlanConfirmationRecord,
+    TrackMetadataPatch, TrackRecord,
 };
+
+pub fn compute_duplicate_track_ids(tracks: &[TrackRecord]) -> std::collections::HashSet<String> {
+    let mut groups: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for track in tracks {
+        if track.status == "missing" {
+            continue;
+        }
+        if let Some(key) = duplicate_group_key(&track.artist, &track.title) {
+            groups.entry(key).or_default().push(track.id.clone());
+        }
+    }
+    groups
+        .into_values()
+        .filter(|ids| ids.len() >= 2)
+        .flatten()
+        .collect()
+}
 
 pub struct Database {
     db_path: Option<PathBuf>,
@@ -47,7 +66,7 @@ impl Database {
             },
         )
         .map_err(|e| CoreError::Database(e.to_string()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
+        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
             .map_err(|e| CoreError::Database(e.to_string()))?;
         migrations::init_schema(&conn, db_path)?;
         Ok(Self {
@@ -169,18 +188,121 @@ impl Database {
 
     pub fn duplicate_track_ids(&self) -> CoreResult<std::collections::HashSet<String>> {
         let tracks = self.list_tracks("", false)?;
-        let mut groups: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        for track in tracks {
-            if let Some(key) = duplicate_group_key(&track.artist, &track.title) {
-                groups.entry(key).or_default().push(track.id);
+        Ok(compute_duplicate_track_ids(&tracks))
+    }
+
+    pub fn get_track_mtime_ms(&self, path: &str) -> CoreResult<Option<i64>> {
+        let conn = self.lock_conn()?;
+        let val: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT mtime_ms FROM tracks WHERE path = ?1",
+                params![path],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(val.flatten())
+    }
+
+    pub fn upsert_tracks_batch(&self, items: &[(TrackRecord, Option<i64>)]) -> CoreResult<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    r#"
+                    INSERT INTO tracks (
+                        id, path, title, artist, album, album_artist, track_number, disc_number, year,
+                        genre, labels_json, duration_sec, bitrate_kbps, codec, file_size_bytes,
+                        has_cover, fingerprint, is_live, status, created_at, mtime_ms
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                    ON CONFLICT(path) DO UPDATE SET
+                        title=excluded.title,
+                        artist=excluded.artist,
+                        album=excluded.album,
+                        album_artist=excluded.album_artist,
+                        track_number=excluded.track_number,
+                        disc_number=excluded.disc_number,
+                        year=excluded.year,
+                        genre=excluded.genre,
+                        labels_json=excluded.labels_json,
+                        duration_sec=excluded.duration_sec,
+                        bitrate_kbps=excluded.bitrate_kbps,
+                        codec=excluded.codec,
+                        file_size_bytes=excluded.file_size_bytes,
+                        has_cover=excluded.has_cover,
+                        fingerprint=excluded.fingerprint,
+                        is_live=excluded.is_live,
+                        status=excluded.status,
+                        mtime_ms=excluded.mtime_ms
+                    "#,
+                )
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for (track, mtime_ms) in items {
+                let clean_labels: Vec<String> = track
+                    .labels
+                    .iter()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                let labels_json = serde_json::to_string(&clean_labels)
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+                stmt.execute(params![
+                    track.id,
+                    track.path,
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.album_artist,
+                    track.track_number,
+                    track.disc_number,
+                    track.year,
+                    track.genre,
+                    labels_json,
+                    track.duration_sec,
+                    track.bitrate_kbps,
+                    track.codec,
+                    track.file_size_bytes,
+                    i32::from(track.has_cover),
+                    track.fingerprint,
+                    i32::from(track.is_live),
+                    track.status,
+                    track.created_at,
+                    mtime_ms,
+                ])
+                .map_err(|e| CoreError::Database(e.to_string()))?;
             }
         }
-        Ok(groups
-            .into_values()
-            .filter(|ids| ids.len() >= 2)
-            .flatten()
-            .collect())
+        tx.commit()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn mark_tracks_status_batch(&self, updates: &[(String, String)]) -> CoreResult<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE tracks SET status = ?1 WHERE id = ?2")
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for (track_id, status) in updates {
+                stmt.execute(params![status, track_id])
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
     }
 
     pub fn list_tracks(&self, query: &str, include_missing: bool) -> CoreResult<Vec<TrackRecord>> {
@@ -1022,6 +1144,148 @@ impl Database {
             out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    // --- Chat Sessions & Messages ---
+
+    pub fn save_chat_state(&self, snapshot: &ChatStateSnapshot) -> CoreResult<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        let now = Utc::now().timestamp();
+        let active_id = snapshot.active_session_id.as_deref().unwrap_or("");
+        tx.execute(
+            r#"
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES ('chat_active_session_id', ?1, ?2)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+            "#,
+            params![active_id, now],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        let mut msg_count = 0usize;
+        for session in &snapshot.sessions {
+            tx.execute(
+                r#"
+                INSERT INTO chat_sessions (id, title, archived, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    archived=excluded.archived,
+                    updated_at=excluded.updated_at
+                "#,
+                params![
+                    session.id,
+                    session.title,
+                    i32::from(session.archived),
+                    session.created_at,
+                    session.updated_at,
+                ],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+            tx.execute(
+                "DELETE FROM chat_messages WHERE session_id = ?1",
+                params![session.id],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+            for (idx, msg) in session.messages.iter().enumerate() {
+                let seq = if msg.seq > 0 { msg.seq } else { idx as i64 + 1 };
+                tx.execute(
+                    r#"
+                    INSERT INTO chat_messages (id, session_id, role, text, payload_json, seq, created_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "#,
+                    params![
+                        msg.id,
+                        session.id,
+                        msg.role,
+                        msg.text,
+                        msg.payload_json,
+                        seq,
+                        msg.created_at,
+                    ],
+                )
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+                msg_count += 1;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(msg_count)
+    }
+
+    pub fn load_chat_state(&self) -> CoreResult<ChatStateSnapshot> {
+        let conn = self.lock_conn()?;
+        let active_session_id: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'chat_active_session_id'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))?
+            .filter(|s| !s.trim().is_empty());
+
+        let mut sess_stmt = conn
+            .prepare(
+                "SELECT id, title, archived, created_at, updated_at FROM chat_sessions ORDER BY updated_at DESC",
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let sess_rows = sess_stmt
+            .query_map([], |r| {
+                Ok(ChatSessionRecord {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    archived: r.get::<_, i64>(2)? != 0,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                    messages: Vec::new(),
+                })
+            })
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        let mut sessions = Vec::new();
+        for row in sess_rows {
+            sessions.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+        }
+
+        let mut msg_stmt = conn
+            .prepare(
+                "SELECT id, session_id, role, text, payload_json, seq, created_at FROM chat_messages WHERE session_id = ?1 ORDER BY seq ASC, created_at ASC",
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        for session in &mut sessions {
+            let rows = msg_stmt
+                .query_map(params![session.id], |r| {
+                    Ok(ChatMessageRecord {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        role: r.get(2)?,
+                        text: r.get(3)?,
+                        payload_json: r.get(4)?,
+                        seq: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                })
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for r in rows {
+                session
+                    .messages
+                    .push(r.map_err(|e| CoreError::Database(e.to_string()))?);
+            }
+        }
+
+        Ok(ChatStateSnapshot {
+            active_session_id,
+            sessions,
+        })
     }
 }
 
