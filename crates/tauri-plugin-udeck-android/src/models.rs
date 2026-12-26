@@ -179,6 +179,12 @@ pub struct YtdlpCookiesStatusResponse {
     pub updated_at_ms: Option<i64>,
     #[serde(default)]
     pub cancelled: Option<bool>,
+    #[serde(default)]
+    pub has_auth_cookies: Option<bool>,
+    #[serde(default)]
+    pub session_check_status: Option<String>,
+    #[serde(default)]
+    pub session_check_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

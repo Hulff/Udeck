@@ -6,7 +6,7 @@ import android.util.Log
 
 object UdeckDebugLog {
     const val TAG = "UdeckDebug"
-    const val YTDLP_ANDROID_VERSION = "0.17.2"
+    const val YTDLP_ANDROID_VERSION = "0.18.1"
 
     fun isDebug(context: Context): Boolean {
         return (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0

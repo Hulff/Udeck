@@ -11,7 +11,9 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::cookies::{
-    normalize_cookie_browser, save_cookies_file, YtdlpCookiesStatus,
+    classify_session_test_result, import_and_save_cookies, normalize_cookie_browser,
+    read_cookies_status, CookiesSessionCheckStatus, YtdlpCookiesStatus, COOKIE_TEST_TIMEOUT_SECS,
+    COOKIE_TEST_VIDEO_URL,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::platform::validate_native_binary;
@@ -56,6 +58,16 @@ fn create_private_temp_file(path: &Path) -> CoreResult<TempFileGuard> {
     }
     drop(file);
     Ok(TempFileGuard(path.to_path_buf()))
+}
+
+pub fn build_test_cookies_args(staged_cookies: &Path) -> Vec<String> {
+    vec![
+        "--skip-download".to_string(),
+        "--no-playlist".to_string(),
+        "--cookies".to_string(),
+        staged_cookies.to_string_lossy().into_owned(),
+        COOKIE_TEST_VIDEO_URL.to_string(),
+    ]
 }
 
 pub fn build_extract_browser_cookies_args(
@@ -462,7 +474,106 @@ impl DesktopYtdlpDownloader {
         let content = std::fs::read_to_string(&tmp_path)
             .map_err(|e| CoreError::Download(format!("Falha ao ler cookies extraídos: {e}")))?;
 
-        save_cookies_file(&self.cookies_path(), &content).map_err(CoreError::Download)
+        import_and_save_cookies(&self.cookies_path(), &content).map_err(CoreError::Download)
+    }
+
+    pub async fn test_cookies_session(&self) -> YtdlpCookiesStatus {
+        let mut status = read_cookies_status(&self.cookies_path());
+        if !status.configured {
+            status.session_check_status = Some(CookiesSessionCheckStatus::Untestable);
+            status.session_check_message = Some("Nenhum cookie configurado para testar.".to_string());
+            return status;
+        }
+        if self.validate_runtime_binaries().is_err() {
+            status.session_check_status = Some(CookiesSessionCheckStatus::Untestable);
+            status.session_check_message =
+                Some("yt-dlp indisponível para testar a sessão.".to_string());
+            return status;
+        }
+
+        let staging_dir = self
+            .ytdlp_dir
+            .join(format!("cookie_test_{}", Uuid::new_v4().simple()));
+        let _guard = TempDirGuard(staging_dir.clone());
+        let staged = match self.stage_job_cookies(&staging_dir) {
+            Ok(Some(path)) => path,
+            _ => {
+                status.session_check_status = Some(CookiesSessionCheckStatus::Untestable);
+                status.session_check_message =
+                    Some("Não foi possível preparar a cópia de cookies para teste.".to_string());
+                return status;
+            }
+        };
+
+        let args = build_test_cookies_args(&staged);
+        let mut cmd = self.base_command();
+        cmd.args(&args);
+        let (check_status, check_msg) = Self::run_test_cookies_command(
+            cmd,
+            std::time::Duration::from_secs(COOKIE_TEST_TIMEOUT_SECS),
+        )
+        .await;
+        status.session_check_status = Some(check_status);
+        status.session_check_message = check_msg;
+        status
+    }
+
+    pub async fn ytdlp_version(&self) -> Option<String> {
+        self.validate_runtime_binaries().ok()?;
+        let mut cmd = self.base_command();
+        cmd.arg("--version");
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::null());
+        cmd.kill_on_drop(true);
+        let child = cmd.spawn().ok()?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            child.wait_with_output(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    async fn run_test_cookies_command(
+        mut cmd: Command,
+        timeout: std::time::Duration,
+    ) -> (CookiesSessionCheckStatus, Option<String>) {
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+        let Ok(child) = cmd.spawn() else {
+            return (
+                CookiesSessionCheckStatus::Untestable,
+                Some("Falha ao iniciar o yt-dlp para testar a sessão.".to_string()),
+            );
+        };
+        match tokio::time::timeout(timeout, child.wait_with_output()).await {
+            Ok(Ok(output)) => {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                classify_session_test_result(output.status.success(), false, &combined)
+            }
+            Ok(Err(e)) => (
+                CookiesSessionCheckStatus::Untestable,
+                Some(format!("Falha ao executar teste com yt-dlp: {e}")),
+            ),
+            Err(_) => classify_session_test_result(false, true, ""),
+        }
     }
 }
 
@@ -608,10 +719,20 @@ impl Downloader for DesktopYtdlpDownloader {
         let mut cmd = self.base_command();
         Self::apply_staged_cookies(&mut cmd, staged_cookies.as_deref());
         cmd.args(["-f", "bestaudio", "-o", "-", &source_url]);
-        let output = cmd
-            .output()
-            .await
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+        let child = cmd
+            .spawn()
             .map_err(|e| CoreError::Download(format!("yt-dlp preview failed: {e}")))?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            child.wait_with_output(),
+        )
+        .await
+        .map_err(|_| CoreError::Download("Tempo limite de 60s excedido na prévia de áudio.".into()))?
+        .map_err(|e| CoreError::Download(format!("yt-dlp preview failed: {e}")))?;
         if !output.status.success() {
             return Err(CoreError::Download("Failed to stream preview audio".into()));
         }
@@ -936,5 +1057,56 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         assert!(err.to_string().contains("Tempo limite"), "err was: {err}");
         assert!(!tmp_path.exists(), ".extract file must be deleted on timeout");
+    }
+
+    #[test]
+    fn build_test_cookies_args_passes_skip_download_and_staged_cookies() {
+        let staged = Path::new("/tmp/job-1/cookies.txt");
+        let args = build_test_cookies_args(staged);
+        assert_eq!(
+            args,
+            vec![
+                "--skip-download",
+                "--no-playlist",
+                "--cookies",
+                "/tmp/job-1/cookies.txt",
+                COOKIE_TEST_VIDEO_URL,
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_test_cookies_command_reports_working_rejected_and_untestable() {
+        let mut ok_cmd = Command::new("sh");
+        ok_cmd.args(["-c", "exit 0"]);
+        assert_eq!(
+            DesktopYtdlpDownloader::run_test_cookies_command(
+                ok_cmd,
+                std::time::Duration::from_secs(2),
+            )
+            .await,
+            (CookiesSessionCheckStatus::Working, None)
+        );
+
+        let mut rej_cmd = Command::new("sh");
+        rej_cmd.args(["-c", "echo 'ERROR: [youtube] Please sign in' >&2; exit 1"]);
+        let (rej_status, rej_msg) = DesktopYtdlpDownloader::run_test_cookies_command(
+            rej_cmd,
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(rej_status, CookiesSessionCheckStatus::Rejected);
+        assert!(rej_msg.unwrap().contains("Please sign in"));
+
+        let mut to_cmd = Command::new("sh");
+        to_cmd.args(["-c", "sleep 10"]);
+        let (to_status, to_msg) = DesktopYtdlpDownloader::run_test_cookies_command(
+            to_cmd,
+            std::time::Duration::from_millis(150),
+        )
+        .await;
+        assert_eq!(to_status, CookiesSessionCheckStatus::Untestable);
+        assert!(to_msg.unwrap().contains("Tempo limite"));
     }
 }

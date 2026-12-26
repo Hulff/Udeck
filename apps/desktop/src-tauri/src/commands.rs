@@ -1295,8 +1295,19 @@ async fn execute_download_job(
                             let _ = state.db.upsert_track(&track);
                             id
                         };
+        let saved_duration_sec = (duration_sec > 0).then_some(duration_sec);
                         if let Ok(Some(mut saved_job)) = state.db.get_job(&job.job_id) {
                             saved_job.track_id = Some(final_id);
+                            if let Some(actual_sec) = saved_duration_sec {
+                                if saved_job.musicbrainz_duration_ms.is_some() {
+                                    saved_job.musicbrainz_duration_sec = Some(actual_sec);
+                                    saved_job.musicbrainz_duration_match =
+                                        udeck_core::jobs::evaluate_musicbrainz_duration_match(
+                                            saved_job.musicbrainz_duration_ms,
+                                            Some(actual_sec),
+                                        );
+                                }
+                            }
                             let _ = state.db.save_job(&saved_job);
                         }
                     }
@@ -1343,6 +1354,7 @@ async fn execute_download_job(
                         status: "present".to_string(),
                         created_at: chrono::Utc::now().timestamp(),
                     };
+                    let meta_duration_sec = meta.duration_sec;
                     let final_id = if let Some(ref replace_id) = job.replace_track_id {
                         let trash_dir = Path::new(&active_music_dir(state)).join(".trash");
                         match udeck_core::trash::replace_track_safely(
@@ -1369,6 +1381,14 @@ async fn execute_download_job(
                     };
                     if let Ok(Some(mut saved_job)) = state.db.get_job(&job.job_id) {
                         saved_job.track_id = Some(final_id);
+                        if meta_duration_sec > 0 && saved_job.musicbrainz_duration_ms.is_some() {
+                            saved_job.musicbrainz_duration_sec = Some(meta_duration_sec);
+                            saved_job.musicbrainz_duration_match =
+                                udeck_core::jobs::evaluate_musicbrainz_duration_match(
+                                    saved_job.musicbrainz_duration_ms,
+                                    Some(meta_duration_sec),
+                                );
+                        }
                         let _ = state.db.save_job(&saved_job);
                     }
                 } else if job.replace_track_id.is_some() {
@@ -1521,9 +1541,13 @@ pub async fn system_ytdlp_update(state: State<'_, CoreState>) -> Result<String, 
 }
 
 #[tauri::command]
-pub async fn system_ytdlp_version(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn system_ytdlp_version(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
+        let _ = state;
         use tauri_plugin_udeck_android::UdeckAndroidExt;
         return app
             .udeck_android()
@@ -1533,33 +1557,8 @@ pub async fn system_ytdlp_version(app: tauri::AppHandle) -> Result<String, Strin
     }
     #[cfg(not(target_os = "android"))]
     {
-        use tauri::Manager;
-        let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-        let platform_dir = if cfg!(windows) { "win-x64" } else { "linux-x64" };
-        let bundled_ytdlp = app.path().resource_dir().ok().and_then(|d| {
-            [
-                d.join("resources").join("bin").join(platform_dir).join(exe_name),
-                d.join("resources").join("bin").join(exe_name),
-                d.join("bin").join(platform_dir).join(exe_name),
-                d.join("bin").join(exe_name),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-        });
-        let bin = bundled_ytdlp.unwrap_or_else(|| std::path::PathBuf::from(exe_name));
-        let mut cmd = tokio::process::Command::new(bin);
-        cmd.arg("--version");
-        #[cfg(windows)]
-        {
-            cmd.creation_flags(0x0800_0000);
-        }
-        if let Ok(output) = cmd.output().await {
-            if output.status.success() {
-                let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !ver.is_empty() {
-                    return Ok(ver);
-                }
-            }
+        if let Some(ver) = build_desktop_ytdlp_downloader(&app, &state).ytdlp_version().await {
+            return Ok(ver);
         }
         Ok("bundled".to_string())
     }
@@ -1569,11 +1568,21 @@ pub async fn system_ytdlp_version(app: tauri::AppHandle) -> Result<String, Strin
 fn map_android_cookies_status(
     res: tauri_plugin_udeck_android::models::YtdlpCookiesStatusResponse,
 ) -> udeck_core::cookies::YtdlpCookiesStatus {
+    let session_check_status = res.session_check_status.as_deref().and_then(|s| match s {
+        "working" => Some(udeck_core::cookies::CookiesSessionCheckStatus::Working),
+        "rejected" => Some(udeck_core::cookies::CookiesSessionCheckStatus::Rejected),
+        "ytdlp_error" => Some(udeck_core::cookies::CookiesSessionCheckStatus::YtdlpError),
+        "untestable" => Some(udeck_core::cookies::CookiesSessionCheckStatus::Untestable),
+        _ => None,
+    });
     udeck_core::cookies::YtdlpCookiesStatus {
         configured: res.configured,
         entry_count: res.entry_count,
         updated_at_ms: res.updated_at_ms,
         cancelled: res.cancelled,
+        has_auth_cookies: res.has_auth_cookies,
+        session_check_status,
+        session_check_message: res.session_check_message,
     }
 }
 
@@ -1621,7 +1630,7 @@ pub async fn system_ytdlp_cookies_save(
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        udeck_core::cookies::save_cookies_file(&state.config.ytdlp_cookies_path(), &content)
+        udeck_core::cookies::import_and_save_cookies(&state.config.ytdlp_cookies_path(), &content)
     }
 }
 
@@ -1681,17 +1690,42 @@ pub async fn system_ytdlp_cookies_pick_file(
             .map_err(|e| format!("Falha ao ler o arquivo selecionado: {e}"))?;
         if bytes.len() > udeck_core::cookies::MAX_RAW_COOKIES_READ_BYTES {
             return Err(
-                "O arquivo de cookies excede o limite de 16 MB. Exporte apenas os cookies do YouTube."
+                "Arquivo grande demais: o arquivo excede o limite de 16 MB. Exporte apenas os cookies do YouTube."
                     .to_string(),
             );
         }
         let content = String::from_utf8(bytes)
             .map_err(|_| "O arquivo selecionado não está em UTF-8 válido.".to_string())?;
         let mut status =
-            udeck_core::cookies::save_cookies_file(&state.config.ytdlp_cookies_path(), &content)?;
+            udeck_core::cookies::import_and_save_cookies(&state.config.ytdlp_cookies_path(), &content)?;
         status.cancelled = Some(false);
         Ok(status)
     }
+}
+
+#[cfg(not(target_os = "android"))]
+fn build_desktop_ytdlp_downloader(
+    app: &tauri::AppHandle,
+    state: &CoreState,
+) -> udeck_core::adapters::desktop_ytdlp::DesktopYtdlpDownloader {
+    use tauri::Manager;
+    let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    let platform_dir = if cfg!(windows) { "win-x64" } else { "linux-x64" };
+    let bundled_ytdlp = app.path().resource_dir().ok().and_then(|d| {
+        [
+            d.join("resources").join("bin").join(platform_dir).join(exe_name),
+            d.join("resources").join("bin").join(exe_name),
+            d.join("bin").join(platform_dir).join(exe_name),
+            d.join("bin").join(exe_name),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    });
+    udeck_core::adapters::desktop_ytdlp::DesktopYtdlpDownloader::new(
+        state.config.ytdlp_dir(),
+        bundled_ytdlp,
+        None,
+    )
 }
 
 #[tauri::command]
@@ -1712,24 +1746,7 @@ pub async fn system_ytdlp_cookies_connect(
     }
     #[cfg(not(target_os = "android"))]
     {
-        use tauri::Manager;
-        let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-        let platform_dir = if cfg!(windows) { "win-x64" } else { "linux-x64" };
-        let bundled_ytdlp = app.path().resource_dir().ok().and_then(|d| {
-            [
-                d.join("resources").join("bin").join(platform_dir).join(exe_name),
-                d.join("resources").join("bin").join(exe_name),
-                d.join("bin").join(platform_dir).join(exe_name),
-                d.join("bin").join(exe_name),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())
-        });
-        let downloader = udeck_core::adapters::desktop_ytdlp::DesktopYtdlpDownloader::new(
-            state.config.ytdlp_dir(),
-            bundled_ytdlp,
-            None,
-        );
+        let downloader = build_desktop_ytdlp_downloader(&app, &state);
 
         let requested = browser
             .as_deref()
@@ -1759,6 +1776,28 @@ pub async fn system_ytdlp_cookies_connect(
                 })
             }
         }
+    }
+}
+
+#[tauri::command]
+pub async fn system_ytdlp_cookies_test(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<udeck_core::cookies::YtdlpCookiesStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        return app
+            .udeck_android()
+            .ytdlp_cookies_test()
+            .await
+            .map(map_android_cookies_status);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let downloader = build_desktop_ytdlp_downloader(&app, &state);
+        Ok(downloader.test_cookies_session().await)
     }
 }
 
@@ -2895,6 +2934,24 @@ async fn resolve_album_cover_tiers(
     None
 }
 
+fn json_duration_ms(val: &Value) -> Option<i64> {
+    if let Some(v) = val.as_i64() {
+        return (v > 0).then_some(v);
+    }
+    val.as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.round() as i64)
+}
+
+fn json_duration_sec(val: &Value) -> Option<i64> {
+    if let Some(v) = val.as_i64() {
+        return (v > 0).then_some(v);
+    }
+    val.as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.round() as i64)
+}
+
 async fn apply_album_track_tags_and_cover(
     storage: &dyn udeck_core::ports::Storage,
     out_path: &str,
@@ -2902,9 +2959,11 @@ async fn apply_album_track_tags_and_cover(
     format_name: &str,
     tag_patch: &AudioTagPatch,
     cover_jpeg: Option<&[u8]>,
-) -> Result<(i64, bool), String> {
+) -> Result<(i64, bool, i64, i64), String> {
     if out_path.starts_with("content://") {
         let mut embedded = false;
+        let mut duration_sec = 0i64;
+        let mut bitrate_kbps = 0i64;
         let sz = modify_saf_file_via_staging(
             storage,
             out_path,
@@ -2918,11 +2977,15 @@ async fn apply_album_track_tags_and_cover(
                         embedded = true;
                     }
                 }
+                if let Ok(meta) = udeck_core::tags::read_audio_metadata(temp_path) {
+                    duration_sec = meta.duration_sec;
+                    bitrate_kbps = meta.bitrate_kbps;
+                }
                 Ok(())
             },
         )
         .await?;
-        Ok((sz, embedded))
+        Ok((sz, embedded, duration_sec, bitrate_kbps))
     } else {
         write_audio_tags(Path::new(out_path), tag_patch).map_err(|e| e.to_string())?;
         let mut embedded = false;
@@ -2935,11 +2998,14 @@ async fn apply_album_track_tags_and_cover(
                 embedded = true;
             }
         }
+        let meta = udeck_core::tags::read_audio_metadata(Path::new(out_path)).ok();
+        let duration_sec = meta.as_ref().map(|m| m.duration_sec).unwrap_or(0);
+        let bitrate_kbps = meta.as_ref().map(|m| m.bitrate_kbps).unwrap_or(0);
         let sz = std::fs::metadata(out_path)
             .ok()
             .and_then(|m| i64::try_from(m.len()).ok())
             .unwrap_or(0);
-        Ok((sz, embedded))
+        Ok((sz, embedded, duration_sec, bitrate_kbps))
     }
 }
 
@@ -2995,10 +3061,13 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                 Some("Fonte de áudio não encontrada para esta faixa".to_string()),
             )
         };
+        let catalog_duration_ms = json_duration_ms(&track["duration_ms"]);
+        let chosen_duration_sec = json_duration_sec(&track["chosen"]["duration_sec"])
+            .or_else(|| json_duration_ms(&track["chosen"]["duration_ms"]).map(|ms| (ms + 500) / 1000));
         let job_record = DownloadJobRecord {
             job_id: job_id.clone(),
             query: query.clone(),
-            source_url: String::new(),
+            source_url: candidate_id.unwrap_or_default().to_string(),
             format: format_name.to_string(),
             status,
             progress_pct: 0.0,
@@ -3022,14 +3091,11 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
             musicbrainz_release_group_id: payload["release_group_id"].as_str().map(str::to_string),
             musicbrainz_release_id: payload["release_id"].as_str().map(str::to_string),
             musicbrainz_recording_id: track["recording_id"].as_str().map(str::to_string),
-            musicbrainz_duration_ms: track["duration_ms"].as_i64(),
-            musicbrainz_duration_sec: track["duration_ms"].as_i64().map(|ms| ms / 1000),
-            musicbrainz_duration_match: Some(
-                embed_cover
-                    && track["chosen"]["duration_sec"]
-                        .as_i64()
-                        .zip(track["duration_ms"].as_i64().map(|ms| ms / 1000))
-                        .is_some_and(|(a, b)| (a - b).abs() <= 15),
+            musicbrainz_duration_ms: catalog_duration_ms,
+            musicbrainz_duration_sec: chosen_duration_sec,
+            musicbrainz_duration_match: udeck_core::jobs::evaluate_musicbrainz_duration_match(
+                catalog_duration_ms,
+                chosen_duration_sec,
             ),
         };
         let job = state
@@ -3122,28 +3188,29 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 year: album_year.map(Some),
                                 genre: None,
                             };
-                            let (file_size_bytes, has_cover) = match apply_album_track_tags_and_cover(
-                                storage.as_ref(),
-                                out_path,
-                                &staging_dir,
-                                format_name,
-                                &tag_patch,
-                                cover_jpeg_ref,
-                            )
-                            .await
-                            {
-                                Ok(pair) => pair,
-                                Err(err) => {
-                                    let _ = jobs_mgr.update_status(
-                                        &job_id,
-                                        "failed",
-                                        0.0,
-                                        Some(out_path),
-                                        Some(&format!("Falha ao gravar tags/capa: {err}")),
-                                    );
-                                    continue;
-                                }
-                            };
+                            let (file_size_bytes, has_cover, actual_duration_sec, bitrate_kbps) =
+                                match apply_album_track_tags_and_cover(
+                                    storage.as_ref(),
+                                    out_path,
+                                    &staging_dir,
+                                    format_name,
+                                    &tag_patch,
+                                    cover_jpeg_ref,
+                                )
+                                .await
+                                {
+                                    Ok(tuple) => tuple,
+                                    Err(err) => {
+                                        let _ = jobs_mgr.update_status(
+                                            &job_id,
+                                            "failed",
+                                            0.0,
+                                            Some(out_path),
+                                            Some(&format!("Falha ao gravar tags/capa: {err}")),
+                                        );
+                                        continue;
+                                    }
+                                };
 
                             let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
                             let record = TrackRecord {
@@ -3158,8 +3225,8 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 year: album_year.map(|y| y as i64),
                                 genre: String::new(),
                                 labels: Vec::new(),
-                                duration_sec: 0,
-                                bitrate_kbps: 0,
+                                duration_sec: actual_duration_sec,
+                                bitrate_kbps,
                                 codec: format_name.to_string(),
                                 file_size_bytes,
                                 has_cover,
@@ -3171,6 +3238,14 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                             let _ = db.upsert_track(&record);
                             if let Ok(Some(mut saved_job)) = db.get_job(&job_id) {
                                 saved_job.track_id = Some(track_id);
+                                if actual_duration_sec > 0 {
+                                    saved_job.musicbrainz_duration_sec = Some(actual_duration_sec);
+                                    saved_job.musicbrainz_duration_match =
+                                        udeck_core::jobs::evaluate_musicbrainz_duration_match(
+                                            saved_job.musicbrainz_duration_ms,
+                                            Some(actual_duration_sec),
+                                        );
+                                }
                                 let _ = db.save_job(&saved_job);
                             }
                             let _ = jobs_mgr.update_status(&job_id, "done", 100.0, Some(out_path), None);
@@ -4255,7 +4330,7 @@ mod tests {
         };
 
         // Local file
-        let (local_size, local_has_cover) = apply_album_track_tags_and_cover(
+        let (local_size, local_has_cover, local_dur, _local_br) = apply_album_track_tags_and_cover(
             &storage,
             audio_path.to_str().unwrap(),
             &staging_dir,
@@ -4267,12 +4342,13 @@ mod tests {
         .expect("local tag+cover");
         assert!(local_has_cover, "must report has_cover=true after embedding");
         assert!(local_size > before_size, "file size must grow after cover embed");
+        assert!(local_dur >= 1, "must read actual audio duration");
         let meta = udeck_core::tags::read_audio_metadata(&audio_path).expect("read meta");
         assert_eq!(meta.title, "I Wanna Be Yours");
         assert!(meta.has_cover, "audio file must contain embedded cover");
 
         // SAF file
-        let (saf_size, saf_has_cover) = apply_album_track_tags_and_cover(
+        let (saf_size, saf_has_cover, saf_dur, _saf_br) = apply_album_track_tags_and_cover(
             &storage,
             "content://tree/doc/i_wanna_be_yours.m4a",
             &staging_dir,
@@ -4284,6 +4360,7 @@ mod tests {
         .expect("saf tag+cover");
         assert!(saf_has_cover, "SAF track must report has_cover=true");
         assert!(saf_size > before_size);
+        assert!(saf_dur >= 1, "SAF track must read actual audio duration");
         let written_bytes = storage.written.lock().unwrap().clone().expect("written SAF bytes");
         let verify_path = dir.join("verify_saf.m4a");
         std::fs::write(&verify_path, &written_bytes).expect("write verify");
@@ -4388,5 +4465,25 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn json_duration_helpers_handle_ints_floats_and_match_evaluation() {
+        assert_eq!(json_duration_ms(&serde_json::json!(260_000)), Some(260_000));
+        assert_eq!(json_duration_ms(&serde_json::json!(259_500.4)), Some(259_500));
+        assert_eq!(json_duration_ms(&serde_json::json!(0)), None);
+        assert_eq!(json_duration_ms(&serde_json::Value::Null), None);
+
+        assert_eq!(json_duration_sec(&serde_json::json!(260)), Some(260));
+        assert_eq!(json_duration_sec(&serde_json::json!(259.6)), Some(260));
+        assert_eq!(json_duration_sec(&serde_json::json!(-5)), None);
+
+        // Even when embed_cover is false, equal durations match cleanly
+        let catalog_ms = json_duration_ms(&serde_json::json!(260_000));
+        let chosen_sec = json_duration_sec(&serde_json::json!(260.0));
+        assert_eq!(
+            udeck_core::jobs::evaluate_musicbrainz_duration_match(catalog_ms, chosen_sec),
+            Some(true)
+        );
     }
 }

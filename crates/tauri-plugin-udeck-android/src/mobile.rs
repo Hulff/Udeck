@@ -198,6 +198,13 @@ impl<R: Runtime> UdeckAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn ytdlp_cookies_test(&self) -> Result<YtdlpCookiesStatusResponse, String> {
+        self.0
+            .run_mobile_plugin_async("ytdlpCookiesTest", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn media3_state(&self) -> Result<Media3StateResponse, String> {
         self.0
             .run_mobile_plugin_async("media3State", serde_json::json!({}))

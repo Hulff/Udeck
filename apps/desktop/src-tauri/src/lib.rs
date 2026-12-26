@@ -188,6 +188,7 @@ pub fn run() {
             commands::system_ytdlp_cookies_clear,
             commands::system_ytdlp_cookies_pick_file,
             commands::system_ytdlp_cookies_connect,
+            commands::system_ytdlp_cookies_test,
             commands::intent_parse,
             commands::trash_plan,
             commands::trash_execute,

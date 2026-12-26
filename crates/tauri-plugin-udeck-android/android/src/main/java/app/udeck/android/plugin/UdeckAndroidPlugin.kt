@@ -345,6 +345,15 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             .put("configured", status.configured)
             .put("entryCount", status.entryCount)
             .put("updatedAtMs", status.updatedAtMs)
+        if (status.hasAuthCookies != null) {
+            obj.put("hasAuthCookies", status.hasAuthCookies)
+        }
+        if (status.sessionCheckStatus != null) {
+            obj.put("sessionCheckStatus", status.sessionCheckStatus)
+        }
+        if (status.sessionCheckMessage != null) {
+            obj.put("sessionCheckMessage", status.sessionCheckMessage)
+        }
         if (cancelled != null) {
             obj.put("cancelled", cancelled)
         }
@@ -411,6 +420,15 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     fun ytdlpCookiesLogin(invoke: Invoke) {
         val intent = Intent(activity, YouTubeLoginActivity::class.java)
         startActivityForResult(invoke, intent, "onYoutubeLoginResult")
+    }
+
+    @Command
+    fun ytdlpCookiesTest(invoke: Invoke) {
+        thread {
+            runCatching { cookiesStatusToJson(downloader.testCookiesSession()) }
+                .onSuccess(invoke::resolve)
+                .onFailure { rejectError(invoke, it) }
+        }
     }
 
     @ActivityCallback

@@ -101,6 +101,7 @@ export interface UdeckEngine {
   clearYtdlpCookies?(): Promise<YtdlpCookiesStatus>;
   pickYtdlpCookiesFile?(): Promise<YtdlpCookiesStatus>;
   connectYoutubeCookies?(browser?: string): Promise<YtdlpCookiesStatus>;
+  testYtdlpCookies?(): Promise<YtdlpCookiesStatus>;
   listChats(params?: { limit?: number; cursor?: string | null }): Promise<ChatListResponse>;
   createChat(input?: { title?: string; firstMessage?: string }): Promise<ChatSession>;
   getChat(id: string): Promise<ChatDetail | null>;
@@ -139,9 +140,14 @@ export interface UdeckEngine {
   openBatterySettings?(): Promise<boolean>;
 }
 
+export type YtdlpCookiesSessionCheckStatus = "working" | "rejected" | "ytdlp_error" | "untestable";
+
 export interface YtdlpCookiesStatus {
   configured: boolean;
   entryCount: number;
   updatedAtMs: number | null;
   cancelled?: boolean;
+  hasAuthCookies?: boolean;
+  sessionCheckStatus?: YtdlpCookiesSessionCheckStatus | null;
+  sessionCheckMessage?: string | null;
 }

@@ -7,6 +7,21 @@ use uuid::Uuid;
 use crate::db::{Database, DownloadJobRecord};
 use crate::error::{CoreError, CoreResult};
 
+pub const MUSICBRAINZ_DURATION_TOLERANCE_SEC: i64 = 15;
+
+/// Compares a MusicBrainz catalog duration (in milliseconds) with an actual/candidate
+/// duration (in seconds), rounding the catalog value to the nearest second.
+/// Returns `None` when either duration is missing or non-positive.
+pub fn evaluate_musicbrainz_duration_match(
+    catalog_ms: Option<i64>,
+    actual_sec: Option<i64>,
+) -> Option<bool> {
+    let ms = catalog_ms.filter(|&v| v > 0)?;
+    let actual = actual_sec.filter(|&v| v > 0)?;
+    let catalog_sec = (ms + 500) / 1000;
+    Some((actual - catalog_sec).abs() <= MUSICBRAINZ_DURATION_TOLERANCE_SEC)
+}
+
 pub struct JobManager {
     db: Arc<Database>,
     events_tx: broadcast::Sender<DownloadJobRecord>,
@@ -342,5 +357,26 @@ mod tests {
             emitted += 1;
         }
         assert_eq!(emitted, 2);
+    }
+
+    #[test]
+    fn evaluates_musicbrainz_duration_match_with_rounding_and_tolerance() {
+        // 259_499 ms rounds to 259 s; 259_500 ms rounds to 260 s (4:20)
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(259_499), Some(244)), Some(true));
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(259_500), Some(260)), Some(true));
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(260)), Some(true));
+
+        // Tolerance boundary: 15s passes, 16s fails
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(275)), Some(true));
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(245)), Some(true));
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(276)), Some(false));
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(244)), Some(false));
+
+        // Missing or non-positive durations yield None
+        assert_eq!(evaluate_musicbrainz_duration_match(None, Some(260)), None);
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), None), None);
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(0), Some(260)), None);
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(0)), None);
+        assert_eq!(evaluate_musicbrainz_duration_match(Some(-1000), Some(260)), None);
     }
 }
