@@ -1,9 +1,10 @@
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use regex::Regex;
-use reqwest::Client;
+use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -12,6 +13,95 @@ use crate::error::{CoreError, CoreResult};
 use crate::rules::normalize_text;
 
 pub const BATCH_AUTO_APPLY_THRESHOLD: u8 = 65;
+const MAX_COVER_REDIRECTS: usize = 5;
+
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            let is_unspecified_net = a == 0;
+            let is_cgnat = a == 100 && (64..=127).contains(&b);
+            is_unspecified_net
+                || is_cgnat
+                || v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_unspecified()
+                || v6.is_loopback()
+                || is_unique_local
+                || is_link_local
+                || v6.is_multicast()
+        }
+    }
+}
+
+async fn validate_cover_download_url(
+    raw_url: &str,
+) -> CoreResult<(Url, Option<(String, Vec<SocketAddr>)>)> {
+    let url = Url::parse(raw_url)
+        .map_err(|e| CoreError::Validation(format!("Invalid cover URL: {e}")))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(CoreError::Validation(format!(
+                "Disallowed cover URL scheme: {scheme}"
+            )));
+        }
+    }
+    let Some(host_raw) = url.host_str() else {
+        return Err(CoreError::Validation("Cover URL is missing a host".into()));
+    };
+    let host_unbracketed = host_raw
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_raw);
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            return Err(CoreError::Validation(format!(
+                "Blocked cover URL host IP: {ip}"
+            )));
+        }
+        return Ok((url, None));
+    }
+    let host_lower = host_unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    if host_lower == "localhost" || host_lower.ends_with(".localhost") {
+        return Err(CoreError::Validation(format!(
+            "Blocked cover URL host: {host_raw}"
+        )));
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| CoreError::Validation("Cover URL has no known port".into()))?;
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host_unbracketed, port))
+        .await
+        .map_err(|e| CoreError::Download(format!("Failed to resolve cover host: {e}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "Cover URL host did not resolve: {host_raw}"
+        )));
+    }
+    for addr in &addrs {
+        if is_blocked_ip(addr.ip()) {
+            return Err(CoreError::Validation(format!(
+                "Blocked cover URL resolved IP: {}",
+                addr.ip()
+            )));
+        }
+    }
+    let host = host_unbracketed.to_string();
+    Ok((url, Some((host, addrs))))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -519,6 +609,7 @@ pub fn parse_caa_release_json(
 
 pub struct CoverSearchClient {
     http: Client,
+    user_agent: String,
 }
 
 impl CoverSearchClient {
@@ -528,7 +619,10 @@ impl CoverSearchClient {
             .timeout(Duration::from_secs(12))
             .build()
             .map_err(|e| CoreError::Download(format!("Failed to build HTTP client: {e}")))?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            user_agent: user_agent.to_string(),
+        })
     }
 
     pub async fn search_candidates(
@@ -824,12 +918,49 @@ impl CoverSearchClient {
     }
 
     pub async fn download_cover_bytes(&self, url: &str) -> CoreResult<(Vec<u8>, String)> {
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| CoreError::Download(format!("Cover download failed: {e}")))?;
+        let mut current_url = url.to_string();
+        let resp = {
+            let mut hops = 0usize;
+            loop {
+                let (parsed, pinned_dns) = validate_cover_download_url(&current_url).await?;
+                let mut builder = Client::builder()
+                    .user_agent(&self.user_agent)
+                    .timeout(Duration::from_secs(12))
+                    .redirect(Policy::none());
+                if let Some((domain, addrs)) = pinned_dns {
+                    builder = builder.resolve_to_addrs(&domain, &addrs);
+                }
+                let hop_client = builder.build().map_err(|e| {
+                    CoreError::Download(format!("Failed to build cover HTTP client: {e}"))
+                })?;
+                let r = hop_client
+                    .get(parsed.clone())
+                    .send()
+                    .await
+                    .map_err(|e| CoreError::Download(format!("Cover download failed: {e}")))?;
+                if r.status().is_redirection() {
+                    if hops >= MAX_COVER_REDIRECTS {
+                        return Err(CoreError::Validation(
+                            "Too many redirects while downloading cover".into(),
+                        ));
+                    }
+                    let loc = r
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(|| {
+                            CoreError::Download("Redirect response missing Location header".into())
+                        })?;
+                    let next = parsed.join(loc).map_err(|e| {
+                        CoreError::Validation(format!("Invalid redirect URL: {e}"))
+                    })?;
+                    current_url = next.to_string();
+                    hops += 1;
+                    continue;
+                }
+                break r;
+            }
+        };
         if !resp.status().is_success() {
             return Err(CoreError::Download(format!(
                 "Cover download HTTP {}",
@@ -864,5 +995,111 @@ impl CoverSearchClient {
             ));
         }
         Ok((bytes.to_vec(), mime))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_local_image_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let body: &[u8] = &[0xff, 0xd8, 0xff, 0xe0];
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://127.0.0.1:{port}/cover.jpg")
+    }
+
+    #[tokio::test]
+    async fn download_cover_rejects_loopback_metadata_and_file_urls() {
+        let client = CoverSearchClient::new("udeck-test/1.0").expect("client");
+        let loopback_url = spawn_local_image_server().await;
+
+        for url in [
+            loopback_url.as_str(),
+            "http://169.254.169.254/latest/meta-data/",
+            "file:///etc/passwd",
+            "ftp://example.com/cover.jpg",
+            "http://localhost/cover.jpg",
+            "http://sub.localhost/cover.jpg",
+            "http://10.0.0.1/cover.jpg",
+            "http://172.16.0.1/cover.jpg",
+            "http://192.168.1.1/cover.jpg",
+            "http://100.64.0.1/cover.jpg",
+            "http://0.0.0.0/cover.jpg",
+            "http://[::1]/cover.jpg",
+            "http://[fc00::1]/cover.jpg",
+            "http://[fe80::1]/cover.jpg",
+            "http://[::]/cover.jpg",
+            "http://[::ffff:127.0.0.1]/cover.jpg",
+        ] {
+            let err = client
+                .download_cover_bytes(url)
+                .await
+                .expect_err(&format!("expected SSRF rejection for {url}"));
+            assert!(
+                matches!(err, CoreError::Validation(_)),
+                "expected CoreError::Validation for {url}, got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_blocked_ip_classifies_private_and_public_ranges() {
+        let blocked = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "10.255.255.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "127.0.0.1",
+            "127.0.0.2",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.0.1",
+            "192.168.255.254",
+            "::",
+            "::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+        ];
+        for raw in blocked {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(is_blocked_ip(ip), "expected blocked IP: {raw}");
+        }
+
+        let allowed = [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        ];
+        for raw in allowed {
+            let ip: IpAddr = raw.parse().expect("valid ip");
+            assert!(!is_blocked_ip(ip), "expected allowed IP: {raw}");
+        }
     }
 }
