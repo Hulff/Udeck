@@ -272,3 +272,60 @@ fn f31_migration_checkpoints_wal_and_creates_consistent_backup() {
         .expect("query backup");
     assert_eq!(count, 1, "backup must contain WAL-flushed row before migration");
 }
+
+#[test]
+fn f33_chat_state_persists_sessions_and_messages_in_sqlite() {
+    use udeck_core::db::{ChatMessageRecord, ChatSessionRecord, ChatStateSnapshot};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("chat.db");
+
+    {
+        let db = Database::open(&db_path).expect("open db");
+        let snapshot = ChatStateSnapshot {
+            active_session_id: Some("sess-1".into()),
+            sessions: vec![ChatSessionRecord {
+                id: "sess-1".into(),
+                title: "Polyphia".into(),
+                archived: false,
+                created_at: 1000,
+                updated_at: 1010,
+                messages: vec![
+                    ChatMessageRecord {
+                        id: "m1".into(),
+                        session_id: "sess-1".into(),
+                        role: "user".into(),
+                        text: "baixa ABC".into(),
+                        payload_json: None,
+                        seq: 1,
+                        created_at: 1001,
+                    },
+                    ChatMessageRecord {
+                        id: "m2".into(),
+                        session_id: "sess-1".into(),
+                        role: "assistant".into(),
+                        text: "Encontrei 1 resultado".into(),
+                        payload_json: Some(r#"{"kind":"search"}"#.into()),
+                        seq: 2,
+                        created_at: 1002,
+                    },
+                ],
+            }],
+        };
+        let saved = udeck_core::chat::save_chat_state(&db, &snapshot).expect("save chat state");
+        assert_eq!(saved, 2);
+    }
+
+    // Reopen from disk to prove persistence across restarts
+    let db2 = Database::open(&db_path).expect("reopen db");
+    let loaded = udeck_core::chat::get_chat_state(&db2).expect("load chat state");
+    assert_eq!(loaded.active_session_id.as_deref(), Some("sess-1"));
+    assert_eq!(loaded.sessions.len(), 1);
+    assert_eq!(loaded.sessions[0].title, "Polyphia");
+    assert_eq!(loaded.sessions[0].messages.len(), 2);
+    assert_eq!(loaded.sessions[0].messages[0].text, "baixa ABC");
+    assert_eq!(
+        loaded.sessions[0].messages[1].payload_json.as_deref(),
+        Some(r#"{"kind":"search"}"#)
+    );
+}

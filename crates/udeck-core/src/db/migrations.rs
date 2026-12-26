@@ -8,7 +8,7 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::error::{CoreError, CoreResult};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 4;
+pub const CURRENT_SCHEMA_VERSION: i32 = 5;
 
 const BASE_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -107,6 +107,25 @@ CREATE TABLE IF NOT EXISTS chat_events (
     ref_message_id TEXT,
     ref_job_id TEXT,
     created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    payload_json TEXT,
+    seq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
 );
 "#;
 
@@ -231,6 +250,10 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
         migrate_v4_indexes_and_mtime(&tx)?;
     } else {
         ensure_secondary_indexes(&tx)?;
+    }
+
+    if user_version < 5 {
+        migrate_v5_chat_sessions(&tx)?;
     }
 
     if user_version < CURRENT_SCHEMA_VERSION {
@@ -389,6 +412,36 @@ pub fn migrate_v4_indexes_and_mtime(conn: &Connection) -> CoreResult<()> {
             .map_err(|e| CoreError::Database(e.to_string()))?;
     }
     ensure_secondary_indexes(conn)?;
+    Ok(())
+}
+
+pub fn migrate_v5_chat_sessions(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            text TEXT NOT NULL,
+            payload_json TEXT,
+            seq INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_session_seq
+            ON chat_messages(session_id, seq);
+        "#,
+    )
+    .map_err(|e| CoreError::Database(e.to_string()))?;
     Ok(())
 }
 

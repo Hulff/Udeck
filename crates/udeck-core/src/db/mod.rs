@@ -13,8 +13,9 @@ use crate::error::{CoreError, CoreResult};
 use crate::rules::duplicate_group_key;
 use crate::security::fold_text;
 pub use models::{
-    ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord,
-    IntentDiagnosticRecord, PlanConfirmationRecord, TrackMetadataPatch, TrackRecord,
+    ActivityLogRecord, ChatEventRecord, ChatMessageRecord, ChatSessionRecord, ChatStateSnapshot,
+    ChatThreadRecord, DownloadJobRecord, IntentDiagnosticRecord, PlanConfirmationRecord,
+    TrackMetadataPatch, TrackRecord,
 };
 
 pub fn compute_duplicate_track_ids(tracks: &[TrackRecord]) -> std::collections::HashSet<String> {
@@ -1143,6 +1144,148 @@ impl Database {
             out.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    // --- Chat Sessions & Messages ---
+
+    pub fn save_chat_state(&self, snapshot: &ChatStateSnapshot) -> CoreResult<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        let now = Utc::now().timestamp();
+        let active_id = snapshot.active_session_id.as_deref().unwrap_or("");
+        tx.execute(
+            r#"
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES ('chat_active_session_id', ?1, ?2)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+            "#,
+            params![active_id, now],
+        )
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        let mut msg_count = 0usize;
+        for session in &snapshot.sessions {
+            tx.execute(
+                r#"
+                INSERT INTO chat_sessions (id, title, archived, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    archived=excluded.archived,
+                    updated_at=excluded.updated_at
+                "#,
+                params![
+                    session.id,
+                    session.title,
+                    i32::from(session.archived),
+                    session.created_at,
+                    session.updated_at,
+                ],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+            tx.execute(
+                "DELETE FROM chat_messages WHERE session_id = ?1",
+                params![session.id],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+            for (idx, msg) in session.messages.iter().enumerate() {
+                let seq = if msg.seq > 0 { msg.seq } else { idx as i64 + 1 };
+                tx.execute(
+                    r#"
+                    INSERT INTO chat_messages (id, session_id, role, text, payload_json, seq, created_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "#,
+                    params![
+                        msg.id,
+                        session.id,
+                        msg.role,
+                        msg.text,
+                        msg.payload_json,
+                        seq,
+                        msg.created_at,
+                    ],
+                )
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+                msg_count += 1;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(msg_count)
+    }
+
+    pub fn load_chat_state(&self) -> CoreResult<ChatStateSnapshot> {
+        let conn = self.lock_conn()?;
+        let active_session_id: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'chat_active_session_id'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))?
+            .filter(|s| !s.trim().is_empty());
+
+        let mut sess_stmt = conn
+            .prepare(
+                "SELECT id, title, archived, created_at, updated_at FROM chat_sessions ORDER BY updated_at DESC",
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        let sess_rows = sess_stmt
+            .query_map([], |r| {
+                Ok(ChatSessionRecord {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    archived: r.get::<_, i64>(2)? != 0,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                    messages: Vec::new(),
+                })
+            })
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        let mut sessions = Vec::new();
+        for row in sess_rows {
+            sessions.push(row.map_err(|e| CoreError::Database(e.to_string()))?);
+        }
+
+        let mut msg_stmt = conn
+            .prepare(
+                "SELECT id, session_id, role, text, payload_json, seq, created_at FROM chat_messages WHERE session_id = ?1 ORDER BY seq ASC, created_at ASC",
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+
+        for session in &mut sessions {
+            let rows = msg_stmt
+                .query_map(params![session.id], |r| {
+                    Ok(ChatMessageRecord {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        role: r.get(2)?,
+                        text: r.get(3)?,
+                        payload_json: r.get(4)?,
+                        seq: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                })
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for r in rows {
+                session
+                    .messages
+                    .push(r.map_err(|e| CoreError::Database(e.to_string()))?);
+            }
+        }
+
+        Ok(ChatStateSnapshot {
+            active_session_id,
+            sessions,
+        })
     }
 }
 

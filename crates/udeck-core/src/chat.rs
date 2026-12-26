@@ -3,7 +3,9 @@ use std::sync::OnceLock;
 use chrono::Utc;
 use regex::Regex;
 
-use crate::db::{ChatEventRecord, ChatThreadRecord, Database};
+use crate::db::{
+    ChatEventRecord, ChatStateSnapshot, ChatThreadRecord, Database,
+};
 use crate::error::CoreResult;
 
 fn yt_url_strip_re() -> &'static Regex {
@@ -49,6 +51,14 @@ pub fn save_thread_and_event(
     let rec = db.save_active_thread(thread_id, &title, messages_json, now)?;
     db.insert_chat_event(event)?;
     Ok(rec)
+}
+
+pub fn get_chat_state(db: &Database) -> CoreResult<ChatStateSnapshot> {
+    db.load_chat_state()
+}
+
+pub fn save_chat_state(db: &Database, snapshot: &ChatStateSnapshot) -> CoreResult<usize> {
+    db.save_chat_state(snapshot)
 }
 
 #[cfg(test)]

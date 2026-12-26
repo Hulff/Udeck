@@ -126,3 +126,36 @@ pub struct ChatEventRecord {
     pub ref_job_id: Option<String>,
     pub created_at: i64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessageRecord {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub payload_json: Option<String>,
+    pub seq: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionRecord {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub archived: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub messages: Vec<ChatMessageRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStateSnapshot {
+    pub active_session_id: Option<String>,
+    pub sessions: Vec<ChatSessionRecord>,
+}

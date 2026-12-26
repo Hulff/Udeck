@@ -8,7 +8,10 @@ use serde_json::Value;
 use tauri::{Emitter, State};
 use udeck_core::albums::{AlbumCandidate, AlbumTrackItem, ArtistCandidate};
 use udeck_core::capabilities::{MprisOverrideMode, RuntimeCapabilities};
-use udeck_core::db::{ActivityLogRecord, ChatEventRecord, ChatThreadRecord, DownloadJobRecord, TrackMetadataPatch, TrackRecord};
+use udeck_core::db::{
+    ActivityLogRecord, ChatEventRecord, ChatStateSnapshot, ChatThreadRecord, DownloadJobRecord,
+    TrackMetadataPatch, TrackRecord,
+};
 use udeck_core::duplicates::{duplicate_verdict, VerdictCopyInput};
 use udeck_core::intent::{parse_intent, IntentProposal};
 use udeck_core::library_query::{
@@ -1450,6 +1453,58 @@ pub async fn download_retry(
 }
 
 #[tauri::command]
+pub async fn batch_cancel(
+    state: State<'_, CoreState>,
+    batch_id: String,
+) -> Result<Vec<DownloadJobRecord>, String> {
+    let jobs = state.db.list_jobs().map_err(|e| e.to_string())?;
+    let mut updated = Vec::new();
+    for job in jobs {
+        if job.album_batch_id.as_deref() != Some(batch_id.as_str()) {
+            continue;
+        }
+        if matches!(job.status.as_str(), "queued" | "downloading" | "needs_review") {
+            let _ = state.downloader.cancel(&job.job_id).await;
+            if let Ok(rec) = state.jobs.cancel_job(&job.job_id) {
+                updated.push(rec);
+            }
+        }
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn batch_retry_failed(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    batch_id: String,
+) -> Result<Vec<DownloadJobRecord>, String> {
+    let jobs = state.db.list_jobs().map_err(|e| e.to_string())?;
+    let mut results = Vec::new();
+    for job in jobs {
+        if job.album_batch_id.as_deref() != Some(batch_id.as_str()) {
+            continue;
+        }
+        if !matches!(job.status.as_str(), "failed" | "cancelled") {
+            continue;
+        }
+        let retried = state.jobs.retry_job(&job.job_id).map_err(|e| e.to_string())?;
+        if retried.source_url.trim().is_empty() {
+            results.push(retried);
+            continue;
+        }
+        let fmt = match retried.format.to_ascii_lowercase().as_str() {
+            "opus" => DownloadFormat::Opus,
+            "mp3" => DownloadFormat::Mp3,
+            _ => DownloadFormat::M4a,
+        };
+        let res = execute_download_job(&app, &state, &retried, retried.source_url.clone(), fmt).await?;
+        results.push(res);
+    }
+    Ok(results)
+}
+
+#[tauri::command]
 pub fn download_skip(state: State<'_, CoreState>, job_id: String) -> Result<DownloadJobRecord, String> {
     state.jobs.skip_job(&job_id).map_err(|e| e.to_string())
 }
@@ -1854,14 +1909,55 @@ pub async fn player_play(
 
 #[tauri::command]
 pub async fn player_enqueue(
+    app: tauri::AppHandle,
     state: State<'_, CoreState>,
     track_ids: Vec<String>,
+    mode: Option<String>,
 ) -> Result<PlayerState, String> {
-    state
+    let play_next = mode
+        .as_deref()
+        .map(|m| m.trim().eq_ignore_ascii_case("play_next"))
+        .unwrap_or(false);
+    if !play_next || track_ids.is_empty() {
+        return state
+            .player
+            .enqueue(track_ids)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let current_state = state.player.state().await.map_err(|e| e.to_string())?;
+    let current_queue = state.player.queue().await.map_err(|e| e.to_string())?;
+    let Some(cur_pos) = current_state.queue_position else {
+        return state
+            .player
+            .enqueue(track_ids)
+            .await
+            .map_err(|e| e.to_string());
+    };
+    if current_queue.is_empty() || cur_pos + 1 >= current_queue.len() {
+        return state
+            .player
+            .enqueue(track_ids)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let old_len = current_queue.len();
+    let insert_at = cur_pos + 1;
+    let _ = state
         .player
         .enqueue(track_ids)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let new_queue = state.player.queue().await.map_err(|e| e.to_string())?;
+    let added = new_queue.len().saturating_sub(old_len);
+    for i in 0..added {
+        let from = old_len + i;
+        let to = insert_at + i;
+        if to < from {
+            let _ = player_move_queue_item(app.clone(), state.clone(), from, to).await?;
+        }
+    }
+    state.player.state().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2079,6 +2175,19 @@ pub fn download_delete_job(state: State<'_, CoreState>, job_id: String) -> Resul
 #[tauri::command]
 pub fn activity_clear(state: State<'_, CoreState>) -> Result<usize, String> {
     state.db.clear_activity().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_state_get(state: State<'_, CoreState>) -> Result<ChatStateSnapshot, String> {
+    udeck_core::chat::get_chat_state(&state.db).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_state_save(
+    state: State<'_, CoreState>,
+    snapshot: ChatStateSnapshot,
+) -> Result<usize, String> {
+    udeck_core::chat::save_chat_state(&state.db, &snapshot).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
