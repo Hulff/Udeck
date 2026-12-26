@@ -91,8 +91,6 @@ jobs:
           echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "CC_aarch64_linux_android=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" >> "$GITHUB_ENV"
-      - name: Check Android target
-        run: cargo check -p udeck-desktop --target aarch64-linux-android
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @udeck/desktop build
       - name: Initialize Tauri Android Project
@@ -118,6 +116,13 @@ jobs:
                       gtxt = gtxt.replace("mavenCentral()", 'mavenCentral()\n        maven { url = uri("https://jitpack.io") }')
                       gfile.write_text(gtxt)
           PY
+      - name: Check Android target & generate Gradle files
+        env:
+          TAURI_ANDROID_PROJECT_PATH: ${{ github.workspace }}/apps/desktop/src-tauri/gen/android
+          TAURI_ANDROID_PACKAGE_UNESCAPED: app.udeck.desktop
+        run: |
+          cargo check -p udeck-desktop --target aarch64-linux-android
+          test -f apps/desktop/src-tauri/gen/android/tauri.settings.gradle
       - name: Compile Kotlin & run Android plugin unit tests
         working-directory: apps/desktop/src-tauri/gen/android
         run: ./gradlew :tauri-plugin-udeck-android:compileDebugKotlin :tauri-plugin-udeck-android:testDebugUnitTest --no-daemon

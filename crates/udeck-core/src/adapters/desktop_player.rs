@@ -62,6 +62,9 @@ impl SafeOpusDecoder {
     }
 
     fn decode_packet(&mut self, packet: &[u8]) -> CoreResult<Vec<f32>> {
+        if packet.is_empty() {
+            return Ok(Vec::new());
+        }
         const MAX_FRAME_SAMPLES: usize = 5760;
         let mut pcm = vec![0.0f32; MAX_FRAME_SAMPLES * self.channels];
         let decoded = unsafe {
@@ -523,6 +526,9 @@ fn apply_audio_cmd(
             if let Some(prev) = sink.take() {
                 prev.stop();
             }
+            let Ok(source) = StreamingAudioSource::open(&path, seek_to) else {
+                return;
+            };
             if stream.is_none() {
                 if let Ok(pair) = rodio::OutputStream::try_default() {
                     *stream = Some(pair);
@@ -531,17 +537,15 @@ fn apply_audio_cmd(
             let Some((_, ref handle)) = *stream else {
                 return;
             };
-            if let Ok(source) = StreamingAudioSource::open(&path, seek_to) {
-                if let Ok(new_sink) = rodio::Sink::try_new(handle) {
-                    new_sink.set_volume(volume.clamp(0.0, 1.0));
-                    new_sink.append(source);
-                    if start_paused {
-                        new_sink.pause();
-                    } else {
-                        new_sink.play();
-                    }
-                    *sink = Some(new_sink);
+            if let Ok(new_sink) = rodio::Sink::try_new(handle) {
+                new_sink.set_volume(volume.clamp(0.0, 1.0));
+                new_sink.append(source);
+                if start_paused {
+                    new_sink.pause();
+                } else {
+                    new_sink.play();
                 }
+                *sink = Some(new_sink);
             }
         }
         AudioCmd::Pause => {
@@ -1261,7 +1265,8 @@ mod tests {
 
     #[test]
     fn decodes_opus_fixture_in_core() {
-        let path = std::env::temp_dir().join("udeck_core_player_test.opus");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("udeck_core_player_test.opus");
         let status = Command::new("ffmpeg")
             .args([
                 "-y",
@@ -1281,7 +1286,6 @@ mod tests {
             .expect("decode opus");
         assert_eq!(decoded.sample_rate, 48_000);
         assert!(!decoded.samples.is_empty());
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]

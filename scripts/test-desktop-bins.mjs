@@ -159,6 +159,50 @@ with tarfile.open(sys.argv[1], "w") as tf:
     );
     assert.throws(() => mod.extractArchiveSafely(evilLinkTar, extractDir), /symlink|unsafe|link/i);
 
+    // Absolute symlink
+    const absLinkTar = path.join(tmpDir, "abs-link.tar");
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        `import tarfile, sys
+with tarfile.open(sys.argv[1], "w") as tf:
+    info = tarfile.TarInfo(name="abslink")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    tf.addfile(info)`,
+        absLinkTar,
+      ],
+      { stdio: "pipe" },
+    );
+    assert.throws(() => mod.extractArchiveSafely(absLinkTar, extractDir), /symlink|unsafe|link/i);
+
+    // Safe internal relative symlink (e.g. llama-server libggml.so -> libggml.so.1)
+    const relLinkTar = path.join(tmpDir, "rel-link.tar");
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        `import io, tarfile, sys
+with tarfile.open(sys.argv[1], "w") as tf:
+    data = b"ggml-soname"
+    f = tarfile.TarInfo(name="llama-b13526/libggml.so.1")
+    f.size = len(data)
+    tf.addfile(f, io.BytesIO(data))
+    link = tarfile.TarInfo(name="llama-b13526/libggml.so")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "libggml.so.1"
+    tf.addfile(link)`,
+        relLinkTar,
+      ],
+      { stdio: "pipe" },
+    );
+    assert.doesNotThrow(() => mod.extractArchiveSafely(relLinkTar, extractDir));
+    assert.equal(
+      fs.readFileSync(path.join(extractDir, "llama-b13526", "libggml.so"), "utf8"),
+      "ggml-soname",
+    );
+
     // Benign archive extracts cleanly
     const goodTar = path.join(tmpDir, "good.tar");
     execFileSync(

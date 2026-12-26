@@ -120,23 +120,11 @@ function validateZipEntries(archivePath, extractDir) {
 }
 
 function validateTarEntries(archivePath, extractDir) {
-  const verboseOut = execFileSync("tar", ["-tvf", archivePath], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  for (const rawLine of verboseOut.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const typeChar = line[0];
-    if (typeChar === "l" || typeChar === "h") {
-      throw new Error(`Unsafe link entry rejected in tar archive ${archivePath}: ${line}`);
-    }
-  }
-
   const listOut = execFileSync("tar", ["-tf", archivePath], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
+  const entries = [];
   for (const rawLine of listOut.split(/\r?\n/)) {
     const entry = rawLine.trim();
     if (!entry) continue;
@@ -146,6 +134,50 @@ function validateTarEntries(archivePath, extractDir) {
     const resolved = path.resolve(extractDir, entry);
     if (!isWithinDir(extractDir, resolved)) {
       throw new Error(`Archive entry escapes destination directory: ${entry}`);
+    }
+    entries.push(entry);
+  }
+
+  const verboseOut = execFileSync("tar", ["-tvf", archivePath], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const verboseLines = verboseOut
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (let i = 0; i < verboseLines.length; i++) {
+    const line = verboseLines[i];
+    const typeChar = line[0];
+    if (typeChar === "h") {
+      throw new Error(`Unsafe link entry rejected in tar archive ${archivePath}: ${line}`);
+    }
+    if (typeChar === "l") {
+      if (verboseLines.length !== entries.length) {
+        throw new Error(`Unsafe symlink entry rejected in tar archive ${archivePath}: ${line}`);
+      }
+      const entry = entries[i];
+      const needle = `${entry} -> `;
+      const idx = line.indexOf(needle);
+      if (idx === -1) {
+        throw new Error(`Unsafe symlink entry rejected in tar archive ${archivePath}: ${line}`);
+      }
+      const target = line.slice(idx + needle.length);
+      if (
+        !target ||
+        target.includes("\0") ||
+        target.startsWith("/") ||
+        target.startsWith("\\") ||
+        /^[a-zA-Z]:/.test(target)
+      ) {
+        throw new Error(`Unsafe symlink entry rejected in tar archive ${archivePath}: ${line}`);
+      }
+      const entryDir = path.dirname(path.resolve(extractDir, entry));
+      const resolvedTarget = path.resolve(entryDir, target.replace(/\\/g, "/"));
+      if (!isWithinDir(extractDir, resolvedTarget)) {
+        throw new Error(`Unsafe symlink entry rejected in tar archive ${archivePath}: ${line}`);
+      }
     }
   }
 }
@@ -180,7 +212,7 @@ export function extractArchiveSafely(archivePath, extractDir) {
   fs.mkdirSync(extractDir, { recursive: true });
   const absExtract = path.resolve(extractDir);
   const lower = archivePath.toLowerCase();
-  if (lower.endsWith(".zip")) {
+  if (lower.endsWith(".zip") && process.platform !== "win32") {
     validateZipEntries(archivePath, absExtract);
     execFileSync("unzip", ["-q", "-o", archivePath, "-d", absExtract], {
       stdio: ["ignore", "pipe", "pipe"],

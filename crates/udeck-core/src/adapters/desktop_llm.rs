@@ -105,37 +105,55 @@ fn configure_hidden_window(cmd: &mut Command) {
     }
 }
 
-/// Validate archive entries before extraction: rejects `..`, absolute paths, Windows drive prefixes, symlinks, and hardlinks.
-pub fn validate_archive_entries_safe(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
-    let mut tv_cmd = Command::new("tar");
-    tv_cmd
-        .arg("-tvf")
-        .arg(archive_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_hidden_window(&mut tv_cmd);
-    let tv_out = tv_cmd
-        .output()
-        .map_err(|e| format!("Failed to inspect archive entries with tar -tvf: {e}"))?;
-    if !tv_out.status.success() {
-        let stderr = String::from_utf8_lossy(&tv_out.stderr);
-        return Err(format!("Failed to list archive metadata: {stderr}"));
+fn is_safe_relative_symlink(entry: &str, target: &str) -> bool {
+    if target.is_empty() || target.contains('\0') {
+        return false;
     }
-    let tv_stdout = String::from_utf8_lossy(&tv_out.stdout);
-    for raw_line in tv_stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let first = line.as_bytes()[0];
-        if first == b'l' || first == b'h' {
-            return Err(format!(
-                "Unsafe link entry rejected in archive {}: {line}",
-                archive_path.display()
-            ));
-        }
+    let norm_target = target.replace('\\', "/");
+    if norm_target.starts_with('/') {
+        return false;
+    }
+    let bytes = norm_target.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
     }
 
+    let norm_entry = entry.replace('\\', "/");
+    let mut stack: Vec<&str> = Vec::new();
+    let entry_segments: Vec<&str> = norm_entry
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    // Resolve relative to the symlink's parent directory.
+    if entry_segments.len() > 1 {
+        for seg in &entry_segments[..entry_segments.len() - 1] {
+            if *seg == ".." {
+                if stack.pop().is_none() {
+                    return false;
+                }
+            } else {
+                stack.push(seg);
+            }
+        }
+    }
+    for seg in norm_target.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if stack.pop().is_none() {
+                return false;
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+    !stack.is_empty()
+}
+
+/// Validate archive entries before extraction: rejects `..`, absolute paths, Windows drive prefixes,
+/// hardlinks, and symlinks that escape the extraction directory. Allows safe internal relative symlinks.
+pub fn validate_archive_entries_safe(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
     let mut t_cmd = Command::new("tar");
     t_cmd
         .arg("-tf")
@@ -153,6 +171,7 @@ pub fn validate_archive_entries_safe(archive_path: &Path, extract_dir: &Path) ->
     let t_stdout = String::from_utf8_lossy(&t_out.stdout);
     let base = std::fs::canonicalize(extract_dir)
         .unwrap_or_else(|_| extract_dir.to_path_buf());
+    let mut entries = Vec::new();
     for raw_line in t_stdout.lines() {
         let entry = raw_line.trim();
         if entry.is_empty() {
@@ -169,6 +188,59 @@ pub fn validate_archive_entries_safe(archive_path: &Path, extract_dir: &Path) ->
             return Err(format!(
                 "Archive entry escapes destination directory: {entry}"
             ));
+        }
+        entries.push(entry);
+    }
+
+    let mut tv_cmd = Command::new("tar");
+    tv_cmd
+        .arg("-tvf")
+        .arg(archive_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_window(&mut tv_cmd);
+    let tv_out = tv_cmd
+        .output()
+        .map_err(|e| format!("Failed to inspect archive entries with tar -tvf: {e}"))?;
+    if !tv_out.status.success() {
+        let stderr = String::from_utf8_lossy(&tv_out.stderr);
+        return Err(format!("Failed to list archive metadata: {stderr}"));
+    }
+    let tv_stdout = String::from_utf8_lossy(&tv_out.stdout);
+    let verbose_lines: Vec<&str> = tv_stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    for (i, line) in verbose_lines.iter().enumerate() {
+        let first = line.as_bytes()[0];
+        if first == b'h' {
+            return Err(format!(
+                "Unsafe link entry rejected in archive {}: {line}",
+                archive_path.display()
+            ));
+        }
+        if first == b'l' {
+            let Some(entry) = (verbose_lines.len() == entries.len()).then_some(()).and_then(|()| entries.get(i)) else {
+                return Err(format!(
+                    "Unsafe link entry rejected in archive {}: {line}",
+                    archive_path.display()
+                ));
+            };
+            let needle = format!("{entry} -> ");
+            let Some(idx) = line.find(&needle) else {
+                return Err(format!(
+                    "Unsafe link entry rejected in archive {}: {line}",
+                    archive_path.display()
+                ));
+            };
+            let target = &line[idx + needle.len()..];
+            if !is_safe_relative_symlink(entry, target) {
+                return Err(format!(
+                    "Unsafe link entry rejected in archive {}: {line}",
+                    archive_path.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -979,6 +1051,37 @@ mod tests {
         assert!(status.success());
         let err = extract_archive_safely(&link_tar, &extract_dir).unwrap_err();
         assert!(err.to_lowercase().contains("link"), "unexpected err: {err}");
+
+        // Tar with absolute symlink
+        let abs_link_tar = dir.path().join("abs-link.tar");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                "import tarfile, sys\nwith tarfile.open(sys.argv[1], 'w') as tf:\n  i=tarfile.TarInfo('abslink')\n  i.type=tarfile.SYMTYPE\n  i.linkname='/etc/passwd'\n  tf.addfile(i)\n",
+                abs_link_tar.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let err = extract_archive_safely(&abs_link_tar, &extract_dir).unwrap_err();
+        assert!(err.to_lowercase().contains("link"), "unexpected err: {err}");
+
+        // Tar with safe internal relative symlink (e.g. llama-server libggml.so -> libggml.so.1)
+        let rel_link_tar = dir.path().join("rel-link.tar");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                "import io, tarfile, sys\nwith tarfile.open(sys.argv[1], 'w') as tf:\n  d=b'ggml-soname'\n  f=tarfile.TarInfo('llama-b13526/libggml.so.1')\n  f.size=len(d)\n  tf.addfile(f, io.BytesIO(d))\n  l=tarfile.TarInfo('llama-b13526/libggml.so')\n  l.type=tarfile.SYMTYPE\n  l.linkname='libggml.so.1'\n  tf.addfile(l)\n",
+                rel_link_tar.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        extract_archive_safely(&rel_link_tar, &extract_dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(extract_dir.join("llama-b13526/libggml.so")).unwrap(),
+            "ggml-soname"
+        );
 
         // Benign tar extracts cleanly
         let good_tar = dir.path().join("good.tar");
