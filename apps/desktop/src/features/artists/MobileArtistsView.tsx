@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { Track } from "@udeck/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -34,6 +34,7 @@ const MOVE_CANCEL_PX = 10;
 export interface MobileArtistsViewProps {
   tracks: Track[];
   activeTrackId?: string | null;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
   onPlayTracks?: (trackIds: string[], startIndex: number) => void;
   onEnqueueTracks?: (trackIds: string[], mode: "next" | "end") => void;
   onOpenActions: (track: Track) => void;
@@ -56,6 +57,7 @@ function getTrackNumberLabel(track: Track): string {
 export const MobileArtistsView = memo(function MobileArtistsView({
   tracks,
   activeTrackId,
+  scrollElementRef,
   onPlayTracks,
   onEnqueueTracks,
   onOpenActions,
@@ -151,6 +153,58 @@ export const MobileArtistsView = memo(function MobileArtistsView({
     },
   });
 
+  const [artistGridCols, setArtistGridCols] = useState(2);
+
+  useEffect(() => {
+    const el = scrollElementRef?.current;
+    if (!el) return;
+    const updateCols = (width: number) => {
+      if (width >= 1024) setArtistGridCols(4);
+      else if (width >= 640) setArtistGridCols(3);
+      else setArtistGridCols(2);
+    };
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0) updateCols(rect.width);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry && entry.contentRect.width > 0) {
+        updateCols(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [scrollElementRef]);
+
+  const artistRowCount = Math.ceil(groups.length / artistGridCols);
+  const artistGridVirtualizer = useVirtualizer({
+    count: artistRowCount,
+    getScrollElement: () => scrollElementRef?.current ?? null,
+    estimateSize: () => 176,
+    overscan: 4,
+    initialRect: { width: 390, height: 800 },
+    observeElementRect: (instance, cb) => {
+      const el = instance.scrollElement;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      cb({
+        width: rect.width > 0 ? rect.width : 390,
+        height: rect.height > 0 ? rect.height : 800,
+      });
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          cb({ width, height });
+        }
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    },
+  });
+
   useEffect(() => {
     return () => {
       if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
@@ -224,65 +278,104 @@ export const MobileArtistsView = memo(function MobileArtistsView({
   const virtualItems = rowVirtualizer.getVirtualItems();
   const totalHeight = rowVirtualizer.getTotalSize();
 
+  const renderArtistCard = (group: ArtistGroup) => {
+    const isPlayingArtist = Boolean(
+      activeTrackId && group.tracks.some((t) => t.id === activeTrackId),
+    );
+    const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
+    const albumLabel =
+      group.albumCount > 0
+        ? `${group.albumCount} ${group.albumCount === 1 ? "álbum" : "álbuns"}`
+        : null;
+
+    return (
+      <button
+        key={group.key}
+        type="button"
+        data-testid="mobile-artist-card"
+        onClick={() => {
+          if (Date.now() - closedAtRef.current < 350) return;
+          setOpenArtistKey(group.key);
+        }}
+        className={cn(
+          "flex flex-col items-center gap-2 rounded-[12px] border bg-surface p-3 text-center transition-colors active:bg-surface-raised",
+          isPlayingArtist ? "border-accent" : "border-border",
+        )}
+      >
+        <div className="relative aspect-square w-24 overflow-hidden rounded-full border border-border-strong bg-bg">
+          <CoverImage
+            src={toCoverSizeUrl(group.coverRef, "full")}
+            alt={group.name}
+            className="absolute inset-0 h-full w-full object-cover"
+            fallback={
+              <div className="grid h-full w-full place-items-center text-text-muted">
+                <Users size={28} aria-hidden="true" />
+              </div>
+            }
+          />
+        </div>
+        <div className="flex w-full min-w-0 flex-col gap-0.5">
+          <strong
+            className={cn(
+              "truncate text-[13.5px] font-semibold leading-tight",
+              isPlayingArtist ? "text-accent" : "text-text",
+            )}
+          >
+            {group.name}
+          </strong>
+          <span className="truncate text-[11.5px] text-text-muted tabular-nums">
+            {[countLabel, albumLabel].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+      </button>
+    );
+  };
+
+  const virtualArtistGridRows = scrollElementRef?.current
+    ? artistGridVirtualizer.getVirtualItems()
+    : [];
+  const shouldVirtualizeArtists = Boolean(
+    scrollElementRef?.current && virtualArtistGridRows.length > 0,
+  );
+
   return (
     <>
-      <div
-        className="grid grid-cols-2 gap-3 px-4 pt-2 pb-6 sm:grid-cols-3 lg:grid-cols-4"
-        data-testid="mobile-artists-grid"
-      >
-        {groups.map((group) => {
-          const isPlayingArtist = Boolean(
-            activeTrackId && group.tracks.some((t) => t.id === activeTrackId),
-          );
-          const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
-          const albumLabel =
-            group.albumCount > 0
-              ? `${group.albumCount} ${group.albumCount === 1 ? "álbum" : "álbuns"}`
-              : null;
-
-          return (
-            <button
-              key={group.key}
-              type="button"
-              data-testid="mobile-artist-card"
-              onClick={() => {
-                if (Date.now() - closedAtRef.current < 350) return;
-                setOpenArtistKey(group.key);
-              }}
-              className={cn(
-                "flex flex-col items-center gap-2 rounded-[12px] border bg-surface p-3 text-center transition-colors active:bg-surface-raised",
-                isPlayingArtist ? "border-accent" : "border-border",
-              )}
-            >
-              <div className="relative aspect-square w-24 overflow-hidden rounded-full border border-border-strong bg-bg">
-                <CoverImage
-                  src={toCoverSizeUrl(group.coverRef, "full")}
-                  alt={group.name}
-                  className="absolute inset-0 h-full w-full object-cover"
-                  fallback={
-                    <div className="grid h-full w-full place-items-center text-text-muted">
-                      <Users size={28} aria-hidden="true" />
-                    </div>
-                  }
-                />
+      {shouldVirtualizeArtists ? (
+        <div
+          className="relative w-full px-4 pt-2 pb-6"
+          data-testid="mobile-artists-grid"
+          style={{ height: artistGridVirtualizer.getTotalSize() }}
+        >
+          {virtualArtistGridRows.map((vRow) => {
+            const start = vRow.index * artistGridCols;
+            const slice = groups.slice(start, start + artistGridCols);
+            return (
+              <div
+                key={`artist-row-${vRow.index}`}
+                data-index={vRow.index}
+                ref={artistGridVirtualizer.measureElement}
+                className="grid grid-cols-2 gap-3 pb-3 sm:grid-cols-3 lg:grid-cols-4"
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 16,
+                  right: 16,
+                  transform: `translateY(${vRow.start}px)`,
+                }}
+              >
+                {slice.map(renderArtistCard)}
               </div>
-              <div className="flex w-full min-w-0 flex-col gap-0.5">
-                <strong
-                  className={cn(
-                    "truncate text-[13.5px] font-semibold leading-tight",
-                    isPlayingArtist ? "text-accent" : "text-text",
-                  )}
-                >
-                  {group.name}
-                </strong>
-                <span className="truncate text-[11.5px] text-text-muted tabular-nums">
-                  {[countLabel, albumLabel].filter(Boolean).join(" · ")}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div
+          className="grid grid-cols-2 gap-3 px-4 pt-2 pb-6 sm:grid-cols-3 lg:grid-cols-4"
+          data-testid="mobile-artists-grid"
+        >
+          {groups.map(renderArtistCard)}
+        </div>
+      )}
 
       <MobileSheet
         open={Boolean(activeArtist)}

@@ -1762,6 +1762,7 @@ export function LibraryViewImpl({
           <MobileAlbumsView
             tracks={displayedItems}
             activeTrackId={activeTrackId}
+            scrollElementRef={scrollRegionRef}
             selectionMode={mobileSelectionMode}
             selectedTrackIds={selectedIds}
             onSelectTrackIds={setSelectedIds}
@@ -1795,6 +1796,7 @@ export function LibraryViewImpl({
           <MobileArtistsView
             tracks={displayedItems}
             activeTrackId={activeTrackId}
+            scrollElementRef={scrollRegionRef}
             onPlayTracks={onPlayTracks}
             onEnqueueTracks={onEnqueueTracks}
             onOpenActions={handleOpenTrackActions}
