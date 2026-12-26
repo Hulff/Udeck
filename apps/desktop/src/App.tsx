@@ -51,6 +51,8 @@ import {
   stripCommandWords,
   type ActivityLogEntry,
   type AlbumCandidate,
+  type AlbumEdition,
+  type AlbumPlanResponse,
   type AppBatchOutcome,
   type AppChatMessage,
   type ArtistCandidate,
@@ -6081,6 +6083,7 @@ export function App({
                         const artistSuffix = normalizedCand.artist ? ` — ${normalizedCand.artist}` : "";
                         activeTurnRequestIdRef.current = reqId;
                         shouldPersistChatRef.current = true;
+                        const nowIso = new Date().toISOString();
                         setMessages((prev) => [
                           ...prev.map((m) => (m.role === "app" ? { ...m, collapsed: true } : m)),
                           {
@@ -6088,16 +6091,20 @@ export function App({
                             role: "user",
                             text: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
                             mode: "album",
-                            createdAt: Date.now(),
+                            timestamp: nowIso,
                           },
                           {
                             id: appMsgId,
                             role: "app",
                             requestId: reqId,
                             userMessageId: userMsgId,
+                            command: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+                            text: "",
                             rawQuery: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
                             normalizedQuery: albumLabel,
                             mode: "album",
+                            status: "pending",
+                            collapsed: false,
                             intentSlotsHint: {
                               album: albumLabel,
                               artist: normalizedCand.artist || undefined,
@@ -6106,7 +6113,7 @@ export function App({
                             planKind: "album",
                             planTitle: albumLabel,
                             summary: `Planejando ${missingPositions.length} ${missingPositions.length === 1 ? "faixa faltante" : "faixas faltantes"} de “${albumLabel}”`,
-                            createdAt: Date.now(),
+                            timestamp: nowIso,
                           },
                         ]);
                         void navigate("chat");
@@ -7691,7 +7698,7 @@ export function App({
         </div>
       )}
 
-      <Toaster />
+      <Toaster hidden={page === "notifications"} />
 
       {plan &&
         (typeof document !== "undefined" && document.body

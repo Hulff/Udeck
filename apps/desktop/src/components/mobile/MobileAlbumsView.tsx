@@ -720,9 +720,12 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                     const enrichedCand: AlbumCandidate = {
                       ...mbSelectedCand,
                       id: rgId,
-                      release_group_id: rgId,
                       title: analysisResult.title || mbSelectedCand?.title || activeAlbum.title,
                       artist: analysisResult.artist || mbSelectedCand?.artist || activeAlbum.artist,
+                      year: mbSelectedCand?.year ?? null,
+                      score: mbSelectedCand?.score ?? 100,
+                      primary_type: mbSelectedCand?.primary_type || "Album",
+                      secondary_types: mbSelectedCand?.secondary_types ?? [],
                     };
                     const relId = analysisResult.release_id || null;
                     closeAlbumSheet();

@@ -36,7 +36,7 @@ describe("deriveDownloadBatch partial progress (wave1b)", () => {
     expect(batch.progressPct).toBe(15);
   });
 
-  it("includes skipped tracks as finished progress without marking errors", () => {
+  it("does not count skipped tracks as completed in progressPct (parity with download_batches fixture)", () => {
     const jobs: DownloadJob[] = Array.from({ length: 4 }, (_, i) => {
       if (i === 0) return makeBatchJob(i + 1, { status: "done", progress_pct: 100 });
       if (i === 1) return makeBatchJob(i + 1, { status: "skipped", progress_pct: 0 });
@@ -44,6 +44,6 @@ describe("deriveDownloadBatch partial progress (wave1b)", () => {
     });
 
     const batch = deriveDownloadBatch("batch-13", jobs);
-    expect(batch.progressPct).toBe(50);
+    expect(batch.progressPct).toBe(25);
   });
 });

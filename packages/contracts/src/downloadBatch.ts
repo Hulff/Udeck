@@ -159,7 +159,7 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
   }
 
   const totalProgress = children.reduce((sum, j) => {
-    if (COMPLETED_STATUSES.has(j.status) || SKIPPED_STATUSES.has(j.status)) {
+    if (COMPLETED_STATUSES.has(j.status)) {
       return sum + 100;
     }
     if (ACTIVE_STATUSES.has(j.status)) {
