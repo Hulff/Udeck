@@ -113,7 +113,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      - name: Install Android NDK & SDK 35
+      - name: Install Android NDK & SDK 36
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           test -n "$SDKMANAGER"
@@ -130,6 +130,7 @@ jobs:
           npx --yes @tauri-apps/cli@2.13.1 icon src-tauri/icons/icon.png
           python3 - <<'PY'
           from pathlib import Path
+          import re
           gen = Path("src-tauri/gen/android")
           bg = gen / "app/src/main/res/values/ic_launcher_background.xml"
           if bg.exists():
@@ -137,6 +138,10 @@ jobs:
           app_gradle = gen / "app/build.gradle.kts"
           txt = app_gradle.read_text()
           txt = txt.replace("minSdk = 24", "minSdk = 26")
+          if re.search(r"targetSdk\s*=\s*\d+", txt):
+              txt = re.sub(r"targetSdk\s*=\s*\d+", "targetSdk = 36", txt)
+          else:
+              txt = txt.replace("minSdk = 26", "minSdk = 26\n        targetSdk = 36", 1)
           txt = txt.replace("isMinifyEnabled = true", "isMinifyEnabled = false")
           txt = txt.replace("isShrinkResources = true", "isShrinkResources = false")
           if "isMinifyEnabled" not in txt:
