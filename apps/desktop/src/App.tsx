@@ -95,7 +95,7 @@ import {
   saveIntentExplanationLanguage,
 } from "./lib/intentSummary";
 import { ChatSidebarSection } from "./components/ChatSidebarSection";
-import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
+import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries, isActiveJobStatus } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
@@ -1443,10 +1443,40 @@ export function App({
         if (!existing && !hasValidTitle) {
           return current;
         }
-        const merged: DownloadJob =
-          existing && !hasValidTitle ? { ...job, query: existing.query } : job;
+        const merged: DownloadJob = existing
+          ? {
+              ...job,
+              query: hasValidTitle ? job.query : existing.query,
+              batchId: job.batchId ?? existing.batchId,
+              album_batch_id: job.album_batch_id ?? existing.album_batch_id,
+              album_title: job.album_title ?? existing.album_title,
+              chatId: job.chatId ?? existing.chatId,
+            }
+          : job;
         const rest = current.filter((item) => item.job_id !== job.job_id);
-        return [merged, ...rest].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a)).slice(0, 40);
+        const sorted = [merged, ...rest].sort(
+          (a, b) => downloadCreatedAt(b) - downloadCreatedAt(a),
+        );
+        const activeBatchIds = new Set<string>();
+        for (const item of sorted) {
+          const bid = getJobBatchId(item);
+          if (bid && isActiveJobStatus(item.status)) {
+            activeBatchIds.add(bid);
+          }
+        }
+        const pinnedActive: DownloadJob[] = [];
+        const nonPinned: DownloadJob[] = [];
+        for (const item of sorted) {
+          const bid = getJobBatchId(item);
+          if (bid && activeBatchIds.has(bid)) {
+            pinnedActive.push(item);
+          } else {
+            nonPinned.push(item);
+          }
+        }
+        return [...pinnedActive, ...nonPinned.slice(0, 40)].sort(
+          (a, b) => downloadCreatedAt(b) - downloadCreatedAt(a),
+        );
       });
       if (job.status === "done") {
         setLibraryRefreshSignal((n) => n + 1);
@@ -7444,7 +7474,7 @@ export function App({
       <BatchProgressToast
         jobs={downloadJobs}
         isMobile={isMobileViewport}
-        hidden={page === "downloads" || downloadsDrawerOpen}
+        hidden={page === "downloads" || downloadsDrawerOpen || Boolean(albumPlan)}
         onOpenDownloads={() => {
           if (isMobileViewport) {
             void navigate("downloads");

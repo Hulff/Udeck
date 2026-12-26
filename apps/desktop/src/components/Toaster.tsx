@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleCheck, Info, Loader2, TriangleAlert, X } from "lucide-react";
 import { deriveDownloadBatch, getJobBatchId, type DownloadJob } from "@udeck/contracts";
 import { notify, type ToastItem } from "../lib/notify";
-import { useHasOpenOverlay } from "../lib/overlayState";
 import { cn } from "../lib/cn";
 
 function ToastCard({ toast }: { toast: ToastItem }) {
@@ -164,7 +163,6 @@ export function BatchProgressToast({
   hidden = false,
   onOpenDownloads,
 }: BatchProgressToastProps) {
-  const hasOpenOverlay = useHasOpenOverlay();
   const [dismissedBatchKey, setDismissedBatchKey] = useState<string | null>(null);
 
   const activeBatch = useMemo(() => {
@@ -193,7 +191,7 @@ export function BatchProgressToast({
     return null;
   }, [jobs]);
 
-  if (hidden || hasOpenOverlay || !activeBatch || dismissedBatchKey === activeBatch.key) {
+  if (hidden || !activeBatch || dismissedBatchKey === activeBatch.key) {
     return null;
   }
 

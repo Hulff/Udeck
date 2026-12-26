@@ -158,7 +158,16 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
     status = "completed";
   }
 
-  const progressPct = total === 0 ? 0 : Math.round((completed / total) * 100);
+  const totalProgress = children.reduce((sum, j) => {
+    if (COMPLETED_STATUSES.has(j.status) || SKIPPED_STATUSES.has(j.status)) {
+      return sum + 100;
+    }
+    if (ACTIVE_STATUSES.has(j.status)) {
+      return sum + Math.max(0, Math.min(100, Number(j.progress_pct) || 0));
+    }
+    return sum;
+  }, 0);
+  const progressPct = total === 0 ? 0 : Math.min(100, Math.round(totalProgress / total));
   const title = children[0]?.album_title || "Lote de álbum";
   const chatId = children.find((j) => j.chatId)?.chatId ?? null;
 
