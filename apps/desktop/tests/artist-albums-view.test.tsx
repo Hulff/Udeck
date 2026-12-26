@@ -245,6 +245,34 @@ describe("MobileArtistsView", () => {
     expect(screen.getByTestId("mobile-artist-sheet")).toBeTruthy();
   });
 
+  it("requests full cover tier for artist avatars with square object-cover for high-DPR screens (F-26)", () => {
+    const tracksWithCover: Track[] = [
+      makeTrack({
+        id: "dpr-1",
+        artist: "High DPR Artist",
+        title: "Track One",
+        album: "Album One",
+        coverRef: "udeck://cover/track/dpr-1",
+      }),
+    ];
+
+    render(
+      <MobileArtistsView
+        tracks={tracksWithCover}
+        onPlayTracks={vi.fn()}
+        onEnqueueTracks={vi.fn()}
+        onOpenActions={vi.fn()}
+      />,
+    );
+
+    const img = screen.getByRole("img", { name: "High DPR Artist" });
+    expect(img.getAttribute("src")).toContain("size=full");
+    expect(img.getAttribute("src")).not.toContain("size=thumb");
+    expect(img.className).toContain("object-cover");
+    expect(img.className).toContain("h-full");
+    expect(img.className).toContain("w-full");
+  });
+
   it("bulk tag editor omits title and track number and sends only edited fields", async () => {
     const onSaveBulk = vi.fn().mockResolvedValue(undefined);
     render(

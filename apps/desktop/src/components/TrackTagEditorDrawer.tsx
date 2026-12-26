@@ -294,16 +294,49 @@ export function TrackTagEditorDrawer({
   const mbRequestSeqRef = useRef(0);
   const lastMbParamsKeyRef = useRef<string | null>(null);
 
+  const tracksKey = useMemo(() => tracks.map((t) => t.id).join("\0"), [tracks]);
+
   useEffect(() => {
     mbRequestSeqRef.current += 1;
     lastMbParamsKeyRef.current = null;
+    setTitle(initialTitle);
+    setArtist(initialArtist);
+    setAlbumArtist(initialAlbumArtist);
+    setAlbum(initialAlbum);
+    setYearText(initialYearText);
+    setTrackNumText(initialTrackNumText);
+    setDiscNumText(initialDiscNumText);
+    setGenre(initialGenre);
+    setLabels(initialLabels);
+    setAddLabels([]);
+    setLabelDraft("");
+    setDirtyFields(new Set());
+    setErrors({});
+    setSubmitError(null);
+    setSaving(false);
+    setConfirmDiscardOpen(false);
+    setMusicBrainzSuggestion(null);
+    setMusicBrainzSelected({});
+    setAppliedActivityId(null);
+    setAppliedChanges([]);
+    setNewCoverDimensions(null);
+    setMbTuneOpen(false);
     setMbQueryTitle(initialTitle);
     setMbQueryArtist(initialArtist);
     setMbQueryAlbum(initialAlbum);
     setMbQueryCustom(false);
     setMusicBrainzBusy(false);
     setSelectedMbReleaseId(null);
-  }, [single?.id, initialTitle, initialArtist, initialAlbum]);
+    // Reset form and MusicBrainz state only when the selected track(s) change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracksKey]);
+
+  useEffect(() => {
+    if (mbQueryCustom) return;
+    setMbQueryTitle(title);
+    setMbQueryArtist(artist);
+    setMbQueryAlbum(album);
+  }, [title, artist, album, mbQueryCustom]);
 
   useEffect(() => {
     return () => {

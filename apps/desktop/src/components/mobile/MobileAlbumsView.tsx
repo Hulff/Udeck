@@ -1,4 +1,5 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState, type RefObject } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AlbumCandidate, Track } from "@udeck/contracts";
 import { ArrowLeft, Check, CheckSquare, Disc3, ImageIcon, ListPlus, Loader2, MoreVertical, Pencil, Play, Search, X } from "lucide-react";
 import { cn } from "../../lib/cn";
@@ -46,6 +47,7 @@ function getCandidateReleaseGroupId(cand: MbAlbumCandidate): string {
 export interface MobileAlbumsViewProps {
   tracks: Track[];
   activeTrackId?: string | null;
+  scrollElementRef?: RefObject<HTMLDivElement | null>;
   selectionMode?: boolean;
   selectedTrackIds?: string[];
   onSelectTrackIds?: (trackIds: string[]) => void;
@@ -61,6 +63,7 @@ export interface MobileAlbumsViewProps {
 export const MobileAlbumsView = memo(function MobileAlbumsView({
   tracks,
   activeTrackId,
+  scrollElementRef,
   selectionMode = false,
   selectedTrackIds = [],
   onSelectTrackIds,
@@ -101,6 +104,35 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     () => (openAlbumKey ? groups.find((g) => g.key === openAlbumKey) ?? null : null),
     [groups, openAlbumKey],
   );
+
+  const albumRowCount = Math.ceil(groups.length / 2);
+  const albumGridVirtualizer = useVirtualizer({
+    count: albumRowCount,
+    getScrollElement: () => scrollElementRef?.current ?? null,
+    estimateSize: () => 260,
+    overscan: 4,
+    initialRect: { width: 390, height: 800 },
+    observeElementRect: (instance, cb) => {
+      const el = instance.scrollElement;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      cb({
+        width: rect.width > 0 ? rect.width : 390,
+        height: rect.height > 0 ? rect.height : 800,
+      });
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          cb({ width, height });
+        }
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    },
+  });
 
   if (groups.length === 0) return null;
 
@@ -274,114 +306,152 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     }
   };
 
-  return (
-    <>
-      <div
-        className="grid grid-cols-2 gap-3 px-4 pt-2 pb-6"
-        data-testid="mobile-albums-grid"
+  const renderAlbumCard = (group: AlbumGroup) => {
+    const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
+    const isPlayingAlbum = Boolean(
+      activeTrackId && group.tracks.some((t) => t.id === activeTrackId),
+    );
+    const allSelected =
+      group.tracks.length > 0 && group.tracks.every((t) => selectedSet.has(t.id));
+    return (
+      <button
+        key={group.key}
+        type="button"
+        onPointerDown={() => {
+          didLongPressRef.current = false;
+          if (!onSelectTrackIds || isGridSelecting) return;
+          clearLongPress();
+          longPressTimerRef.current = window.setTimeout(() => {
+            longPressTimerRef.current = null;
+            didLongPressRef.current = true;
+            if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              navigator.vibrate(12);
+            }
+            toggleAlbumSelection(group);
+          }, 420);
+        }}
+        onPointerMove={clearLongPress}
+        onPointerUp={clearLongPress}
+        onPointerCancel={clearLongPress}
+        onClick={() => {
+          if (didLongPressRef.current) {
+            didLongPressRef.current = false;
+            return;
+          }
+          if (Date.now() - closedAtRef.current < 350) {
+            return;
+          }
+          if (isGridSelecting) {
+            toggleAlbumSelection(group);
+          } else {
+            setSheetView("main");
+            setSheetSelectionMode(false);
+            setSheetSelectedIds([]);
+            setOpenAlbumKey(group.key);
+          }
+        }}
+        data-testid="mobile-album-card"
+        className={cn(
+          "flex flex-col overflow-hidden rounded-[12px] border bg-surface text-left transition-colors active:bg-surface-raised",
+          allSelected
+            ? "border-accent ring-1 ring-accent"
+            : isPlayingAlbum
+              ? "border-accent"
+              : "border-border",
+        )}
       >
-        {groups.map((group) => {
-          const countLabel = `${group.tracks.length} ${group.tracks.length === 1 ? "faixa" : "faixas"}`;
-          const isPlayingAlbum = Boolean(
-            activeTrackId && group.tracks.some((t) => t.id === activeTrackId),
-          );
-          const allSelected =
-            group.tracks.length > 0 && group.tracks.every((t) => selectedSet.has(t.id));
-          return (
-            <button
-              key={group.key}
-              type="button"
-              onPointerDown={() => {
-                didLongPressRef.current = false;
-                if (!onSelectTrackIds || isGridSelecting) return;
-                clearLongPress();
-                longPressTimerRef.current = window.setTimeout(() => {
-                  longPressTimerRef.current = null;
-                  didLongPressRef.current = true;
-                  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-                    navigator.vibrate(12);
-                  }
-                  toggleAlbumSelection(group);
-                }, 420);
-              }}
-              onPointerMove={clearLongPress}
-              onPointerUp={clearLongPress}
-              onPointerCancel={clearLongPress}
-              onClick={() => {
-                if (didLongPressRef.current) {
-                  didLongPressRef.current = false;
-                  return;
-                }
-                if (Date.now() - closedAtRef.current < 350) {
-                  return;
-                }
-                if (isGridSelecting) {
-                  toggleAlbumSelection(group);
-                } else {
-                  setSheetView("main");
-                  setSheetSelectionMode(false);
-                  setSheetSelectedIds([]);
-                  setOpenAlbumKey(group.key);
-                }
-              }}
-              data-testid="mobile-album-card"
+        <div className="relative aspect-square w-full overflow-hidden bg-bg">
+          <CoverImage
+            src={group.coverRef}
+            alt={group.title}
+            className="absolute inset-0 h-full w-full object-cover"
+            fallback={
+              <div className="grid h-full w-full place-items-center text-text-muted">
+                <Disc3 size={28} aria-hidden="true" />
+              </div>
+            }
+          />
+          {isGridSelecting && (
+            <span
+              aria-hidden="true"
               className={cn(
-                "flex flex-col overflow-hidden rounded-[12px] border bg-surface text-left transition-colors active:bg-surface-raised",
+                "absolute top-2 left-2 grid h-6 w-6 place-items-center rounded-full border shadow-sm",
                 allSelected
-                  ? "border-accent ring-1 ring-accent"
-                  : isPlayingAlbum
-                    ? "border-accent"
-                    : "border-border",
+                  ? "border-accent bg-accent text-on-accent"
+                  : "border-white/70 bg-black/50 text-white",
               )}
             >
-              <div className="relative aspect-square w-full overflow-hidden bg-bg">
-                <CoverImage
-                  src={group.coverRef}
-                  alt={group.title}
-                  className="absolute inset-0 h-full w-full object-cover"
-                  fallback={
-                    <div className="grid h-full w-full place-items-center text-text-muted">
-                      <Disc3 size={28} aria-hidden="true" />
-                    </div>
-                  }
-                />
-                {isGridSelecting && (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "absolute top-2 left-2 grid h-6 w-6 place-items-center rounded-full border shadow-sm",
-                      allSelected
-                        ? "border-accent bg-accent text-on-accent"
-                        : "border-white/70 bg-black/50 text-white",
-                    )}
-                  >
-                    {allSelected && <Check size={14} />}
-                  </span>
-                )}
-                {!group.isNoAlbum && group.year && (
-                  <span className="absolute right-1.5 bottom-1.5 rounded-[6px] bg-black/70 px-1.5 py-0.5 text-[10.5px] font-medium text-white tabular-nums">
-                    {group.year}
-                  </span>
-                )}
+              {allSelected && <Check size={14} />}
+            </span>
+          )}
+          {!group.isNoAlbum && group.year && (
+            <span className="absolute right-1.5 bottom-1.5 rounded-[6px] bg-black/70 px-1.5 py-0.5 text-[10.5px] font-medium text-white tabular-nums">
+              {group.year}
+            </span>
+          )}
+        </div>
+        <div className="flex min-w-0 flex-col gap-0.5 p-2.5">
+          <strong
+            className={cn(
+              "truncate text-[13.5px] font-semibold leading-tight",
+              isPlayingAlbum ? "text-accent" : "text-text",
+            )}
+          >
+            {group.title}
+          </strong>
+          <span className="truncate text-[12px] text-text-muted">
+            {group.isNoAlbum ? "Completar metadados" : group.artist}
+          </span>
+          <span className="text-[11px] text-text-muted tabular-nums">{countLabel}</span>
+        </div>
+      </button>
+    );
+  };
+
+  const virtualAlbumRows = scrollElementRef?.current
+    ? albumGridVirtualizer.getVirtualItems()
+    : [];
+  const shouldVirtualizeAlbums = Boolean(scrollElementRef?.current && virtualAlbumRows.length > 0);
+
+  return (
+    <>
+      {shouldVirtualizeAlbums ? (
+        <div
+          className="relative w-full px-4 pt-2 pb-6"
+          data-testid="mobile-albums-grid"
+          style={{ height: albumGridVirtualizer.getTotalSize() }}
+        >
+          {virtualAlbumRows.map((vRow) => {
+            const first = groups[vRow.index * 2];
+            const second = groups[vRow.index * 2 + 1];
+            return (
+              <div
+                key={`album-row-${vRow.index}`}
+                data-index={vRow.index}
+                ref={albumGridVirtualizer.measureElement}
+                className="grid grid-cols-2 gap-3 pb-3"
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 16,
+                  right: 16,
+                  transform: `translateY(${vRow.start}px)`,
+                }}
+              >
+                {first && renderAlbumCard(first)}
+                {second && renderAlbumCard(second)}
               </div>
-              <div className="flex min-w-0 flex-col gap-0.5 p-2.5">
-                <strong
-                  className={cn(
-                    "truncate text-[13.5px] font-semibold leading-tight",
-                    isPlayingAlbum ? "text-accent" : "text-text",
-                  )}
-                >
-                  {group.title}
-                </strong>
-                <span className="truncate text-[12px] text-text-muted">
-                  {group.isNoAlbum ? "Completar metadados" : group.artist}
-                </span>
-                <span className="text-[11px] text-text-muted tabular-nums">{countLabel}</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div
+          className="grid grid-cols-2 gap-3 px-4 pt-2 pb-6"
+          data-testid="mobile-albums-grid"
+        >
+          {groups.map(renderAlbumCard)}
+        </div>
+      )}
 
       <MobileSheet
         open={Boolean(activeAlbum)}
