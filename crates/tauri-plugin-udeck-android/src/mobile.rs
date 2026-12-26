@@ -73,10 +73,20 @@ impl<R: Runtime> UdeckAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
-    pub async fn saf_restore_from_trash(&self, req: SafRestoreRequest) -> Result<(), String> {
+    pub async fn saf_restore_from_trash(
+        &self,
+        req: SafRestoreRequest,
+    ) -> Result<SafRestoreResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safRestoreFromTrash", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn saf_delete_file(&self, req: SafDeleteRequest) -> Result<(), String> {
         let _: serde_json::Value = self
             .0
-            .run_mobile_plugin_async("safRestoreFromTrash", req)
+            .run_mobile_plugin_async("safDeleteFile", req)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())

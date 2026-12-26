@@ -123,6 +123,14 @@ impl Storage for FsStorage {
         Self::move_with_fallback(Path::new(trashed_path), dst)
     }
 
+    async fn delete_file(&self, path: &str) -> CoreResult<()> {
+        let p = Path::new(path);
+        if p.is_file() {
+            fs::remove_file(p)?;
+        }
+        Ok(())
+    }
+
     async fn ensure_mpdignore(&self, trash_dir: &str) -> CoreResult<()> {
         let dir = Path::new(trash_dir);
         fs::create_dir_all(dir)?;

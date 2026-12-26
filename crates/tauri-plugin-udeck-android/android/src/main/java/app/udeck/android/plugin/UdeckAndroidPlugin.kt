@@ -154,8 +154,10 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching {
                 val args = invoke.getArgs()
-                val trashed = saf.moveToTrash(args.getString("rootTreeUri"), args.getString("fileUri"))
-                JSObject().put("trashedUri", trashed)
+                val res = saf.moveToTrash(args.getString("rootTreeUri"), args.getString("fileUri"))
+                JSObject()
+                    .put("trashedUri", res.trashedUri)
+                    .put("parentUri", res.parentUri)
             }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
@@ -165,8 +167,31 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             runCatching {
                 val args = invoke.getArgs()
-                saf.restoreFromTrash(args.getString("rootTreeUri"), args.getString("trashedUri"))
-                JSObject()
+                val parentUri = if (args.isNull("parentUri")) {
+                    null
+                } else {
+                    args.optString("parentUri", "").ifBlank { null }
+                }
+                val restoredUri = saf.restoreFromTrash(
+                    args.getString("rootTreeUri"),
+                    args.getString("trashedUri"),
+                    parentUri,
+                )
+                JSObject().put("restoredUri", restoredUri)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun safDeleteFile(invoke: Invoke) {
+        thread {
+            runCatching {
+                val fileUri = invoke.getArgs().getString("fileUri")
+                val deleted = saf.deleteFile(fileUri)
+                if (!deleted) {
+                    error("Unable to delete SAF document: $fileUri")
+                }
+                JSObject().put("deleted", true)
             }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
@@ -236,6 +261,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     fun ytdlpDownload(invoke: Invoke) {
         thread {
             runCatching {
+                ensureNotificationPermission()
                 val args = invoke.getArgs()
                 val query = args.getString("query")
                 val format = args.optString("format", "m4a")

@@ -72,6 +72,8 @@ pub struct SafMoveRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SafMoveResponse {
     pub trashed_uri: String,
+    #[serde(default)]
+    pub parent_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +82,20 @@ pub struct SafRestoreRequest {
     pub root_tree_uri: String,
     pub trashed_uri: String,
     pub original_uri: String,
+    #[serde(default)]
+    pub parent_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafRestoreResponse {
+    pub restored_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafDeleteRequest {
+    pub file_uri: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

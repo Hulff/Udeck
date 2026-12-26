@@ -8,12 +8,15 @@ use uuid::Uuid;
 use crate::db::{ActivityLogRecord, Database, TrackRecord};
 use crate::error::{CoreError, CoreResult};
 use crate::ports::Storage;
+use crate::tags::{write_audio_tags, AudioTagPatch};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TrashedItemState {
     track: TrackRecord,
     original_path: String,
     trashed_path: String,
+    #[serde(default)]
+    parent_uri: Option<String>,
 }
 
 fn build_trash_activity_entry(
@@ -75,27 +78,32 @@ pub async fn move_tracks_to_trash(
                 return Err(err);
             }
         };
-        let trashed_path = if track.path.starts_with("content://") || Path::new(&track.path).exists() {
-            match storage.move_to_trash(&track.path, &trash_str).await {
-                Ok(p) => p,
-                Err(err) => {
-                    persist_partial_trash_activity(
-                        db,
-                        &targets,
-                        &moved_states,
-                        retention_days,
-                        now_opt,
-                    );
-                    return Err(err);
+        let (trashed_path, parent_uri) =
+            if track.path.starts_with("content://") || Path::new(&track.path).exists() {
+                match storage
+                    .move_to_trash_with_parent(&track.path, &trash_str)
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(err) => {
+                        persist_partial_trash_activity(
+                            db,
+                            &targets,
+                            &moved_states,
+                            retention_days,
+                            now_opt,
+                        );
+                        return Err(err);
+                    }
                 }
-            }
-        } else {
-            track.path.clone()
-        };
+            } else {
+                (track.path.clone(), None)
+            };
         targets.push(track.id.clone());
         moved_states.push(TrashedItemState {
             original_path: track.path.clone(),
             trashed_path,
+            parent_uri,
             track: track.clone(),
         });
         if let Err(err) = db.delete_track(&track.id) {
@@ -126,14 +134,85 @@ pub async fn undo_activity(
     if entry.action == "move_to_trash" {
         let items: Vec<TrashedItemState> = serde_json::from_str(&entry.before_state_json)
             .map_err(|e| CoreError::Database(e.to_string()))?;
-        for item in items {
+        for mut item in items {
             if item.trashed_path.starts_with("content://") || Path::new(&item.trashed_path).exists() {
-                storage
-                    .restore_from_trash(&item.trashed_path, &item.original_path)
+                let restored_path = storage
+                    .restore_from_trash_to_parent(
+                        &item.trashed_path,
+                        &item.original_path,
+                        item.parent_uri.as_deref(),
+                    )
                     .await?;
+                if !restored_path.trim().is_empty() {
+                    item.track.path = restored_path;
+                }
             }
             db.upsert_track(&item.track)?;
         }
+    } else if entry.action == "write_tags" {
+        let mut before: TrackRecord = serde_json::from_str(&entry.before_state_json).map_err(|_| {
+            CoreError::Validation(
+                "Snapshot de tags anteriores ausente ou inválido; não é possível desfazer.".into(),
+            )
+        })?;
+        if before.id.trim().is_empty() || before.path.trim().is_empty() {
+            return Err(CoreError::Validation(
+                "Snapshot de tags anteriores incompleto; não é possível desfazer.".into(),
+            ));
+        }
+        let patch = AudioTagPatch {
+            title: Some(before.title.clone()),
+            artist: Some(before.artist.clone()),
+            album: Some(before.album.clone()),
+            album_artist: Some(before.album_artist.clone()),
+            track_number: Some(before.track_number.and_then(|v| u32::try_from(v).ok())),
+            disc_number: Some(before.disc_number.and_then(|v| u32::try_from(v).ok())),
+            year: Some(before.year.and_then(|v| u32::try_from(v).ok())),
+            genre: Some(before.genre.clone()),
+        };
+        if before.path.starts_with("content://") {
+            let codec_lower = before.codec.trim().to_ascii_lowercase();
+            let ext = match codec_lower.as_str() {
+                "" | "aac" | "mp4" => "m4a",
+                "mpeg" => "mp3",
+                other => other,
+            };
+            let temp_path = std::env::temp_dir().join(format!(
+                "udeck_undo_tags_{}.{}",
+                Uuid::new_v4(),
+                ext
+            ));
+            let res: CoreResult<i64> = async {
+                storage.copy_to_local_file(&before.path, &temp_path).await?;
+                let meta = write_audio_tags(&temp_path, &patch)?;
+                storage.write_from_local_file(&before.path, &temp_path).await?;
+                Ok(meta.file_size_bytes)
+            }
+            .await;
+            let _ = fs::remove_file(&temp_path);
+            let new_size = res?;
+            if new_size > 0 {
+                before.file_size_bytes = new_size;
+            }
+        } else {
+            let target = Path::new(&before.path);
+            if !target.is_file() {
+                return Err(CoreError::Validation(format!(
+                    "Arquivo original não encontrado para desfazer tags: {}",
+                    before.path
+                )));
+            }
+            let meta = write_audio_tags(target, &patch)?;
+            if meta.file_size_bytes > 0 {
+                before.file_size_bytes = meta.file_size_bytes;
+            }
+        }
+        db.upsert_track(&before)?;
+    } else {
+        return Err(CoreError::Validation(format!(
+            "Ação '{}' não suporta desfazer.",
+            entry.action
+        )));
     }
 
     db.mark_activity_undone(&entry.id)?;
@@ -142,25 +221,42 @@ pub async fn undo_activity(
     Ok(updated)
 }
 
-pub fn purge_expired_trash(db: &Database, now_opt: Option<i64>) -> CoreResult<usize> {
+pub async fn purge_expired_trash(
+    db: &Database,
+    storage: &dyn Storage,
+    now_opt: Option<i64>,
+) -> CoreResult<usize> {
     let now = now_opt.unwrap_or_else(|| Utc::now().timestamp());
     let expired = db.list_expired_trash_entries(now)?;
     let mut purged = 0usize;
 
     for entry in expired {
+        let mut entry_failed = false;
         if entry.action == "move_to_trash" {
             if let Ok(items) = serde_json::from_str::<Vec<TrashedItemState>>(&entry.before_state_json)
             {
                 for item in items {
-                    let p = Path::new(&item.trashed_path);
-                    if p.is_file() {
-                        let _ = fs::remove_file(p);
-                        purged += 1;
+                    let is_saf = item.trashed_path.starts_with("content://");
+                    if is_saf || Path::new(&item.trashed_path).is_file() {
+                        match storage.delete_file(&item.trashed_path).await {
+                            Ok(()) => purged += 1,
+                            Err(err) => {
+                                if is_saf {
+                                    entry_failed = true;
+                                    eprintln!(
+                                        "[udeck-trash] failed to purge SAF URI {}: {err}",
+                                        item.trashed_path
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        db.delete_activity(&entry.id)?;
+        if !entry_failed {
+            db.delete_activity(&entry.id)?;
+        }
     }
 
     Ok(purged)
@@ -324,8 +420,8 @@ mod tests {
         move_tracks_to_trash(&db, &storage, &["t2".into()], &trash_dir, 5, Some(1000))
             .await
             .expect("trash t2");
-        assert_eq!(purge_expired_trash(&db, Some(1000 + 4 * 86_400)).unwrap(), 0);
-        assert_eq!(purge_expired_trash(&db, Some(1000 + 6 * 86_400)).unwrap(), 1);
+        assert_eq!(purge_expired_trash(&db, &storage, Some(1000 + 4 * 86_400)).await.unwrap(), 0);
+        assert_eq!(purge_expired_trash(&db, &storage, Some(1000 + 6 * 86_400)).await.unwrap(), 1);
         assert!(!trash_dir.join("song2.m4a").exists());
 
         let _ = fs::remove_dir_all(&root);

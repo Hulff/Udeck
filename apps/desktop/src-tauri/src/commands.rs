@@ -119,6 +119,31 @@ fn needs_saf_topic_cleanup(ex: &TrackRecord) -> bool {
     ex.artist.to_ascii_lowercase().ends_with(" - topic")
 }
 
+fn should_skip_saf_track(ex: &TrackRecord, file_size: i64, cache_exists: bool) -> bool {
+    let cover_ok = !ex.has_cover || cache_exists;
+    ex.file_size_bytes == file_size
+        && ex.duration_sec > 0
+        && cover_ok
+        && !needs_saf_topic_cleanup(ex)
+}
+
+fn reconcile_missing_saf_tracks(
+    db: &udeck_core::db::Database,
+    seen_paths: &std::collections::HashSet<String>,
+) -> Result<usize, String> {
+    let mut missing = 0usize;
+    for track in db.list_tracks("", true).map_err(|e| e.to_string())? {
+        if track.path.starts_with("content://") && !seen_paths.contains(&track.path) {
+            if track.status != "missing" {
+                db.mark_track_status(&track.id, "missing")
+                    .map_err(|e| e.to_string())?;
+            }
+            missing += 1;
+        }
+    }
+    Ok(missing)
+}
+
 fn resolve_saf_track_fields(
     existing: Option<&TrackRecord>,
     extracted_genre: &str,
@@ -388,8 +413,10 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
         let mut db_has_cover = 0usize;
         let mut scan_errors = 0usize;
         let mut cancelled = false;
+        let mut seen_paths = std::collections::HashSet::with_capacity(total_entries);
 
         for (zero_idx, entry) in entries.iter().enumerate() {
+            seen_paths.insert(entry.path.clone());
             let idx = zero_idx + 1;
             if state.scan_control.is_cancelled() {
                 cancelled = true;
@@ -435,7 +462,6 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
 
             let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
             if let Some(ref ex) = existing {
-                let needs_topic_cleanup = needs_saf_topic_cleanup(ex);
                 let cache_exists = state
                     .config
                     .db_path()
@@ -444,21 +470,20 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                     .join("covers")
                     .join(format!("{}.bin", ex.id))
                     .is_file();
-                if ex.file_size_bytes == file_size
-                    && ex.duration_sec > 0
-                    && ex.has_cover
-                    && cache_exists
-                    && !needs_topic_cleanup
-                {
+                if should_skip_saf_track(ex, file_size, cache_exists) {
                     if ex.status != "present" {
                         let _ = state.db.mark_track_status(&ex.id, "present");
                         restored += 1;
                     }
                     lidas += 1;
                     existentes += 1;
-                    embedded_covers += 1;
-                    cached_on_disk += 1;
-                    db_has_cover += 1;
+                    if ex.has_cover {
+                        embedded_covers += 1;
+                        cached_on_disk += 1;
+                        db_has_cover += 1;
+                    } else {
+                        sem_capa += 1;
+                    }
                     crate::debug_log::log_debug(format!(
                         "scan.track.end scan_id={scan_id} idx={idx}/{total_entries} etapa=existente lidas={lidas} added={added} existentes={existentes} com_capa={embedded_covers} capa_gravada={cached_on_disk} erros={scan_errors}"
                     ));
@@ -790,6 +815,11 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             );
         }
 
+        let missing = if cancelled {
+            0
+        } else {
+            reconcile_missing_saf_tracks(&state.db, &seen_paths)?
+        };
         let final_status = if cancelled { "cancelled" } else { "completed" };
         emit_scan_progress(
             &app,
@@ -809,14 +839,15 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             None,
         );
         crate::debug_log::log_debug(format!(
-            "scan.summary scan_id={scan_id} status={final_status} total={total_entries} lidas={lidas} added={added} existentes={existentes} restored={restored} com_capa={embedded_covers} sem_capa={sem_capa} capa_gravada={cached_on_disk} db_has_cover={db_has_cover} erros={scan_errors} total_ms={}",
+            "scan.summary scan_id={scan_id} status={final_status} total={total_entries} lidas={lidas} added={added} existentes={existentes} restored={restored} missing={missing} com_capa={embedded_covers} sem_capa={sem_capa} capa_gravada={cached_on_disk} db_has_cover={db_has_cover} erros={scan_errors} total_ms={}",
             scan_start.elapsed().as_millis()
         ));
         eprintln!(
-            "[udeck-scan] scanned={} added={} restored={} embedded_covers={} cached_on_disk={} db_has_cover={} errors={}",
+            "[udeck-scan] scanned={} added={} restored={} missing={} embedded_covers={} cached_on_disk={} db_has_cover={} errors={}",
             entries.len(),
             added,
             restored,
+            missing,
             embedded_covers,
             cached_on_disk,
             db_has_cover,
@@ -826,7 +857,8 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             scanned: entries.len(),
             added,
             restored,
-            missing: 0,
+            missing,
+            errors: Vec::new(),
         });
     }
     let root_path = Path::new(&root);
@@ -1746,8 +1778,10 @@ pub async fn activity_undo(
 }
 
 #[tauri::command]
-pub fn activity_purge(state: State<'_, CoreState>) -> Result<usize, String> {
-    purge_expired_trash(&state.db, None).map_err(|e| e.to_string())
+pub async fn activity_purge(state: State<'_, CoreState>) -> Result<usize, String> {
+    purge_expired_trash(&state.db, state.storage.as_ref(), None)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3340,6 +3374,32 @@ pub async fn search_cover_candidates(
     Ok(candidates)
 }
 
+fn validate_local_cover_path(
+    raw_path: &str,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Local cover path cannot be empty".into());
+    }
+    let canonical = std::fs::canonicalize(trimmed)
+        .map_err(|e| format!("Invalid local cover path: {e}"))?;
+    if !canonical.is_file() {
+        return Err("Local cover path must point to a regular file".into());
+    }
+    let allowed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canonical.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !allowed {
+        return Err(
+            "Local cover path is outside allowed directories (music, cache, or temp)".into(),
+        );
+    }
+    Ok(canonical)
+}
+
 #[tauri::command]
 pub async fn apply_album_cover(
     state: State<'_, CoreState>,
@@ -3367,7 +3427,18 @@ pub async fn apply_album_cover(
             .map_err(|e| e.to_string())?
             .0
     } else if let Some(path) = local_path.filter(|s| !s.trim().is_empty()) {
-        std::fs::read(&path).map_err(|e| format!("Failed to read local cover file: {e}"))?
+        let mut allowed_roots = Vec::new();
+        let music_dir = active_music_dir(&state);
+        if !music_dir.starts_with("content://") {
+            allowed_roots.push(std::path::PathBuf::from(music_dir));
+        }
+        if let Some(app_dir) = state.config.db_path().parent() {
+            allowed_roots.push(app_dir.join("covers"));
+            allowed_roots.push(app_dir.join("tmp"));
+        }
+        allowed_roots.push(std::env::temp_dir());
+        let safe_path = validate_local_cover_path(&path, &allowed_roots)?;
+        std::fs::read(&safe_path).map_err(|e| format!("Failed to read local cover file: {e}"))?
     } else {
         return Err("Either sourceUrl, localPath, or localBytesBase64 is required".into());
     };
@@ -4062,5 +4133,103 @@ mod tests {
         assert!(udeck_core::tags::read_audio_metadata(&verify_path).unwrap().has_cover);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f11_saf_fast_path_skips_coverless_tracks_and_reconciles_missing() {
+        let mut coverless = TrackRecord {
+            id: "saf-1".into(),
+            path: "content://tree/doc/1.m4a".into(),
+            title: "No Cover".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "".into(),
+            track_number: Some(1),
+            disc_number: None,
+            year: Some(2024),
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 180,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 12345,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 1000,
+        };
+        assert!(
+            should_skip_saf_track(&coverless, 12345, false),
+            "coverless SAF track with matching size and duration must take fast-path skip"
+        );
+        assert!(
+            !should_skip_saf_track(&coverless, 99999, false),
+            "size change must trigger re-extraction"
+        );
+        coverless.has_cover = true;
+        assert!(
+            !should_skip_saf_track(&coverless, 12345, false),
+            "track with has_cover=true and missing cache must not skip"
+        );
+        assert!(
+            should_skip_saf_track(&coverless, 12345, true),
+            "track with has_cover=true and existing cache must skip"
+        );
+
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let mut present_track = coverless.clone();
+        present_track.has_cover = false;
+        let mut vanished_track = coverless.clone();
+        vanished_track.id = "saf-2".into();
+        vanished_track.path = "content://tree/doc/2.m4a".into();
+        db.upsert_track(&present_track).expect("upsert 1");
+        db.upsert_track(&vanished_track).expect("upsert 2");
+
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(present_track.path.clone());
+        let missing = reconcile_missing_saf_tracks(&db, &seen).expect("reconcile missing");
+        assert_eq!(missing, 1);
+        assert_eq!(db.get_track("saf-1").unwrap().unwrap().status, "present");
+        assert_eq!(db.get_track("saf-2").unwrap().unwrap().status, "missing");
+    }
+
+    #[test]
+    fn f20_validate_local_cover_path_rejects_outside_roots_and_symlinks() {
+        let base = std::env::temp_dir().join(format!("udeck_f20_test_{}", uuid::Uuid::new_v4()));
+        let allowed_root = base.join("covers");
+        std::fs::create_dir_all(&allowed_root).expect("create allowed root");
+        let valid_file = allowed_root.join("cover.jpg");
+        std::fs::write(&valid_file, b"fake-jpeg").expect("write valid file");
+
+        let roots = vec![allowed_root.clone()];
+
+        // Valid path inside allowed root passes
+        let ok = validate_local_cover_path(valid_file.to_str().unwrap(), &roots);
+        assert!(ok.is_ok(), "file inside allowed root should pass");
+
+        // /etc/passwd outside allowed root MUST be rejected
+        let etc_passwd = validate_local_cover_path("/etc/passwd", &roots);
+        assert!(etc_passwd.is_err(), "/etc/passwd must be rejected");
+
+        // Traversal escaping allowed root MUST be rejected
+        let traversal = format!("{}/../../etc/passwd", allowed_root.display());
+        assert!(
+            validate_local_cover_path(&traversal, &roots).is_err(),
+            "path traversal outside allowed root must be rejected"
+        );
+
+        // Symlink inside allowed root pointing to /etc/passwd MUST be rejected
+        #[cfg(unix)]
+        {
+            let link = allowed_root.join("evil.jpg");
+            std::os::unix::fs::symlink("/etc/passwd", &link).expect("symlink");
+            assert!(
+                validate_local_cover_path(link.to_str().unwrap(), &roots).is_err(),
+                "symlink escaping allowed root must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
