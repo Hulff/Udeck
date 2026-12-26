@@ -256,7 +256,7 @@ export const MobileArtistsView = memo(function MobileArtistsView({
             >
               <div className="relative aspect-square w-24 overflow-hidden rounded-full border border-border-strong bg-bg">
                 <CoverImage
-                  src={toCoverSizeUrl(group.coverRef, "thumb")}
+                  src={toCoverSizeUrl(group.coverRef, "full")}
                   alt={group.name}
                   className="absolute inset-0 h-full w-full object-cover"
                   fallback={
