@@ -1887,7 +1887,7 @@ export function App({
                 const restored = await engine.getTracksByIds([trackId]).catch(() => []);
                 if (restored.length > 0) syncTracksEverywhere(restored);
               }
-              engine.getQueue().then(setQueue).catch(() => {});
+              playbackEngine?.getQueue().then(setQueue).catch(() => {});
               setLibraryRefreshSignal((n) => n + 1);
               notify.info({ title: "Edição desfeita", description: updated.title });
             },
@@ -1900,7 +1900,7 @@ export function App({
   async function handleUndoTrackTags(activityId: string) {
     await engine.undoActivity(activityId);
     bumpCoverVersion();
-    engine.getQueue().then(setQueue).catch(() => {});
+    playbackEngine?.getQueue().then(setQueue).catch(() => {});
     setLibraryRefreshSignal((n) => n + 1);
     notify.info({ title: "Edição desfeita", description: "Os valores anteriores e a capa foram restaurados." });
   }
@@ -2081,7 +2081,7 @@ export function App({
               const restored = await engine.getTracksByIds(ids).catch(() => []);
               if (restored.length > 0) syncTracksEverywhere(restored);
             }
-            engine.getQueue().then(setQueue).catch(() => {});
+            playbackEngine?.getQueue().then(setQueue).catch(() => {});
             setLibraryRefreshSignal((n) => n + 1);
             notify.info({ title: "Edição em lote desfeita" });
           },
