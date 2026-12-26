@@ -2188,7 +2188,7 @@ async fn plan_album_core(
     let mut musicbrainz_tracks_ms: u64 = 0;
     let mut musicbrainz_ms: u64 = 0;
 
-    let source_tracks = if let Some(rows) = input.tracks {
+    let source_tracks = if let Some(rows) = input.tracks.filter(|r| !r.is_empty()) {
         rows.into_iter().filter_map(|v| {
             if inferred_year.is_none() {
                 inferred_year = v.get("year").and_then(Value::as_i64);
@@ -2204,10 +2204,37 @@ async fn plan_album_core(
         }).collect::<Vec<_>>()
     } else {
         let mb_start = Instant::now();
-        let outcome = musicbrainz
-            .get_album_tracks_detailed(Some(db), &rg_id, None)
+        let requested_release_id = input.release_id.as_deref();
+        crate::debug_log::log_debug(format!(
+            "plan_album mb_lookup start album={:?} artist={:?} rg_id={:?} release_id={:?}",
+            input.title.as_deref().unwrap_or(""),
+            input.artist.as_deref().unwrap_or(""),
+            rg_id,
+            requested_release_id.unwrap_or(""),
+        ));
+        let outcome = match musicbrainz
+            .get_album_tracks_detailed(Some(db), &rg_id, requested_release_id)
             .await
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(o) => o,
+            Err(e) => {
+                let msg = e.to_string();
+                let lower = msg.to_ascii_lowercase();
+                let is_timeout = lower.contains("timed out") || lower.contains("timeout");
+                crate::debug_log::log_debug(format!(
+                    "plan_album mb_lookup error album={:?} artist={:?} rg_id={:?} release_id={:?} timeout={is_timeout} err={msg}",
+                    input.title.as_deref().unwrap_or(""),
+                    input.artist.as_deref().unwrap_or(""),
+                    rg_id,
+                    requested_release_id.unwrap_or(""),
+                ));
+                return Err(if is_timeout {
+                    format!("Tempo esgotado ao consultar MusicBrainz para planejar o álbum: {msg}")
+                } else {
+                    format!("Erro parcial ao consultar MusicBrainz para planejar o álbum: {msg}")
+                });
+            }
+        };
         musicbrainz_ms = mb_start.elapsed().as_millis() as u64;
         if let Some(ref t) = outcome.timings_ms {
             musicbrainz_editions_ms = t.musicbrainz_editions_ms;
@@ -2236,10 +2263,24 @@ async fn plan_album_core(
                 })
             })
             .collect();
+        crate::debug_log::log_debug(format!(
+            "plan_album mb_lookup ok album={:?} artist={:?} rg_id={:?} requested_release_id={:?} effective_release_id={:?} editions={} tracks={} fallback={} mb_ms={musicbrainz_ms}",
+            input.title.as_deref().unwrap_or(""),
+            input.artist.as_deref().unwrap_or(""),
+            outcome.release_group_id,
+            requested_release_id.unwrap_or(""),
+            effective_release_id.as_deref().unwrap_or(""),
+            editions_json.len(),
+            outcome.tracks.len(),
+            fallback_edition_used,
+        ));
         outcome.tracks
     };
     if source_tracks.is_empty() {
-        return Err("Álbum sem faixas para planejar".into());
+        return Err(format!(
+            "Álbum sem faixas no catálogo do MusicBrainz (edições verificadas: {}).",
+            editions_json.len()
+        ));
     }
 
     let existing_tracks = db.list_tracks("", false).unwrap_or_default();
@@ -3680,5 +3721,110 @@ mod tests {
         );
         assert_eq!(timings["per_track_ms"].as_array().unwrap().len(), 12);
         assert_eq!(res["total_count"], 12);
+    }
+
+    async fn spawn_mock_mb_http(body: &'static str, status: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn plan_album_honors_release_id_and_distinguishes_mb_errors_from_empty_catalog() {
+        let releases_json = r#"{"releases":[
+            {"id":"rel-std","title":"AM","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"r1"}}]}]},
+            {"id":"rel-pref","title":"AM (Special)","status":"Official","date":"2013-10-01","country":"US","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"r1"}},{"position":2,"title":"R U Mine?","length":201000,"recording":{"id":"r2"}}]}]}
+        ]}"#;
+        let url_ok = spawn_mock_mb_http(releases_json, "200 OK").await;
+        let mb_ok = udeck_core::albums::MusicBrainzClient::with_base_url_for_test(url_ok);
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let dl = Arc::new(DelayedMockDownloader { delay_ms: 0 });
+        let res = plan_album_core(
+            &db,
+            &mb_ok,
+            dl.clone(),
+            AlbumPlanInput {
+                release_group_id: Some("rg-am".into()),
+                release_id: Some("rel-pref".into()),
+                title: Some("AM".into()),
+                artist: Some("Arctic Monkeys".into()),
+                year: None,
+                tracks: None,
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect("plan honoring release_id");
+        assert_eq!(res["release_id"], "rel-pref");
+        assert_eq!(res["total_count"], 2);
+        assert_eq!(res["fallback_edition_used"], false);
+        assert_eq!(res["editions"].as_array().unwrap().len(), 2);
+
+        // Partial/HTTP error from MB must NOT be reported as empty album
+        let url_err = spawn_mock_mb_http(r#"{"error":"unavailable"}"#, "500 Internal Server Error").await;
+        let mb_err = udeck_core::albums::MusicBrainzClient::with_base_url_for_test(url_err);
+        let err = plan_album_core(
+            &db,
+            &mb_err,
+            dl.clone(),
+            AlbumPlanInput {
+                release_group_id: Some("rg-err".into()),
+                release_id: None,
+                title: Some("Broken".into()),
+                artist: Some("Artist".into()),
+                year: None,
+                tracks: None,
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect_err("must report partial error");
+        assert!(err.contains("Erro parcial"), "unexpected error: {err}");
+
+        // Truly empty catalog
+        let url_empty = spawn_mock_mb_http(r#"{"releases":[]}"#, "200 OK").await;
+        let mb_empty = udeck_core::albums::MusicBrainzClient::with_base_url_for_test(url_empty);
+        let empty_err = plan_album_core(
+            &db,
+            &mb_empty,
+            dl,
+            AlbumPlanInput {
+                release_group_id: Some("rg-empty".into()),
+                release_id: None,
+                title: Some("Empty".into()),
+                artist: Some("Artist".into()),
+                year: None,
+                tracks: None,
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect_err("must report empty catalog");
+        assert!(empty_err.contains("catálogo do MusicBrainz"), "unexpected empty error: {empty_err}");
     }
 }

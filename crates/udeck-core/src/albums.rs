@@ -723,8 +723,8 @@ impl MusicBrainzClient {
         })
     }
 
-    #[cfg(test)]
-    fn with_base_url_for_test(base_url: String) -> Self {
+    #[doc(hidden)]
+    pub fn with_base_url_for_test(base_url: String) -> Self {
         Self {
             http: Client::builder()
                 .timeout(Duration::from_secs(5))
@@ -1407,6 +1407,39 @@ impl MusicBrainzClient {
         Some((info, tracks, artist_credit, hay))
     }
 
+    async fn fetch_release_by_id(
+        &self,
+        db: Option<&Database>,
+        release_id: &str,
+    ) -> CoreResult<Option<Value>> {
+        let rid = release_id.trim();
+        if rid.is_empty() {
+            return Ok(None);
+        }
+        let url = format!("{}/release/{rid}", self.base_url);
+        let cache_key = format!("mb:release:v1:{rid}");
+        match self
+            .get_json_cached_with_query(
+                db,
+                &cache_key,
+                &url,
+                &[("inc", "recordings+artist-credits+release-groups"), ("fmt", "json")],
+            )
+            .await
+        {
+            Ok(val) if val.get("id").and_then(Value::as_str).is_some() => Ok(Some(val)),
+            Ok(_) => Ok(None),
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("HTTP 404") || msg.contains("HTTP 400") {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
     pub async fn get_album_tracks_detailed(
         &self,
         db: Option<&Database>,
@@ -1415,7 +1448,10 @@ impl MusicBrainzClient {
     ) -> CoreResult<AlbumTracksOutcome> {
         let total_start = Instant::now();
         let rg_id = release_group_id.trim();
-        if rg_id.is_empty() {
+        let pref_id = preferred_release_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if rg_id.is_empty() && pref_id.is_none() {
             return Ok(AlbumTracksOutcome {
                 release_group_id: String::new(),
                 release_id: String::new(),
@@ -1432,30 +1468,87 @@ impl MusicBrainzClient {
             });
         }
         let editions_start = Instant::now();
-        let url = format!("{}/release", self.base_url);
-        let cache_key = format!("mb:rg_tracks:v2:{rg_id}");
-        let json = self
-            .get_json_cached_with_query(
-                db,
-                &cache_key,
-                &url,
-                &[
-                    ("release-group", rg_id),
-                    ("inc", "recordings+url-rels+artist-credits"),
-                    ("limit", "25"),
-                    ("fmt", "json"),
-                ],
-            )
-            .await?;
+        let mut effective_rg_id = rg_id.to_string();
+        let mut releases: Vec<Value> = Vec::new();
+        let mut mb_error: Option<crate::error::CoreError> = None;
+
+        if !rg_id.is_empty() {
+            let url = format!("{}/release", self.base_url);
+            let cache_key = format!("mb:rg_tracks:v2:{rg_id}");
+            match self
+                .get_json_cached_with_query(
+                    db,
+                    &cache_key,
+                    &url,
+                    &[
+                        ("release-group", rg_id),
+                        ("inc", "recordings+url-rels+artist-credits"),
+                        ("limit", "25"),
+                        ("fmt", "json"),
+                    ],
+                )
+                .await
+            {
+                Ok(json) => {
+                    releases = json
+                        .get("releases")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("HTTP 404") || msg.contains("HTTP 400") {
+                        // Fall through to direct /release/{id} resolution below.
+                    } else {
+                        mb_error = Some(e);
+                    }
+                }
+            }
+        }
+
+        // If release-group returned no releases (or caller passed a release_id in release_group_id
+        // or only passed preferred_release_id), try resolving via /release/{id}.
+        if releases.is_empty() && mb_error.is_none() {
+            let candidate_release_id = if !rg_id.is_empty() {
+                Some(rg_id)
+            } else {
+                pref_id
+            };
+            if let Some(cid) = candidate_release_id {
+                if let Some(rel_val) = self.fetch_release_by_id(db, cid).await? {
+                    if let Some(resolved_rg) = rel_val
+                        .get("release-group")
+                        .and_then(|rg| rg.get("id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        effective_rg_id = resolved_rg.to_string();
+                    }
+                    releases.push(rel_val);
+                }
+            }
+            if releases.is_empty() {
+                if let Some(pid) = pref_id.filter(|p| Some(*p) != candidate_release_id) {
+                    if let Some(rel_val) = self.fetch_release_by_id(db, pid).await? {
+                        if let Some(resolved_rg) = rel_val
+                            .get("release-group")
+                            .and_then(|rg| rg.get("id"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            effective_rg_id = resolved_rg.to_string();
+                        }
+                        releases.push(rel_val);
+                    }
+                }
+            }
+        } else if let Some(err) = mb_error {
+            return Err(err);
+        }
         let musicbrainz_editions_ms = editions_start.elapsed().as_millis() as u64;
 
         let tracks_start = Instant::now();
-        let releases = json
-            .get("releases")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
         let mut parsed: Vec<(AlbumEditionInfo, Vec<AlbumTrackItem>, String)> = releases
             .iter()
             .filter_map(|rel| {
@@ -1474,9 +1567,10 @@ impl MusicBrainzClient {
                 .then_with(|| a.0.release_id.cmp(&b.0.release_id))
         });
 
-        let chosen_idx = preferred_release_id
-            .and_then(|pref| parsed.iter().position(|(info, _, _)| info.release_id == pref))
-            .unwrap_or(0);
+        let matched_pref_idx = pref_id
+            .and_then(|pref| parsed.iter().position(|(info, _, _)| info.release_id == pref));
+        let fallback_edition_used = pref_id.is_some() && matched_pref_idx.is_none() && !parsed.is_empty();
+        let chosen_idx = matched_pref_idx.unwrap_or(0);
 
         let editions: Vec<AlbumEditionInfo> =
             parsed.iter().map(|(info, _, _)| info.clone()).collect();
@@ -1501,16 +1595,18 @@ impl MusicBrainzClient {
             Some(format!(
                 "https://coverartarchive.org/release/{chosen_release_id}/front-250"
             ))
-        } else {
+        } else if !effective_rg_id.is_empty() {
             Some(format!(
-                "https://coverartarchive.org/release-group/{rg_id}/front-250"
+                "https://coverartarchive.org/release-group/{effective_rg_id}/front-250"
             ))
+        } else {
+            None
         };
         let musicbrainz_tracks_ms = tracks_start.elapsed().as_millis() as u64;
         let musicbrainz_ms = total_start.elapsed().as_millis() as u64;
 
         Ok(AlbumTracksOutcome {
-            release_group_id: rg_id.to_string(),
+            release_group_id: effective_rg_id,
             release_id: chosen_release_id,
             title: chosen_title,
             artist: chosen_artist,
@@ -1520,7 +1616,7 @@ impl MusicBrainzClient {
             editions,
             tracks: chosen_tracks,
             cover_url,
-            fallback_edition_used: false,
+            fallback_edition_used,
             timings_ms: Some(AlbumLookupTimings {
                 musicbrainz_editions_ms,
                 musicbrainz_tracks_ms,
@@ -2868,6 +2964,38 @@ mod tests {
             .expect("empty editions should not error");
         assert!(empty_out.editions.is_empty());
         assert!(empty_out.tracks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_album_tracks_detailed_falls_back_when_preferred_edition_is_empty_and_resolves_release_id_in_rg_field() {
+        // (b) Preferred edition has 0 tracks -> must fall back to standard edition with tracks and set fallback_edition_used = true
+        let releases_with_empty_pref = r#"{"releases":[
+            {"id":"rel-empty","title":"AM","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"media":[]},
+            {"id":"rel-valid","title":"AM","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"rec-1"}}]}]}
+        ]}"#;
+        let (base_url_b, _hits_b) = spawn_mock_mb_server(vec![releases_with_empty_pref]).await;
+        let client_b = MusicBrainzClient::with_base_url_for_test(base_url_b);
+        let out_b = client_b
+            .get_album_tracks_detailed(None, "rg-am", Some("rel-empty"))
+            .await
+            .expect("fallback edition");
+        assert_eq!(out_b.release_id, "rel-valid");
+        assert!(out_b.fallback_edition_used, "must mark fallback_edition_used when preferred release had no tracks");
+        assert_eq!(out_b.tracks.len(), 1);
+
+        // (c) A release_id mistakenly passed inside release_group_id -> must resolve via /release/{id}
+        let empty_rg_resp = r#"{"releases":[]}"#;
+        let single_release_resp = r#"{"id":"rel-direct","title":"AM","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"release-group":{"id":"rg-real"},"media":[{"tracks":[{"position":1,"title":"R U Mine?","length":201000,"recording":{"id":"rec-2"}}]}]}"#;
+        let (base_url_c, hits_c) = spawn_mock_mb_server(vec![empty_rg_resp, single_release_resp]).await;
+        let client_c = MusicBrainzClient::with_base_url_for_test(base_url_c);
+        let out_c = client_c
+            .get_album_tracks_detailed(None, "rel-direct", None)
+            .await
+            .expect("resolve release_id passed in release_group_id");
+        assert_eq!(out_c.release_id, "rel-direct");
+        assert_eq!(out_c.tracks.len(), 1);
+        assert_eq!(out_c.tracks[0].title, "R U Mine?");
+        assert!(hits_c.load(std::sync::atomic::Ordering::SeqCst) >= 2);
     }
 
     #[test]
