@@ -1,15 +1,18 @@
 use std::fs::File;
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::config::DEFAULT_LLM_IDLE_UNLOAD_SEC;
 use crate::error::{CoreError, CoreResult};
 use crate::platform::{free_ram_mb, validate_native_binary};
 use crate::ports::{LlmEngine, LlmStatus};
@@ -253,6 +256,8 @@ struct LlmRuntimeState {
     download_error: Option<String>,
     cancel: Option<Arc<AtomicBool>>,
     server_child: Option<Child>,
+    last_used: Option<Instant>,
+    active_port: Option<u16>,
 }
 
 pub struct DesktopLlamaEngine {
@@ -261,6 +266,7 @@ pub struct DesktopLlamaEngine {
     server_bin: Option<PathBuf>,
     expected_model_sha256: String,
     min_ram_mb: u64,
+    idle_unload_sec: u64,
     http: Client,
     state: Mutex<LlmRuntimeState>,
 }
@@ -281,6 +287,7 @@ impl DesktopLlamaEngine {
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| DEFAULT_MODEL_SHA256.to_string()),
             min_ram_mb: 1200,
+            idle_unload_sec: DEFAULT_LLM_IDLE_UNLOAD_SEC,
             http,
             state: Mutex::new(LlmRuntimeState {
                 enabled,
@@ -289,8 +296,23 @@ impl DesktopLlamaEngine {
                 download_error: None,
                 cancel: None,
                 server_child: None,
+                last_used: None,
+                active_port: None,
             }),
         })
+    }
+
+    pub fn with_idle_unload_sec(mut self, secs: u64) -> Self {
+        self.idle_unload_sec = secs;
+        self
+    }
+
+    pub fn idle_unload_sec(&self) -> u64 {
+        self.idle_unload_sec
+    }
+
+    pub fn active_port(&self) -> Option<u16> {
+        self.state.lock().ok().and_then(|s| s.active_port)
     }
 
     pub fn with_server_bin(mut self, server_bin: Option<PathBuf>) -> Self {
@@ -337,9 +359,52 @@ impl DesktopLlamaEngine {
                 Ok(None) => return true,
                 _ => {
                     guard.server_child = None;
+                    guard.active_port = None;
+                    guard.last_used = None;
                     return false;
                 }
             }
+        }
+        false
+    }
+
+    fn touch_last_used(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.last_used = Some(Instant::now());
+        }
+    }
+
+    /// Stops `llama-server` if it has been idle for at least `idle_unload_sec` seconds.
+    /// Returns `true` if an idle server process was stopped.
+    pub fn unload_if_idle(&self) -> bool {
+        if self.idle_unload_sec == 0 {
+            return false;
+        }
+        let should_stop = {
+            let Ok(mut guard) = self.state.lock() else {
+                return false;
+            };
+            let running = if let Some(ref mut child) = guard.server_child {
+                match child.try_wait() {
+                    Ok(None) => true,
+                    _ => {
+                        guard.server_child = None;
+                        guard.active_port = None;
+                        guard.last_used = None;
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            running
+                && guard
+                    .last_used
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(self.idle_unload_sec))
+        };
+        if should_stop {
+            self.stop_server();
+            return true;
         }
         false
     }
@@ -352,6 +417,7 @@ impl DesktopLlamaEngine {
         text: &str,
         has_active_plan: bool,
     ) -> CoreResult<Option<Value>> {
+        self.unload_if_idle();
         if !self.is_enabled() || !self.is_server_running() {
             return Ok(None);
         }
@@ -603,6 +669,8 @@ impl DesktopLlamaEngine {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            guard.active_port = None;
+            guard.last_used = None;
         }
     }
 
@@ -642,7 +710,7 @@ impl DesktopLlamaEngine {
             return Err(CoreError::Llm("Insufficient free RAM for local LLM".into()));
         }
 
-        let port = parse_port_from_url(&self.llm_url).unwrap_or(8080);
+        let port = allocate_ephemeral_port()?;
         let mut cmd = Command::new(server_bin);
         cmd.arg("-m")
             .arg(&self.model_path)
@@ -666,6 +734,8 @@ impl DesktopLlamaEngine {
 
         if let Ok(mut guard) = self.state.lock() {
             guard.server_child = Some(child);
+            guard.active_port = Some(port);
+            guard.last_used = Some(Instant::now());
         }
 
         let addr = format!("127.0.0.1:{port}");
@@ -686,13 +756,16 @@ impl DesktopLlamaEngine {
             return Err(CoreError::Llm("Insufficient free RAM for local LLM".into()));
         }
         self.ensure_server_running().await?;
+        self.touch_last_used();
+        let target_url = resolve_completion_url(&self.llm_url, self.active_port());
         let resp = self
             .http
-            .post(&self.llm_url)
+            .post(&target_url)
             .json(&payload)
             .send()
             .await
             .map_err(|e| CoreError::Llm(format!("llama-server request failed: {e}")))?;
+        self.touch_last_used();
         if !resp.status().is_success() {
             return Err(CoreError::Llm(format!(
                 "llama-server HTTP {}",
@@ -730,14 +803,31 @@ fn find_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn parse_port_from_url(url: &str) -> Option<u16> {
-    let without_scheme = url
+fn allocate_ephemeral_port() -> CoreResult<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| CoreError::Llm(format!("Failed to bind ephemeral port: {e}")))?;
+    listener
+        .local_addr()
+        .map(|addr| addr.port())
+        .map_err(|e| CoreError::Llm(format!("Failed to read ephemeral port: {e}")))
+}
+
+fn resolve_completion_url(base_url: &str, active_port: Option<u16>) -> String {
+    let Some(port) = active_port else {
+        return base_url.to_string();
+    };
+    let path = base_url
         .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .unwrap_or(url);
-    let host_port = without_scheme.split('/').next()?;
-    let port_str = host_port.rsplit(':').next()?;
-    port_str.parse::<u16>().ok()
+        .or_else(|| base_url.strip_prefix("https://"))
+        .and_then(|rest| rest.find('/').map(|idx| &rest[idx..]))
+        .unwrap_or("/v1/chat/completions");
+    format!("http://127.0.0.1:{port}{path}")
+}
+
+impl Drop for DesktopLlamaEngine {
+    fn drop(&mut self) {
+        self.stop_server();
+    }
 }
 
 #[async_trait]
@@ -906,5 +996,80 @@ mod tests {
             std::fs::read_to_string(extract_dir.join("sub/model.gguf")).unwrap(),
             "ok"
         );
+    }
+
+    #[test]
+    fn allocates_ephemeral_port_and_resolves_completion_url() {
+        let port = allocate_ephemeral_port().unwrap();
+        assert!(port > 0, "ephemeral port must be non-zero");
+
+        let resolved = resolve_completion_url("http://127.0.0.1:8080/v1/chat/completions", Some(port));
+        assert_eq!(resolved, format!("http://127.0.0.1:{port}/v1/chat/completions"));
+
+        let fallback = resolve_completion_url("http://127.0.0.1:8080/v1/chat/completions", None);
+        assert_eq!(fallback, "http://127.0.0.1:8080/v1/chat/completions");
+    }
+
+    #[test]
+    fn unload_if_idle_stops_expired_server_and_keeps_recent_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = DesktopLlamaEngine::new(
+            "http://127.0.0.1:8080/v1/chat/completions".to_string(),
+            dir.path().join("model.gguf"),
+            true,
+        )
+        .unwrap()
+        .with_idle_unload_sec(60);
+
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        {
+            let mut guard = engine.state.lock().unwrap();
+            guard.server_child = Some(child);
+            guard.active_port = Some(12345);
+            guard.last_used = Some(Instant::now());
+        }
+        assert!(engine.is_server_running());
+        assert!(!engine.unload_if_idle(), "recently used server must stay running");
+        assert!(engine.is_server_running());
+
+        {
+            let mut guard = engine.state.lock().unwrap();
+            guard.last_used = Some(Instant::now() - Duration::from_secs(61));
+        }
+        assert!(engine.unload_if_idle(), "idle server must be stopped");
+        assert!(!engine.is_server_running());
+        assert_eq!(engine.active_port(), None);
+    }
+
+    #[test]
+    fn drop_terminates_running_server_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+
+        {
+            let engine = DesktopLlamaEngine::new(
+                "http://127.0.0.1:8080/v1/chat/completions".to_string(),
+                dir.path().join("model.gguf"),
+                true,
+            )
+            .unwrap();
+            let mut guard = engine.state.lock().unwrap();
+            guard.server_child = Some(child);
+            guard.active_port = Some(12346);
+            guard.last_used = Some(Instant::now());
+        }
+
+        // Verify the child process is gone after Drop runs
+        #[cfg(unix)]
+        {
+            let status = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(!status.success(), "child process {pid} should be terminated on Drop");
+        }
     }
 }

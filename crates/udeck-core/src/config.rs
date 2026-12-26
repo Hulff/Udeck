@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreResult;
 
+pub const DEFAULT_LLM_IDLE_UNLOAD_SEC: u64 = 300;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -42,7 +44,7 @@ impl AppConfig {
             llm_intent_enabled: false,
             llm_intent_timeout_sec: 8.0,
             llm_intent_max_tokens: 220,
-            llm_idle_unload_sec: 300,
+            llm_idle_unload_sec: DEFAULT_LLM_IDLE_UNLOAD_SEC,
         }
     }
 

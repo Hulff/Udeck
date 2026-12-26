@@ -226,5 +226,12 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")
-        .run(|_app_handle, _event| {});
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                #[cfg(not(target_os = "android"))]
+                if let Some(core_state) = app_handle.try_state::<state::CoreState>() {
+                    core_state.desktop_llm.stop_server();
+                }
+            }
+        });
 }
