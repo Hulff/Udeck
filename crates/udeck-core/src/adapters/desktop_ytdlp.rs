@@ -1,10 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::cookies::{
@@ -38,6 +41,8 @@ pub struct DesktopYtdlpDownloader {
     js_runtime_arg: Option<String>,
     /// Ephemeral in-memory map: candidate_id -> source_url (NEVER persisted to DB/events/logs).
     ephemeral_urls: Mutex<HashMap<String, String>>,
+    /// Active yt-dlp child processes keyed by job_id for cancellation.
+    active_jobs: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
 impl DesktopYtdlpDownloader {
@@ -52,6 +57,7 @@ impl DesktopYtdlpDownloader {
             bundled_ffmpeg: None,
             js_runtime_arg,
             ephemeral_urls: Mutex::new(HashMap::new()),
+            active_jobs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -151,6 +157,81 @@ impl DesktopYtdlpDownloader {
             .get(candidate_id)
             .cloned()
             .ok_or_else(|| CoreError::Download("Candidato expirado ou inválido.".into()))
+    }
+
+    async fn run_tracked_command(
+        &self,
+        job_id: &str,
+        mut cmd: Command,
+    ) -> CoreResult<std::process::Output> {
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        {
+            let mut active = self
+                .active_jobs
+                .lock()
+                .map_err(|_| CoreError::Download("Active jobs map poisoned".into()))?;
+            active.insert(job_id.to_string(), cancel_tx);
+        }
+
+        let spawn_res = cmd.spawn();
+        let mut child = match spawn_res {
+            Ok(c) => c,
+            Err(e) => {
+                if let Ok(mut active) = self.active_jobs.lock() {
+                    active.remove(job_id);
+                }
+                return Err(CoreError::Download(format!(
+                    "yt-dlp download failed to start: {e}"
+                )));
+            }
+        };
+
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut out) = stdout {
+                let _ = out.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut err) = stderr {
+                let _ = err.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+
+        let wait_result = tokio::select! {
+            _ = &mut cancel_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                stdout_task.abort();
+                stderr_task.abort();
+                Err(CoreError::Download(format!("Download cancelado: {job_id}")))
+            }
+            status = child.wait() => {
+                let status = status.map_err(|e| CoreError::Download(format!("yt-dlp wait failed: {e}")))?;
+                let stdout_bytes = stdout_task.await.unwrap_or_default();
+                let stderr_bytes = stderr_task.await.unwrap_or_default();
+                Ok(std::process::Output {
+                    status,
+                    stdout: stdout_bytes,
+                    stderr: stderr_bytes,
+                })
+            }
+        };
+
+        if let Ok(mut active) = self.active_jobs.lock() {
+            active.remove(job_id);
+        }
+
+        wait_result
     }
 
     pub async fn extract_cookies_from_browser(
@@ -314,10 +395,10 @@ impl Downloader for DesktopYtdlpDownloader {
             &source_url,
         ]);
 
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| CoreError::Download(format!("yt-dlp download failed to start: {e}")))?;
+        let job_id = request
+            .job_id
+            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+        let output = self.run_tracked_command(&job_id, cmd).await?;
 
         if !output.status.success() {
             let stderr_tail = String::from_utf8_lossy(&output.stderr)
@@ -341,7 +422,7 @@ impl Downloader for DesktopYtdlpDownloader {
             .map(str::to_string);
 
         Ok(DownloadProgress {
-            job_id: request.job_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string()),
+            job_id,
             stage: "completed".to_string(),
             percent: Some(100.0),
             output_path: printed_path,
@@ -382,6 +463,20 @@ impl Downloader for DesktopYtdlpDownloader {
             .await
             .map_err(|e| CoreError::Download(format!("yt-dlp update failed: {e}")))?;
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    async fn cancel(&self, job_id: &str) -> CoreResult<bool> {
+        let sender = self
+            .active_jobs
+            .lock()
+            .map_err(|_| CoreError::Download("Active jobs map poisoned".into()))?
+            .remove(job_id);
+        if let Some(tx) = sender {
+            let _ = tx.send(());
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -467,5 +562,57 @@ mod tests {
         assert!(build_extract_browser_cookies_args("", out_path).is_err());
         assert!(build_extract_browser_cookies_args("chrome; rm -rf /", out_path).is_err());
         assert!(build_extract_browser_cookies_args("chrome --exec", out_path).is_err());
+    }
+
+    #[tokio::test]
+    async fn cancel_returns_false_for_unknown_job_and_kills_active_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let dl = std::sync::Arc::new(DesktopYtdlpDownloader::new(
+            dir.path().to_path_buf(),
+            None,
+            None,
+        ));
+
+        assert!(!dl.cancel("non-existent-job").await.unwrap());
+
+        #[cfg(unix)]
+        {
+            let dl_bg = std::sync::Arc::clone(&dl);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 30"]);
+            let handle = tokio::spawn(async move {
+                dl_bg.run_tracked_command("job-kill-me", cmd).await
+            });
+
+            // Wait until the job is registered in active_jobs
+            for _ in 0..50 {
+                let present = dl
+                    .active_jobs
+                    .lock()
+                    .map(|m| m.contains_key("job-kill-me"))
+                    .unwrap_or(false);
+                if present {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+
+            let cancelled = dl.cancel("job-kill-me").await.unwrap();
+            assert!(cancelled, "expected cancel() to find and kill active subprocess");
+
+            let result = tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("tracked command should terminate promptly after cancel")
+                .expect("join ok");
+            assert!(result.is_err());
+            assert!(
+                result.unwrap_err().to_string().contains("cancelado"),
+                "error should report cancellation"
+            );
+            assert!(
+                !dl.active_jobs.lock().unwrap().contains_key("job-kill-me"),
+                "active_jobs entry must be removed after cancel"
+            );
+        }
     }
 }
