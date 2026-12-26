@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use rodio::buffer::SamplesBuffer;
 use rodio::Source;
-use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig, SeekDirection};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -336,6 +336,39 @@ pub fn decode_audio_file(path: &Path, seek_to: Option<Duration>) -> CoreResult<D
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MprisCommand {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Stop,
+    SeekBy(f64),
+    SetPosition(f64),
+}
+
+pub(crate) fn map_mpris_event(event: MediaControlEvent) -> Option<MprisCommand> {
+    match event {
+        MediaControlEvent::Play => Some(MprisCommand::Play),
+        MediaControlEvent::Pause => Some(MprisCommand::Pause),
+        MediaControlEvent::Toggle => Some(MprisCommand::Toggle),
+        MediaControlEvent::Next => Some(MprisCommand::Next),
+        MediaControlEvent::Previous => Some(MprisCommand::Previous),
+        MediaControlEvent::Stop => Some(MprisCommand::Stop),
+        MediaControlEvent::Seek(SeekDirection::Forward) => Some(MprisCommand::SeekBy(10.0)),
+        MediaControlEvent::Seek(SeekDirection::Backward) => Some(MprisCommand::SeekBy(-10.0)),
+        MediaControlEvent::SeekBy(SeekDirection::Forward, dur) => {
+            Some(MprisCommand::SeekBy(dur.as_secs_f64()))
+        }
+        MediaControlEvent::SeekBy(SeekDirection::Backward, dur) => {
+            Some(MprisCommand::SeekBy(-dur.as_secs_f64()))
+        }
+        MediaControlEvent::SetPosition(pos) => Some(MprisCommand::SetPosition(pos.0.as_secs_f64())),
+        _ => None,
+    }
+}
+
 enum AudioCmd {
     Play {
         path: PathBuf,
@@ -347,6 +380,192 @@ enum AudioCmd {
     Resume,
     SetVolume(f32),
     Stop,
+    Mpris(MprisCommand),
+}
+
+fn apply_mpris_command(
+    guard: &mut InnerPlayerState,
+    cmd: MprisCommand,
+) -> (Option<AudioCmd>, bool) {
+    let follow_up = match cmd {
+        MprisCommand::Play => mpris_play(guard),
+        MprisCommand::Pause => mpris_pause(guard),
+        MprisCommand::Toggle => {
+            if guard.state.status == "playing" {
+                mpris_pause(guard)
+            } else {
+                mpris_play(guard)
+            }
+        }
+        MprisCommand::Next => {
+            if guard.queue.is_empty() {
+                return (None, false);
+            }
+            let next_idx = match guard.state.queue_position {
+                Some(i) if i + 1 < guard.queue.len() => Some(i + 1),
+                _ if guard.state.options.repeat => Some(0),
+                _ => None,
+            };
+            if let Some(ni) = next_idx {
+                guard.state.status = "playing".to_string();
+                DesktopAudioPlayer::apply_position(guard, Some(ni));
+            } else {
+                DesktopAudioPlayer::apply_position(guard, None);
+            }
+            current_track_audio_cmd(guard, None)
+        }
+        MprisCommand::Previous => {
+            if guard.queue.is_empty() {
+                return (None, false);
+            }
+            let prev_idx = match guard.state.queue_position {
+                Some(i) if i > 0 => i - 1,
+                _ => 0,
+            };
+            guard.state.status = "playing".to_string();
+            DesktopAudioPlayer::apply_position(guard, Some(prev_idx));
+            current_track_audio_cmd(guard, None)
+        }
+        MprisCommand::Stop => {
+            guard.state.status = "stopped".to_string();
+            guard.base_elapsed_sec = 0.0;
+            guard.state.elapsed_sec = 0.0;
+            guard.started_at = None;
+            Some(AudioCmd::Stop)
+        }
+        MprisCommand::SeekBy(delta_sec) => {
+            let current = DesktopAudioPlayer::current_elapsed(guard);
+            let max_dur = guard.state.duration_sec.unwrap_or(f64::MAX);
+            let target = (current + delta_sec).clamp(0.0, max_dur);
+            guard.base_elapsed_sec = target;
+            guard.state.elapsed_sec = target;
+            guard.started_at = if guard.state.status == "playing" {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            current_track_audio_cmd(guard, Some(Duration::from_secs_f64(target)))
+        }
+        MprisCommand::SetPosition(seconds) => {
+            let max_dur = guard.state.duration_sec.unwrap_or(f64::MAX);
+            let clamped = seconds.clamp(0.0, max_dur);
+            guard.base_elapsed_sec = clamped;
+            guard.state.elapsed_sec = clamped;
+            guard.started_at = if guard.state.status == "playing" {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            current_track_audio_cmd(guard, Some(Duration::from_secs_f64(clamped)))
+        }
+    };
+    DesktopAudioPlayer::sync_mpris(guard);
+    (follow_up, true)
+}
+
+fn mpris_play(guard: &mut InnerPlayerState) -> Option<AudioCmd> {
+    if guard.queue.is_empty() {
+        return None;
+    }
+    if guard.state.queue_position.is_none() {
+        DesktopAudioPlayer::apply_position(guard, Some(0));
+        guard.state.status = "playing".to_string();
+        guard.started_at = Some(Instant::now());
+        current_track_audio_cmd(guard, None)
+    } else {
+        guard.state.status = "playing".to_string();
+        guard.started_at = Some(Instant::now());
+        Some(AudioCmd::Resume)
+    }
+}
+
+fn mpris_pause(guard: &mut InnerPlayerState) -> Option<AudioCmd> {
+    if guard.state.status != "playing" {
+        return None;
+    }
+    let elapsed = DesktopAudioPlayer::current_elapsed(guard);
+    guard.base_elapsed_sec = elapsed;
+    guard.started_at = None;
+    guard.state.elapsed_sec = elapsed;
+    guard.state.status = "paused".to_string();
+    Some(AudioCmd::Pause)
+}
+
+fn current_track_audio_cmd(
+    guard: &InnerPlayerState,
+    seek_to: Option<Duration>,
+) -> Option<AudioCmd> {
+    if let Some(idx) = guard.state.queue_position {
+        if let Some(item) = guard.queue.get(idx) {
+            return Some(AudioCmd::Play {
+                path: PathBuf::from(&item.path),
+                seek_to,
+                volume: f32::from(guard.state.volume) / 100.0,
+                start_paused: guard.state.status != "playing",
+            });
+        }
+    }
+    Some(AudioCmd::Stop)
+}
+
+fn apply_audio_cmd(
+    cmd: AudioCmd,
+    stream: &mut Option<(rodio::OutputStream, rodio::OutputStreamHandle)>,
+    sink: &mut Option<rodio::Sink>,
+) {
+    match cmd {
+        AudioCmd::Play {
+            path,
+            seek_to,
+            volume,
+            start_paused,
+        } => {
+            if let Some(prev) = sink.take() {
+                prev.stop();
+            }
+            if stream.is_none() {
+                if let Ok(pair) = rodio::OutputStream::try_default() {
+                    *stream = Some(pair);
+                }
+            }
+            let Some((_, ref handle)) = *stream else {
+                return;
+            };
+            if let Ok(source) = StreamingAudioSource::open(&path, seek_to) {
+                if let Ok(new_sink) = rodio::Sink::try_new(handle) {
+                    new_sink.set_volume(volume.clamp(0.0, 1.0));
+                    new_sink.append(source);
+                    if start_paused {
+                        new_sink.pause();
+                    } else {
+                        new_sink.play();
+                    }
+                    *sink = Some(new_sink);
+                }
+            }
+        }
+        AudioCmd::Pause => {
+            if let Some(ref s) = *sink {
+                s.pause();
+            }
+        }
+        AudioCmd::Resume => {
+            if let Some(ref s) = *sink {
+                s.play();
+            }
+        }
+        AudioCmd::SetVolume(vol) => {
+            if let Some(ref s) = *sink {
+                s.set_volume(vol.clamp(0.0, 1.0));
+            }
+        }
+        AudioCmd::Stop => {
+            if let Some(prev) = sink.take() {
+                prev.stop();
+            }
+        }
+        AudioCmd::Mpris(_) => {}
+    }
 }
 
 fn spawn_audio_thread(
@@ -362,58 +581,21 @@ fn spawn_audio_thread(
 
             loop {
                 match rx.recv_timeout(Duration::from_millis(250)) {
-                    Ok(cmd) => match cmd {
-                        AudioCmd::Play {
-                            path,
-                            seek_to,
-                            volume,
-                            start_paused,
-                        } => {
-                            if let Some(prev) = sink.take() {
-                                prev.stop();
-                            }
-                            if stream.is_none() {
-                                if let Ok(pair) = rodio::OutputStream::try_default() {
-                                    stream = Some(pair);
-                                }
-                            }
-                            let Some((_, ref handle)) = stream else {
-                                continue;
-                            };
-                            if let Ok(source) = StreamingAudioSource::open(&path, seek_to) {
-                                if let Ok(new_sink) = rodio::Sink::try_new(handle) {
-                                    new_sink.set_volume(volume.clamp(0.0, 1.0));
-                                    new_sink.append(source);
-                                    if start_paused {
-                                        new_sink.pause();
-                                    } else {
-                                        new_sink.play();
-                                    }
-                                    sink = Some(new_sink);
-                                }
-                            }
+                    Ok(AudioCmd::Mpris(mpris_cmd)) => {
+                        let (follow_up, snapshot) = if let Ok(mut guard) = inner.lock() {
+                            let (cmd, changed) = apply_mpris_command(&mut guard, mpris_cmd);
+                            (cmd, changed.then(|| guard.state.clone()))
+                        } else {
+                            (None, None)
+                        };
+                        if let Some(st) = snapshot {
+                            let _ = events_tx.send(st);
                         }
-                        AudioCmd::Pause => {
-                            if let Some(ref s) = sink {
-                                s.pause();
-                            }
+                        if let Some(cmd) = follow_up {
+                            apply_audio_cmd(cmd, &mut stream, &mut sink);
                         }
-                        AudioCmd::Resume => {
-                            if let Some(ref s) = sink {
-                                s.play();
-                            }
-                        }
-                        AudioCmd::SetVolume(vol) => {
-                            if let Some(ref s) = sink {
-                                s.set_volume(vol.clamp(0.0, 1.0));
-                            }
-                        }
-                        AudioCmd::Stop => {
-                            if let Some(prev) = sink.take() {
-                                prev.stop();
-                            }
-                        }
-                    },
+                    }
+                    Ok(cmd) => apply_audio_cmd(cmd, &mut stream, &mut sink),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let finished = sink.as_ref().is_some_and(|s| s.empty());
                         if !finished {
@@ -503,7 +685,10 @@ pub struct DesktopAudioPlayer {
     audio_tx: mpsc::Sender<AudioCmd>,
 }
 
-fn create_media_controls(_hwnd: Option<*mut std::ffi::c_void>) -> Option<MediaControls> {
+fn create_media_controls(
+    _hwnd: Option<*mut std::ffi::c_void>,
+    _audio_tx: mpsc::Sender<AudioCmd>,
+) -> Option<MediaControls> {
     #[cfg(target_os = "windows")]
     {
         // WinRT SMTC (`SystemMediaTransportControls`) is thread-affine to the STA UI thread;
@@ -512,24 +697,24 @@ fn create_media_controls(_hwnd: Option<*mut std::ffi::c_void>) -> Option<MediaCo
     }
     #[cfg(not(target_os = "windows"))]
     {
-        MediaControls::new(PlatformConfig {
+        let mut controls = MediaControls::new(PlatformConfig {
             dbus_name: "udeck",
             display_name: "Udeck",
             hwnd: None,
         })
-        .ok()
+        .ok()?;
+        let _ = controls.attach(move |event| {
+            if let Some(cmd) = map_mpris_event(event) {
+                let _ = _audio_tx.send(AudioCmd::Mpris(cmd));
+            }
+        });
+        Some(controls)
     }
 }
 
 impl DesktopAudioPlayer {
     pub fn new(db: Arc<Database>, enable_mpris: bool) -> Self {
         let (events_tx, _) = broadcast::channel(64);
-        let controls = if enable_mpris {
-            create_media_controls(None)
-        } else {
-            None
-        };
-
         let inner = Arc::new(Mutex::new(InnerPlayerState {
             queue: Vec::new(),
             state: PlayerState {
@@ -547,11 +732,17 @@ impl DesktopAudioPlayer {
                 },
             },
             mpris_enabled: enable_mpris,
-            controls,
+            controls: None,
             started_at: None,
             base_elapsed_sec: 0.0,
         }));
         let audio_tx = spawn_audio_thread(Arc::clone(&inner), events_tx.clone());
+        if enable_mpris {
+            if let Ok(mut guard) = inner.lock() {
+                guard.controls = create_media_controls(None, audio_tx.clone());
+                Self::sync_mpris(&mut guard);
+            }
+        }
 
         Self {
             db,
@@ -619,7 +810,7 @@ impl DesktopAudioPlayer {
     pub fn attach_window_hwnd(&self, hwnd: Option<*mut std::ffi::c_void>) {
         if let Ok(mut guard) = self.inner.lock() {
             if guard.mpris_enabled && guard.controls.is_none() {
-                guard.controls = create_media_controls(hwnd);
+                guard.controls = create_media_controls(hwnd, self.audio_tx.clone());
                 Self::sync_mpris(&mut guard);
             }
         }
@@ -631,7 +822,7 @@ impl DesktopAudioPlayer {
             if !enabled {
                 guard.controls = None;
             } else if guard.controls.is_none() {
-                guard.controls = create_media_controls(None);
+                guard.controls = create_media_controls(None, self.audio_tx.clone());
             }
             Self::sync_mpris(&mut guard);
         }
@@ -1163,5 +1354,85 @@ mod tests {
             remaining_opus > 0 && remaining_opus < 60_000,
             "expected ~1s remaining after opus seek, got {remaining_opus} samples"
         );
+    }
+
+    #[test]
+    fn maps_mpris_events_to_player_commands() {
+        use souvlaki::MediaPosition;
+
+        assert_eq!(map_mpris_event(MediaControlEvent::Play), Some(MprisCommand::Play));
+        assert_eq!(map_mpris_event(MediaControlEvent::Pause), Some(MprisCommand::Pause));
+        assert_eq!(map_mpris_event(MediaControlEvent::Toggle), Some(MprisCommand::Toggle));
+        assert_eq!(map_mpris_event(MediaControlEvent::Next), Some(MprisCommand::Next));
+        assert_eq!(
+            map_mpris_event(MediaControlEvent::Previous),
+            Some(MprisCommand::Previous)
+        );
+        assert_eq!(map_mpris_event(MediaControlEvent::Stop), Some(MprisCommand::Stop));
+        assert_eq!(
+            map_mpris_event(MediaControlEvent::Seek(SeekDirection::Forward)),
+            Some(MprisCommand::SeekBy(10.0))
+        );
+        assert_eq!(
+            map_mpris_event(MediaControlEvent::Seek(SeekDirection::Backward)),
+            Some(MprisCommand::SeekBy(-10.0))
+        );
+        assert_eq!(
+            map_mpris_event(MediaControlEvent::SeekBy(
+                SeekDirection::Forward,
+                Duration::from_secs(5)
+            )),
+            Some(MprisCommand::SeekBy(5.0))
+        );
+        assert_eq!(
+            map_mpris_event(MediaControlEvent::SeekBy(
+                SeekDirection::Backward,
+                Duration::from_secs(7)
+            )),
+            Some(MprisCommand::SeekBy(-7.0))
+        );
+        assert_eq!(
+            map_mpris_event(MediaControlEvent::SetPosition(MediaPosition(
+                Duration::from_secs(42)
+            ))),
+            Some(MprisCommand::SetPosition(42.0))
+        );
+        assert_eq!(map_mpris_event(MediaControlEvent::Raise), None);
+        assert_eq!(map_mpris_event(MediaControlEvent::Quit), None);
+    }
+
+    #[tokio::test]
+    async fn applies_mpris_commands_to_player_state() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        seed_track(&db, "t1", "Track One");
+        seed_track(&db, "t2", "Track Two");
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(vec!["t1".into(), "t2".into()], 0).await.expect("play");
+
+        {
+            let mut guard = player.inner.lock().expect("lock");
+            apply_mpris_command(&mut guard, MprisCommand::Pause);
+            assert_eq!(guard.state.status, "paused");
+
+            apply_mpris_command(&mut guard, MprisCommand::Toggle);
+            assert_eq!(guard.state.status, "playing");
+
+            apply_mpris_command(&mut guard, MprisCommand::SeekBy(15.0));
+            assert!(guard.state.elapsed_sec >= 15.0);
+
+            apply_mpris_command(&mut guard, MprisCommand::SetPosition(60.0));
+            assert_eq!(guard.state.elapsed_sec, 60.0);
+
+            apply_mpris_command(&mut guard, MprisCommand::Next);
+            assert_eq!(guard.state.current_track_id.as_deref(), Some("t2"));
+
+            apply_mpris_command(&mut guard, MprisCommand::Previous);
+            assert_eq!(guard.state.current_track_id.as_deref(), Some("t1"));
+
+            apply_mpris_command(&mut guard, MprisCommand::Stop);
+            assert_eq!(guard.state.status, "stopped");
+            assert_eq!(guard.state.elapsed_sec, 0.0);
+        }
     }
 }

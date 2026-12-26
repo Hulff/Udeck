@@ -29,6 +29,9 @@
     "active": true,
     "targets": ["appimage", "deb", "nsis"],
     "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
       "nsis": {
         "languages": ["PortugueseBR", "English"]
       }

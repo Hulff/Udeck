@@ -67,6 +67,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -74,12 +79,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      - name: Install Android NDK
+      - name: Install Android NDK & SDK 36
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;27.2.12479018"
+          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-36" "build-tools;35.0.0"
           NDK="$ANDROID_HOME/ndk/27.2.12479018"
           echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
@@ -88,3 +93,31 @@ jobs:
           echo "AR_aarch64_linux_android=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" >> "$GITHUB_ENV"
       - name: Check Android target
         run: cargo check -p udeck-desktop --target aarch64-linux-android
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @udeck/desktop build
+      - name: Initialize Tauri Android Project
+        working-directory: apps/desktop
+        run: |
+          npx --yes @tauri-apps/cli@2.13.1 android init --ci
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          gen = Path("src-tauri/gen/android")
+          app_gradle = gen / "app/build.gradle.kts"
+          txt = app_gradle.read_text()
+          txt = txt.replace("minSdk = 24", "minSdk = 26")
+          if re.search(r"targetSdk\s*=\s*\d+", txt):
+              txt = re.sub(r"targetSdk\s*=\s*\d+", "targetSdk = 36", txt)
+          else:
+              txt = txt.replace("minSdk = 26", "minSdk = 26\n        targetSdk = 36", 1)
+          app_gradle.write_text(txt)
+          for gfile in (gen / "build.gradle.kts", gen / "settings.gradle.kts", gen / "settings.gradle"):
+              if gfile.exists():
+                  gtxt = gfile.read_text()
+                  if "jitpack.io" not in gtxt:
+                      gtxt = gtxt.replace("mavenCentral()", 'mavenCentral()\n        maven { url = uri("https://jitpack.io") }')
+                      gfile.write_text(gtxt)
+          PY
+      - name: Compile Kotlin & run Android plugin unit tests
+        working-directory: apps/desktop/src-tauri/gen/android
+        run: ./gradlew :tauri-plugin-udeck-android:compileDebugKotlin :tauri-plugin-udeck-android:testDebugUnitTest --no-daemon
