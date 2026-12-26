@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::db::{ActivityLogRecord, Database, TrackRecord};
 use crate::error::{CoreError, CoreResult};
 use crate::ports::Storage;
+use crate::tags::{write_audio_tags, AudioTagPatch};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TrashedItemState {
@@ -148,6 +149,70 @@ pub async fn undo_activity(
             }
             db.upsert_track(&item.track)?;
         }
+    } else if entry.action == "write_tags" {
+        let mut before: TrackRecord = serde_json::from_str(&entry.before_state_json).map_err(|_| {
+            CoreError::Validation(
+                "Snapshot de tags anteriores ausente ou inválido; não é possível desfazer.".into(),
+            )
+        })?;
+        if before.id.trim().is_empty() || before.path.trim().is_empty() {
+            return Err(CoreError::Validation(
+                "Snapshot de tags anteriores incompleto; não é possível desfazer.".into(),
+            ));
+        }
+        let patch = AudioTagPatch {
+            title: Some(before.title.clone()),
+            artist: Some(before.artist.clone()),
+            album: Some(before.album.clone()),
+            album_artist: Some(before.album_artist.clone()),
+            track_number: Some(before.track_number.and_then(|v| u32::try_from(v).ok())),
+            disc_number: Some(before.disc_number.and_then(|v| u32::try_from(v).ok())),
+            year: Some(before.year.and_then(|v| u32::try_from(v).ok())),
+            genre: Some(before.genre.clone()),
+        };
+        if before.path.starts_with("content://") {
+            let codec_lower = before.codec.trim().to_ascii_lowercase();
+            let ext = match codec_lower.as_str() {
+                "" | "aac" | "mp4" => "m4a",
+                "mpeg" => "mp3",
+                other => other,
+            };
+            let temp_path = std::env::temp_dir().join(format!(
+                "udeck_undo_tags_{}.{}",
+                Uuid::new_v4(),
+                ext
+            ));
+            let res: CoreResult<i64> = async {
+                storage.copy_to_local_file(&before.path, &temp_path).await?;
+                let meta = write_audio_tags(&temp_path, &patch)?;
+                storage.write_from_local_file(&before.path, &temp_path).await?;
+                Ok(meta.file_size_bytes)
+            }
+            .await;
+            let _ = fs::remove_file(&temp_path);
+            let new_size = res?;
+            if new_size > 0 {
+                before.file_size_bytes = new_size;
+            }
+        } else {
+            let target = Path::new(&before.path);
+            if !target.is_file() {
+                return Err(CoreError::Validation(format!(
+                    "Arquivo original não encontrado para desfazer tags: {}",
+                    before.path
+                )));
+            }
+            let meta = write_audio_tags(target, &patch)?;
+            if meta.file_size_bytes > 0 {
+                before.file_size_bytes = meta.file_size_bytes;
+            }
+        }
+        db.upsert_track(&before)?;
+    } else {
+        return Err(CoreError::Validation(format!(
+            "Ação '{}' não suporta desfazer.",
+            entry.action
+        )));
     }
 
     db.mark_activity_undone(&entry.id)?;

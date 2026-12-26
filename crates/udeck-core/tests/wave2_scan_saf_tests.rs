@@ -4,10 +4,11 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use udeck_core::db::{Database, TrackRecord};
+use udeck_core::db::{ActivityLogRecord, Database, TrackRecord};
 use udeck_core::error::{CoreError, CoreResult};
 use udeck_core::ports::{Storage, StorageEntry};
 use udeck_core::scanner::reconcile_library;
+use udeck_core::tags::{read_audio_metadata, write_audio_tags, AudioTagPatch};
 use udeck_core::trash::{move_tracks_to_trash, purge_expired_trash, undo_activity};
 
 fn generate_audio(path: &Path, codec: &str) {
@@ -227,4 +228,102 @@ async fn f12_saf_trash_preserves_parent_updates_restored_uri_and_purges_via_stor
         &["content://tree/doc/.trash/song.m4a".to_string()]
     );
     assert!(db.get_activity(Some(&act2.id)).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn f19_undo_write_tags_restores_real_snapshot_or_rejects_missing_snapshot() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let audio = temp.path().join("song.m4a");
+    generate_audio(&audio, "aac");
+
+    let initial_patch = AudioTagPatch {
+        title: Some("Original Title".into()),
+        artist: Some("Original Artist".into()),
+        album: Some("Original Album".into()),
+        year: Some(Some(2020)),
+        ..Default::default()
+    };
+    write_audio_tags(&audio, &initial_patch).expect("write initial tags");
+
+    let db = Database::open_in_memory().expect("db");
+    let before_track = TrackRecord {
+        id: "t-tag".into(),
+        path: audio.to_string_lossy().into_owned(),
+        title: "Original Title".into(),
+        artist: "Original Artist".into(),
+        album: "Original Album".into(),
+        album_artist: "".into(),
+        track_number: Some(1),
+        disc_number: None,
+        year: Some(2020),
+        genre: "Rock".into(),
+        labels: vec!["Fav".into()],
+        duration_sec: 1,
+        bitrate_kbps: 77,
+        codec: "m4a".into(),
+        file_size_bytes: fs::metadata(&audio).unwrap().len() as i64,
+        has_cover: false,
+        fingerprint: None,
+        is_live: false,
+        status: "present".into(),
+        created_at: 1000,
+    };
+    let mut after_track = before_track.clone();
+    after_track.title = "Edited Title".into();
+    after_track.artist = "Edited Artist".into();
+    write_audio_tags(
+        &audio,
+        &AudioTagPatch {
+            title: Some("Edited Title".into()),
+            artist: Some("Edited Artist".into()),
+            ..Default::default()
+        },
+    )
+    .expect("write edited tags");
+    db.upsert_track(&after_track).expect("upsert after");
+
+    let storage = udeck_core::adapters::FsStorage;
+
+    // 1. Missing/empty snapshot MUST fail honestly instead of pretending to undo
+    let bad_entry = ActivityLogRecord {
+        id: "act-bad".into(),
+        action: "write_tags".into(),
+        targets_json: "[\"t-tag\"]".into(),
+        before_state_json: "{}".into(),
+        created_at: 1000,
+        expires_at: 1000 + 86_400,
+        undone: false,
+    };
+    db.insert_activity(&bad_entry).expect("insert bad");
+    let bad_res = undo_activity(&db, &storage, Some("act-bad")).await;
+    assert!(
+        bad_res.is_err(),
+        "undo_activity must reject write_tags without valid snapshot"
+    );
+    assert!(!db.get_activity(Some("act-bad")).unwrap().unwrap().undone);
+
+    // 2. Valid snapshot MUST restore tags on disk AND in SQLite
+    let good_entry = ActivityLogRecord {
+        id: "act-good".into(),
+        action: "write_tags".into(),
+        targets_json: "[\"t-tag\"]".into(),
+        before_state_json: serde_json::to_string(&before_track).expect("serialize before"),
+        created_at: 1001,
+        expires_at: 1001 + 86_400,
+        undone: false,
+    };
+    db.insert_activity(&good_entry).expect("insert good");
+    let undone = undo_activity(&db, &storage, Some("act-good"))
+        .await
+        .expect("undo write_tags with snapshot");
+    assert!(undone.undone);
+
+    let db_after = db.get_track("t-tag").unwrap().expect("track in db");
+    assert_eq!(db_after.title, "Original Title");
+    assert_eq!(db_after.artist, "Original Artist");
+
+    let file_meta = read_audio_metadata(&audio).expect("read restored metadata");
+    assert_eq!(file_meta.title, "Original Title");
+    assert_eq!(file_meta.artist, "Original Artist");
+    assert_eq!(file_meta.album, "Original Album");
 }
