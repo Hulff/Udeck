@@ -223,3 +223,52 @@ fn f30_move_staged_file_to_dir_moves_downloaded_file_cleanly() {
     assert!(!staged_file.exists());
     assert_eq!(fs::read(&dest).unwrap(), b"audio-data");
 }
+
+#[test]
+fn f31_migration_checkpoints_wal_and_creates_consistent_backup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("udeck.db");
+
+    // Seed an older WAL-mode DB (user_version = 1) with an uncheckpointed row
+    {
+        let conn = Connection::open(&db_path).expect("open seed");
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE tracks (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                bitrate_kbps INTEGER NOT NULL DEFAULT 0,
+                codec TEXT NOT NULL DEFAULT '',
+                file_size_bytes INTEGER NOT NULL DEFAULT 0,
+                has_cover INTEGER NOT NULL DEFAULT 0,
+                fingerprint TEXT,
+                is_live INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO tracks (id, path, title, artist, album, created_at)
+            VALUES ('wal1', '/music/wal.m4a', 'WAL Track', 'WAL Artist', 'WAL Album', 1000);
+            PRAGMA user_version = 1;
+            "#,
+        )
+        .expect("seed wal db");
+    }
+
+    let db = Database::open(&db_path).expect("open & migrate");
+    assert_eq!(db.list_tracks("", true).unwrap().len(), 1);
+
+    let backup = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("udeck.db.bak."))
+        .expect("backup must exist");
+    let bak_conn = Connection::open(backup.path()).expect("open backup");
+    let count: i64 = bak_conn
+        .query_row("SELECT COUNT(*) FROM tracks WHERE id = 'wal1'", [], |r| r.get(0))
+        .expect("query backup");
+    assert_eq!(count, 1, "backup must contain WAL-flushed row before migration");
+}

@@ -65,7 +65,7 @@ impl Database {
             },
         )
         .map_err(|e| CoreError::Database(e.to_string()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
+        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
             .map_err(|e| CoreError::Database(e.to_string()))?;
         migrations::init_schema(&conn, db_path)?;
         Ok(Self {

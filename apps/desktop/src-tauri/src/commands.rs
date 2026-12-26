@@ -1817,11 +1817,16 @@ pub async fn activity_undo(
     Ok(entry)
 }
 
-#[tauri::command]
-pub async fn activity_purge(state: State<'_, CoreState>) -> Result<usize, String> {
+/// Startup helper ready to be invoked from `lib.rs` to purge expired `.trash` entries.
+pub async fn purge_expired_trash_if_needed(state: &CoreState) -> Result<usize, String> {
     purge_expired_trash(&state.db, state.storage.as_ref(), None)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn activity_purge(state: State<'_, CoreState>) -> Result<usize, String> {
+    purge_expired_trash_if_needed(&state).await
 }
 
 #[tauri::command]

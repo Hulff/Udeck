@@ -184,17 +184,23 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
     let mut created_backup = None;
     if user_version < CURRENT_SCHEMA_VERSION {
         if let Some(path) = db_path {
+            // Flush WAL into the main DB file before copying the pre-migration backup.
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             created_backup = backup_before_migration(path)?;
         }
     }
 
-    conn.execute_batch(BASE_SCHEMA_SQL)
+    let tx = conn
+        .unchecked_transaction()
         .map_err(|e| CoreError::Database(e.to_string()))?;
 
-    let track_cols = table_columns(conn, "tracks")?;
+    tx.execute_batch(BASE_SCHEMA_SQL)
+        .map_err(|e| CoreError::Database(e.to_string()))?;
+
+    let track_cols = table_columns(&tx, "tracks")?;
     for (col_name, col_def) in TRACK_EXTRA_COLS {
         if !track_cols.contains(*col_name) {
-            conn.execute(
+            tx.execute(
                 &format!("ALTER TABLE tracks ADD COLUMN {col_name} {col_def}"),
                 [],
             )
@@ -202,10 +208,10 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
         }
     }
 
-    let job_cols = table_columns(conn, "download_jobs")?;
+    let job_cols = table_columns(&tx, "download_jobs")?;
     for (col_name, col_def) in JOB_EXTRA_COLS {
         if !job_cols.contains(*col_name) {
-            conn.execute(
+            tx.execute(
                 &format!("ALTER TABLE download_jobs ADD COLUMN {col_name} {col_def}"),
                 [],
             )
@@ -214,23 +220,26 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
     }
 
     if user_version < 2 {
-        migrate_v2_unify_album_artists(conn)?;
+        migrate_v2_unify_album_artists(&tx)?;
     }
 
     if user_version < 3 {
-        migrate_v3_strip_vevo_and_unify_artists(conn)?;
+        migrate_v3_strip_vevo_and_unify_artists(&tx)?;
     }
 
     if user_version < 4 {
-        migrate_v4_indexes_and_mtime(conn)?;
+        migrate_v4_indexes_and_mtime(&tx)?;
     } else {
-        ensure_secondary_indexes(conn)?;
+        ensure_secondary_indexes(&tx)?;
     }
 
     if user_version < CURRENT_SCHEMA_VERSION {
-        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
             .map_err(|e| CoreError::Database(e.to_string()))?;
     }
+
+    tx.commit()
+        .map_err(|e| CoreError::Database(e.to_string()))?;
 
     Ok(created_backup)
 }
