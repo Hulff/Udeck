@@ -1186,8 +1186,10 @@ async fn execute_download_job(
                                         &m.album.unwrap_or_default(),
                                         &clean_artist,
                                     );
+                                    let raw_title = m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title);
+                                    let clean_title = udeck_core::tags::strip_duplicated_artist_prefix(&raw_title, &clean_artist);
                                     (
-                                        m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title),
+                                        clean_title,
                                         clean_artist,
                                         clean_album_artist,
                                         clean_album,
@@ -1262,16 +1264,26 @@ async fn execute_download_job(
                         }
                     }
                 } else if let Ok(meta) = udeck_core::tags::read_audio_metadata(Path::new(out_path)) {
-                    let title = if meta.title.trim().is_empty() {
-                        fallback_title
-                    } else {
-                        meta.title
-                    };
                     let artist = if meta.artist.trim().is_empty() {
                         fallback_artist
                     } else {
                         meta.artist
                     };
+                    let raw_title = if meta.title.trim().is_empty() {
+                        fallback_title
+                    } else {
+                        meta.title.clone()
+                    };
+                    let title = udeck_core::tags::strip_duplicated_artist_prefix(&raw_title, &artist);
+                    if title != meta.title && !meta.title.trim().is_empty() {
+                        let _ = write_audio_tags(
+                            Path::new(out_path),
+                            &AudioTagPatch {
+                                title: Some(title.clone()),
+                                ..Default::default()
+                            },
+                        );
+                    }
                     let track = TrackRecord {
                         id: track_id,
                         path: out_path.clone(),
@@ -2693,8 +2705,9 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
             jobs.push(existing);
             continue;
         }
-        let title = track["title"].as_str().unwrap_or_default().to_string();
         let track_artist = track["artist"].as_str().unwrap_or(&artist).to_string();
+        let raw_title = track["title"].as_str().unwrap_or_default();
+        let title = udeck_core::tags::strip_duplicated_artist_prefix(raw_title, &track_artist);
         let query = format!("{track_artist} - {title}");
         let mut job = state.jobs.create_job_with_id(job_id.clone(), &query, format_name, input.chat_id.as_deref()).map_err(|e| e.to_string())?;
         job.album_batch_id = Some(batch_id.clone());
