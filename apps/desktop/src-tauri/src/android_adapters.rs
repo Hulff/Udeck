@@ -96,6 +96,14 @@ impl Storage for AndroidSafStorage {
     }
 
     async fn move_to_trash(&self, path: &str, trash_dir: &str) -> CoreResult<String> {
+        Ok(self.move_to_trash_with_parent(path, trash_dir).await?.0)
+    }
+
+    async fn move_to_trash_with_parent(
+        &self,
+        path: &str,
+        trash_dir: &str,
+    ) -> CoreResult<(String, Option<String>)> {
         let root_tree_uri = trash_dir.trim_end_matches("/.trash").to_string();
         let res = self
             .app
@@ -107,16 +115,40 @@ impl Storage for AndroidSafStorage {
             })
             .await
             .map_err(CoreError::Storage)?;
-        Ok(res.trashed_uri)
+        Ok((res.trashed_uri, res.parent_uri))
     }
 
     async fn restore_from_trash(&self, trashed_path: &str, original_path: &str) -> CoreResult<()> {
-        self.app
+        self.restore_from_trash_to_parent(trashed_path, original_path, None)
+            .await?;
+        Ok(())
+    }
+
+    async fn restore_from_trash_to_parent(
+        &self,
+        trashed_path: &str,
+        original_path: &str,
+        parent_uri: Option<&str>,
+    ) -> CoreResult<String> {
+        let res = self
+            .app
             .udeck_android()
             .saf_restore_from_trash(SafRestoreRequest {
                 root_tree_uri: original_path.to_string(),
                 trashed_uri: trashed_path.to_string(),
                 original_uri: original_path.to_string(),
+                parent_uri: parent_uri.map(str::to_string),
+            })
+            .await
+            .map_err(CoreError::Storage)?;
+        Ok(res.restored_uri)
+    }
+
+    async fn delete_file(&self, path: &str) -> CoreResult<()> {
+        self.app
+            .udeck_android()
+            .saf_delete_file(SafDeleteRequest {
+                file_uri: path.to_string(),
             })
             .await
             .map_err(CoreError::Storage)

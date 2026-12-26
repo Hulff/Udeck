@@ -248,6 +248,11 @@ data class SafTrackMetadata(
     val hasCover: Boolean,
 )
 
+data class SafMoveResult(
+    val trashedUri: String,
+    val parentUri: String?,
+)
+
 class SafStorage(private val context: Context) {
     private val prefs by lazy {
         context.getSharedPreferences("udeck_saf", Context.MODE_PRIVATE)
@@ -436,7 +441,20 @@ class SafStorage(private val context: Context) {
         return tempFile
     }
 
-    fun moveToTrash(rootTreeUri: String, fileUriString: String): String {
+    private fun resolveParentDocumentUri(rootTreeUri: String, fileUri: Uri): Uri? {
+        val docIdx = rootTreeUri.indexOf("/document/")
+        val candidateTree = if (docIdx > 0) rootTreeUri.substring(0, docIdx) else rootTreeUri
+        val treeUri = runCatching { Uri.parse(candidateTree) }.getOrNull() ?: return null
+        val docId = runCatching { DocumentsContract.getDocumentId(fileUri) }.getOrNull() ?: return null
+        val slash = docId.lastIndexOf('/')
+        if (slash <= 0) {
+            return resolveTreeRoot(rootTreeUri)?.uri
+        }
+        val parentDocId = docId.substring(0, slash)
+        return runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId) }.getOrNull()
+    }
+
+    fun moveToTrash(rootTreeUri: String, fileUriString: String): SafMoveResult {
         val resolver = context.contentResolver
         val fileUri = Uri.parse(fileUriString)
         val doc = DocumentFile.fromSingleUri(context, fileUri)
@@ -444,16 +462,34 @@ class SafStorage(private val context: Context) {
         val trashDir = ensureTrashDir(rootTreeUri)
         val rootDocUri = resolveTreeRoot(rootTreeUri)?.uri
             ?: error("Invalid root tree URI")
+        val parentDocUri = resolveParentDocumentUri(rootTreeUri, fileUri) ?: rootDocUri
 
-        return try {
-            val moved = DocumentsContract.moveDocument(resolver, fileUri, rootDocUri, trashDir.uri)
+        val trashedUri = try {
+            val moved = DocumentsContract.moveDocument(resolver, fileUri, parentDocUri, trashDir.uri)
             moved?.toString() ?: copyAndDeleteFallback(doc, trashDir)
         } catch (_: Exception) {
-            copyAndDeleteFallback(doc, trashDir)
+            try {
+                if (parentDocUri != rootDocUri) {
+                    val moved = DocumentsContract.moveDocument(resolver, fileUri, rootDocUri, trashDir.uri)
+                    moved?.toString() ?: copyAndDeleteFallback(doc, trashDir)
+                } else {
+                    copyAndDeleteFallback(doc, trashDir)
+                }
+            } catch (_: Exception) {
+                copyAndDeleteFallback(doc, trashDir)
+            }
         }
+        return SafMoveResult(
+            trashedUri = trashedUri,
+            parentUri = parentDocUri.toString(),
+        )
     }
 
-    fun restoreFromTrash(rootTreeUri: String, trashedUriString: String): String {
+    fun restoreFromTrash(
+        rootTreeUri: String,
+        trashedUriString: String,
+        parentUriString: String? = null,
+    ): String {
         val resolver = context.contentResolver
         val fileUri = Uri.parse(trashedUriString)
         val doc = DocumentFile.fromSingleUri(context, fileUri)
@@ -461,13 +497,38 @@ class SafStorage(private val context: Context) {
         val root = resolveTreeRoot(rootTreeUri)
             ?: error("Invalid SAF tree URI")
         val trashDir = ensureTrashDir(rootTreeUri)
+        val parentUri = parentUriString?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val targetParentUri = parentUri ?: root.uri
+        val targetDestDir = parentUri?.let { runCatching { DocumentFile.fromSingleUri(context, it) }.getOrNull() }
+            ?.takeIf { it.exists() && it.isDirectory }
+            ?: root
 
         return try {
-            val moved = DocumentsContract.moveDocument(resolver, fileUri, trashDir.uri, root.uri)
-            moved?.toString() ?: copyAndDeleteFallback(doc, root)
+            val moved = DocumentsContract.moveDocument(resolver, fileUri, trashDir.uri, targetParentUri)
+            moved?.toString() ?: copyAndDeleteFallback(doc, targetDestDir)
         } catch (_: Exception) {
-            copyAndDeleteFallback(doc, root)
+            try {
+                if (targetParentUri != root.uri) {
+                    val moved = DocumentsContract.moveDocument(resolver, fileUri, trashDir.uri, root.uri)
+                    moved?.toString() ?: copyAndDeleteFallback(doc, root)
+                } else {
+                    copyAndDeleteFallback(doc, targetDestDir)
+                }
+            } catch (_: Exception) {
+                copyAndDeleteFallback(doc, targetDestDir)
+            }
         }
+    }
+
+    fun deleteFile(fileUriString: String): Boolean {
+        val uri = Uri.parse(fileUriString)
+        val deleted = runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, uri)
+        }.getOrDefault(false)
+        if (deleted) return true
+        val doc = DocumentFile.fromSingleUri(context, uri) ?: return false
+        if (!doc.exists()) return true
+        return doc.delete()
     }
 
     private fun copyAndDeleteFallback(source: DocumentFile, destDir: DocumentFile): String {

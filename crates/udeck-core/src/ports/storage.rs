@@ -40,6 +40,34 @@ pub trait Storage: Send + Sync {
     }
 
     async fn move_to_trash(&self, path: &str, trash_dir: &str) -> CoreResult<String>;
+    async fn move_to_trash_with_parent(
+        &self,
+        path: &str,
+        trash_dir: &str,
+    ) -> CoreResult<(String, Option<String>)> {
+        Ok((self.move_to_trash(path, trash_dir).await?, None))
+    }
     async fn restore_from_trash(&self, trashed_path: &str, original_path: &str) -> CoreResult<()>;
+    async fn restore_from_trash_to_parent(
+        &self,
+        trashed_path: &str,
+        original_path: &str,
+        _parent_uri: Option<&str>,
+    ) -> CoreResult<String> {
+        self.restore_from_trash(trashed_path, original_path).await?;
+        Ok(original_path.to_string())
+    }
+    async fn delete_file(&self, path: &str) -> CoreResult<()> {
+        if path.starts_with("content://") {
+            return Err(CoreError::Storage(format!(
+                "delete_file not implemented for SAF URI: {path}"
+            )));
+        }
+        let p = Path::new(path);
+        if p.is_file() {
+            std::fs::remove_file(p)?;
+        }
+        Ok(())
+    }
     async fn ensure_mpdignore(&self, trash_dir: &str) -> CoreResult<()>;
 }

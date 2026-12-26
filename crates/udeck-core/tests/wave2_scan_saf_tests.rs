@@ -1,9 +1,14 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
 
-use udeck_core::db::Database;
+use async_trait::async_trait;
+use udeck_core::db::{Database, TrackRecord};
+use udeck_core::error::{CoreError, CoreResult};
+use udeck_core::ports::{Storage, StorageEntry};
 use udeck_core::scanner::reconcile_library;
+use udeck_core::trash::{move_tracks_to_trash, purge_expired_trash, undo_activity};
 
 fn generate_audio(path: &Path, codec: &str) {
     let status = Command::new("ffmpeg")
@@ -72,4 +77,154 @@ fn f10_f20_reconcile_skips_corrupt_and_unreadable_and_ignores_symlinks() {
         "expected at least good.m4a to be scanned"
     );
     assert_eq!(stats.added, 1);
+}
+
+#[derive(Default)]
+struct MockSafTrashStorage {
+    last_restore_parent: Mutex<Option<String>>,
+    deleted_uris: Mutex<Vec<String>>,
+    fail_delete: bool,
+}
+
+#[async_trait]
+impl Storage for MockSafTrashStorage {
+    async fn list_audio_files(&self, _root: &str) -> CoreResult<Vec<StorageEntry>> {
+        Ok(Vec::new())
+    }
+    async fn read_bytes(&self, _path: &str) -> CoreResult<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    async fn write_bytes(&self, _path: &str, _data: &[u8]) -> CoreResult<()> {
+        Ok(())
+    }
+    async fn move_to_trash(&self, _path: &str, _trash_dir: &str) -> CoreResult<String> {
+        Ok("content://tree/doc/.trash/song.m4a".to_string())
+    }
+    async fn move_to_trash_with_parent(
+        &self,
+        _path: &str,
+        _trash_dir: &str,
+    ) -> CoreResult<(String, Option<String>)> {
+        Ok((
+            "content://tree/doc/.trash/song.m4a".to_string(),
+            Some("content://tree/doc/Artist/Album".to_string()),
+        ))
+    }
+    async fn restore_from_trash(&self, _trashed_path: &str, _original_path: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    async fn restore_from_trash_to_parent(
+        &self,
+        _trashed_path: &str,
+        _original_path: &str,
+        parent_uri: Option<&str>,
+    ) -> CoreResult<String> {
+        *self.last_restore_parent.lock().unwrap() = parent_uri.map(str::to_string);
+        Ok("content://tree/doc/Artist/Album/song_restored_new.m4a".to_string())
+    }
+    async fn delete_file(&self, path: &str) -> CoreResult<()> {
+        if self.fail_delete {
+            return Err(CoreError::Storage("simulated SAF delete failure".into()));
+        }
+        self.deleted_uris.lock().unwrap().push(path.to_string());
+        Ok(())
+    }
+    async fn ensure_mpdignore(&self, _trash_dir: &str) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
+fn sample_saf_track(id: &str, uri: &str) -> TrackRecord {
+    TrackRecord {
+        id: id.into(),
+        path: uri.into(),
+        title: "SAF Song".into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        album_artist: "".into(),
+        track_number: Some(1),
+        disc_number: None,
+        year: Some(2024),
+        genre: "".into(),
+        labels: vec![],
+        duration_sec: 120,
+        bitrate_kbps: 192,
+        codec: "m4a".into(),
+        file_size_bytes: 100,
+        has_cover: false,
+        fingerprint: None,
+        is_live: false,
+        status: "present".into(),
+        created_at: 1000,
+    }
+}
+
+#[tokio::test]
+async fn f12_saf_trash_preserves_parent_updates_restored_uri_and_purges_via_storage() {
+    let db = Database::open_in_memory().expect("db");
+    let orig_uri = "content://tree/doc/Artist/Album/song.m4a";
+    db.upsert_track(&sample_saf_track("saf-t1", orig_uri)).expect("insert");
+
+    let storage = MockSafTrashStorage::default();
+    let act = move_tracks_to_trash(
+        &db,
+        &storage,
+        &["saf-t1".into()],
+        Path::new("content://tree/.trash"),
+        5,
+        Some(1000),
+    )
+    .await
+    .expect("move saf to trash");
+    assert!(
+        act.before_state_json.contains("content://tree/doc/Artist/Album"),
+        "parent_uri must be persisted in activity before_state_json"
+    );
+
+    // Undo restores with saved parent_uri and updates track.path to the new URI
+    undo_activity(&db, &storage, Some(&act.id))
+        .await
+        .expect("undo saf trash");
+    assert_eq!(
+        storage.last_restore_parent.lock().unwrap().as_deref(),
+        Some("content://tree/doc/Artist/Album")
+    );
+    let restored = db.get_track("saf-t1").unwrap().expect("restored track");
+    assert_eq!(restored.path, "content://tree/doc/Artist/Album/song_restored_new.m4a");
+
+    // Move again and test purge failure keeps activity row
+    let act2 = move_tracks_to_trash(
+        &db,
+        &storage,
+        &["saf-t1".into()],
+        Path::new("content://tree/.trash"),
+        5,
+        Some(2000),
+    )
+    .await
+    .expect("move saf to trash 2");
+
+    let failing_storage = MockSafTrashStorage {
+        fail_delete: true,
+        ..Default::default()
+    };
+    let purged_fail = purge_expired_trash(&db, &failing_storage, Some(2000 + 6 * 86_400))
+        .await
+        .expect("purge fail should not crash");
+    assert_eq!(purged_fail, 0);
+    assert!(
+        db.get_activity(Some(&act2.id)).unwrap().is_some(),
+        "activity row must remain when SAF delete_file fails"
+    );
+
+    // Now purge succeeds and calls storage.delete_file before removing activity
+    let purged_ok = purge_expired_trash(&db, &storage, Some(2000 + 6 * 86_400))
+        .await
+        .expect("purge ok");
+    assert_eq!(purged_ok, 1);
+    assert_eq!(
+        storage.deleted_uris.lock().unwrap().as_slice(),
+        &["content://tree/doc/.trash/song.m4a".to_string()]
+    );
+    assert!(db.get_activity(Some(&act2.id)).unwrap().is_none());
 }

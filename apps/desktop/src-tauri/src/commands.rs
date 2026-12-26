@@ -1778,8 +1778,10 @@ pub async fn activity_undo(
 }
 
 #[tauri::command]
-pub fn activity_purge(state: State<'_, CoreState>) -> Result<usize, String> {
-    purge_expired_trash(&state.db, None).map_err(|e| e.to_string())
+pub async fn activity_purge(state: State<'_, CoreState>) -> Result<usize, String> {
+    purge_expired_trash(&state.db, state.storage.as_ref(), None)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
