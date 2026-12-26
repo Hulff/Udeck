@@ -261,6 +261,7 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     fun ytdlpDownload(invoke: Invoke) {
         thread {
             runCatching {
+                ensureNotificationPermission()
                 val args = invoke.getArgs()
                 val query = args.getString("query")
                 val format = args.optString("format", "m4a")
