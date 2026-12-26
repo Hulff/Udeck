@@ -32,9 +32,11 @@ import {
   Zap,
 } from "lucide-react";
 import { UdeckLogo } from "./components/UdeckLogo";
+import { BootLoadingScreen } from "./components/BootLoadingScreen";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { useCoverPalette } from "./hooks/useCoverPalette";
 import { applyCoverCacheBuster, bumpCoverVersion } from "./lib/media";
+import { formatMusicFolderDisplay } from "./lib/formatMusicFolder";
 import { useIsMobile } from "./hooks/useIsMobile";
 import {
   DEFAULT_DESKTOP_CAPABILITIES,
@@ -101,7 +103,7 @@ import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries, isActiveJobS
 import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
-import { retryAllAuthFailedJobs } from "./lib/youtubeErrors";
+import { isJobYoutubeAuthFailed, retryAllAuthFailedJobs } from "./lib/youtubeErrors";
 import { transferFavorite } from "./hooks/useFavorites";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
@@ -210,6 +212,7 @@ export interface AppProps {
   initialIntentMode?: IntentEngineMode;
   relevanceThreshold?: number;
   enableMediaSession?: boolean;
+  onBootReady?: () => void;
 }
 
 const MODE_LABELS: Record<IntentMode, string> = {
@@ -418,6 +421,7 @@ export function App({
   initialIntentMode = "quick",
   relevanceThreshold = 0.55,
   enableMediaSession = false,
+  onBootReady,
 }: AppProps = {}) {
   const isWideDesktop = useIsWideDesktop();
   const isMobileViewport = useIsMobile();
@@ -487,6 +491,147 @@ export function App({
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);
   const downloadJobsRef = useRef<DownloadJob[]>(downloadJobs);
   downloadJobsRef.current = downloadJobs;
+
+  const retryAuthFailedDownloads = async (
+    next: YtdlpCookiesStatus,
+    priorityJobId?: string,
+  ): Promise<number> => {
+    if (
+      !next.configured ||
+      next.cancelled ||
+      next.sessionCheckStatus === "rejected" ||
+      next.sessionCheckStatus === "ytdlp_error"
+    ) {
+      return 0;
+    }
+    const snapshot = downloadJobsRef.current;
+    const authTargetIds = new Set(
+      snapshot
+        .filter(
+          (job) =>
+            isJobYoutubeAuthFailed(job) ||
+            (priorityJobId !== undefined &&
+              job.job_id === priorityJobId &&
+              (job.status === "failed" || job.status === "error")),
+        )
+        .map((job) => job.job_id),
+    );
+    if (authTargetIds.size > 0) {
+      const queuedSnapshot = snapshot.map((item) =>
+        authTargetIds.has(item.job_id)
+          ? {
+              ...item,
+              status: "queued" as const,
+              stage: "queued" as const,
+              progress: 0,
+              progress_pct: 0,
+              error: null,
+              error_message: null,
+              errorMessage: null,
+            }
+          : item,
+      );
+      downloadJobsRef.current = queuedSnapshot;
+      setDownloadJobs(queuedSnapshot);
+    }
+    return retryAllAuthFailedJobs(
+      snapshot,
+      next,
+      async (jobId) => {
+        try {
+          const updated = await engine.retryJob(jobId);
+          if (updated) {
+            setDownloadJobs((current) =>
+              current.map((item) => (item.job_id === updated.job_id ? updated : item)),
+            );
+          }
+          return updated;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setDownloadJobs((current) =>
+            current.map((item) =>
+              item.job_id === jobId
+                ? { ...item, status: "failed", stage: "failed", error_message: msg }
+                : item,
+            ),
+          );
+          return null;
+        }
+      },
+      priorityJobId,
+    );
+  };
+
+  const finalizeCookiesImport = async (
+    next: YtdlpCookiesStatus,
+    opts: { successTitle: string; priorityJobId?: string },
+  ) => {
+    setYtdlpCookiesStatus(next);
+    if (next.cancelled || !next.configured) {
+      return;
+    }
+
+    let finalStatus = next;
+    if (engine.testYtdlpCookies) {
+      setYtdlpCookiesTesting(true);
+      try {
+        const tested = await engine.testYtdlpCookies();
+        finalStatus = tested.configured
+          ? tested
+          : {
+              ...next,
+              sessionCheckStatus: tested.sessionCheckStatus ?? "untestable",
+              sessionCheckMessage: tested.sessionCheckMessage ?? null,
+            };
+        setYtdlpCookiesStatus(finalStatus);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        finalStatus = {
+          ...next,
+          sessionCheckStatus: "untestable",
+          sessionCheckMessage: msg,
+        };
+        setYtdlpCookiesStatus(finalStatus);
+      } finally {
+        setYtdlpCookiesTesting(false);
+      }
+    }
+
+    if (finalStatus.sessionCheckStatus === "rejected") {
+      notify.error({
+        title: "Cookies recusados pelo YouTube",
+        description:
+          finalStatus.sessionCheckMessage ??
+          "O YouTube recusou a sessão salva. Conecte-se novamente ou importe cookies atualizados.",
+      });
+      return;
+    }
+
+    if (finalStatus.sessionCheckStatus === "ytdlp_error") {
+      notify.error({
+        title: "Falha do yt-dlp ao testar sessão",
+        description:
+          finalStatus.sessionCheckMessage ??
+          "Os cookies foram salvos, mas o yt-dlp falhou ao consultar o YouTube. Tente atualizar o yt-dlp em Configurações.",
+      });
+      return;
+    }
+
+    const retriedCount = await retryAuthFailedDownloads(finalStatus, opts.priorityJobId);
+    const sessionLabel =
+      finalStatus.sessionCheckStatus === "working"
+        ? "Sessão funcionando"
+        : finalStatus.sessionCheckStatus === "untestable"
+          ? "Não foi possível testar a sessão"
+          : `${finalStatus.entryCount} entrada(s) salva(s)`;
+    notify.success({
+      title: opts.successTitle,
+      description:
+        retriedCount > 0
+          ? `${sessionLabel}. Retomando ${retriedCount} download(s).`
+          : `${sessionLabel} (${finalStatus.entryCount} entradas).`,
+    });
+  };
   const [resolvingReviewJobIds, setResolvingReviewJobIds] = useState<Set<string>>(() => new Set());
   const [jobActionId, setJobActionId] = useState<string | null>(null);
   const [downloadsDrawerOpen, setDownloadsDrawerOpen] = useState(false);
@@ -526,6 +671,7 @@ export function App({
   const [ytdlpVersion, setYtdlpVersion] = useState<string | null>(null);
   const [ytdlpCookiesStatus, setYtdlpCookiesStatus] = useState<YtdlpCookiesStatus | null>(null);
   const [ytdlpCookiesBusy, setYtdlpCookiesBusy] = useState(false);
+  const [ytdlpCookiesTesting, setYtdlpCookiesTesting] = useState(false);
   const [ytdlpCookiesGuideOpen, setYtdlpCookiesGuideOpen] = useState(false);
   const [ytdlpCookiesError, setYtdlpCookiesError] = useState<string | null>(null);
   const ytdlpCookiesSectionRef = useRef<HTMLDivElement>(null);
@@ -651,28 +797,57 @@ export function App({
     [engine],
   );
 
+  const bootReadyFiredRef = useRef(false);
+  const fireBootReady = useCallback(() => {
+    if (bootReadyFiredRef.current) return;
+    bootReadyFiredRef.current = true;
+    onBootReady?.();
+  }, [onBootReady]);
+
   useEffect(() => {
     let cancelled = false;
+    const pending: Promise<unknown>[] = [];
     if (typeof engine.getCapabilities === "function") {
-      void engine
-        .getCapabilities()
-        .then((caps) => {
-          if (!cancelled) setCapabilities(caps);
-        })
-        .catch(() => {});
+      pending.push(
+        engine
+          .getCapabilities()
+          .then((caps) => {
+            if (!cancelled) setCapabilities(caps);
+          })
+          .catch(() => {}),
+      );
     }
     if (typeof engine.getMusicFolder === "function") {
-      void engine
-        .getMusicFolder()
-        .then((folder) => {
-          if (!cancelled && folder) setMusicFolder(folder);
-        })
-        .catch(() => {});
+      pending.push(
+        engine
+          .getMusicFolder()
+          .then((folder) => {
+            if (!cancelled && folder) setMusicFolder(folder);
+          })
+          .catch(() => {}),
+      );
     }
+    if (pending.length === 0) {
+      const raf = window.requestAnimationFrame(() => {
+        if (!cancelled) fireBootReady();
+      });
+      return () => {
+        cancelled = true;
+        window.cancelAnimationFrame(raf);
+      };
+    }
+    const timer = window.setTimeout(() => {
+      if (!cancelled) fireBootReady();
+    }, 600);
+    void Promise.allSettled(pending).finally(() => {
+      window.clearTimeout(timer);
+      if (!cancelled) fireBootReady();
+    });
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [engine]);
+  }, [engine, fireBootReady]);
 
   useEffect(() => {
     if (plan?.type === "download") {
@@ -1211,8 +1386,7 @@ export function App({
         outcomeText = `${derived.completed} de ${derived.total} baixadas. ${reviewPart}${failurePart}.`;
       } else if (failedJobs.length > 0) {
         const verb = failedJobs.length === 1 ? "falhou" : "falharam";
-        const detail = failedJobs.map((f) => `${f.query} (motivo: ${f.errorMessage})`).join("; ");
-        outcomeText = `${derived.completed} de ${derived.total} baixadas. ${failedJobs.length} ${verb}: ${detail}.`;
+        outcomeText = `${derived.completed} de ${derived.total} baixadas. ${failedJobs.length} ${verb}:`;
       } else if (derived.skipped > 0) {
         const noun = derived.skipped === 1 ? "ignorada" : "ignoradas";
         outcomeText = `${derived.completed} de ${derived.total} baixadas (${derived.skipped} ${noun}).`;
@@ -4301,35 +4475,16 @@ export function App({
       }, 60);
     },
     onConnectYoutubeAndRetry: engine.connectYoutubeCookies
-      ? (_job: DownloadJob) => {
+      ? (job: DownloadJob) => {
           void (async () => {
             setYtdlpCookiesBusy(true);
             setYtdlpCookiesError(null);
             try {
               const next = await engine.connectYoutubeCookies!();
-              setYtdlpCookiesStatus(next);
-              if (!next.cancelled && next.configured) {
-                const retriedCount = await retryAllAuthFailedJobs(
-                  downloadJobsRef.current,
-                  next,
-                  async (jobId) => {
-                    const updated = await engine.retryJob(jobId);
-                    if (updated) {
-                      setDownloadJobs((current) =>
-                        current.map((item) => (item.job_id === updated.job_id ? updated : item)),
-                      );
-                    }
-                    return updated;
-                  },
-                );
-                notify.success({
-                  title: "YouTube conectado",
-                  description:
-                    retriedCount > 0
-                      ? `Retomando ${retriedCount} download(s) com falha de autenticação.`
-                      : `${next.entryCount} cookies carregados.`,
-                });
-              }
+              await finalizeCookiesImport(next, {
+                successTitle: "YouTube conectado",
+                priorityJobId: job.job_id,
+              });
             } catch (error) {
               const msg = error instanceof Error ? error.message : String(error);
               setYtdlpCookiesError(msg);
@@ -5178,6 +5333,10 @@ export function App({
     }
   }, [draft, isMobileViewport, page, resizeMobileTextarea]);
 
+  if (engineMode === "api" && !engineOverride && connection === "connecting") {
+    return <BootLoadingScreen label="Conectando ao motor…" />;
+  }
+
   return (
     <div
       className={`app-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}${isMobileViewport ? " is-mobile" : ""}${showMobileMiniPlayer ? " has-mobile-miniplayer" : ""}`}
@@ -5660,6 +5819,7 @@ export function App({
                     onRetryBatchFailed={(batchId, msgId) => void retryBatchJobs(batchId, msgId)}
                     onSkipBatchFailed={(batchId, jobIds, msgId) => void skipBatchJobs(batchId, jobIds, msgId)}
                     onSearchAnotherVersion={(q) => void handleComposerSubmit(q, "track")}
+                    onConnectYoutubeAndRetry={downloadPanelProps.onConnectYoutubeAndRetry}
                     downloadJobs={downloadJobs}
                     resolvingReviewJobIds={resolvingReviewJobIds}
                     onResolveReview={(jobId, action) => void handleResolveReview(jobId, action)}
@@ -6177,7 +6337,7 @@ export function App({
                 {page === "downloads" && (
                   <section className="content-page mobile-downloads-page">
                     {hasDownloads ? (
-                      <DownloadQueuePanel variant="rail" {...downloadPanelProps} />
+                      <DownloadQueuePanel variant="page" {...downloadPanelProps} />
                     ) : (
                       <div className="empty-panel">
                         <Download />
@@ -6634,11 +6794,15 @@ export function App({
                         <strong>Depuração das buscas MusicBrainz</strong>
                         <span>Registra no log local as etapas e os motivos de correspondência da busca de metadados.</span>
                       </div>
-                      <label className="flex min-h-[44px] items-center gap-3">
-                        <span>Ativar logs</span>
+                      <label
+                        data-testid="settings-mb-debug-label"
+                        className="flex min-h-[44px] w-full sm:w-auto items-center justify-between sm:justify-end gap-3 cursor-pointer select-none rounded-[8px] border border-border/60 bg-surface-raised/40 px-3 py-2"
+                      >
+                        <span className="text-[13px] text-text">Ativar logs</span>
                         <input
                           type="checkbox"
                           aria-label="Ativar logs de busca MusicBrainz"
+                          className="h-5 w-5 shrink-0 cursor-pointer accent-[var(--color-accent)]"
                           checked={musicBrainzDebugEnabled}
                           disabled={musicBrainzDebugBusy || !engine.saveMusicBrainzDebugSettings}
                           onChange={(event) => {
@@ -6699,8 +6863,12 @@ export function App({
                     <div className="settings-card">
                       <div>
                         <strong>Pasta de músicas</strong>
-                        <span className="break-all">
-                          {musicFolder || (capabilities.folderPicker === "saf" ? "Nenhuma pasta selecionada" : "Pasta padrão do sistema")}
+                        <span
+                          className="break-words"
+                          title={musicFolder || undefined}
+                          data-testid="settings-music-folder-value"
+                        >
+                          {formatMusicFolderDisplay(musicFolder, capabilities.folderPicker === "saf")}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -6994,10 +7162,37 @@ export function App({
                       ref={ytdlpCookiesSectionRef}
                       status={ytdlpCookiesStatus}
                       busy={ytdlpCookiesBusy}
+                      testing={ytdlpCookiesTesting}
                       guideOpen={ytdlpCookiesGuideOpen}
                       isMobile={capabilities.folderPicker === "saf"}
                       onToggleGuide={setYtdlpCookiesGuideOpen}
                       errorMessage={ytdlpCookiesError}
+                      onTestSession={
+                        engine.testYtdlpCookies
+                          ? async () => {
+                              setYtdlpCookiesTesting(true);
+                              setYtdlpCookiesError(null);
+                              try {
+                                const tested = await engine.testYtdlpCookies!();
+                                setYtdlpCookiesStatus(tested);
+                              } catch (error) {
+                                const msg = error instanceof Error ? error.message : String(error);
+                                setYtdlpCookiesError(msg);
+                                setYtdlpCookiesStatus((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        sessionCheckStatus: "untestable",
+                                        sessionCheckMessage: msg,
+                                      }
+                                    : prev,
+                                );
+                              } finally {
+                                setYtdlpCookiesTesting(false);
+                              }
+                            }
+                          : undefined
+                      }
                       onConnectAuto={
                         engine.connectYoutubeCookies
                           ? async (browser?: string) => {
@@ -7005,29 +7200,9 @@ export function App({
                               setYtdlpCookiesError(null);
                               try {
                                 const next = await engine.connectYoutubeCookies!(browser);
-                                setYtdlpCookiesStatus(next);
-                                if (!next.cancelled && next.configured) {
-                                  const retriedCount = await retryAllAuthFailedJobs(
-                                    downloadJobsRef.current,
-                                    next,
-                                    async (jobId) => {
-                                      const updated = await engine.retryJob(jobId);
-                                      if (updated) {
-                                        setDownloadJobs((current) =>
-                                          current.map((item) => (item.job_id === updated.job_id ? updated : item)),
-                                        );
-                                      }
-                                      return updated;
-                                    },
-                                  );
-                                  notify.success({
-                                    title: "Cookies do YouTube conectados",
-                                    description:
-                                      retriedCount > 0
-                                        ? `${next.entryCount} entradas carregadas. Retomando ${retriedCount} download(s).`
-                                        : `${next.entryCount} entradas carregadas.`,
-                                  });
-                                }
+                                await finalizeCookiesImport(next, {
+                                  successTitle: "Cookies do YouTube conectados",
+                                });
                               } catch (error) {
                                 const msg = error instanceof Error ? error.message : String(error);
                                 setYtdlpCookiesError(msg);
@@ -7044,29 +7219,9 @@ export function App({
                         setYtdlpCookiesError(null);
                         try {
                           const next = await engine.pickYtdlpCookiesFile();
-                          setYtdlpCookiesStatus(next);
-                          if (!next.cancelled && next.configured) {
-                            const retriedCount = await retryAllAuthFailedJobs(
-                              downloadJobsRef.current,
-                              next,
-                              async (jobId) => {
-                                const updated = await engine.retryJob(jobId);
-                                if (updated) {
-                                  setDownloadJobs((current) =>
-                                    current.map((item) => (item.job_id === updated.job_id ? updated : item)),
-                                  );
-                                }
-                                return updated;
-                              },
-                            );
-                            notify.success({
-                              title: "Cookies do YouTube salvos",
-                              description:
-                                retriedCount > 0
-                                  ? `${next.entryCount} entradas carregadas. Retomando ${retriedCount} download(s).`
-                                  : `${next.entryCount} entradas carregadas.`,
-                            });
-                          }
+                          await finalizeCookiesImport(next, {
+                            successTitle: "Cookies do YouTube salvos",
+                          });
                         } catch (error) {
                           const msg = error instanceof Error ? error.message : String(error);
                           setYtdlpCookiesError(msg);
@@ -7081,26 +7236,8 @@ export function App({
                         setYtdlpCookiesError(null);
                         try {
                           const next = await engine.saveYtdlpCookies(content);
-                          setYtdlpCookiesStatus(next);
-                          const retriedCount = await retryAllAuthFailedJobs(
-                            downloadJobsRef.current,
-                            next,
-                            async (jobId) => {
-                              const updated = await engine.retryJob(jobId);
-                              if (updated) {
-                                setDownloadJobs((current) =>
-                                  current.map((item) => (item.job_id === updated.job_id ? updated : item)),
-                                );
-                              }
-                              return updated;
-                            },
-                          );
-                          notify.success({
-                            title: "Cookies do YouTube salvos",
-                            description:
-                              retriedCount > 0
-                                ? `${next.entryCount} entradas carregadas. Retomando ${retriedCount} download(s).`
-                                : `${next.entryCount} entradas carregadas.`,
+                          await finalizeCookiesImport(next, {
+                            successTitle: "Cookies do YouTube salvos",
                           });
                         } catch (error) {
                           const msg = error instanceof Error ? error.message : String(error);

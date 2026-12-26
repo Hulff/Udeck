@@ -13,6 +13,7 @@ const BROWSER_OPTIONS = [
 interface YouTubeCookiesSectionProps {
   status: YtdlpCookiesStatus | null;
   busy: boolean;
+  testing?: boolean;
   guideOpen: boolean;
   isMobile?: boolean;
   onToggleGuide: (open: boolean) => void;
@@ -20,6 +21,7 @@ interface YouTubeCookiesSectionProps {
   onSaveContent: (content: string) => Promise<void>;
   onClear: () => Promise<void>;
   onConnectAuto?: (browser?: string) => Promise<void>;
+  onTestSession?: () => Promise<void>;
   errorMessage?: string | null;
 }
 
@@ -40,6 +42,7 @@ export const YouTubeCookiesSection = forwardRef<HTMLDivElement, YouTubeCookiesSe
     {
       status,
       busy,
+      testing = false,
       guideOpen,
       isMobile = false,
       onToggleGuide,
@@ -47,6 +50,7 @@ export const YouTubeCookiesSection = forwardRef<HTMLDivElement, YouTubeCookiesSe
       onSaveContent,
       onClear,
       onConnectAuto,
+      onTestSession,
       errorMessage,
     },
     ref,
@@ -57,14 +61,17 @@ export const YouTubeCookiesSection = forwardRef<HTMLDivElement, YouTubeCookiesSe
     const [localError, setLocalError] = useState<string | null>(null);
 
     const configured = Boolean(status?.configured);
+    const incompleteAuth = configured && status?.hasAuthCookies === false;
+    const sessionCheckStatus = status?.sessionCheckStatus ?? null;
+    const sessionCheckMessage = status?.sessionCheckMessage ?? null;
     const updatedLabel = formatUpdatedAt(status?.updatedAtMs ?? null);
     const displayedError = localError ?? errorMessage ?? null;
 
     useEffect(() => {
-      if (configured) {
+      if (status?.updatedAtMs) {
         setLocalError(null);
       }
-    }, [configured]);
+    }, [status?.updatedAtMs]);
 
     async function handleSavePaste() {
       if (!pasteDraft.trim()) {
@@ -100,14 +107,60 @@ export const YouTubeCookiesSection = forwardRef<HTMLDivElement, YouTubeCookiesSe
           <span
             data-testid="youtube-cookies-status-badge"
             className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-              configured ? "border-accent text-accent" : "border-border text-text-muted"
+              incompleteAuth
+                ? "border-warning text-warning"
+                : configured
+                  ? "border-accent text-accent"
+                  : "border-border text-text-muted"
             }`}
           >
-            {configured
-              ? `Configurado (${status?.entryCount ?? 0} entradas)`
-              : "Não configurado"}
+            {incompleteAuth
+              ? `Incompleto (${status?.entryCount ?? 0} entradas)`
+              : configured
+                ? `Configurado (${status?.entryCount ?? 0} entradas)`
+                : "Não configurado"}
           </span>
         </div>
+
+        {incompleteAuth && (
+          <p
+            data-testid="youtube-cookies-incomplete-warning"
+            className="text-[12px] text-warning m-0 leading-snug rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2"
+            role="status"
+          >
+            Os cookies salvos não incluem sessão autenticada do YouTube (LOGIN_INFO/SAPISID). Reconecte sua conta ou importe um cookies.txt atualizado.
+          </p>
+        )}
+
+        {configured && (testing || sessionCheckStatus) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="youtube-cookies-session-status"
+              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                testing
+                  ? "border-border text-text-muted"
+                  : sessionCheckStatus === "working"
+                    ? "border-accent text-accent"
+                    : sessionCheckStatus === "rejected" || sessionCheckStatus === "ytdlp_error"
+                      ? "border-warning text-warning"
+                      : "border-border text-text-muted"
+              }`}
+            >
+              {testing
+                ? "Testando sessão…"
+                : sessionCheckStatus === "working"
+                  ? "Funcionando"
+                  : sessionCheckStatus === "rejected"
+                    ? "Cookies recusados pelo YouTube"
+                    : sessionCheckStatus === "ytdlp_error"
+                      ? "Falha do yt-dlp"
+                      : "Não foi possível testar"}
+            </span>
+            {!testing && sessionCheckStatus !== "working" && sessionCheckMessage && (
+              <span className="text-[11px] text-text-muted break-words">{sessionCheckMessage}</span>
+            )}
+          </div>
+        )}
 
         {configured && updatedLabel && (
           <p className="text-[11px] text-text-muted m-0">
@@ -182,6 +235,19 @@ export const YouTubeCookiesSection = forwardRef<HTMLDivElement, YouTubeCookiesSe
           >
             {pasteOpen ? "Fechar campo de texto" : "Colar conteúdo"}
           </button>
+          {configured && onTestSession && (
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={busy || testing}
+              onClick={() => {
+                setLocalError(null);
+                void onTestSession();
+              }}
+            >
+              {testing ? "Testando…" : "Testar sessão"}
+            </button>
+          )}
           {configured && (
             <button
               type="button"

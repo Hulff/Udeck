@@ -164,4 +164,47 @@ describe("Batch retry in place & read-only Downloads with chat decisions", () =>
     });
     expect(within(outcomeCard).queryByRole("button", { name: "Tentar novamente" })).not.toBeInTheDocument();
   });
+
+  it("renders full list of all 6 failed tracks and their reasons in chat without truncating", async () => {
+    const batchId = "batch-six-fails";
+    const jobs: DownloadJob[] = Array.from({ length: 8 }, (_, idx) => {
+      const n = idx + 1;
+      const failed = n > 2;
+      return {
+        job_id: `job-6-${n}`,
+        query: `Artist - Track ${n}`,
+        format: "m4a",
+        status: failed ? "failed" : "done",
+        stage: failed ? "failed" : "done",
+        progress_pct: failed ? 0 : 100,
+        progress: failed ? 0 : 100,
+        album_batch_id: batchId,
+        album_title: "Album Six",
+        album_artist: "Artist",
+        track_number: n,
+        output_path: failed ? "" : `Music/Track-${n}.m4a`,
+        error_message: failed ? `Motivo específico da faixa ${n}` : null,
+      };
+    });
+
+    const engine: PrototypeEngine = {
+      ...mockEngine,
+      subscribeDownloads: (cb) => {
+        jobs.forEach(cb);
+        return () => {};
+      },
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    const outcomeCard = await screen.findByTestId(`batch-outcome-${batchId}`);
+    expect(outcomeCard).toHaveTextContent("2 de 8 baixadas. 6 falharam:");
+    const list = within(outcomeCard).getByTestId("batch-outcome-failures");
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(6);
+    for (let n = 3; n <= 8; n++) {
+      expect(list).toHaveTextContent(`Artist - Track ${n}`);
+      expect(list).toHaveTextContent(`Motivo específico da faixa ${n}`);
+    }
+  });
 });

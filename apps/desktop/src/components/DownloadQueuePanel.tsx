@@ -68,7 +68,7 @@ interface DownloadQueuePanelProps {
   busy: boolean;
   hasOpenPlan: boolean;
   jobActionId: string | null;
-  variant: "rail" | "drawer";
+  variant: "rail" | "drawer" | "page";
   onCloseDrawer?: () => void;
   onClearLogs: () => void;
   onCancelJob: (job: DownloadJob) => void;
@@ -183,9 +183,12 @@ function formatEta(seconds?: number | null) {
 }
 
 function formatDuration(seconds?: number | null) {
-  if (seconds === null || seconds === undefined || seconds < 0) return "--:--";
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return "--:--";
+  }
+  const totalSeconds = Math.round(seconds);
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
@@ -206,9 +209,11 @@ export function DownloadQueuePanel({
   onConnectYoutubeAndRetry,
 }: DownloadQueuePanelProps) {
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [expandedBatches, setExpandedBatches] = useState<Record<string, boolean>>({});
   const [expandedCompletedAlbums, setExpandedCompletedAlbums] = useState<Record<string, boolean>>({});
   const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
+  const [copiedErrorId, setCopiedErrorId] = useState<string | null>(null);
 
   if (jobs.length === 0) {
     return null;
@@ -249,11 +254,20 @@ export function DownloadQueuePanel({
       : isAuthError
         ? YOUTUBE_AUTH_FRIENDLY_MESSAGE
         : getHumanErrorMessage(job);
+    const rawErrorSanitized = rawError ? sanitizeDiagnosticLine(rawError) : null;
+    const hasDistinctRawError = Boolean(
+      isAuthError && rawErrorSanitized && rawErrorSanitized !== shortError,
+    );
+    const canExpandError = Boolean(
+      shortError &&
+        (hasDistinctRawError || shortError.length > 90 || shortError.includes("\n")),
+    );
+    const isErrorExpanded = Boolean(expandedErrors[job.job_id]);
 
     const cleanTitle = formatCleanTrackTitle(job);
 
     return (
-      <article className="download-job w-full min-w-0 flex-col items-stretch" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
+      <article className="download-job w-full min-w-0 shrink-0 flex-col items-stretch" key={job.job_id} data-testid={`download-job-${job.job_id}`}>
         <div className="download-job-main w-full min-w-0">
           <div className="flex items-center gap-2.5 min-w-0 w-full">
             <div className="w-10 h-10 rounded-[8px] bg-surface-raised border border-border overflow-hidden shrink-0 grid place-items-center text-text-muted">
@@ -304,13 +318,54 @@ export function DownloadQueuePanel({
           )}
           {job.musicbrainz_duration_match === false && (
             <p className="text-[12px] text-warning m-0 leading-snug" role="status">
-              Duração diferente do MusicBrainz: catálogo {formatDuration((job.musicbrainz_duration_ms ?? 0) / 1000)};
+              Duração diferente do MusicBrainz: catálogo {formatDuration(job.musicbrainz_duration_ms != null ? job.musicbrainz_duration_ms / 1000 : null)};
               arquivo {formatDuration(job.musicbrainz_duration_sec)}.
             </p>
           )}
           {shortError && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="job-error clamped">{shortError}</p>
+            <div className="job-error-wrap flex flex-col gap-1.5 min-w-0 w-full">
+              <p className={isErrorExpanded ? "job-error" : "job-error clamped"}>{shortError}</p>
+              {canExpandError && (
+                <div className="job-error-actions flex flex-wrap items-center gap-3 mt-0">
+                  <button
+                    type="button"
+                    className="text-link-button"
+                    aria-expanded={isErrorExpanded}
+                    onClick={() =>
+                      setExpandedErrors((current) => ({
+                        ...current,
+                        [job.job_id]: !isErrorExpanded,
+                      }))
+                    }
+                  >
+                    {isErrorExpanded ? "Ocultar erro" : "Ver erro completo"}
+                  </button>
+                  {isErrorExpanded && (
+                    <button
+                      type="button"
+                      className="text-link-button"
+                      onClick={() =>
+                        onCopyText(
+                          "erro",
+                          rawErrorSanitized || shortError,
+                          job.job_id,
+                          setCopiedErrorId,
+                        )
+                      }
+                    >
+                      {copiedErrorId === job.job_id ? "Copiado" : "Copiar erro"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {isErrorExpanded && hasDistinctRawError && (
+                <pre
+                  data-testid={`job-full-error-${job.job_id}`}
+                  className="m-0 whitespace-pre-wrap break-words rounded-[8px] border border-border bg-surface-raised p-2 font-mono text-[11px] leading-relaxed text-text-muted"
+                >
+                  {rawErrorSanitized}
+                </pre>
+              )}
               {isAuthError && (onConnectYoutubeAndRetry || onOpenCookiesSettings) && (
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   {onConnectYoutubeAndRetry && (
@@ -409,7 +464,12 @@ export function DownloadQueuePanel({
   };
 
   return (
-    <section className="downloads-panel flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden" aria-label="Fila de downloads">
+    <section
+      className={`downloads-panel flex-1 min-h-0 min-w-0 max-w-full flex flex-col ${
+        variant === "page" ? "overflow-visible" : "overflow-hidden"
+      }`}
+      aria-label="Fila de downloads"
+    >
       <header className="sticky top-0 z-10 bg-bg border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0 max-w-full">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <h2 className="text-[14px] font-semibold text-text m-0 truncate">Downloads</h2>
@@ -453,9 +513,9 @@ export function DownloadQueuePanel({
           const isOpen = expandedBatches[batchId] ?? (failedCount > 0 || needsReviewCount > 0);
 
           return (
-            <article className="download-job flex-col items-stretch min-w-0 max-w-full" key={`batch-${batchId}`}>
-              <div className="sticky top-0 z-[5] bg-surface pb-2 grid gap-2 min-w-0 max-w-full">
-                <div className="flex items-start justify-between gap-2 min-w-0">
+            <article className="download-job w-full shrink-0 flex-col items-stretch min-w-0 max-w-full" key={`batch-${batchId}`} data-testid={`batch-card-${batchId}`}>
+              <div className="sticky top-0 z-[5] bg-surface pb-2 grid gap-2 w-full min-w-0 max-w-full" data-testid={`batch-header-${batchId}`}>
+                <div className="flex items-center justify-between gap-2 w-full min-w-0">
                   <div className="min-w-0 flex-1">
                     <div className="download-job-title">
                       <strong title={title}>{title}</strong>
@@ -471,7 +531,7 @@ export function DownloadQueuePanel({
                   </div>
                   <button
                     type="button"
-                    className="secondary-button min-w-[44px] min-h-[44px] px-2.5 shrink-0"
+                    className="secondary-button min-w-[44px] min-h-[44px] px-2.5 shrink-0 inline-grid place-items-center"
                     aria-expanded={isOpen}
                     aria-label={`Alternar faixas de ${title}`}
                     onClick={() => setExpandedBatches((c) => ({ ...c, [batchId]: !isOpen }))}
@@ -496,7 +556,14 @@ export function DownloadQueuePanel({
                 )}
               </div>
               {isOpen && (
-                <div className="max-h-[280px] overflow-y-auto overflow-x-hidden pr-1 space-y-2 border-t border-border pt-2 min-w-0 max-w-full">
+                <div
+                  data-testid={`batch-tracks-${batchId}`}
+                  className={
+                    variant === "rail"
+                      ? "max-h-[360px] overflow-y-auto overflow-x-hidden flex flex-col gap-2 border-t border-border pt-2.5 w-full min-w-0 max-w-full"
+                      : "flex flex-col gap-2 border-t border-border pt-2.5 w-full min-w-0 max-w-full"
+                  }
+                >
                   {batchJobs.map(renderSingleCard)}
                 </div>
               )}
@@ -558,7 +625,7 @@ export function DownloadQueuePanel({
                           </div>
                           {job.musicbrainz_duration_match === false && (
                             <p className="text-[11px] text-warning m-0 leading-snug" role="status">
-                              Duração diferente do MusicBrainz: catálogo {formatDuration((job.musicbrainz_duration_ms ?? 0) / 1000)};
+                              Duração diferente do MusicBrainz: catálogo {formatDuration(job.musicbrainz_duration_ms != null ? job.musicbrainz_duration_ms / 1000 : null)};
                               arquivo {formatDuration(job.musicbrainz_duration_sec)}.
                             </p>
                           )}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DownloadJob, YtdlpCookiesStatus } from "@udeck/contracts";
 import { App } from "../src/App";
 import { mockEngine } from "../src/mockEngine";
@@ -307,5 +307,292 @@ describe("YouTube auth error detection and cookies setup UI", () => {
       expect(connectSpy).toHaveBeenCalledTimes(1);
       expect(retryJobSpy).toHaveBeenCalledWith("job-auth-fail-1");
     });
+  });
+
+  it("warns when saved cookies lack YouTube auth tokens and updates job status to queued immediately on reconnect", async () => {
+    render(
+      <YouTubeCookiesSection
+        status={{ configured: true, entryCount: 36, updatedAtMs: 1_760_000_000_000, hasAuthCookies: false }}
+        busy={false}
+        guideOpen={false}
+        onToggleGuide={vi.fn()}
+        onPickFile={vi.fn().mockResolvedValue(undefined)}
+        onSaveContent={vi.fn().mockResolvedValue(undefined)}
+        onClear={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId("youtube-cookies-status-badge").textContent).toBe("Incompleto (36 entradas)");
+    expect(screen.getByTestId("youtube-cookies-incomplete-warning")).toBeInTheDocument();
+
+    cleanup();
+
+    const failedAuthJob: DownloadJob = {
+      job_id: "job-auth-immediate-1",
+      query: "Artist - Song",
+      format: "m4a",
+      status: "failed",
+      progress: 0,
+      progress_pct: 0,
+      error_message: REPORTED_ANDROID_ERROR,
+    };
+
+    let resolveRetry!: (job: DownloadJob) => void;
+    const retryPromise = new Promise<DownloadJob>((resolve) => {
+      resolveRetry = resolve;
+    });
+    const retryJobSpy = vi.fn().mockReturnValue(retryPromise);
+    const connectSpy = vi.fn().mockResolvedValue({
+      configured: true,
+      entryCount: 10,
+      updatedAtMs: Date.now(),
+      cancelled: false,
+      hasAuthCookies: true,
+    });
+
+    const engine = {
+      ...mockEngine,
+      subscribeDownloads: vi.fn((cb: (job: DownloadJob) => void) => {
+        cb(failedAuthJob);
+        return () => {};
+      }),
+      retryJob: retryJobSpy,
+      connectYoutubeCookies: connectSpy,
+      getYtdlpCookiesStatus: vi.fn().mockResolvedValue({
+        configured: true,
+        entryCount: 36,
+        updatedAtMs: Date.now(),
+        hasAuthCookies: false,
+      }),
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getByRole("button", { name: "Configurações" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Extrair do navegador/i }));
+
+    await waitFor(() => {
+      expect(retryJobSpy).toHaveBeenCalledWith("job-auth-immediate-1");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Downloads/i }));
+    const jobCard = await screen.findByTestId("download-job-job-auth-immediate-1");
+    expect(jobCard).toHaveTextContent("Na fila");
+    expect(jobCard).not.toHaveTextContent("Falhou");
+
+    resolveRetry({
+      ...failedAuthJob,
+      status: "done",
+      progress: 100,
+      progress_pct: 100,
+      error_message: undefined,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("completed-downloads-section")).toHaveTextContent("Concluído");
+    });
+  });
+
+  it("renders session check states (Funcionando / Recusado / Não foi possível testar) and preserves paste error when already configured", async () => {
+    const onSaveContent = vi.fn().mockRejectedValue(new Error("Sem login do YouTube: faltam LOGIN_INFO e SAPISID."));
+    const onTestSession = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <YouTubeCookiesSection
+        status={{
+          configured: true,
+          entryCount: 4,
+          updatedAtMs: 1_760_000_000_000,
+          hasAuthCookies: true,
+          sessionCheckStatus: "working",
+        }}
+        busy={false}
+        guideOpen={false}
+        onToggleGuide={vi.fn()}
+        onPickFile={vi.fn().mockResolvedValue(undefined)}
+        onSaveContent={onSaveContent}
+        onClear={vi.fn().mockResolvedValue(undefined)}
+        onTestSession={onTestSession}
+      />,
+    );
+
+    expect(screen.getByTestId("youtube-cookies-session-status")).toHaveTextContent("Funcionando");
+    fireEvent.click(screen.getByRole("button", { name: "Testar sessão" }));
+    expect(onTestSession).toHaveBeenCalledTimes(1);
+
+    // Pasting invalid cookies while configured=true must keep showing the exact error
+    fireEvent.click(screen.getByRole("button", { name: "Colar conteúdo" }));
+    fireEvent.change(screen.getByTestId("youtube-cookies-textarea"), { target: { value: "invalid" } });
+    fireEvent.click(screen.getByRole("button", { name: "Salvar cookies" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Sem login do YouTube");
+    });
+
+    rerender(
+      <YouTubeCookiesSection
+        status={{
+          configured: true,
+          entryCount: 4,
+          updatedAtMs: 1_760_000_000_000,
+          hasAuthCookies: true,
+          sessionCheckStatus: "rejected",
+          sessionCheckMessage: "Please sign in",
+        }}
+        busy={false}
+        guideOpen={false}
+        onToggleGuide={vi.fn()}
+        onPickFile={vi.fn().mockResolvedValue(undefined)}
+        onSaveContent={onSaveContent}
+        onClear={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId("youtube-cookies-session-status")).toHaveTextContent("Cookies recusados pelo YouTube");
+    expect(screen.getByText("Please sign in")).toBeInTheDocument();
+
+    rerender(
+      <YouTubeCookiesSection
+        status={{
+          configured: true,
+          entryCount: 4,
+          updatedAtMs: 1_760_000_000_000,
+          hasAuthCookies: true,
+          sessionCheckStatus: "ytdlp_error",
+          sessionCheckMessage: "n challenge solving failed",
+        }}
+        busy={false}
+        guideOpen={false}
+        onToggleGuide={vi.fn()}
+        onPickFile={vi.fn().mockResolvedValue(undefined)}
+        onSaveContent={onSaveContent}
+        onClear={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId("youtube-cookies-session-status")).toHaveTextContent("Falha do yt-dlp");
+    expect(screen.getByText("n challenge solving failed")).toBeInTheDocument();
+
+    rerender(
+      <YouTubeCookiesSection
+        status={{
+          configured: true,
+          entryCount: 4,
+          updatedAtMs: 1_760_000_000_000,
+          hasAuthCookies: true,
+          sessionCheckStatus: "untestable",
+          sessionCheckMessage: "Tempo limite excedido",
+        }}
+        busy={false}
+        guideOpen={false}
+        onToggleGuide={vi.fn()}
+        onPickFile={vi.fn().mockResolvedValue(undefined)}
+        onSaveContent={onSaveContent}
+        onClear={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByTestId("youtube-cookies-session-status")).toHaveTextContent("Não foi possível testar");
+  });
+
+  it("connecting from one failed download tests session and retries all auth-failed tracks, skipping rejected sessions", async () => {
+    const jobs: DownloadJob[] = [
+      {
+        job_id: "auth-a",
+        query: "Artist - Track A",
+        format: "m4a",
+        status: "failed",
+        progress: 0,
+        progress_pct: 0,
+        error_message: REPORTED_ANDROID_ERROR,
+      },
+      {
+        job_id: "auth-b",
+        query: "Artist - Track B",
+        format: "m4a",
+        status: "failed",
+        progress: 0,
+        progress_pct: 0,
+        error_message: "Sign in to confirm you're not a bot",
+      },
+      {
+        job_id: "net-c",
+        query: "Artist - Track C",
+        format: "m4a",
+        status: "failed",
+        progress: 0,
+        progress_pct: 0,
+        error_message: "Network timeout",
+      },
+      {
+        job_id: "auth-d",
+        query: "Artist - Track D",
+        format: "m4a",
+        status: "error",
+        progress: 0,
+        progress_pct: 0,
+        log_tail: ["ERROR: [youtube] xyz: Please sign in"],
+      },
+    ];
+
+    const retryJobSpy = vi.fn(async (jobId: string) => ({
+      ...jobs.find((j) => j.job_id === jobId)!,
+      status: "done" as const,
+      progress: 100,
+      progress_pct: 100,
+      error_message: null,
+    }));
+    const connectSpy = vi.fn().mockResolvedValue({
+      configured: true,
+      entryCount: 6,
+      updatedAtMs: Date.now(),
+      cancelled: false,
+      hasAuthCookies: true,
+    });
+    const testSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        configured: true,
+        entryCount: 6,
+        updatedAtMs: Date.now(),
+        hasAuthCookies: true,
+        sessionCheckStatus: "rejected",
+        sessionCheckMessage: "Please sign in",
+      })
+      .mockResolvedValueOnce({
+        configured: true,
+        entryCount: 6,
+        updatedAtMs: Date.now(),
+        hasAuthCookies: true,
+        sessionCheckStatus: "working",
+        sessionCheckMessage: null,
+      });
+
+    const engine = {
+      ...mockEngine,
+      subscribeDownloads: vi.fn((cb: (job: DownloadJob) => void) => {
+        jobs.forEach(cb);
+        return () => {};
+      }),
+      retryJob: retryJobSpy,
+      connectYoutubeCookies: connectSpy,
+      testYtdlpCookies: testSpy,
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+    fireEvent.click(screen.getAllByRole("button", { name: /Downloads/i })[0]);
+
+    const connectBtns = await screen.findAllByRole("button", { name: "Conectar YouTube e retentar" });
+    // First attempt: yt-dlp test returns rejected -> must NOT retry any job
+    fireEvent.click(connectBtns[0]);
+    await waitFor(() => {
+      expect(testSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(retryJobSpy).not.toHaveBeenCalled();
+
+    // Second attempt: yt-dlp test returns working -> must retry clicked job + other 2 auth-failed jobs (3 total, skipping net-c)
+    fireEvent.click(connectBtns[0]);
+    await waitFor(() => {
+      expect(testSpy).toHaveBeenCalledTimes(2);
+      expect(retryJobSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(retryJobSpy).toHaveBeenCalledWith("auth-a");
+    expect(retryJobSpy).toHaveBeenCalledWith("auth-b");
+    expect(retryJobSpy).toHaveBeenCalledWith("auth-d");
+    expect(retryJobSpy).not.toHaveBeenCalledWith("net-c");
   });
 });

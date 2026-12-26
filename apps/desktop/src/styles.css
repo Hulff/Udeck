@@ -1795,8 +1795,14 @@ html {
   }
 
   .settings-card {
-    align-items: flex-start;
+    align-items: stretch;
     flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .settings-card > div:first-child {
+    gap: 4px;
   }
 
   .settings-card select {
@@ -2017,6 +2023,8 @@ html {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  flex-shrink: 0;
+  height: auto;
   gap: 10px;
   padding: 12px;
   margin-bottom: 8px;
@@ -2025,7 +2033,8 @@ html {
   border-radius: 10px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: visible;
 }
 
 .download-job:last-child {
@@ -2265,12 +2274,19 @@ html {
 
 @media (max-width: 760px) {
   .download-job {
-    align-items: flex-start;
-    flex-wrap: wrap;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .download-job .download-job {
+    margin-bottom: 0;
   }
 
   .download-job-main {
-    flex-basis: 100%;
+    flex-basis: auto;
+    width: 100%;
   }
 
   .download-job-actions {

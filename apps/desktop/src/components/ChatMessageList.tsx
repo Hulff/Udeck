@@ -43,6 +43,7 @@ import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
 import { Source } from "./ai-elements/sources";
+import { isYoutubeAuthError, YOUTUBE_AUTH_FRIENDLY_MESSAGE } from "../lib/youtubeErrors";
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -65,6 +66,7 @@ interface ChatMessageListProps {
   onRetryBatchFailed?: (batchId: string, messageId: string) => void;
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
   onSearchAnotherVersion?: (query: string) => void;
+  onConnectYoutubeAndRetry?: (job: DownloadJob) => void;
   downloadJobs?: DownloadJob[];
   resolvingReviewJobIds?: Set<string>;
   onResolveReview?: (jobId: string, action: ReviewAction) => void;
@@ -223,6 +225,7 @@ export function ChatMessageList({
   onRetryBatchFailed,
   onSkipBatchFailed,
   onSearchAnotherVersion,
+  onConnectYoutubeAndRetry,
   downloadJobs = [],
   resolvingReviewJobIds,
   onResolveReview,
@@ -244,6 +247,7 @@ export function ChatMessageList({
   onClearChat,
 }: ChatMessageListProps) {
   const [expandedActivities, setExpandedActivities] = useState<Record<string, boolean>>({});
+  const [expandedOutcomeErrors, setExpandedOutcomeErrors] = useState<Record<string, boolean>>({});
   const [activePreviewKey, setActivePreviewKey] = useState<string | null>(null);
   const togglePreviewKey = (key: string) => {
     setActivePreviewKey((cur) => (cur === key ? null : key));
@@ -391,13 +395,66 @@ export function ChatMessageList({
                   key={msg.id}
                   id={`batch-outcome-${outcome.batchId}`}
                   data-testid={`batch-outcome-${outcome.batchId}`}
-                  className="glass-card rounded-[20px] p-4 grid gap-3"
+                  className="glass-card rounded-[20px] p-4 grid gap-3 min-w-0 max-w-full overflow-hidden"
                 >
-                  <div className="grid gap-1">
+                  <div className="grid gap-1 min-w-0">
                     <span className="text-[11px] tracking-normal text-text-muted">
                       {outcome.title}
                     </span>
-                    <p className="text-[13px] text-text leading-relaxed">{msg.text}</p>
+                    <p className="text-[13px] text-text leading-relaxed break-words m-0">
+                      {msg.text}
+                      {outcome.failedJobs.length > 0 ? " " : null}
+                    </p>
+                    {outcome.failedJobs.length > 0 && (
+                      <ul
+                        data-testid="batch-outcome-failures"
+                        className="m-0 mt-1 p-0 list-none grid gap-1.5 border-t border-border pt-2 min-w-0"
+                      >
+                        {outcome.failedJobs.map((failure) => {
+                          const isAuth = isYoutubeAuthError(failure.errorMessage);
+                          const displayReason = isAuth
+                            ? YOUTUBE_AUTH_FRIENDLY_MESSAGE
+                            : failure.errorMessage;
+                          const detailKey = `${msg.id}:${failure.jobId}`;
+                          const isDetailOpen = Boolean(expandedOutcomeErrors[detailKey]);
+                          const hasExtraDetail =
+                            isAuth && failure.errorMessage.trim() !== YOUTUBE_AUTH_FRIENDLY_MESSAGE;
+                          return (
+                            <li
+                              key={failure.jobId}
+                              className="text-[12px] leading-snug text-text-muted min-w-0 break-words"
+                            >
+                              <span className="font-medium text-text break-words">{failure.query}</span>{" "}
+                              <span className="text-warning break-words whitespace-pre-wrap">
+                                (motivo: {displayReason}).
+                              </span>
+                              {hasExtraDetail && (
+                                <span className="ml-2 inline-block">
+                                  <button
+                                    type="button"
+                                    className="text-link-button min-h-[28px] p-0 text-[11px]"
+                                    aria-expanded={isDetailOpen}
+                                    onClick={() =>
+                                      setExpandedOutcomeErrors((cur) => ({
+                                        ...cur,
+                                        [detailKey]: !isDetailOpen,
+                                      }))
+                                    }
+                                  >
+                                    {isDetailOpen ? "Ocultar detalhe" : "Ver detalhe"}
+                                  </button>
+                                </span>
+                              )}
+                              {hasExtraDetail && isDetailOpen && (
+                                <pre className="mt-1 mb-0 whitespace-pre-wrap break-words rounded-[8px] border border-border bg-surface-raised p-2 font-mono text-[11px] text-text-muted">
+                                  {failure.errorMessage}
+                                </pre>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </div>
                   {batchReviewJobs.length > 0 && onResolveReview && (
                     <div className="grid gap-2.5">
@@ -445,6 +502,27 @@ export function ChatMessageList({
                       )}
                       {hasFailures && (
                         <>
+                          {onConnectYoutubeAndRetry &&
+                            outcome.failedJobs.some((f) => isYoutubeAuthError(f.errorMessage)) && (
+                              <button
+                                type="button"
+                                className="primary-button min-h-[44px] px-4 text-[13px]"
+                                disabled={busy}
+                                onClick={() => {
+                                  const firstAuthFailure = outcome.failedJobs.find((f) =>
+                                    isYoutubeAuthError(f.errorMessage),
+                                  );
+                                  const targetJob =
+                                    batchJobs.find((j) => j.job_id === firstAuthFailure?.jobId) ??
+                                    batchJobs[0];
+                                  if (targetJob) {
+                                    onConnectYoutubeAndRetry(targetJob);
+                                  }
+                                }}
+                              >
+                                Conectar YouTube e retentar
+                              </button>
+                            )}
                           <button
                             type="button"
                             className="primary-button min-h-[44px] px-4 text-[13px]"

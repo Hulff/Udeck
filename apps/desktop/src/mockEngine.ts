@@ -105,6 +105,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   clearYtdlpCookies?: UdeckEngine["clearYtdlpCookies"];
   pickYtdlpCookiesFile?: UdeckEngine["pickYtdlpCookiesFile"];
   connectYoutubeCookies?: UdeckEngine["connectYoutubeCookies"];
+  testYtdlpCookies?: UdeckEngine["testYtdlpCookies"];
   getMusicFolder?(): Promise<string | null>;
   pickMusicFolder?(path?: string): Promise<string | null>;
   resolveReview?: UdeckEngine["resolveReview"];
@@ -2673,7 +2674,15 @@ export const mockEngine: PrototypePlaybackEngine = {
     return { ...mockYtdlpCookiesStatus, cancelled: true };
   },
   async connectYoutubeCookies(_browser?: string) {
-    mockYtdlpCookiesStatus = { configured: true, entryCount: 4, updatedAtMs: Date.now(), cancelled: false };
+    mockYtdlpCookiesStatus = { configured: true, entryCount: 4, updatedAtMs: Date.now(), cancelled: false, hasAuthCookies: true };
+    return { ...mockYtdlpCookiesStatus };
+  },
+  async testYtdlpCookies() {
+    mockYtdlpCookiesStatus = {
+      ...mockYtdlpCookiesStatus,
+      sessionCheckStatus: mockYtdlpCookiesStatus.configured ? "working" : "untestable",
+      sessionCheckMessage: null,
+    };
     return { ...mockYtdlpCookiesStatus };
   },
   async parseIntent(input) {

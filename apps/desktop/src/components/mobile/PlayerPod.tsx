@@ -10,6 +10,39 @@ const EDGE_MARGIN = 12;
 const LONG_PRESS_MS = 450;
 const DRAG_THRESHOLD_PX = 8;
 const DEFAULT_BOTTOM_CLEARANCE = 116;
+const POD_POS_STORAGE_KEY = "udeck.mobile.playerPodPos.v1";
+
+interface SavedPodPref {
+  side: "left" | "right";
+  yRatio: number;
+}
+
+function loadSavedPodPref(): SavedPodPref | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(POD_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPodPref>;
+    if ((parsed.side === "left" || parsed.side === "right") && typeof parsed.yRatio === "number" && Number.isFinite(parsed.yRatio)) {
+      return {
+        side: parsed.side,
+        yRatio: Math.max(0, Math.min(1, parsed.yRatio)),
+      };
+    }
+  } catch {
+    // Ignore storage read/parse errors.
+  }
+  return null;
+}
+
+function savePodPref(pref: SavedPodPref): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(POD_POS_STORAGE_KEY, JSON.stringify(pref));
+  } catch {
+    // Ignore storage quota/access errors.
+  }
+}
 
 function getBottomClearance(h: number): number {
   if (typeof document === "undefined") return DEFAULT_BOTTOM_CLEARANCE;
@@ -32,6 +65,13 @@ function getSafeBounds() {
   const minY = 72;
   const maxY = Math.max(minY, h - getBottomClearance(h) - BUBBLE_SIZE);
   return { w, h, minY, maxY };
+}
+
+function resolvePosFromPref(pref: SavedPodPref): { x: number; y: number } {
+  const { w, minY, maxY } = getSafeBounds();
+  const x = pref.side === "right" ? Math.max(EDGE_MARGIN, w - BUBBLE_SIZE - EDGE_MARGIN) : EDGE_MARGIN;
+  const y = Math.round(minY + pref.yRatio * (maxY - minY));
+  return { x, y };
 }
 
 const PodProgressRing = memo(function PodProgressRing({
@@ -129,11 +169,12 @@ export const PlayerPod = memo(function PlayerPod({
 }: PlayerPodProps) {
   const hasOpenOverlay = useHasOpenOverlay();
   const [expanded, setExpanded] = useState(false);
-  const [side, setSide] = useState<"left" | "right">("right");
-  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    const { w, maxY } = getSafeBounds();
-    return { x: w - BUBBLE_SIZE - EDGE_MARGIN, y: maxY };
-  });
+  const initialPrefRef = useRef<SavedPodPref>(loadSavedPodPref() ?? { side: "right", yRatio: 1 });
+  const prefRef = useRef<SavedPodPref>(initialPrefRef.current);
+  const [side, setSide] = useState<"left" | "right">(initialPrefRef.current.side);
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => resolvePosFromPref(initialPrefRef.current));
+  const posRef = useRef(pos);
+  posRef.current = pos;
 
   const dragRef = useRef<{
     active: boolean;
@@ -172,7 +213,9 @@ export const PlayerPod = memo(function PlayerPod({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onResize = () => {
-      setPos((prev) => clampPos(prev.x, prev.y));
+      const next = resolvePosFromPref(prefRef.current);
+      posRef.current = next;
+      setPos(next);
     };
     window.addEventListener("resize", onResize);
     window.visualViewport?.addEventListener("resize", onResize);
@@ -184,7 +227,9 @@ export const PlayerPod = memo(function PlayerPod({
   }, []);
 
   useEffect(() => {
-    setPos((prev) => clampPos(prev.x, prev.y));
+    const next = resolvePosFromPref(prefRef.current);
+    posRef.current = next;
+    setPos(next);
   }, [layoutKey]);
 
   useEffect(() => {
@@ -236,7 +281,9 @@ export const PlayerPod = memo(function PlayerPod({
       clearTimer();
     }
     if (d.moved) {
-      setPos(clampPos(d.originX + dx, d.originY + dy));
+      const nextPos = clampPos(d.originX + dx, d.originY + dy);
+      posRef.current = nextPos;
+      setPos(nextPos);
     }
   };
 
@@ -251,13 +298,20 @@ export const PlayerPod = memo(function PlayerPod({
 
     if (d.moved) {
       pendingTapExpandRef.current = false;
-      const w = typeof window !== "undefined" ? window.innerWidth : 390;
-      const snapRight = pos.x + BUBBLE_SIZE / 2 >= w / 2;
-      setSide(snapRight ? "right" : "left");
-      setPos((prev) => ({
-        x: snapRight ? w - BUBBLE_SIZE - EDGE_MARGIN : EDGE_MARGIN,
-        y: prev.y,
-      }));
+      const { w, minY, maxY } = getSafeBounds();
+      const currentPos = posRef.current;
+      const snapRight = currentPos.x + BUBBLE_SIZE / 2 >= w / 2;
+      const nextSide: "left" | "right" = snapRight ? "right" : "left";
+      const snappedX = snapRight ? Math.max(EDGE_MARGIN, w - BUBBLE_SIZE - EDGE_MARGIN) : EDGE_MARGIN;
+      const clampedY = Math.max(minY, Math.min(maxY, currentPos.y));
+      const yRatio = maxY > minY ? Math.max(0, Math.min(1, (clampedY - minY) / (maxY - minY))) : 1;
+      const nextPref: SavedPodPref = { side: nextSide, yRatio };
+      prefRef.current = nextPref;
+      savePodPref(nextPref);
+      setSide(nextSide);
+      const finalPos = { x: snappedX, y: clampedY };
+      posRef.current = finalPos;
+      setPos(finalPos);
       return;
     }
 
@@ -387,7 +441,7 @@ export const PlayerPod = memo(function PlayerPod({
         <button
           type="button"
           data-testid="pod-bubble"
-          aria-label={`Player: ${title}. Toque para abrir ou segure para controles`}
+          aria-label={`Player: ${title}. Toque para abrir, segure para controles ou arraste para mover`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
