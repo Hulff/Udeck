@@ -222,6 +222,13 @@ class YtdlpDownloader(private val context: Context) {
         if (file.exists()) {
             file.delete()
         }
+        runCatching {
+            val cookieManager = android.webkit.CookieManager.getInstance()
+            cookieManager.removeAllCookies(null)
+            cookieManager.flush()
+        }.onFailure { err ->
+            android.util.Log.w("UdeckYtdlp", "Failed to clear WebView CookieManager: ${err.message}")
+        }
         return YtdlpCookiesStatus(configured = false, entryCount = 0, updatedAtMs = null)
     }
 

@@ -7,8 +7,10 @@ import android.content.Intent
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
+import java.io.File
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -47,6 +49,172 @@ data class NativePlayerState(
     val options: NativePlayerOptions,
 )
 
+data class PersistedPlaybackState(
+    val items: List<NativeQueueItem>,
+    val currentIndex: Int,
+    val positionMs: Long,
+)
+
+object PlaybackQueuePersistence {
+    const val FILE_NAME = "playback_state.txt"
+    private const val HEADER = "UDECK_PLAYBACK_V1"
+    private const val FIELD_SEPARATOR = '\t'
+
+    fun stateFile(noBackupFilesDir: File): File = File(noBackupFilesDir, FILE_NAME)
+
+    internal fun escape(value: String): String {
+        val sb = StringBuilder(value.length)
+        for (ch in value) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '\t' -> sb.append("\\t")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    internal fun unescape(value: String): String? {
+        val sb = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '\\') {
+                if (i + 1 >= value.length) return null
+                when (value[i + 1]) {
+                    '\\' -> sb.append('\\')
+                    't' -> sb.append('\t')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    else -> return null
+                }
+                i += 2
+            } else {
+                sb.append(ch)
+                i += 1
+            }
+        }
+        return sb.toString()
+    }
+
+    fun serialize(state: PersistedPlaybackState): String {
+        val safeIndex = if (state.items.isEmpty()) 0 else state.currentIndex.coerceIn(0, state.items.lastIndex)
+        val safePositionMs = if (state.items.isEmpty()) 0L else state.positionMs.coerceAtLeast(0L)
+        val sb = StringBuilder()
+        sb.append(HEADER).append('\n')
+        sb.append("index=").append(safeIndex).append('\n')
+        sb.append("positionMs=").append(safePositionMs).append('\n')
+        for (item in state.items) {
+            sb.append("item=")
+                .append(escape(item.trackId)).append(FIELD_SEPARATOR)
+                .append(escape(item.path)).append(FIELD_SEPARATOR)
+                .append(escape(item.title)).append(FIELD_SEPARATOR)
+                .append(escape(item.artist)).append(FIELD_SEPARATOR)
+                .append(escape(item.album)).append(FIELD_SEPARATOR)
+                .append(item.durationSec?.takeIf { it >= 0L }?.toString().orEmpty())
+                .append('\n')
+        }
+        return sb.toString()
+    }
+
+    fun deserialize(raw: String): PersistedPlaybackState? {
+        if (raw.isBlank()) return null
+        val lines = raw.lineSequence().toList()
+        if (lines.firstOrNull()?.trimEnd('\r') != HEADER) return null
+
+        var index = 0
+        var positionMs = 0L
+        var sawIndex = false
+        var sawPosition = false
+        val items = mutableListOf<NativeQueueItem>()
+
+        for (i in 1 until lines.size) {
+            val line = lines[i].trimEnd('\r')
+            if (line.isEmpty()) continue
+            when {
+                line.startsWith("index=") -> {
+                    val parsed = line.removePrefix("index=").toIntOrNull() ?: return null
+                    index = parsed
+                    sawIndex = true
+                }
+                line.startsWith("positionMs=") -> {
+                    val parsed = line.removePrefix("positionMs=").toLongOrNull() ?: return null
+                    positionMs = parsed
+                    sawPosition = true
+                }
+                line.startsWith("item=") -> {
+                    val fields = line.removePrefix("item=").split(FIELD_SEPARATOR)
+                    if (fields.size != 6) return null
+                    val trackId = unescape(fields[0]) ?: return null
+                    val path = unescape(fields[1]) ?: return null
+                    val title = unescape(fields[2]) ?: return null
+                    val artist = unescape(fields[3]) ?: return null
+                    val album = unescape(fields[4]) ?: return null
+                    if (trackId.isBlank() || path.isBlank()) return null
+                    val durationRaw = fields[5]
+                    val durationSec = if (durationRaw.isEmpty()) {
+                        null
+                    } else {
+                        val parsed = durationRaw.toLongOrNull() ?: return null
+                        if (parsed < 0L) return null
+                        parsed
+                    }
+                    items.add(
+                        NativeQueueItem(
+                            trackId = trackId,
+                            path = path,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            durationSec = durationSec,
+                        ),
+                    )
+                }
+                else -> return null
+            }
+        }
+
+        if (!sawIndex || !sawPosition) return null
+        if (items.isEmpty()) {
+            return PersistedPlaybackState(items = emptyList(), currentIndex = 0, positionMs = 0L)
+        }
+        return PersistedPlaybackState(
+            items = items,
+            currentIndex = index.coerceIn(0, items.lastIndex),
+            positionMs = positionMs.coerceAtLeast(0L),
+        )
+    }
+
+    fun save(file: File, state: PersistedPlaybackState) {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmpFile = File(parent, "${file.name}.tmp")
+        tmpFile.writeText(serialize(state), Charsets.UTF_8)
+        if (file.exists()) file.delete()
+        if (!tmpFile.renameTo(file)) {
+            tmpFile.copyTo(file, overwrite = true)
+            tmpFile.delete()
+        }
+    }
+
+    fun load(file: File): PersistedPlaybackState? {
+        if (!file.isFile || file.length() <= 0L) return null
+        return runCatching {
+            deserialize(file.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    fun clear(file: File) {
+        runCatching {
+            if (file.exists()) file.delete()
+        }
+    }
+}
+
 class PlaybackService : MediaSessionService() {
     inner class LocalBinder : Binder() {
         fun service(): PlaybackService = this@PlaybackService
@@ -58,7 +226,13 @@ class PlaybackService : MediaSessionService() {
     private val queueItems = mutableListOf<NativeQueueItem>()
     private var options = NativePlayerOptions()
     private var lastMediaItemIndex: Int = C.INDEX_UNSET
+    private var lastPersistElapsedMs: Long = 0L
+    private val stateFile: File by lazy { PlaybackQueuePersistence.stateFile(noBackupFilesDir) }
     private var onStateChanged: ((NativePlayerState) -> Unit)? = null
+
+    companion object {
+        private const val PERSIST_THROTTLE_MS = 3_000L
+    }
 
     override fun onBind(intent: Intent?): IBinder? {
         return if (intent?.action == SERVICE_INTERFACE) {
@@ -98,10 +272,12 @@ class PlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                persistState(force = false)
                 emitState()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                persistState(force = false)
                 emitState()
             }
 
@@ -119,6 +295,7 @@ class PlaybackService : MediaSessionService() {
                     player.removeMediaItem(prevIdx)
                 }
                 lastMediaItemIndex = player.currentMediaItemIndex
+                persistState(force = true)
                 emitState()
             }
 
@@ -127,6 +304,7 @@ class PlaybackService : MediaSessionService() {
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
+                persistState(force = false)
                 emitState()
             }
 
@@ -145,6 +323,7 @@ class PlaybackService : MediaSessionService() {
         })
 
         exoPlayer = player
+        restorePersistedState(player)
         val sessionBuilder = MediaSession.Builder(this, player)
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         if (launchIntent != null) {
@@ -198,6 +377,7 @@ class PlaybackService : MediaSessionService() {
         lastMediaItemIndex = if (mediaItems.isNotEmpty()) clamped else C.INDEX_UNSET
         player.prepare()
         player.play()
+        persistState(force = true)
         return snapshotState()
     }
 
@@ -214,11 +394,13 @@ class PlaybackService : MediaSessionService() {
                 player.prepare()
             }
         }
+        persistState(force = true)
         return snapshotState()
     }
 
     fun pause(): NativePlayerState {
         exoPlayer?.pause()
+        persistState(force = true)
         return snapshotState()
     }
 
@@ -239,6 +421,7 @@ class PlaybackService : MediaSessionService() {
 
     fun seek(seconds: Double): NativePlayerState {
         exoPlayer?.seekTo((seconds.coerceAtLeast(0.0) * 1000.0).toLong())
+        persistState(force = true)
         return snapshotState()
     }
 
@@ -270,6 +453,7 @@ class PlaybackService : MediaSessionService() {
             player.moveMediaItem(from, to)
             lastMediaItemIndex = player.currentMediaItemIndex
         }
+        persistState(force = true)
         emitState()
         return queueItems.toList()
     }
@@ -283,6 +467,7 @@ class PlaybackService : MediaSessionService() {
             player.removeMediaItem(position)
             lastMediaItemIndex = player.currentMediaItemIndex
         }
+        persistState(force = true)
         emitState()
         return queueItems.toList()
     }
@@ -294,6 +479,7 @@ class PlaybackService : MediaSessionService() {
             queueItems.removeAt(idx)
             player?.removeMediaItem(idx)
             lastMediaItemIndex = player?.currentMediaItemIndex ?: C.INDEX_UNSET
+            persistState(force = true)
             emitState()
         }
         return snapshotState()
@@ -304,6 +490,7 @@ class PlaybackService : MediaSessionService() {
         lastMediaItemIndex = C.INDEX_UNSET
         exoPlayer?.clearMediaItems()
         exoPlayer?.stop()
+        persistState(force = true)
         emitState()
         return snapshotState()
     }
@@ -322,6 +509,44 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    private fun restorePersistedState(player: ExoPlayer) {
+        if (queueItems.isNotEmpty()) return
+        val restored = PlaybackQueuePersistence.load(stateFile) ?: return
+        if (restored.items.isEmpty()) return
+        queueItems.addAll(restored.items)
+        val clampedIdx = restored.currentIndex.coerceIn(0, queueItems.lastIndex)
+        val clampedPosMs = restored.positionMs.coerceAtLeast(0L)
+        player.setMediaItems(restored.items.map(::toMediaItem), clampedIdx, clampedPosMs)
+        lastMediaItemIndex = clampedIdx
+        player.prepare()
+        player.pause()
+        Log.d(
+            "UdeckPlayback",
+            "Restored playback queue (${restored.items.size} item(s), index=$clampedIdx, posMs=$clampedPosMs)",
+        )
+    }
+
+    private fun persistState(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && (now - lastPersistElapsedMs) < PERSIST_THROTTLE_MS) {
+            return
+        }
+        val player = exoPlayer
+        val currentIdx = player?.currentMediaItemIndex?.takeIf { it in queueItems.indices } ?: 0
+        val positionMs = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+        val snapshot = PersistedPlaybackState(
+            items = queueItems.toList(),
+            currentIndex = currentIdx,
+            positionMs = positionMs,
+        )
+        lastPersistElapsedMs = now
+        runCatching {
+            PlaybackQueuePersistence.save(stateFile, snapshot)
+        }.onFailure { err ->
+            Log.w("UdeckPlayback", "Failed to persist playback state: ${err.message}")
+        }
+    }
+
     private fun emitState() {
         onStateChanged?.invoke(snapshotState())
     }
@@ -329,6 +554,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        persistState(force = true)
         val player = exoPlayer
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
             stopSelf()
@@ -336,6 +562,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        persistState(force = true)
         mediaSession?.run {
             removeSession(this)
             player.release()
