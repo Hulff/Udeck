@@ -70,13 +70,22 @@ export function TrackClassificationSheet({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!track || saving) return;
+    const pending = labelInput.trim();
+    const finalLabels =
+      pending && !labels.some((l) => l.toLowerCase() === pending.toLowerCase())
+        ? [...labels, pending]
+        : labels;
     setSaving(true);
     setError(null);
     try {
       await onSave(track.id, {
         genre: genre.trim(),
-        labels,
+        labels: finalLabels,
       });
+      if (pending) {
+        setLabels(finalLabels);
+        setLabelInput("");
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível salvar.");

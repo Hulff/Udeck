@@ -204,9 +204,21 @@ export function groupTracksByAlbum(tracks: Track[]): AlbumGroup[] {
   }
 
   for (const [key, groupTracks] of Array.from(groups.entries())) {
-    if (groupTracks.length <= 1) {
-      noAlbumTracks.push(...groupTracks);
-      groups.delete(key);
+    if (groupTracks.length === 1) {
+      const only = groupTracks[0];
+      const cleanAlbum = stripTopicSuffix((only.album || "").trim()).toLowerCase();
+      const rawArtist = stripTopicSuffix((only.artist || "").trim()).toLowerCase();
+      const rawAlbumArtist = stripTopicSuffix(
+        (only.albumArtist || only.album_artist || "").trim(),
+      ).toLowerCase();
+      const isDistinctAlbum =
+        cleanAlbum !== "" &&
+        cleanAlbum !== rawArtist &&
+        cleanAlbum !== rawAlbumArtist;
+      if (!isDistinctAlbum) {
+        noAlbumTracks.push(only);
+        groups.delete(key);
+      }
     }
   }
 
