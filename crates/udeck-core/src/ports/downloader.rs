@@ -47,4 +47,7 @@ pub trait Downloader: Send + Sync {
     async fn download(&self, request: DownloadRequest) -> CoreResult<DownloadProgress>;
     async fn preview_audio(&self, candidate_id: &str) -> CoreResult<Vec<u8>>;
     async fn update_runtime(&self) -> CoreResult<String>;
+    async fn cancel(&self, _job_id: &str) -> CoreResult<bool> {
+        Ok(false)
+    }
 }

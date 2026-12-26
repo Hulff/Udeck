@@ -1,10 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::cookies::{
@@ -31,6 +34,23 @@ pub fn build_extract_browser_cookies_args(
     ])
 }
 
+pub fn build_download_args(fmt_str: &str, template: &Path, source_url: &str) -> Vec<String> {
+    vec![
+        "-x".to_string(),
+        "--audio-format".to_string(),
+        fmt_str.to_string(),
+        "--add-metadata".to_string(),
+        "--embed-thumbnail".to_string(),
+        "--no-playlist".to_string(),
+        "--windows-filenames".to_string(),
+        "--print".to_string(),
+        "after_move:filepath".to_string(),
+        "-o".to_string(),
+        template.to_str().unwrap_or("%(title)s.%(ext)s").to_string(),
+        source_url.to_string(),
+    ]
+}
+
 pub struct DesktopYtdlpDownloader {
     ytdlp_dir: PathBuf,
     bundled_ytdlp: Option<PathBuf>,
@@ -38,6 +58,8 @@ pub struct DesktopYtdlpDownloader {
     js_runtime_arg: Option<String>,
     /// Ephemeral in-memory map: candidate_id -> source_url (NEVER persisted to DB/events/logs).
     ephemeral_urls: Mutex<HashMap<String, String>>,
+    /// Active yt-dlp child processes keyed by job_id for cancellation.
+    active_jobs: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
 impl DesktopYtdlpDownloader {
@@ -52,6 +74,7 @@ impl DesktopYtdlpDownloader {
             bundled_ffmpeg: None,
             js_runtime_arg,
             ephemeral_urls: Mutex::new(HashMap::new()),
+            active_jobs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -82,6 +105,30 @@ impl DesktopYtdlpDownloader {
         }
         #[cfg(not(windows))]
         let _ = cmd;
+    }
+
+    pub fn prepare_update_target(&self) -> CoreResult<PathBuf> {
+        if let Some(bundled) = &self.bundled_ytdlp {
+            let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+            let writable = self.ytdlp_dir.join(exe_name);
+            if !writable.exists() && bundled.is_file() {
+                std::fs::create_dir_all(&self.ytdlp_dir)?;
+                std::fs::copy(bundled, &writable)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(meta) = std::fs::metadata(&writable) {
+                        let mut perms = meta.permissions();
+                        let mode = perms.mode();
+                        if mode & 0o111 == 0 {
+                            perms.set_mode(mode | 0o755);
+                            let _ = std::fs::set_permissions(&writable, perms);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(self.resolve_ytdlp_bin())
     }
 
     pub fn cookies_path(&self) -> PathBuf {
@@ -151,6 +198,81 @@ impl DesktopYtdlpDownloader {
             .get(candidate_id)
             .cloned()
             .ok_or_else(|| CoreError::Download("Candidato expirado ou inválido.".into()))
+    }
+
+    async fn run_tracked_command(
+        &self,
+        job_id: &str,
+        mut cmd: Command,
+    ) -> CoreResult<std::process::Output> {
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        {
+            let mut active = self
+                .active_jobs
+                .lock()
+                .map_err(|_| CoreError::Download("Active jobs map poisoned".into()))?;
+            active.insert(job_id.to_string(), cancel_tx);
+        }
+
+        let spawn_res = cmd.spawn();
+        let mut child = match spawn_res {
+            Ok(c) => c,
+            Err(e) => {
+                if let Ok(mut active) = self.active_jobs.lock() {
+                    active.remove(job_id);
+                }
+                return Err(CoreError::Download(format!(
+                    "yt-dlp download failed to start: {e}"
+                )));
+            }
+        };
+
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut out) = stdout {
+                let _ = out.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut err) = stderr {
+                let _ = err.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+
+        let wait_result = tokio::select! {
+            _ = &mut cancel_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                stdout_task.abort();
+                stderr_task.abort();
+                Err(CoreError::Download(format!("Download cancelado: {job_id}")))
+            }
+            status = child.wait() => {
+                let status = status.map_err(|e| CoreError::Download(format!("yt-dlp wait failed: {e}")))?;
+                let stdout_bytes = stdout_task.await.unwrap_or_default();
+                let stderr_bytes = stderr_task.await.unwrap_or_default();
+                Ok(std::process::Output {
+                    status,
+                    stdout: stdout_bytes,
+                    stderr: stderr_bytes,
+                })
+            }
+        };
+
+        if let Ok(mut active) = self.active_jobs.lock() {
+            active.remove(job_id);
+        }
+
+        wait_result
     }
 
     pub async fn extract_cookies_from_browser(
@@ -300,24 +422,13 @@ impl Downloader for DesktopYtdlpDownloader {
         let template = out_dir.join("%(title)s.%(ext)s");
         let mut cmd = self.base_command();
         self.apply_cookies_if_present(&mut cmd);
-        cmd.args([
-            "-x",
-            "--audio-format",
-            fmt_str,
-            "--add-metadata",
-            "--embed-thumbnail",
-            "--no-playlist",
-            "--print",
-            "after_move:filepath",
-            "-o",
-            template.to_str().unwrap_or("%(title)s.%(ext)s"),
-            &source_url,
-        ]);
+        let dl_args = build_download_args(fmt_str, &template, &source_url);
+        cmd.args(&dl_args);
 
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| CoreError::Download(format!("yt-dlp download failed to start: {e}")))?;
+        let job_id = request
+            .job_id
+            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+        let output = self.run_tracked_command(&job_id, cmd).await?;
 
         if !output.status.success() {
             let stderr_tail = String::from_utf8_lossy(&output.stderr)
@@ -341,7 +452,7 @@ impl Downloader for DesktopYtdlpDownloader {
             .map(str::to_string);
 
         Ok(DownloadProgress {
-            job_id: request.job_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string()),
+            job_id,
             stage: "completed".to_string(),
             percent: Some(100.0),
             output_path: printed_path,
@@ -365,15 +476,7 @@ impl Downloader for DesktopYtdlpDownloader {
     }
 
     async fn update_runtime(&self) -> CoreResult<String> {
-        let target = self.resolve_ytdlp_bin();
-        if let Some(bundled) = &self.bundled_ytdlp {
-            let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-            let writable = self.ytdlp_dir.join(exe_name);
-            if !writable.exists() && bundled.is_file() {
-                std::fs::create_dir_all(&self.ytdlp_dir)?;
-                std::fs::copy(bundled, &writable)?;
-            }
-        }
+        let target = self.prepare_update_target()?;
         let mut cmd = Command::new(&target);
         Self::apply_no_window(&mut cmd);
         cmd.arg("-U");
@@ -381,7 +484,48 @@ impl Downloader for DesktopYtdlpDownloader {
             .output()
             .await
             .map_err(|e| CoreError::Download(format!("yt-dlp update failed: {e}")))?;
+        if !output.status.success() {
+            let stderr_tail = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let stdout_tail = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let detail = if !stderr_tail.is_empty() {
+                stderr_tail
+            } else if !stdout_tail.is_empty() {
+                stdout_tail
+            } else {
+                "erro desconhecido".to_string()
+            };
+            return Err(CoreError::Download(format!(
+                "yt-dlp update exited with {}: {detail}",
+                output.status
+            )));
+        }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    async fn cancel(&self, job_id: &str) -> CoreResult<bool> {
+        let sender = self
+            .active_jobs
+            .lock()
+            .map_err(|_| CoreError::Download("Active jobs map poisoned".into()))?
+            .remove(job_id);
+        if let Some(tx) = sender {
+            let _ = tx.send(());
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -467,5 +611,109 @@ mod tests {
         assert!(build_extract_browser_cookies_args("", out_path).is_err());
         assert!(build_extract_browser_cookies_args("chrome; rm -rf /", out_path).is_err());
         assert!(build_extract_browser_cookies_args("chrome --exec", out_path).is_err());
+    }
+
+    #[tokio::test]
+    async fn cancel_returns_false_for_unknown_job_and_kills_active_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let dl = std::sync::Arc::new(DesktopYtdlpDownloader::new(
+            dir.path().to_path_buf(),
+            None,
+            None,
+        ));
+
+        assert!(!dl.cancel("non-existent-job").await.unwrap());
+
+        #[cfg(unix)]
+        {
+            let dl_bg = std::sync::Arc::clone(&dl);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 30"]);
+            let handle = tokio::spawn(async move {
+                dl_bg.run_tracked_command("job-kill-me", cmd).await
+            });
+
+            // Wait until the job is registered in active_jobs
+            for _ in 0..50 {
+                let present = dl
+                    .active_jobs
+                    .lock()
+                    .map(|m| m.contains_key("job-kill-me"))
+                    .unwrap_or(false);
+                if present {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+
+            let cancelled = dl.cancel("job-kill-me").await.unwrap();
+            assert!(cancelled, "expected cancel() to find and kill active subprocess");
+
+            let result = tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+                .await
+                .expect("tracked command should terminate promptly after cancel")
+                .expect("join ok");
+            assert!(result.is_err());
+            assert!(
+                result.unwrap_err().to_string().contains("cancelado"),
+                "error should report cancellation"
+            );
+            assert!(
+                !dl.active_jobs.lock().unwrap().contains_key("job-kill-me"),
+                "active_jobs entry must be removed after cancel"
+            );
+        }
+    }
+
+    #[test]
+    fn build_download_args_includes_windows_filenames() {
+        let args = build_download_args(
+            "m4a",
+            Path::new("/tmp/out/%(title)s.%(ext)s"),
+            "https://www.youtube.com/watch?v=Mtd24QIBJ5Y",
+        );
+        assert!(
+            args.iter().any(|a| a == "--windows-filenames"),
+            "download args must include --windows-filenames"
+        );
+    }
+
+    #[test]
+    fn prepare_update_target_copies_bundled_and_returns_writable_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp_dir = dir.path().join("writable");
+        let bundled = dir.path().join("bundled-yt-dlp");
+        std::fs::write(&bundled, b"stub-binary").unwrap();
+
+        let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), Some(bundled.clone()), None);
+        let target = dl.prepare_update_target().expect("prepare_update_target");
+        let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+        let expected = ytdlp_dir.join(exe_name);
+        assert_eq!(target, expected, "target must resolve to writable copy after copy");
+        assert!(expected.is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_runtime_runs_copied_writable_binary_and_fails_on_nonzero_exit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp_dir = dir.path().join("writable");
+        let bundled = dir.path().join("bundled-yt-dlp");
+        // Script echoes its own path ($0) and arg ($1) so we verify writable copy ran
+        std::fs::write(&bundled, "#!/bin/sh\necho \"$0:$1\"\n").unwrap();
+        std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), Some(bundled), None);
+        let out = dl.update_runtime().await.expect("update_runtime ok");
+        let expected_bin = ytdlp_dir.join("yt-dlp");
+        assert_eq!(out, format!("{}:-U", expected_bin.display()));
+
+        // Now overwrite writable binary to fail with non-zero exit code
+        std::fs::write(&expected_bin, "#!/bin/sh\necho \"update boom\" >&2\nexit 2\n").unwrap();
+        std::fs::set_permissions(&expected_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = dl.update_runtime().await.expect_err("must fail on nonzero exit");
+        assert!(err.to_string().contains("update boom"), "err was: {err}");
     }
 }

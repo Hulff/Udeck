@@ -50,11 +50,43 @@ impl JobManager {
         format: &str,
         chat_id: Option<&str>,
     ) -> CoreResult<DownloadJobRecord> {
+        self.create_job_with_id_and_source(job_id, query, format, chat_id, None)
+    }
+
+    pub fn create_job_with_source(
+        &self,
+        query: &str,
+        format: &str,
+        chat_id: Option<&str>,
+        source_url: Option<&str>,
+    ) -> CoreResult<DownloadJobRecord> {
+        self.create_job_with_id_and_source(
+            Uuid::new_v4().simple().to_string(),
+            query,
+            format,
+            chat_id,
+            source_url,
+        )
+    }
+
+    pub fn create_job_with_id_and_source(
+        &self,
+        job_id: String,
+        query: &str,
+        format: &str,
+        chat_id: Option<&str>,
+        source_url: Option<&str>,
+    ) -> CoreResult<DownloadJobRecord> {
+        let retry_source = source_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string();
         let job = DownloadJobRecord {
             job_id,
             query: query.to_string(),
-            // Never persist YouTube URLs in DB
-            source_url: String::new(),
+            // Persist retryable source_url / candidate_id when explicitly supplied
+            source_url: retry_source,
             format: format.to_string(),
             status: "queued".to_string(),
             progress_pct: 0.0,
@@ -85,6 +117,23 @@ impl JobManager {
         self.db.save_job(&job)?;
         let _ = self.events_tx.send(job.clone());
         Ok(job)
+    }
+
+    pub fn recover_orphaned_jobs(&self) -> CoreResult<usize> {
+        let mut recovered = 0usize;
+        for mut job in self.db.list_jobs()? {
+            if job.status == "queued" || job.status == "downloading" {
+                job.status = "failed".to_string();
+                job.progress_pct = 0.0;
+                job.error_message = Some(
+                    "Download interrompido ao fechar o app. Tente novamente.".to_string(),
+                );
+                self.db.save_job(&job)?;
+                let _ = self.events_tx.send(job);
+                recovered += 1;
+            }
+        }
+        Ok(recovered)
     }
 
     pub fn update_status(
@@ -224,5 +273,74 @@ mod tests {
             .map(|e| e.progress_pct)
             .collect();
         assert_eq!(pcts, vec![10.0, 70.0, 100.0]);
+    }
+
+    #[test]
+    fn persists_retryable_source_url_when_provided() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let mgr = JobManager::new(db.clone());
+        let job = mgr
+            .create_job_with_source(
+                "Polyphia Playing God",
+                "m4a",
+                Some("c1"),
+                Some("  https://www.youtube.com/watch?v=Z5NoQg8LdDk  "),
+            )
+            .expect("create_job_with_source");
+        assert_eq!(job.source_url, "https://www.youtube.com/watch?v=Z5NoQg8LdDk");
+
+        let loaded = db.get_job(&job.job_id).expect("get_job").expect("exists");
+        assert_eq!(loaded.source_url, "https://www.youtube.com/watch?v=Z5NoQg8LdDk");
+
+        let blank = mgr
+            .create_job_with_source("No source", "opus", None, Some("   "))
+            .expect("create blank source");
+        assert!(blank.source_url.is_empty());
+    }
+
+    #[test]
+    fn recovers_orphaned_queued_and_downloading_jobs_on_startup() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let mgr = JobManager::new(db.clone());
+        let mut rx = mgr.subscribe();
+
+        let queued = mgr.create_job("Track Q", "m4a", None).expect("queued");
+        let downloading = mgr.create_job("Track D", "m4a", None).expect("downloading");
+        mgr.update_status(&downloading.job_id, "downloading", 42.0, None, None)
+            .expect("set downloading");
+        let done = mgr.create_job("Track Done", "m4a", None).expect("done");
+        mgr.update_status(&done.job_id, "done", 100.0, Some("/music/done.m4a"), None)
+            .expect("set done");
+        let cancelled = mgr.create_job("Track Cancel", "m4a", None).expect("cancelled");
+        mgr.cancel_job(&cancelled.job_id).expect("set cancelled");
+
+        // Drain previous events
+        while rx.try_recv().is_ok() {}
+
+        let recovered = mgr.recover_orphaned_jobs().expect("recover");
+        assert_eq!(recovered, 2);
+
+        let q_after = db.get_job(&queued.job_id).unwrap().unwrap();
+        assert_eq!(q_after.status, "failed");
+        assert_eq!(q_after.progress_pct, 0.0);
+        assert!(q_after.error_message.as_deref().unwrap_or("").contains("interrompido"));
+
+        let d_after = db.get_job(&downloading.job_id).unwrap().unwrap();
+        assert_eq!(d_after.status, "failed");
+        assert_eq!(d_after.progress_pct, 0.0);
+        assert!(d_after.error_message.is_some());
+
+        let done_after = db.get_job(&done.job_id).unwrap().unwrap();
+        assert_eq!(done_after.status, "done");
+        assert_eq!(done_after.progress_pct, 100.0);
+
+        let c_after = db.get_job(&cancelled.job_id).unwrap().unwrap();
+        assert_eq!(c_after.status, "cancelled");
+
+        let mut emitted = 0usize;
+        while rx.try_recv().is_ok() {
+            emitted += 1;
+        }
+        assert_eq!(emitted, 2);
     }
 }

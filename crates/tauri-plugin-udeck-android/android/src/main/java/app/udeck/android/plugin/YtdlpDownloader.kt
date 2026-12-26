@@ -12,7 +12,12 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class YtdlpCandidate(
     val candidateId: String,
@@ -37,6 +42,7 @@ data class YtdlpCookiesStatus(
 class YtdlpDownloader(private val context: Context) {
     companion object {
         private const val MAX_COOKIES_BYTES = 512 * 1024
+        private const val SEARCH_TIMEOUT_MS = 20_000L
         private const val YTDLP_FALLBACK_TAG = "2026.12.12"
         private const val YTDLP_FALLBACK_URL =
             "https://github.com/yt-dlp/yt-dlp/releases/download/$YTDLP_FALLBACK_TAG/yt-dlp"
@@ -48,6 +54,66 @@ class YtdlpDownloader(private val context: Context) {
             "youtu.be",
             "google.com",
         )
+        private val ALLOWED_SOURCE_DOMAINS = listOf(
+            "youtube.com",
+            "youtu.be",
+        )
+        private val YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{6,32}$")
+        private val activeDownloads = AtomicInteger(0)
+        private val initLock = Any()
+
+        internal fun validateYoutubeUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            val uri = try {
+                URI(trimmed)
+            } catch (err: Exception) {
+                throw IllegalArgumentException("URL de origem inválida.", err)
+            }
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "https") {
+                throw IllegalArgumentException("Apenas URLs HTTPS do YouTube são permitidas.")
+            }
+            if (!uri.rawUserInfo.isNullOrEmpty()) {
+                throw IllegalArgumentException("URLs com credenciais não são permitidas.")
+            }
+            val host = uri.host?.lowercase()?.trimEnd('.')
+                ?: throw IllegalArgumentException("Host inválido na URL de origem.")
+            val allowedHost = ALLOWED_SOURCE_DOMAINS.any { base ->
+                host == base || host.endsWith(".$base")
+            }
+            if (!allowedHost) {
+                throw IllegalArgumentException("Domínio não permitido para download: $host")
+            }
+            if (uri.port != -1 && uri.port != 443) {
+                throw IllegalArgumentException("Porta não permitida na URL de origem.")
+            }
+            return trimmed
+        }
+
+        internal fun resolveValidatedSource(candidateId: String, queryOrUrl: String? = null): String {
+            val cid = candidateId.trim()
+            if (cid.isNotEmpty()) {
+                if (cid.contains("://")) {
+                    return validateYoutubeUrl(cid)
+                }
+                if (YOUTUBE_ID_REGEX.matches(cid)) {
+                    return "https://www.youtube.com/watch?v=$cid"
+                }
+                throw IllegalArgumentException("Identificador de candidato YouTube inválido.")
+            }
+            val query = queryOrUrl?.trim().orEmpty()
+            if (query.isEmpty()) {
+                throw IllegalArgumentException("Consulta ou URL de download vazia.")
+            }
+            if (query.contains("://") || query.startsWith("http:", ignoreCase = true) ||
+                query.startsWith("file:", ignoreCase = true) ||
+                query.startsWith("javascript:", ignoreCase = true) ||
+                query.startsWith("ftp:", ignoreCase = true)
+            ) {
+                return validateYoutubeUrl(query)
+            }
+            return "ytsearch1:$query"
+        }
     }
     @Volatile
     private var ytdlpInitialized = false
@@ -56,15 +122,21 @@ class YtdlpDownloader(private val context: Context) {
 
     fun initYoutubeDL() {
         if (ytdlpInitialized) return
-        YoutubeDL.getInstance().init(context.applicationContext)
-        ytdlpInitialized = true
+        synchronized(initLock) {
+            if (ytdlpInitialized) return
+            YoutubeDL.getInstance().init(context.applicationContext)
+            ytdlpInitialized = true
+        }
     }
 
     fun init() {
         if (initialized) return
-        initYoutubeDL()
-        FFmpeg.getInstance().init(context.applicationContext)
-        initialized = true
+        synchronized(initLock) {
+            if (initialized) return
+            initYoutubeDL()
+            FFmpeg.getInstance().init(context.applicationContext)
+            initialized = true
+        }
     }
 
     private fun cookiesFile(): File = File(context.noBackupFilesDir, "yt-dlp/cookies.txt")
@@ -317,13 +389,37 @@ class YtdlpDownloader(private val context: Context) {
             context,
             "ytdlp.search start id=$processId extractorClient=$extractorClient args=${UdeckDebugLog.sanitizeArgs(cliArgs)}",
         )
+        val timedOut = AtomicBoolean(false)
+        val timeoutScheduler = Executors.newSingleThreadScheduledExecutor()
+        val timeoutFuture = timeoutScheduler.schedule(
+            {
+                timedOut.set(true)
+                runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            },
+            SEARCH_TIMEOUT_MS,
+            TimeUnit.MILLISECONDS,
+        )
         val response = try {
             YoutubeDL.getInstance().execute(request, processId, null)
         } catch (err: Throwable) {
             val ms = SystemClock.elapsedRealtime() - searchStartMs
+            if (timedOut.get()) {
+                val timeoutErr = IllegalStateException(
+                    "yt-dlp search timed out after ${SEARCH_TIMEOUT_MS / 1000}s",
+                    err,
+                )
+                UdeckDebugLog.e(context, "ytdlp.search timeout id=$processId ms=$ms", timeoutErr)
+                throw timeoutErr
+            }
             android.util.Log.e("UdeckYtdlp", "Search error id=$processId", err)
             UdeckDebugLog.e(context, "ytdlp.search exception id=$processId ms=$ms", err)
             throw err
+        } finally {
+            timeoutFuture.cancel(false)
+            timeoutScheduler.shutdownNow()
+        }
+        if (timedOut.get()) {
+            throw IllegalStateException("yt-dlp search timed out after ${SEARCH_TIMEOUT_MS / 1000}s")
         }
         val searchMs = SystemClock.elapsedRealtime() - searchStartMs
         android.util.Log.d("UdeckYtdlp", "Search end id=$processId exit=${response.exitCode}")
@@ -365,7 +461,7 @@ class YtdlpDownloader(private val context: Context) {
             mkdirs()
             listFiles()?.forEach { it.delete() }
         }
-        val target = if (candidateId.startsWith("http")) candidateId else "https://www.youtube.com/watch?v=$candidateId"
+        val target = resolveValidatedSource(candidateId)
         val cookies = cookiesFile().takeIf { it.isFile && it.length() > 0L }
         val request = YoutubeDLRequest(target).apply {
             addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
@@ -416,23 +512,24 @@ class YtdlpDownloader(private val context: Context) {
         init()
         val effectiveJobId = jobId?.takeIf { it.isNotBlank() && it != "null" } ?: UUID.randomUUID().toString()
         val processId = "udeck_$effectiveJobId"
+        val source = resolveValidatedSource(candidateId, queryOrUrl)
+        val stagingDir = File(context.cacheDir, "ytdlp_staging_$effectiveJobId").apply {
+            mkdirs()
+        }
         val fgIntent = Intent(context, DownloadService::class.java).apply {
             action = DownloadService.ACTION_START
             putExtra(DownloadService.EXTRA_TITLE, title ?: queryOrUrl)
             putExtra(DownloadService.EXTRA_PERCENT, -1)
         }
-        ContextCompat.startForegroundService(context, fgIntent)
+        activeDownloads.incrementAndGet()
+        runCatching {
+            ContextCompat.startForegroundService(context, fgIntent)
+        }.onFailure { err ->
+            android.util.Log.w("UdeckYtdlp", "Failed to start DownloadService: ${err.message}")
+        }
 
         try {
             val dlStartMs = SystemClock.elapsedRealtime()
-            val stagingDir = File(context.cacheDir, "ytdlp_staging_$effectiveJobId").apply {
-                mkdirs()
-            }
-            val source = when {
-                candidateId.startsWith("http") -> candidateId
-                candidateId.isNotBlank() && !candidateId.contains(' ') -> "https://www.youtube.com/watch?v=$candidateId"
-                else -> "ytsearch1:$queryOrUrl"
-            }
             val extractorClient = "default"
             val cookies = cookiesFile().takeIf { it.isFile && it.length() > 0L }
             val outputTemplate = File(stagingDir, "%(title)s.%(ext)s").absolutePath
@@ -553,7 +650,6 @@ class YtdlpDownloader(private val context: Context) {
                 context,
                 "ytdlp.download.saf_write jobId=$effectiveJobId stagingFile=${downloaded.name} stagingBytes=${downloaded.length()} targetUri=${target.uri} ms=$safMs totalMs=${SystemClock.elapsedRealtime() - dlStartMs} result=ok",
             )
-            stagingDir.deleteRecursively()
             return YtdlpDownloadResult(
                 jobId = effectiveJobId,
                 stage = "completed",
@@ -561,13 +657,34 @@ class YtdlpDownloader(private val context: Context) {
                 outputPath = target.uri.toString(),
             )
         } finally {
-            context.startService(
-                Intent(context, DownloadService::class.java).apply {
-                    action = DownloadService.ACTION_STOP
-                },
-            )
+            runCatching { stagingDir.deleteRecursively() }
+            if (activeDownloads.decrementAndGet() <= 0) {
+                activeDownloads.set(0)
+                runCatching {
+                    context.startService(
+                        Intent(context, DownloadService::class.java).apply {
+                            action = DownloadService.ACTION_STOP
+                        },
+                    )
+                }.onFailure { err ->
+                    android.util.Log.w("UdeckYtdlp", "Failed to stop DownloadService: ${err.message}")
+                }
+            }
         }
     }
 
-    fun cancel(processId: String): Boolean = YoutubeDL.getInstance().destroyProcessById(processId)
+    fun cancel(jobId: String): Boolean {
+        val normalized = jobId.trim()
+        if (normalized.isEmpty()) return false
+        val processId = if (normalized.startsWith("udeck_")) normalized else "udeck_$normalized"
+        val killed = runCatching {
+            YoutubeDL.getInstance().destroyProcessById(processId)
+        }.getOrDefault(false)
+        if (killed || processId == normalized) {
+            return killed
+        }
+        return runCatching {
+            YoutubeDL.getInstance().destroyProcessById(normalized)
+        }.getOrDefault(false)
+    }
 }

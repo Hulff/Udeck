@@ -176,6 +176,7 @@ impl CoreState {
         db.delete_expired_plans(chrono::Utc::now().timestamp()).map_err(|e| e.to_string())?;
         let storage: Arc<dyn Storage> = Arc::new(FsStorage);
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
+        jobs.recover_orphaned_jobs().map_err(|e| e.to_string())?;
         let scan_control = Arc::new(ScanControl::new());
 
         #[cfg(target_os = "linux")]
@@ -289,6 +290,7 @@ impl CoreState {
         db.delete_expired_plans(chrono::Utc::now().timestamp()).map_err(|e| e.to_string())?;
         let storage: Arc<dyn Storage> = Arc::new(AndroidSafStorage::new(app.clone()));
         let jobs = Arc::new(JobManager::new(Arc::clone(&db)));
+        jobs.recover_orphaned_jobs().map_err(|e| e.to_string())?;
         let scan_control = Arc::new(ScanControl::new());
         let capabilities = RuntimeCapabilities::android();
         let player: Arc<dyn Player> = Arc::new(AndroidMedia3Player::new(app.clone(), Arc::clone(&db)));
@@ -365,5 +367,26 @@ mod tests {
             Some(format!("quickjs:{}", bin_dir.join(qjs_name).to_string_lossy()))
         );
         assert_eq!(resolved.llama_server, Some(bin_dir.join(llama_name)));
+    }
+
+    #[test]
+    fn bootstrap_recovers_orphaned_jobs() {
+        let dir = std::env::temp_dir().join(format!("udeck_f13_state_{}", uuid::Uuid::new_v4()));
+        let data_dir = dir.join("data");
+        let music_dir = dir.join("music");
+        let cfg = AppConfig::new(data_dir.clone(), music_dir.clone());
+        cfg.ensure_dirs().unwrap();
+        let db = Arc::new(Database::open(&cfg.db_path()).unwrap());
+        let jobs = JobManager::new(Arc::clone(&db));
+        let j = jobs.create_job("Orphaned Track", "m4a", None).unwrap();
+        jobs.update_status(&j.job_id, "downloading", 35.0, None, None).unwrap();
+        drop(jobs);
+        drop(db);
+
+        let state = CoreState::bootstrap(data_dir, music_dir, None).expect("bootstrap");
+        let after = state.db.get_job(&j.job_id).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(after.status, "failed");
+        assert_eq!(after.progress_pct, 0.0);
     }
 }
