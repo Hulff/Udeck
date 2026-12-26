@@ -3112,6 +3112,19 @@ export function App({
         return;
       }
 
+      const timeoutOrPartialNotice = res.timed_out
+        ? "A busca no MusicBrainz expirou. Exibindo resultados parciais — tente novamente ou refine o nome."
+        : res.partial
+          ? "Resultados parciais do MusicBrainz (algumas consultas não concluíram). Tente novamente se necessário."
+          : undefined;
+
+      if (timeoutOrPartialNotice) {
+        notify.warning({
+          title: res.timed_out ? "Busca demorou mais que o esperado" : "Resultados parciais",
+          description: timeoutOrPartialNotice,
+        });
+      }
+
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -3123,14 +3136,16 @@ export function App({
         showOtherTypes: false,
         intentSlotsHint: slotOverrides,
         suggestedQuery: res.suggested_query ?? undefined,
+        ...(timeoutOrPartialNotice ? { errorMessage: timeoutOrPartialNotice } : {}),
         sources: appendChatSource(msg.sources, {
           id: "musicbrainz-album-search",
           provider: "musicbrainz",
           label: `Catálogo de álbuns para “${cleanAlbum}”`,
           detail:
-            totalMatches === 0
+            timeoutOrPartialNotice ??
+            (totalMatches === 0
               ? "Nenhum álbum encontrado"
-              : `${totalMatches} ${totalMatches === 1 ? "álbum" : "álbuns"}`,
+              : `${totalMatches} ${totalMatches === 1 ? "álbum" : "álbuns"}`),
         }),
         canReopen: primary.length > 0 || other.length > 0,
         summary: msg.collapsed

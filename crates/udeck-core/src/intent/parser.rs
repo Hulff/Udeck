@@ -145,6 +145,18 @@ fn split_artist_track(query: &str) -> (Option<String>, String) {
     (None, cleaned)
 }
 
+fn split_album_artist(query: &str) -> (Option<String>, String) {
+    let cleaned = strip_video_suffixes(query);
+    if let Some((left, right)) = cleaned.rsplit_once(" by ") {
+        let al = left.trim();
+        let a = right.trim();
+        if !al.is_empty() && !a.is_empty() {
+            return (Some(a.to_string()), al.to_string());
+        }
+    }
+    split_artist_track(&cleaned)
+}
+
 pub fn parse_intent(
     raw_text: &str,
     mode: Option<&str>,
@@ -243,7 +255,7 @@ pub fn parse_intent(
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let (artist, album_title) = split_artist_track(&clean_album);
+        let (artist, album_title) = split_album_artist(&clean_album);
         return IntentProposal {
             intent: IntentKind::DownloadAlbum,
             slots: IntentSlots {
@@ -316,6 +328,19 @@ mod tests {
         let p2 = parse_intent("que tem a musica do i wanna know", Some("album"), false);
         assert_eq!(p2.intent, IntentKind::DownloadAlbum);
         assert_eq!(p2.slots.track.as_deref(), Some("do i wanna know"));
+    }
+
+    #[test]
+    fn parses_album_with_by_separator_and_keeps_unsplit_album_query() {
+        let p_by = parse_intent("album AM by Arctic Monkeys", None, false);
+        assert_eq!(p_by.intent, IntentKind::DownloadAlbum);
+        assert_eq!(p_by.slots.album.as_deref(), Some("AM"));
+        assert_eq!(p_by.slots.artist.as_deref(), Some("Arctic Monkeys"));
+
+        let p_unsplit = parse_intent("album AM Arctic Monkeys", None, false);
+        assert_eq!(p_unsplit.intent, IntentKind::DownloadAlbum);
+        assert_eq!(p_unsplit.slots.album.as_deref(), Some("AM Arctic Monkeys"));
+        assert_eq!(p_unsplit.slots.artist, None);
     }
 
     #[test]

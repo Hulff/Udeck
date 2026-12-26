@@ -682,7 +682,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     async searchAlbums(
       album: string,
       artist?: string,
-      _refresh?: boolean,
+      refresh?: boolean,
       _includeOtherTypes?: boolean,
       limit?: number,
     ): Promise<AlbumSearchResponse> {
@@ -700,6 +700,7 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           album,
           artist: artist ?? null,
           limit: limit ?? 8,
+          ...(refresh ? { refresh: true } : {}),
         });
         if (detailed && !Array.isArray(detailed) && Array.isArray(detailed.candidates)) {
           items = detailed.candidates;
@@ -715,33 +716,10 @@ export function createTauriEngine(): PrototypePlaybackEngine {
           album,
           artist: artist ?? null,
           limit: limit ?? 8,
+          ...(refresh ? { refresh: true } : {}),
         });
       }
-      const candidates = items.map((a) => {
-        const rgId = String(a.release_group_id ?? a.id ?? "");
-        const firstReleaseDate = String(a.first_release_date ?? "");
-        const yearMatch = /^(\d{4})/.exec(firstReleaseDate);
-        const parsedYear =
-          typeof a.year === "number"
-            ? a.year
-            : yearMatch
-              ? Number.parseInt(yearMatch[1], 10)
-              : null;
-        return {
-          id: rgId,
-          release_group_id: rgId,
-          title: String(a.title ?? ""),
-          artist: String(a.artist ?? ""),
-          year: Number.isFinite(parsedYear) ? parsedYear : null,
-          first_release_date: firstReleaseDate || null,
-          primary_type: String(a.primary_type ?? "Album"),
-          secondary_types: Array.isArray(a.secondary_types)
-            ? a.secondary_types.map(String)
-            : [],
-          score: Number(a.score ?? 0),
-          cover_url: typeof a.cover_url === "string" ? a.cover_url : null,
-        };
-      });
+      const candidates = items.map(mapAlbumCandidate);
       const artists = Array.from(
         new Set(candidates.map((c) => c.artist.trim()).filter(Boolean)),
       );
