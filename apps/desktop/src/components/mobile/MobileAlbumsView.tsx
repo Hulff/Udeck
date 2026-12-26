@@ -712,10 +712,24 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
                   disabled={!analysisResult || missingPositions.length === 0 || !onDownloadMissingTracks}
                   onClick={() => {
                     if (!analysisResult || !onDownloadMissingTracks) return;
-                    const cand = mbSelectedCand;
+                    const rgId =
+                      analysisResult.release_group_id ||
+                      mbSelectedCand?.release_group_id ||
+                      mbSelectedCand?.id ||
+                      "";
+                    const enrichedCand: AlbumCandidate = {
+                      ...mbSelectedCand,
+                      id: rgId,
+                      title: analysisResult.title || mbSelectedCand?.title || activeAlbum.title,
+                      artist: analysisResult.artist || mbSelectedCand?.artist || activeAlbum.artist,
+                      year: mbSelectedCand?.year ?? null,
+                      score: mbSelectedCand?.score ?? 100,
+                      primary_type: mbSelectedCand?.primary_type || "Album",
+                      secondary_types: mbSelectedCand?.secondary_types ?? [],
+                    };
                     const relId = analysisResult.release_id || null;
                     closeAlbumSheet();
-                    onDownloadMissingTracks(cand, relId, missingPositions);
+                    onDownloadMissingTracks(enrichedCand, relId, missingPositions);
                   }}
                   className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-3 text-[12.5px] font-semibold text-on-accent disabled:opacity-45"
                 >

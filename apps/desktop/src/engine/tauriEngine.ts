@@ -250,7 +250,40 @@ function mapAlbumPlanResponse(raw: Record<string, unknown>): AlbumPlanResponse {
       alternatives,
     };
   });
-  return { ...raw, tracks } as unknown as AlbumPlanResponse;
+  const rawEditions = Array.isArray(raw.editions) ? (raw.editions as Array<Record<string, unknown>>) : undefined;
+  const editions = rawEditions?.map((e) => {
+    const dateStr = typeof e.date === "string" ? e.date : null;
+    const yearMatch = dateStr ? dateStr.match(/^(\d{4})/) : null;
+    const titleStr = String(e.title ?? e.edition_label ?? "Edição");
+    const isStandard = typeof e.is_standard === "boolean" ? e.is_standard : undefined;
+    const trackCount = typeof e.track_count === "number" ? e.track_count : undefined;
+    return {
+      ...e,
+      release_id: String(e.release_id ?? ""),
+      title: titleStr,
+      edition_label: String(
+        e.edition_label ??
+          (e.disambiguation ? `${titleStr} (${String(e.disambiguation)})` : titleStr),
+      ),
+      date: dateStr,
+      year: typeof e.year === "number" ? e.year : yearMatch ? Number(yearMatch[1]) : null,
+      country: typeof e.country === "string" ? e.country : null,
+      disambiguation: typeof e.disambiguation === "string" ? e.disambiguation : null,
+      ...(isStandard !== undefined ? { is_standard: isStandard } : {}),
+      ...(trackCount !== undefined ? { track_count: trackCount } : {}),
+    };
+  });
+  return {
+    ...raw,
+    tracks,
+    ...(editions ? { editions } : {}),
+    ...(typeof raw.fallback_edition_used === "boolean"
+      ? { fallback_edition_used: raw.fallback_edition_used }
+      : {}),
+    ...(raw.timings_ms && typeof raw.timings_ms === "object"
+      ? { timings_ms: raw.timings_ms }
+      : {}),
+  } as unknown as AlbumPlanResponse;
 }
 
 function mapModelStatus(raw: Record<string, unknown> | null | undefined): ModelStatus {

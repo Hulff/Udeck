@@ -51,6 +51,8 @@ import {
   stripCommandWords,
   type ActivityLogEntry,
   type AlbumCandidate,
+  type AlbumEdition,
+  type AlbumPlanResponse,
   type AppBatchOutcome,
   type AppChatMessage,
   type ArtistCandidate,
@@ -95,7 +97,7 @@ import {
   saveIntentExplanationLanguage,
 } from "./lib/intentSummary";
 import { ChatSidebarSection } from "./components/ChatSidebarSection";
-import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries } from "./components/DownloadQueuePanel";
+import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries, isActiveJobStatus } from "./components/DownloadQueuePanel";
 import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
@@ -105,7 +107,7 @@ import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { TagSuggestionInput } from "./components/TagSuggestionInput";
-import { Toaster } from "./components/Toaster";
+import { BatchProgressToast, Toaster } from "./components/Toaster";
 import { TrackTagEditorDrawer } from "./components/TrackTagEditorDrawer";
 import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
@@ -1443,10 +1445,40 @@ export function App({
         if (!existing && !hasValidTitle) {
           return current;
         }
-        const merged: DownloadJob =
-          existing && !hasValidTitle ? { ...job, query: existing.query } : job;
+        const merged: DownloadJob = existing
+          ? {
+              ...job,
+              query: hasValidTitle ? job.query : existing.query,
+              batchId: job.batchId ?? existing.batchId,
+              album_batch_id: job.album_batch_id ?? existing.album_batch_id,
+              album_title: job.album_title ?? existing.album_title,
+              chatId: job.chatId ?? existing.chatId,
+            }
+          : job;
         const rest = current.filter((item) => item.job_id !== job.job_id);
-        return [merged, ...rest].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a)).slice(0, 40);
+        const sorted = [merged, ...rest].sort(
+          (a, b) => downloadCreatedAt(b) - downloadCreatedAt(a),
+        );
+        const activeBatchIds = new Set<string>();
+        for (const item of sorted) {
+          const bid = getJobBatchId(item);
+          if (bid && isActiveJobStatus(item.status)) {
+            activeBatchIds.add(bid);
+          }
+        }
+        const pinnedActive: DownloadJob[] = [];
+        const nonPinned: DownloadJob[] = [];
+        for (const item of sorted) {
+          const bid = getJobBatchId(item);
+          if (bid && activeBatchIds.has(bid)) {
+            pinnedActive.push(item);
+          } else {
+            nonPinned.push(item);
+          }
+        }
+        return [...pinnedActive, ...nonPinned.slice(0, 40)].sort(
+          (a, b) => downloadCreatedAt(b) - downloadCreatedAt(a),
+        );
       });
       if (job.status === "done") {
         setLibraryRefreshSignal((n) => n + 1);
@@ -1467,7 +1499,7 @@ export function App({
           }
           void engine.listActivity().then(setActivity).catch(() => undefined);
         }
-        if (pageRef.current !== "chat") {
+        if (pageRef.current !== "chat" && pageRef.current !== "library") {
           void refreshActivePage(pageRef.current, true);
         }
         if (job.cover_warning && !warnedCoverJobIdsRef.current.has(job.job_id)) {
@@ -1616,7 +1648,12 @@ export function App({
     return fallback;
   }
 
-  function reportFailure(action: string, error: unknown, onRetry?: () => void) {
+  function reportFailure(
+    action: string,
+    error: unknown,
+    onRetry?: () => void,
+    extraContext?: Record<string, unknown>,
+  ) {
     if (isAbortError(error)) return;
     const rawDetail = error instanceof Error ? error.message : String(error || "Tente de novo.");
     const firstLine = rawDetail.split("\n")[0]?.trim() || "Tente de novo.";
@@ -1639,6 +1676,7 @@ export function App({
     const errorLog = formatErrorLog(action, error, {
       page: pageRef.current,
       engineMode,
+      ...(extraContext ?? {}),
     });
     notify.error({
       id: `err:${action}`,
@@ -2441,7 +2479,7 @@ export function App({
   }
 
   async function openAlbumPlan(
-    candidate: AlbumCandidate,
+    candidate: AlbumCandidate & { release_group_id?: string },
     opts?: {
       messageId?: string;
       requestId?: string;
@@ -2456,54 +2494,89 @@ export function App({
       signal?: AbortSignal;
     },
   ) {
+    const releaseGroupId = (candidate.id || candidate.release_group_id || "").trim();
+    const effectiveTitle = (opts?.albumOverride ?? candidate.title ?? "").trim();
+    const effectiveArtist = (opts?.artistOverride ?? candidate.artist ?? "").trim();
+    const normalizedCandidate: AlbumCandidate = {
+      ...candidate,
+      id: releaseGroupId,
+      title: effectiveTitle || candidate.title,
+      artist: effectiveArtist || candidate.artist,
+    };
+    const failureContext: Record<string, unknown> = {
+      album: effectiveTitle || undefined,
+      artist: effectiveArtist || undefined,
+      release_group_id: releaseGroupId || undefined,
+      release_id: opts?.releaseId || undefined,
+    };
+
     const ownsTiming = opts?.messageId && opts.requestId
       ? beginActionTiming(opts.messageId, opts.requestId)
       : false;
     setBusy(true);
     try {
-      const [tracksRes, planRes] = await Promise.all([
-        (() => {
-          const startedAt = performance.now();
-          return engine.getAlbumTracks(candidate.id, opts?.releaseId, false, opts?.signal).then((result) => {
-            if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
-              recordActionStep(opts.messageId, opts.requestId, {
-                key: "catalog",
-                label: "Consultei as edições e faixas",
-                detail: `${result.editions.length} ${result.editions.length === 1 ? "edição" : "edições"}`,
-                durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-              });
-            }
-            return result;
-          });
-        })(),
-        (() => {
-          const startedAt = performance.now();
-          return engine.planAlbum({
-            release_group_id: candidate.id,
-            release_id: opts?.releaseId,
-            title: opts?.albumOverride ?? candidate.title,
-            artist: opts?.artistOverride ?? candidate.artist,
-            year: candidate.year ?? null,
-            include: opts?.include,
-            exclude: opts?.exclude,
-            range: opts?.range,
-            audio_format: preferredFormat,
-          } as Parameters<typeof engine.planAlbum>[0]).then((result) => {
-            if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
-              recordActionStep(opts.messageId, opts.requestId, {
-                key: "plan",
-                label: "Montei um plano",
-                detail: `${result.total_count} ${result.total_count === 1 ? "faixa" : "faixas"}`,
-                durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-              });
-            }
-            return result;
-          });
-        })(),
-      ]);
+      if (!releaseGroupId && !opts?.releaseId) {
+        throw new Error("Álbum sem identificador do MusicBrainz para planejar.");
+      }
+      const tracksPromise = (() => {
+        const startedAt = performance.now();
+        return engine.getAlbumTracks(releaseGroupId, opts?.releaseId, false, opts?.signal).then((result) => {
+          if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
+            recordActionStep(opts.messageId, opts.requestId, {
+              key: "catalog",
+              label: "Consultei as edições e faixas",
+              detail: `${result.editions.length} ${result.editions.length === 1 ? "edição" : "edições"}`,
+              durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            });
+          }
+          return result;
+        });
+      })();
+      const planPromise = (() => {
+        const startedAt = performance.now();
+        return engine.planAlbum({
+          release_group_id: releaseGroupId,
+          release_id: opts?.releaseId,
+          title: effectiveTitle,
+          artist: effectiveArtist,
+          year: candidate.year ?? null,
+          include: opts?.include,
+          exclude: opts?.exclude,
+          range: opts?.range,
+          audio_format: preferredFormat,
+        } as Parameters<typeof engine.planAlbum>[0]).then((result) => {
+          if (opts?.messageId && opts.requestId && !isStaleTurn(opts.requestId, opts.signal)) {
+            recordActionStep(opts.messageId, opts.requestId, {
+              key: "plan",
+              label: "Montei um plano",
+              detail: `${result.total_count} ${result.total_count === 1 ? "faixa" : "faixas"}`,
+              durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            });
+          }
+          return result;
+        });
+      })();
+
+      const [tracksSettled, planSettled] = await Promise.allSettled([tracksPromise, planPromise]);
       if (opts?.requestId ? isStaleTurn(opts.requestId, opts.signal) : Boolean(opts?.signal?.aborted)) {
         return;
       }
+      if (planSettled.status === "rejected") {
+        throw planSettled.reason;
+      }
+      const planRes = planSettled.value;
+      const planEditions = (planRes as AlbumPlanResponse & { editions?: AlbumEdition[] }).editions ?? [];
+      const tracksEditions = tracksSettled.status === "fulfilled" ? tracksSettled.value.editions : [];
+      const editions = tracksEditions.length > 0 ? tracksEditions : planEditions;
+      const includeSet = opts?.include && opts.include.length > 0 ? new Set(opts.include) : null;
+      const selectedPositions = planRes.tracks
+        .filter((t) => {
+          if (t.in_library) return false;
+          if (includeSet) return includeSet.has(t.position);
+          return t.selected !== false;
+        })
+        .map((t) => t.position);
+
       if (opts?.messageId && opts?.requestId) {
         updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
           ...msg,
@@ -2530,10 +2603,10 @@ export function App({
         messageId: opts?.messageId,
         requestId: opts?.requestId,
         plan: planRes,
-        editions: tracksRes.editions,
+        editions,
         inferredSlots: opts?.inferredSlots ?? [],
         proposalSource: opts?.proposalSource,
-        selectedPositions: planRes.tracks.filter((t) => !t.in_library && t.selected !== false).map((t) => t.position),
+        selectedPositions,
         manualPositions: {},
       });
     } catch (error) {
@@ -2543,15 +2616,21 @@ export function App({
       ) {
         return;
       }
-      if (opts?.messageId && opts.requestId) {
+      const messageText = error instanceof Error ? error.message : "Não foi possível carregar o álbum.";
+      if (opts?.messageId && opts?.requestId) {
         updateAppMessage(opts.messageId, opts.requestId, (msg) => ({
           ...msg,
           loading: false,
           status: "failed",
-          errorMessage: error instanceof Error ? error.message : "Não foi possível carregar o álbum.",
+          errorMessage: messageText,
         }));
       }
-      reportFailure("Não foi possível carregar o álbum", error, () => void openAlbumPlan(candidate, opts));
+      reportFailure(
+        "Não foi possível carregar o álbum",
+        error,
+        () => void openAlbumPlan(normalizedCandidate, opts),
+        failureContext,
+      );
     } finally {
       setBusy(false);
       if (ownsTiming && opts?.messageId && opts.requestId) finishActionTiming(opts.messageId, opts.requestId);
@@ -5991,10 +6070,60 @@ export function App({
                       onTracksLoaded={mergeTracksIntoCache}
                       onPlayTracks={playbackEngine ? libraryPlayTracksFn : undefined}
                       onDownloadMissingTracks={(candidate, releaseId, missingPositions) => {
+                        const rawCand = candidate as AlbumCandidate & { release_group_id?: string };
+                        const rgId = (rawCand.id || rawCand.release_group_id || "").trim();
+                        const normalizedCand: AlbumCandidate = {
+                          ...rawCand,
+                          id: rgId,
+                        };
+                        const userMsgId = makeId("user");
+                        const appMsgId = makeId("app");
+                        const reqId = makeId("req");
+                        const albumLabel = normalizedCand.title || "álbum";
+                        const artistSuffix = normalizedCand.artist ? ` — ${normalizedCand.artist}` : "";
+                        activeTurnRequestIdRef.current = reqId;
+                        shouldPersistChatRef.current = true;
+                        const nowIso = new Date().toISOString();
+                        setMessages((prev) => [
+                          ...prev.map((m) => (m.role === "app" ? { ...m, collapsed: true } : m)),
+                          {
+                            id: userMsgId,
+                            role: "user",
+                            text: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+                            mode: "album",
+                            timestamp: nowIso,
+                          },
+                          {
+                            id: appMsgId,
+                            role: "app",
+                            requestId: reqId,
+                            userMessageId: userMsgId,
+                            command: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+                            text: "",
+                            rawQuery: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+                            normalizedQuery: albumLabel,
+                            mode: "album",
+                            status: "pending",
+                            collapsed: false,
+                            intentSlotsHint: {
+                              album: albumLabel,
+                              artist: normalizedCand.artist || undefined,
+                            },
+                            loading: true,
+                            planKind: "album",
+                            planTitle: albumLabel,
+                            summary: `Planejando ${missingPositions.length} ${missingPositions.length === 1 ? "faixa faltante" : "faixas faltantes"} de “${albumLabel}”`,
+                            timestamp: nowIso,
+                          },
+                        ]);
                         void navigate("chat");
-                        void openAlbumPlan(candidate, {
+                        void openAlbumPlan(normalizedCand, {
+                          messageId: appMsgId,
+                          requestId: reqId,
                           releaseId: releaseId ?? undefined,
                           include: missingPositions,
+                          albumOverride: normalizedCand.title,
+                          artistOverride: normalizedCand.artist,
                         });
                       }}
                       onEnqueueTracks={playbackEngine ? libraryEnqueueTracksFn : undefined}
@@ -7441,6 +7570,19 @@ export function App({
         />
       )}
 
+      <BatchProgressToast
+        jobs={downloadJobs}
+        isMobile={isMobileViewport}
+        hidden={page === "downloads" || downloadsDrawerOpen || Boolean(albumPlan)}
+        onOpenDownloads={() => {
+          if (isMobileViewport) {
+            void navigate("downloads");
+          } else if (hasDownloads) {
+            setDownloadsDrawerOpen(true);
+          }
+        }}
+      />
+
       <ScanProgressCard isMobile={isMobileViewport} />
 
       {isMobileViewport && (
@@ -7556,7 +7698,7 @@ export function App({
         </div>
       )}
 
-      <Toaster hidden={isMobileViewport} />
+      <Toaster hidden={page === "notifications"} />
 
       {plan &&
         (typeof document !== "undefined" && document.body
@@ -7844,6 +7986,8 @@ export function App({
                 releaseId,
                 inferredSlots: albumPlan.inferredSlots,
                 proposalSource: albumPlan.proposalSource,
+                albumOverride: albumPlan.plan.title,
+                artistOverride: albumPlan.plan.artist,
               },
             );
           }}

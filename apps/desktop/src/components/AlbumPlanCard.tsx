@@ -63,6 +63,28 @@ function formatPtBrDate(dateStr?: string | null, precision?: string): string {
 
 type PlanTrack = AlbumPlanResponse["tracks"][number];
 
+type RichEdition = AlbumEdition & {
+  is_standard?: boolean;
+  track_count?: number;
+};
+
+function formatEditionOptionLabel(ed: RichEdition, index: number, hasExplicitStandard: boolean): string {
+  const isStandard = hasExplicitStandard ? Boolean(ed.is_standard) : index === 0;
+  const baseLabel = (ed.edition_label || ed.title || "Edição").trim();
+  const parts: string[] = [];
+  if (isStandard && !/padr[aã]o|standard/i.test(baseLabel)) {
+    parts.push("Padrão");
+  }
+  if (typeof ed.track_count === "number" && ed.track_count > 0) {
+    parts.push(`${ed.track_count} ${ed.track_count === 1 ? "faixa" : "faixas"}`);
+  }
+  const datePart = ed.date ? formatPtBrDate(ed.date) : ed.year ? String(ed.year) : "";
+  if (datePart) parts.push(datePart);
+  if (ed.country) parts.push(ed.country);
+  if (ed.disambiguation) parts.push(ed.disambiguation);
+  return parts.length > 0 ? `${baseLabel} · ${parts.join(" · ")}` : baseLabel;
+}
+
 function sourceStatus(track: PlanTrack, overridden: boolean): { label: string; tone: "ok" | "warn" | "bad" } {
   if (overridden) return { label: "Fonte escolhida", tone: "ok" };
   if (track.match_status === "error") return { label: "Falha na busca", tone: "bad" };
@@ -147,6 +169,8 @@ export function AlbumPlanCard({
     return plan.year ? String(plan.year) : "";
   })();
   const currentEdition = editions.find((ed) => ed.release_id === plan.release_id);
+  const richEditions = editions as RichEdition[];
+  const hasExplicitStandard = richEditions.some((ed) => ed.is_standard === true);
 
   function renderRow(tr: PlanTrack) {
     const checked = selectedSet.has(tr.position);
@@ -311,6 +335,34 @@ export function AlbumPlanCard({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
+          {richEditions.length > 1 && (
+            <div className="mx-3 mt-2.5 flex flex-col gap-1 rounded-[12px] border border-border bg-surface px-3 py-2">
+              <label
+                htmlFor="album-plan-edition-select"
+                className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-text-muted"
+              >
+                <span>Edição do álbum</span>
+                {(plan as AlbumPlanResponse & { fallback_edition_used?: boolean }).fallback_edition_used && (
+                  <Badge variant="warning">Edição alternativa</Badge>
+                )}
+              </label>
+              <select
+                id="album-plan-edition-select"
+                aria-label="Edição do álbum"
+                className="glass-control min-h-[40px] w-full min-w-0"
+                value={plan.release_id ?? ""}
+                disabled={busy}
+                onChange={(e) => onChangeEdition(e.target.value)}
+              >
+                {richEditions.map((ed, idx) => (
+                  <option key={ed.release_id} value={ed.release_id}>
+                    {formatEditionOptionLabel(ed, idx, hasExplicitStandard)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="meta-strip">
             <button
               type="button"
@@ -410,28 +462,6 @@ export function AlbumPlanCard({
                           />
                         </div>
                       )}
-                    </div>
-                  )}
-
-                  {editions.length > 1 && (
-                    <div className="meta-field min-w-0">
-                      <label htmlFor="album-plan-edition-select">
-                        <span>Edição (MusicBrainz)</span>
-                      </label>
-                      <select
-                        id="album-plan-edition-select"
-                        aria-label="Edição do álbum"
-                        className="glass-control min-w-0"
-                        value={plan.release_id ?? ""}
-                        disabled={busy}
-                        onChange={(e) => onChangeEdition(e.target.value)}
-                      >
-                        {editions.map((ed) => (
-                          <option key={ed.release_id} value={ed.release_id}>
-                            {ed.edition_label}{ed.date ? ` (${formatPtBrDate(ed.date)})` : ed.year ? ` (${ed.year})` : ""}{ed.country ? ` · ${ed.country}` : ""}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   )}
                 </div>

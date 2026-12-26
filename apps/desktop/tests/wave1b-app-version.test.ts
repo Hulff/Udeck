@@ -1,0 +1,37 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { formatErrorLog } from "../src/lib/notify";
+
+describe("wave1b: derive appVersion from tauri.conf.json", () => {
+  const originalVersion = (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__;
+
+  afterEach(() => {
+    if (originalVersion === undefined) {
+      delete (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__;
+    } else {
+      (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__ = originalVersion;
+    }
+  });
+
+  it("uses __UDECK_APP_VERSION__ when defined instead of hardcoded 3.0.0", () => {
+    (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__ = "4.3.6";
+    const log = formatErrorLog("plan_album", new Error("Falhou"));
+    expect(log).toContain("appVersion: 4.3.6");
+    expect(log).not.toContain("appVersion: 3.0.0");
+  });
+
+  it("falls back safely to dev when __UDECK_APP_VERSION__ is undefined in tests", () => {
+    delete (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__;
+    const log = formatErrorLog("plan_album", new Error("Falhou"));
+    expect(log).not.toContain("appVersion: 3.0.0");
+    expect(log).toContain("appVersion: dev");
+  });
+
+  it("injects __UDECK_APP_VERSION__ from src-tauri/tauri.conf.json in vite.config.ts", () => {
+    const viteConfigPath = path.resolve(import.meta.dirname, "../vite.config.ts");
+    const source = fs.readFileSync(viteConfigPath, "utf-8");
+    expect(source).toContain("tauri.conf.json");
+    expect(source).toContain("__UDECK_APP_VERSION__");
+  });
+});

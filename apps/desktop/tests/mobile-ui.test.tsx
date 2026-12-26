@@ -545,7 +545,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     mockMobileMatchMedia();
     const { container } = render(<App />);
 
-    const bellBtn = await screen.findByRole("button", { name: /notifica/i });
+    const bellBtn = await screen.findByRole("button", { name: /^Notificações/i });
     fireEvent.click(bellBtn);
 
     await waitFor(() => {
@@ -674,7 +674,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
       description: "NoClassDefFoundError: ko",
       errorLog: log,
     });
-    fireEvent.click(await screen.findByRole("button", { name: /notifica/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Notificações/i }));
 
     const logMatches = await screen.findAllByText("Ver log técnico");
     expect(logMatches.length).toBeGreaterThan(0);

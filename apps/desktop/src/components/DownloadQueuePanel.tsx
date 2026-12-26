@@ -23,6 +23,10 @@ const ACTIVE_STATUSES = new Set([
   "indexing",
 ]);
 
+export function isActiveJobStatus(status: string): boolean {
+  return ACTIVE_STATUSES.has(status);
+}
+
 export function countActiveJobs(jobs: DownloadJob[]): number {
   return jobs.filter((job) => ACTIVE_STATUSES.has(job.status)).length;
 }
