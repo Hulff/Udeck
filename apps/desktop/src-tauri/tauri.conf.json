@@ -28,6 +28,16 @@
   "bundle": {
     "active": true,
     "targets": ["appimage", "deb", "nsis"],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libopus0",
+          "libasound2 | libasound2t64",
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1"
+        ]
+      }
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

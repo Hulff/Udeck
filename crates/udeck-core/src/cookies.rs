@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -184,14 +185,37 @@ pub fn save_cookies_file(path: &Path, content: &str) -> Result<YtdlpCookiesStatu
     }
 
     let tmp_path = path.with_extension("txt.tmp");
-    fs::write(&tmp_path, content.as_bytes())
-        .map_err(|e| format!("Falha ao gravar arquivo temporário de cookies: {e}"))?;
+    let _ = fs::remove_file(&tmp_path);
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("Falha ao criar arquivo temporário de cookies: {e}"))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
+
+    if let Err(e) = file.write_all(content.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Falha ao gravar arquivo temporário de cookies: {e}"));
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Falha ao sincronizar arquivo temporário de cookies: {e}"));
+    }
+    drop(file);
 
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
@@ -310,5 +334,19 @@ mod tests {
     fn serialize_cookie_pairs_rejects_empty_or_non_youtube_pairs() {
         assert!(serialize_cookie_pairs_to_netscape(&[(".youtube.com", "   ")], 1_700_000_000).is_err());
         assert!(serialize_cookie_pairs_to_netscape(&[("example.com", "SID=123")], 1_700_000_000).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_cookies_file_creates_with_0600_mode_atomically() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yt-dlp/cookies.txt");
+
+        save_cookies_file(&path, SAMPLE_NETSCAPE_COOKIES).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "cookies file must have mode 0600, got {:o}", mode);
+        assert!(!path.with_extension("txt.tmp").exists());
     }
 }

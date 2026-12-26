@@ -22,8 +22,21 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn apply_linux_webkit_wayland_nvidia_fallback() {
+    let wayland_active = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let has_nvidia = std::path::Path::new("/proc/driver/nvidia/version").exists();
+    let already_set = std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some();
+    if wayland_active && has_nvidia && !already_set {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    apply_linux_webkit_wayland_nvidia_fallback();
+
     std::panic::set_hook(Box::new(|info| {
         let log_path = std::env::temp_dir().join("udeck-crash.log");
         let _ = std::fs::write(&log_path, format!("Udeck panic: {info}\n"));
@@ -226,5 +239,12 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")
-        .run(|_app_handle, _event| {});
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                #[cfg(not(target_os = "android"))]
+                if let Some(core_state) = app_handle.try_state::<state::CoreState>() {
+                    core_state.desktop_llm.stop_server();
+                }
+            }
+        });
 }

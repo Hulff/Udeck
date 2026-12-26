@@ -1,0 +1,59 @@
+# Maintainer: Udeck Contributors <https://github.com/udeck-app/udeck>
+# Reference PKGBUILD for Arch Linux / Arch-based distributions.
+
+pkgname=udeck
+pkgver=4.3.6
+pkgrel=1
+pkgdesc='Udeck standalone native music downloader and player'
+arch=('x86_64')
+url='https://github.com/udeck-app/udeck'
+license=('GPL-3.0-or-later')
+depends=(
+  'alsa-lib'
+  'gtk3'
+  'libayatana-appindicator'
+  'opus'
+  'webkit2gtk-4.1'
+)
+makedepends=(
+  'cargo'
+  'nodejs'
+  'pnpm'
+  'rust'
+)
+optdepends=(
+  'ffmpeg: audio conversion and metadata embedding'
+  'yt-dlp: YouTube audio downloading'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  pnpm install --frozen-lockfile
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  pnpm --filter udeck-desktop tauri build --no-bundle
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  install -Dm755 "target/release/udeck-desktop" "${pkgdir}/usr/bin/udeck"
+  install -Dm644 "apps/desktop/src-tauri/icons/128x128.png" \
+    "${pkgdir}/usr/share/icons/hicolor/128x128/apps/udeck.png"
+  install -Dm644 "apps/desktop/src-tauri/icons/icon.png" \
+    "${pkgdir}/usr/share/icons/hicolor/512x512/apps/udeck.png"
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/udeck.desktop" <<'EOF'
+[Desktop Entry]
+Name=Udeck
+Comment=Standalone native music downloader and player
+Exec=udeck
+Icon=udeck
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Music;Player;
+EOF
+}
