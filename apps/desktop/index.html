@@ -1,1 +1,135 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/><meta name="theme-color" content="#0F1214"/><link rel="icon" type="image/svg+xml" href="/favicon.svg"/><title>Udeck</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0F1214" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Udeck</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #0f1214;
+        color: #e8ecef;
+      }
+
+      #udeck-boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background:
+          radial-gradient(60% 45% at 50% 44%, rgba(47, 224, 161, 0.14), rgba(20, 184, 166, 0.04) 48%, transparent 74%),
+          #0f1214;
+        color: #e8ecef;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        opacity: 1;
+        transform: scale(1);
+        transition: opacity 280ms ease, transform 280ms ease;
+      }
+
+      #udeck-boot-splash.is-hidden {
+        opacity: 0;
+        transform: scale(1.015);
+        pointer-events: none;
+      }
+
+      #udeck-boot-splash .boot-logo {
+        width: 64px;
+        height: 64px;
+        overflow: visible;
+      }
+
+      #udeck-boot-splash .boot-bar {
+        transform-box: fill-box;
+        transform-origin: center bottom;
+        animation: udeck-boot-wave 860ms ease-in-out infinite alternate;
+      }
+
+      #udeck-boot-splash .boot-b1 { animation-duration: 980ms; }
+      #udeck-boot-splash .boot-b2 { animation-duration: 780ms; animation-delay: 120ms; }
+      #udeck-boot-splash .boot-b3 { animation-duration: 880ms; animation-delay: 240ms; }
+      #udeck-boot-splash .boot-b4 { animation-duration: 740ms; animation-delay: 160ms; }
+      #udeck-boot-splash .boot-b5 { animation-duration: 950ms; animation-delay: 80ms; }
+
+      #udeck-boot-splash .boot-wordmark {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1;
+      }
+
+      #udeck-boot-splash .boot-track {
+        position: relative;
+        width: 120px;
+        height: 3px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+
+      #udeck-boot-splash .boot-track::after {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 44%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #14b8a6, #3dd6b0, #52f5bc);
+        animation: udeck-boot-shimmer 1.15s ease-in-out infinite;
+      }
+
+      #udeck-boot-splash .boot-label {
+        font-size: 12px;
+        letter-spacing: 0.02em;
+        color: #9aa4ad;
+      }
+
+      @keyframes udeck-boot-wave {
+        from { transform: scaleY(0.76); }
+        to { transform: scaleY(1.12); }
+      }
+
+      @keyframes udeck-boot-shimmer {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(260%); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #udeck-boot-splash,
+        #udeck-boot-splash .boot-bar,
+        #udeck-boot-splash .boot-track::after {
+          animation: none;
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="udeck-boot-splash" role="status" aria-live="polite" aria-label="Carregando Udeck">
+      <svg class="boot-logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="udeckBootWaveGrad" x1="8%" y1="0%" x2="92%" y2="100%">
+            <stop offset="0%" stop-color="#52f5bc" />
+            <stop offset="55%" stop-color="#2fe0a1" />
+            <stop offset="100%" stop-color="#14b8a6" />
+          </linearGradient>
+        </defs>
+        <rect class="boot-bar boot-b1" x="5" y="9" width="8" height="36" rx="4" fill="url(#udeckBootWaveGrad)" />
+        <rect class="boot-bar boot-b2" x="16.5" y="22" width="8" height="30" rx="4" fill="url(#udeckBootWaveGrad)" opacity="0.92" />
+        <rect class="boot-bar boot-b3" x="28" y="30" width="8" height="25" rx="4" fill="url(#udeckBootWaveGrad)" opacity="0.84" />
+        <rect class="boot-bar boot-b4" x="39.5" y="18" width="8" height="34" rx="4" fill="url(#udeckBootWaveGrad)" opacity="0.92" />
+        <rect class="boot-bar boot-b5" x="51" y="9" width="8" height="36" rx="4" fill="url(#udeckBootWaveGrad)" />
+      </svg>
+      <span class="boot-wordmark">Udeck</span>
+      <span class="boot-track" aria-hidden="true"></span>
+      <span class="boot-label">Carregando…</span>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

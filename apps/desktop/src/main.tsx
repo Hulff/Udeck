@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { ShieldCheck, X } from "lucide-react";
 import { App, PageHeading } from "./App";
 import { Toaster } from "./components/Toaster";
+import { dismissBootSplash } from "./lib/bootSplash";
 import { initDebugDiagnostics } from "./lib/debugDiag";
 import { copyTextToClipboard, formatErrorLog, installGlobalErrorCapture, notify } from "./lib/notify";
 import { createTauriEngine } from "./engine/tauriEngine";
@@ -136,6 +137,7 @@ class AppErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
+    dismissBootSplash();
     const errorLog = formatErrorLog("AppErrorBoundary", error, {
       componentStack: info.componentStack,
     });
@@ -188,6 +190,11 @@ initDebugDiagnostics();
 
 function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = false) {
   const engineOverride = useTauriEngine ? createTauriEngine() : undefined;
+  if (isDevToastsRoute) {
+    dismissBootSplash();
+  } else {
+    window.setTimeout(dismissBootSplash, 1500);
+  }
   createRoot(rootElement).render(
     <React.StrictMode>
       <AppErrorBoundary>
@@ -198,6 +205,7 @@ function renderApp(apiConnection?: TauriApiConnection | null, useTauriEngine = f
             apiConnection={apiConnection}
             engineOverride={engineOverride}
             initialEngineMode={useTauriEngine ? "api" : "demo"}
+            onBootReady={dismissBootSplash}
           />
         )}
       </AppErrorBoundary>

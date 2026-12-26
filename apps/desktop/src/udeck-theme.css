@@ -617,6 +617,67 @@
   }
 }
 
+.udeck-boot-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 32px 20px;
+  color: var(--color-text);
+  background:
+    radial-gradient(60% 45% at 50% 44%, rgba(47, 224, 161, 0.14), rgba(20, 184, 166, 0.04) 48%, transparent 74%),
+    var(--color-bg);
+}
+
+.udeck-boot-screen--fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.udeck-boot-wordmark {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.udeck-boot-bar {
+  position: relative;
+  width: 120px;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 8%);
+  overflow: hidden;
+}
+
+.udeck-boot-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 44%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #14b8a6, var(--color-accent), #52f5bc);
+  animation: udeck-shimmer 1.15s ease-in-out infinite;
+}
+
+.udeck-boot-label {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: var(--color-text-muted);
+}
+
+@keyframes udeck-shimmer {
+  0% {
+    transform: translateX(-110%);
+  }
+
+  100% {
+    transform: translateX(260%);
+  }
+}
+
 @media (max-width: 760px) {
   .sidebar {
     visibility: visible;
@@ -688,6 +749,7 @@
 @media (prefers-reduced-motion: reduce) {
 
   .udeck-wave-playing .uwave-bar,
+  .udeck-boot-bar::after,
   .sidebar,
   .main-area,
   .sidebar-collapse-btn,
