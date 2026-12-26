@@ -4,10 +4,10 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-const tauriConfPath = fileURLToPath(new URL("./src-tauri/tauri.conf.json", import.meta.url));
-const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf-8")) as { version?: string };
-const appVersion = typeof tauriConf.version === "string" && tauriConf.version.trim()
-  ? tauriConf.version.trim()
+const pkgJsonPath = fileURLToPath(new URL("./package.json", import.meta.url));
+const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8")) as { version?: string };
+const appVersion = typeof pkgJson.version === "string" && pkgJson.version.trim()
+  ? pkgJson.version.trim()
   : "dev";
 
 export default defineConfig({

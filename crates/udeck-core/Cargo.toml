@@ -1,6 +1,6 @@
 [package]
 name = "udeck-core"
-version = "4.3.6"
+version.workspace = true
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Pure Rust core for Udeck standalone apps (Linux, Windows, Android)"

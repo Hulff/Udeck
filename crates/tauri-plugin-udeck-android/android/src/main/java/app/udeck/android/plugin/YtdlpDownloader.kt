@@ -335,7 +335,10 @@ class YtdlpDownloader(private val context: Context) {
             instanceFollowRedirects = true
             connectTimeout = 15_000
             readTimeout = 20_000
-            setRequestProperty("User-Agent", "Udeck/3.0")
+            val appVersion = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            setRequestProperty("User-Agent", if (appVersion != null) "Udeck/$appVersion" else "Udeck")
         }
         try {
             val code = conn.responseCode

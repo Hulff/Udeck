@@ -40,7 +40,10 @@ impl AppConfig {
             chat_max_messages: 200,
             chat_retention_days: 30,
             musicbrainz_cache_ttl_sec: 7 * 24 * 60 * 60,
-            musicbrainz_user_agent: "Udeck/3.0 (https://github.com/udeck-app/udeck)".to_string(),
+            musicbrainz_user_agent: format!(
+                "Udeck/{} (https://github.com/udeck-app/udeck)",
+                env!("CARGO_PKG_VERSION")
+            ),
             llm_intent_enabled: false,
             llm_intent_timeout_sec: 8.0,
             llm_intent_max_tokens: 220,
