@@ -53,7 +53,7 @@ pub fn map_library_path_to_mpd_uri(
     }
 
     let rel_segs: Vec<&str> = rel_norm.split('/').filter(|s| !s.is_empty()).collect();
-    if rel_segs.iter().any(|s| *s == "..") {
+    if rel_segs.contains(&"..") {
         return Err(CoreError::Validation(
             "Caminho relativo não pode conter segmentos '..'.".into(),
         ));

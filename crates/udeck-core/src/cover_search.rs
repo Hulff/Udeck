@@ -381,6 +381,7 @@ fn map_deezer_record_type(rt: Option<&str>, artist_name: &str) -> (Option<String
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn parse_deezer_album_detail_json(raw: &str) -> Option<(Option<String>, Option<i64>, Option<String>, bool)> {
     let parsed: DeezerAlbum = serde_json::from_str(raw).ok()?;
     let artist = parsed.artist.map(|a| a.name).filter(|s| !s.trim().is_empty());

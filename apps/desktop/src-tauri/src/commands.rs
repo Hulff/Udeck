@@ -559,6 +559,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 None,
             );
 
+            #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
             let mut track_error: Option<ScanErrorEntry> = None;
             #[cfg(target_os = "android")]
             let extracted = {
@@ -638,6 +639,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                 }
             };
             #[cfg(not(target_os = "android"))]
+            #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
             let extracted: Option<()> = None;
 
             if let Some(err_entry) = track_error {
@@ -1270,7 +1272,7 @@ async fn execute_download_job(
                             created_at: chrono::Utc::now().timestamp(),
                         };
                         let final_id = if let Some(ref replace_id) = job.replace_track_id {
-                            let trash_dir = Path::new(&active_music_dir(&state)).join(".trash");
+                            let trash_dir = Path::new(&active_music_dir(state)).join(".trash");
                             match udeck_core::trash::replace_track_safely(
                                 &state.db,
                                 state.storage.as_ref(),
@@ -1342,7 +1344,7 @@ async fn execute_download_job(
                         created_at: chrono::Utc::now().timestamp(),
                     };
                     let final_id = if let Some(ref replace_id) = job.replace_track_id {
-                        let trash_dir = Path::new(&active_music_dir(&state)).join(".trash");
+                        let trash_dir = Path::new(&active_music_dir(state)).join(".trash");
                         match udeck_core::trash::replace_track_safely(
                             &state.db,
                             state.storage.as_ref(),
@@ -3554,6 +3556,7 @@ fn validate_local_cover_path(
     Ok(canonical)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn apply_album_cover(
     state: State<'_, CoreState>,

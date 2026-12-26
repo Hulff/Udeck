@@ -900,9 +900,9 @@ mod tests {
         let expected_udeck_sha256 =
             "f3d91165be6cf89722e16bf16bffe69d1ee80db75bfcd4bd7a357f6467b7496a";
         let actual_match = verify_file_sha256(&path, expected_udeck_sha256);
-        assert_eq!(actual_match.unwrap(), true);
+        assert!(actual_match.unwrap());
         let mismatch = verify_file_sha256(&path, &"0".repeat(64));
-        assert_eq!(mismatch.unwrap(), false);
+        assert!(!mismatch.unwrap());
     }
 
     #[test]

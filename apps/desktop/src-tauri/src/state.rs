@@ -63,6 +63,7 @@ impl ScanControl {
         self.skip_notify.notify_waiters();
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn take_skip(&self) -> bool {
         self.skip_current.swap(false, Ordering::SeqCst)
     }
@@ -148,6 +149,7 @@ pub struct CoreState {
     #[cfg(not(target_os = "android"))]
     pub native_player: Arc<DesktopAudioPlayer>,
     #[cfg(not(target_os = "android"))]
+    #[allow(dead_code)]
     pub switchable_player: Arc<SwitchablePlayer>,
     #[cfg(target_os = "linux")]
     pub mpris_coordinator: Arc<MprisCoordinator>,

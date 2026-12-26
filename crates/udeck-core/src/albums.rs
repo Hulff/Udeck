@@ -1018,7 +1018,7 @@ impl MusicBrainzClient {
     }
 
     fn rank_album_candidates(
-        candidates: &mut Vec<AlbumCandidate>,
+        candidates: &mut [AlbumCandidate],
         album_query: &str,
         artist_query: Option<&str>,
     ) {
@@ -2168,7 +2168,7 @@ pub fn build_recording_suggestion_from_json(
     }
 
     let local_title = normalize_text(&strip_video_suffixes(&track.title));
-    let local_ms = (track.duration_sec > 0).then_some((track.duration_sec * 1000) as i64);
+    let local_ms = (track.duration_sec > 0).then_some(track.duration_sec * 1000);
     let mut catalog_durations_ms: Vec<i64> = Vec::new();
     let mut best: Option<(f64, f64, Option<i64>, &Value)> = None;
     let mut duration_mismatch_found = false;

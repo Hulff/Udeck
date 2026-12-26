@@ -161,9 +161,9 @@ pub fn clean_title_noise(text: &str, strip_live: bool) -> String {
     let current = bracket_re().replace_all(text, |caps: &regex::Captures<'_>| {
         let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
         let inner = normalize_text(full);
-        if ALL_NOISE_PHRASES.iter().any(|n| inner.contains(n)) {
-            " ".to_string()
-        } else if strip_live && LIVE_KEYWORDS.iter().any(|lv| inner.contains(lv)) {
+        if ALL_NOISE_PHRASES.iter().any(|n| inner.contains(n))
+            || (strip_live && LIVE_KEYWORDS.iter().any(|lv| inner.contains(lv)))
+        {
             " ".to_string()
         } else {
             full.to_string()

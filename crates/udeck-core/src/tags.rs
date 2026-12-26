@@ -38,6 +38,7 @@ impl Drop for TempFileGuard {
 /// 2. Apply `tag.save_to_path` to the temporary copy.
 /// 3. `sync_all()` (`fsync`) the temporary file.
 /// 4. Atomically `rename` the temporary file over `path` (and best-effort sync parent directory on Unix).
+///
 /// If any step fails, the temporary file is removed and `path` remains untouched.
 pub(crate) fn save_tag_atomically(path: &Path, tag: &Tag, error_context: &str) -> CoreResult<()> {
     let parent = match path.parent() {

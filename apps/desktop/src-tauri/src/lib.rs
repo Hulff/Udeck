@@ -120,6 +120,15 @@ pub fn run() {
 
             app.manage(core_state);
 
+            {
+                let app_handle_purge = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(st) = app_handle_purge.try_state::<state::CoreState>() {
+                        let _ = commands::purge_expired_trash_if_needed(&st).await;
+                    }
+                });
+            }
+
             if let Ok(app_data_dir) = app.path().app_data_dir() {
                 let covers_dir = app_data_dir.join("covers");
                 std::thread::spawn(move || {
@@ -210,6 +219,10 @@ pub fn run() {
             commands::download_delete_job,
             commands::activity_clear,
             commands::chat_get_state,
+            commands::chat_state_get,
+            commands::chat_state_save,
+            commands::batch_cancel,
+            commands::batch_retry_failed,
             commands::chat_save_active_thread,
             commands::chat_archive_active_thread,
             commands::chat_clear_active_thread,
