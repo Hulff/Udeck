@@ -1256,11 +1256,14 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async saveMpdSettings(_patch: MpdSettingsPatch): Promise<MpdSettings> {
-      return this.getMpdSettings();
+      throw new Error("MPD externo não está disponível neste build.");
     },
 
     async testMpdConnection() {
-      return { ok: true, message: "OK" };
+      return {
+        ok: false,
+        message: "MPD externo não está disponível neste build.",
+      };
     },
 
     getBatteryOptimizationStatus() {

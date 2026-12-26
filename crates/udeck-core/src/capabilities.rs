@@ -29,7 +29,7 @@ impl RuntimeCapabilities {
     pub fn desktop_linux() -> Self {
         Self {
             llm: true,
-            external_mpd: true,
+            external_mpd: false,
             mpris_override: true,
             ytdlp_update: true,
             folder_picker: FolderPickerMode::Native,
@@ -66,7 +66,7 @@ mod tests {
         let caps = RuntimeCapabilities::desktop_linux();
         let json = serde_json::to_value(&caps).expect("serialize capabilities");
         assert_eq!(json["llm"], true);
-        assert_eq!(json["externalMpd"], true);
+        assert_eq!(json["externalMpd"], false);
         assert_eq!(json["mprisOverride"], true);
         assert_eq!(json["ytdlpUpdate"], true);
         assert_eq!(json["folderPicker"], "native");
