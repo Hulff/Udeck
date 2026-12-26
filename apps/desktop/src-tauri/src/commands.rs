@@ -2788,7 +2788,6 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
             .get(&pos)
             .map(|s| s.as_str())
             .or_else(|| track["chosen"]["candidate_id"].as_str());
-        let Some(candidate_id) = candidate_id else { continue; };
         let job_id = format!("{plan_id}-{pos}");
         if let Some(existing) = state.db.get_job(&job_id).map_err(|e| e.to_string())? {
             jobs.push(existing);
@@ -2798,18 +2797,59 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
         let raw_title = track["title"].as_str().unwrap_or_default();
         let title = udeck_core::tags::strip_duplicated_artist_prefix(raw_title, &track_artist);
         let query = format!("{track_artist} - {title}");
-        let mut job = state.jobs.create_job_with_id(job_id.clone(), &query, format_name, input.chat_id.as_deref()).map_err(|e| e.to_string())?;
-        job.album_batch_id = Some(batch_id.clone());
-        job.album_title = Some(album_title.clone());
-        job.album_artist = Some(artist.clone());
-        job.track_number = Some(pos as i64);
-        job.year = album_year.map(|y| y as i64);
-        job.musicbrainz_release_group_id = payload["release_group_id"].as_str().map(str::to_string);
-        job.musicbrainz_release_id = payload["release_id"].as_str().map(str::to_string);
-        job.musicbrainz_recording_id = track["recording_id"].as_str().map(str::to_string);
-        job.musicbrainz_duration_ms = track["duration_ms"].as_i64();
-        job.musicbrainz_duration_match = Some(embed_cover && track["chosen"]["duration_sec"].as_i64().zip(track["duration_ms"].as_i64().map(|ms| ms / 1000)).is_some_and(|(a,b)| (a-b).abs() <= 15));
-        state.db.save_job(&job).map_err(|e| e.to_string())?;
+        let (status, error_message) = if candidate_id.is_some() {
+            ("queued".to_string(), None)
+        } else {
+            (
+                "failed".to_string(),
+                Some("Fonte de áudio não encontrada para esta faixa".to_string()),
+            )
+        };
+        let job_record = DownloadJobRecord {
+            job_id: job_id.clone(),
+            query: query.clone(),
+            source_url: String::new(),
+            format: format_name.to_string(),
+            status,
+            progress_pct: 0.0,
+            output_path: String::new(),
+            error_message,
+            created_at: chrono::Utc::now().timestamp(),
+            album_batch_id: Some(batch_id.clone()),
+            album_title: Some(album_title.clone()),
+            album_artist: Some(artist.clone()),
+            track_number: Some(pos as i64),
+            disc_number: Some(1),
+            year: album_year.map(|y| y as i64),
+            needs_review_candidates_json: None,
+            review_reason: None,
+            review_message: None,
+            existing_track_id: None,
+            track_id: None,
+            replace_track_id: None,
+            chat_id: input.chat_id.clone(),
+            attempt: 1,
+            musicbrainz_release_group_id: payload["release_group_id"].as_str().map(str::to_string),
+            musicbrainz_release_id: payload["release_id"].as_str().map(str::to_string),
+            musicbrainz_recording_id: track["recording_id"].as_str().map(str::to_string),
+            musicbrainz_duration_ms: track["duration_ms"].as_i64(),
+            musicbrainz_duration_sec: track["duration_ms"].as_i64().map(|ms| ms / 1000),
+            musicbrainz_duration_match: Some(
+                embed_cover
+                    && track["chosen"]["duration_sec"]
+                        .as_i64()
+                        .zip(track["duration_ms"].as_i64().map(|ms| ms / 1000))
+                        .is_some_and(|(a, b)| (a - b).abs() <= 15),
+            ),
+        };
+        let job = state
+            .jobs
+            .create_job_record(job_record)
+            .map_err(|e| e.to_string())?;
+        let Some(candidate_id) = candidate_id else {
+            jobs.push(job);
+            continue;
+        };
         jobs.push(job);
         pending_downloads.push((job_id, query, candidate_id.to_string(), title, track_artist, pos));
     }
@@ -2881,6 +2921,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                 match result {
                     Ok(progress) => {
                         if let Some(out_path) = progress.output_path.as_deref() {
+                            let _ = jobs_mgr.update_status(&job_id, "downloading", 70.0, Some(out_path), None);
                             let tag_patch = AudioTagPatch {
                                 title: Some(title.clone()),
                                 artist: Some(track_artist.clone()),

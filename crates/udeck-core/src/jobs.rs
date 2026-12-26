@@ -14,8 +14,20 @@ pub struct JobManager {
 
 impl JobManager {
     pub fn new(db: Arc<Database>) -> Self {
-        let (events_tx, _) = broadcast::channel(128);
+        let (events_tx, _) = broadcast::channel(256);
         Self { db, events_tx }
+    }
+
+    pub fn create_job_record(&self, job: DownloadJobRecord) -> CoreResult<DownloadJobRecord> {
+        self.db.save_job(&job)?;
+        let _ = self.events_tx.send(job.clone());
+        Ok(job)
+    }
+
+    pub fn save_and_emit(&self, job: &DownloadJobRecord) -> CoreResult<()> {
+        self.db.save_job(job)?;
+        let _ = self.events_tx.send(job.clone());
+        Ok(())
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DownloadJobRecord> {
@@ -138,5 +150,79 @@ mod tests {
         let retried = mgr.retry_job(&job.job_id).expect("retry");
         assert_eq!(retried.attempt, 2);
         assert_eq!(retried.status, "queued");
+    }
+
+    #[test]
+    fn preserves_full_13_track_album_batch_and_emits_metadata_and_progress_events() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let mgr = JobManager::new(db.clone());
+        let mut rx = mgr.subscribe();
+        let batch_id = "album-plan13";
+
+        for pos in 1..=13 {
+            let job_id = format!("plan13-{pos}");
+            let mut job = DownloadJobRecord {
+                job_id: job_id.clone(),
+                query: format!("Artist - Track {pos}"),
+                source_url: String::new(),
+                format: "m4a".to_string(),
+                status: "queued".to_string(),
+                progress_pct: 0.0,
+                output_path: String::new(),
+                error_message: None,
+                created_at: Utc::now().timestamp(),
+                album_batch_id: Some(batch_id.to_string()),
+                album_title: Some("Full Album".to_string()),
+                album_artist: Some("Artist".to_string()),
+                track_number: Some(pos),
+                disc_number: Some(1),
+                year: Some(2013),
+                needs_review_candidates_json: None,
+                review_reason: None,
+                review_message: None,
+                existing_track_id: None,
+                track_id: None,
+                replace_track_id: None,
+                chat_id: None,
+                attempt: 1,
+                musicbrainz_release_group_id: Some("rg-1".to_string()),
+                musicbrainz_release_id: Some("rel-1".to_string()),
+                musicbrainz_recording_id: Some(format!("rec-{pos}")),
+                musicbrainz_duration_ms: Some(200_000),
+                musicbrainz_duration_sec: Some(200),
+                musicbrainz_duration_match: Some(true),
+            };
+            if pos > 5 {
+                // Simulate missing candidate_id tracks still retained in batch
+                job.status = "failed".to_string();
+                job.error_message = Some("Fonte de áudio não encontrada para esta faixa".to_string());
+            }
+            mgr.create_job_record(job).expect("create_job_record");
+        }
+
+        let listed = db.list_jobs().expect("list_jobs");
+        assert_eq!(listed.len(), 13, "all 13 batch jobs must be preserved in list_jobs");
+        assert_eq!(
+            listed.iter().filter(|j| j.album_batch_id.as_deref() == Some(batch_id)).count(),
+            13
+        );
+
+        let mut emitted_with_batch = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.album_batch_id.as_deref() == Some(batch_id) {
+                emitted_with_batch += 1;
+            }
+        }
+        assert_eq!(emitted_with_batch, 13, "every job must emit an event carrying album_batch_id");
+
+        // Progress transitions
+        mgr.update_status("plan13-1", "downloading", 10.0, None, None).unwrap();
+        mgr.update_status("plan13-1", "downloading", 70.0, Some("/tmp/t1.m4a"), None).unwrap();
+        let done = mgr.update_status("plan13-1", "done", 100.0, Some("/tmp/t1.m4a"), None).unwrap();
+        assert_eq!(done.progress_pct, 100.0);
+        let pcts: Vec<f64> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|e| e.progress_pct)
+            .collect();
+        assert_eq!(pcts, vec![10.0, 70.0, 100.0]);
     }
 }
