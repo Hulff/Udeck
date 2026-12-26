@@ -1467,7 +1467,7 @@ export function App({
           }
           void engine.listActivity().then(setActivity).catch(() => undefined);
         }
-        if (pageRef.current !== "chat") {
+        if (pageRef.current !== "chat" && pageRef.current !== "library") {
           void refreshActivePage(pageRef.current, true);
         }
         if (job.cover_warning && !warnedCoverJobIdsRef.current.has(job.job_id)) {
