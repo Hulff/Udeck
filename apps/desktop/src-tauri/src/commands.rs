@@ -1415,7 +1415,7 @@ pub async fn download_start(
     };
     let mut job = state
         .jobs
-        .create_job_with_source(&query, &candidate_id, fmt_str, chat_id.as_deref())
+        .create_job_with_source(&query, fmt_str, chat_id.as_deref(), Some(&candidate_id))
         .map_err(|e| e.to_string())?;
     if let Some(replace_id) = replace_track_id.filter(|s| !s.trim().is_empty()) {
         job.replace_track_id = Some(replace_id);
@@ -1719,7 +1719,7 @@ pub async fn intent_parse(
     );
     if use_llm {
         #[cfg(not(target_os = "android"))]
-        if let Ok(Some(raw)) = state.llm.try_parse_intent(&text, active_plan).await {
+        if let Ok(Some(raw)) = state.desktop_llm.try_parse_intent(&text, active_plan).await {
             if let Ok(proposal) = serde_json::from_value::<IntentProposal>(raw) {
                 return Ok(proposal);
             }
