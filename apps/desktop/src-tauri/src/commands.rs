@@ -1415,7 +1415,7 @@ pub async fn download_start(
     };
     let mut job = state
         .jobs
-        .create_job(&query, fmt_str, chat_id.as_deref())
+        .create_job_with_source(&query, &candidate_id, fmt_str, chat_id.as_deref())
         .map_err(|e| e.to_string())?;
     if let Some(replace_id) = replace_track_id.filter(|s| !s.trim().is_empty()) {
         job.replace_track_id = Some(replace_id);
@@ -1425,7 +1425,11 @@ pub async fn download_start(
 }
 
 #[tauri::command]
-pub fn download_cancel(state: State<'_, CoreState>, job_id: String) -> Result<DownloadJobRecord, String> {
+pub async fn download_cancel(
+    state: State<'_, CoreState>,
+    job_id: String,
+) -> Result<DownloadJobRecord, String> {
+    let _ = state.downloader.cancel(&job_id).await;
     state.jobs.cancel_job(&job_id).map_err(|e| e.to_string())
 }
 
@@ -1472,12 +1476,27 @@ pub async fn system_ytdlp_version(app: tauri::AppHandle) -> Result<String, Strin
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = app;
-        if let Ok(output) = tokio::process::Command::new("yt-dlp")
-            .arg("--version")
-            .output()
-            .await
+        use tauri::Manager;
+        let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+        let platform_dir = if cfg!(windows) { "win-x64" } else { "linux-x64" };
+        let bundled_ytdlp = app.path().resource_dir().ok().and_then(|d| {
+            [
+                d.join("resources").join("bin").join(platform_dir).join(exe_name),
+                d.join("resources").join("bin").join(exe_name),
+                d.join("bin").join(platform_dir).join(exe_name),
+                d.join("bin").join(exe_name),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        });
+        let bin = bundled_ytdlp.unwrap_or_else(|| std::path::PathBuf::from(exe_name));
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.arg("--version");
+        #[cfg(windows)]
         {
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(output) = cmd.output().await {
             if output.status.success() {
                 let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 if !ver.is_empty() {
@@ -1638,12 +1657,17 @@ pub async fn system_ytdlp_cookies_connect(
     {
         use tauri::Manager;
         let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-        let bundled_ytdlp = app
-            .path()
-            .resource_dir()
-            .ok()
-            .map(|d| d.join("bin").join(exe_name))
-            .filter(|p| p.is_file());
+        let platform_dir = if cfg!(windows) { "win-x64" } else { "linux-x64" };
+        let bundled_ytdlp = app.path().resource_dir().ok().and_then(|d| {
+            [
+                d.join("resources").join("bin").join(platform_dir).join(exe_name),
+                d.join("resources").join("bin").join(exe_name),
+                d.join("bin").join(platform_dir).join(exe_name),
+                d.join("bin").join(exe_name),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        });
         let downloader = udeck_core::adapters::desktop_ytdlp::DesktopYtdlpDownloader::new(
             state.config.ytdlp_dir(),
             bundled_ytdlp,
@@ -1682,12 +1706,28 @@ pub async fn system_ytdlp_cookies_connect(
 }
 
 #[tauri::command]
-pub fn intent_parse(
+pub async fn intent_parse(
+    state: State<'_, CoreState>,
     text: String,
     mode: Option<String>,
     has_active_plan: Option<bool>,
-) -> IntentProposal {
-    parse_intent(&text, mode.as_deref(), has_active_plan.unwrap_or(false))
+) -> Result<IntentProposal, String> {
+    let active_plan = has_active_plan.unwrap_or(false);
+    let use_llm = !matches!(
+        mode.as_deref().map(|m| m.trim().to_ascii_lowercase()).as_deref(),
+        Some("quick" | "rules")
+    );
+    if use_llm {
+        #[cfg(not(target_os = "android"))]
+        if let Ok(Some(raw)) = state.llm.try_parse_intent(&text, active_plan).await {
+            if let Ok(proposal) = serde_json::from_value::<IntentProposal>(raw) {
+                return Ok(proposal);
+            }
+        }
+        #[cfg(target_os = "android")]
+        let _ = &state;
+    }
+    Ok(parse_intent(&text, mode.as_deref(), active_plan))
 }
 
 #[tauri::command]

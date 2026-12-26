@@ -235,6 +235,14 @@ impl Downloader for AndroidYtdlpDownloader {
             .map_err(|e| CoreError::Download(e.to_string()))
     }
 
+    async fn cancel(&self, job_id: &str) -> CoreResult<bool> {
+        self.app
+            .udeck_android()
+            .ytdlp_cancel(job_id.to_string())
+            .await
+            .map_err(CoreError::Download)
+    }
+
     async fn update_runtime(&self) -> CoreResult<String> {
         let res = self
             .app
@@ -439,6 +447,11 @@ impl Player for AndroidMedia3Player {
     }
 
     async fn notify_library_updated(&self) -> CoreResult<()> {
+        let _ = self
+            .app
+            .udeck_android()
+            .media3_refresh_metadata("[]".to_string())
+            .await;
         Ok(())
     }
 }

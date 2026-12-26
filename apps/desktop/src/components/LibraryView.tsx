@@ -1769,6 +1769,7 @@ export function LibraryViewImpl({
             onEnqueueTracks={onEnqueueTracks}
             onOpenActions={handleOpenTrackActions}
             onEditTracks={(ts) => setEditingTracks(ts)}
+            onTracksUpdated={onTracksLoaded}
             onRefreshLibrary={() => void reload()}
             onDownloadMissingTracks={onDownloadMissingTracks}
           />

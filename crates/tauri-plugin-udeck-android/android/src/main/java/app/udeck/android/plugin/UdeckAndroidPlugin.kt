@@ -298,6 +298,16 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun ytdlpCancel(invoke: Invoke) {
+        thread {
+            runCatching {
+                val jobId = invoke.getArgs().getString("jobId") ?: ""
+                JSObject().put("cancelled", downloader.cancel(jobId))
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
     fun ytdlpPreview(invoke: Invoke) {
         thread {
             runCatching {
@@ -669,6 +679,14 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
             )
         }
         return JSObject().put("items", arr)
+    }
+
+    @Command
+    fun media3RefreshMetadata(invoke: Invoke) {
+        runCatching {
+            val tracksJson = invoke.getArgs().getString("tracksJson") ?: "[]"
+            stateToJson(player.refreshMetadata(tracksJson))
+        }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
     }
 
     @Command

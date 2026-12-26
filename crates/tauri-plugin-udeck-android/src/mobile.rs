@@ -130,6 +130,15 @@ impl<R: Runtime> UdeckAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn ytdlp_cancel(&self, job_id: String) -> Result<bool, String> {
+        let res: serde_json::Value = self
+            .0
+            .run_mobile_plugin_async("ytdlpCancel", serde_json::json!({ "jobId": job_id }))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(res.get("cancelled").and_then(|v| v.as_bool()).unwrap_or(false))
+    }
+
     pub async fn ytdlp_preview(&self, req: YtdlpPreviewRequest) -> Result<YtdlpPreviewResponse, String> {
         self.0
             .run_mobile_plugin_async("ytdlpPreview", req)
@@ -289,6 +298,16 @@ impl<R: Runtime> UdeckAndroid<R> {
     ) -> Result<Media3QueueResponse, String> {
         self.0
             .run_mobile_plugin_async("media3RemoveQueueItem", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn media3_refresh_metadata(&self, tracks_json: String) -> Result<Media3StateResponse, String> {
+        self.0
+            .run_mobile_plugin_async(
+                "media3RefreshMetadata",
+                serde_json::json!({ "tracksJson": tracks_json }),
+            )
             .await
             .map_err(|e| e.to_string())
     }
