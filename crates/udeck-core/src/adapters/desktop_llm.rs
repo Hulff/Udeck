@@ -328,7 +328,7 @@ impl DesktopLlamaEngine {
         self.detailed_status()
     }
 
-    fn is_server_running(&self) -> bool {
+    pub fn is_server_running(&self) -> bool {
         let Ok(mut guard) = self.state.lock() else {
             return false;
         };
@@ -342,6 +342,22 @@ impl DesktopLlamaEngine {
             }
         }
         false
+    }
+
+    /// Calls the local llama-server to parse an intent only when the user explicitly
+    /// enabled the LLM and the server process is currently running.
+    /// Returns `Ok(None)` otherwise so callers (`intent_parse`) fall back cleanly to rules.
+    pub async fn try_parse_intent(
+        &self,
+        text: &str,
+        has_active_plan: bool,
+    ) -> CoreResult<Option<Value>> {
+        if !self.is_enabled() || !self.is_server_running() {
+            return Ok(None);
+        }
+        self.parse_album_intent(text, has_active_plan)
+            .await
+            .map(Some)
     }
 
     pub fn detailed_status(&self) -> Value {

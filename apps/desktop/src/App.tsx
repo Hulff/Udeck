@@ -5326,10 +5326,10 @@ export function App({
             onOpenSettings={() => void navigate("settings")}
             action={mobileHeaderAction}
             playing={clock.isPlaying}
-            engineMode={page === "chat" ? activeIntentMode : undefined}
+            engineMode={page === "chat" && capabilities.llm ? activeIntentMode : undefined}
             engineBusy={llmBusy}
             onToggleEngine={
-              page === "chat"
+              page === "chat" && capabilities.llm
                 ? () => void handleIntentModeChange(activeIntentMode === "quick" ? "hybrid" : "quick")
                 : undefined
             }
@@ -5768,13 +5768,15 @@ export function App({
                           )}
                         </div>
                         <div className="composer-footer">
-                          <IntentModeSegmentedControl
-                            activeMode={activeIntentMode}
-                            disabled={llmBusy}
-                            groupTestId="intent-mode-toggle"
-                            buttonTestIdPrefix="intent-mode"
-                            onSelect={(mode) => void handleIntentModeChange(mode)}
-                          />
+                          {capabilities.llm && (
+                            <IntentModeSegmentedControl
+                              activeMode={activeIntentMode}
+                              disabled={llmBusy}
+                              groupTestId="intent-mode-toggle"
+                              buttonTestIdPrefix="intent-mode"
+                              onSelect={(mode) => void handleIntentModeChange(mode)}
+                            />
+                          )}
                           <span className="mock-hint">
                             {engineMode === "demo"
                               ? "modo demonstração"
@@ -6559,19 +6561,21 @@ export function App({
                       title="Configurações"
                       description="Preferências do cliente desktop."
                     />
-                    <div className="settings-card">
-                      <div>
-                        <strong>Modo de conversa</strong>
-                        <span>{activeIntentMeta.settingsSubtitle}</span>
+                    {capabilities.llm && (
+                      <div className="settings-card">
+                        <div>
+                          <strong>Modo de conversa</strong>
+                          <span>{activeIntentMeta.settingsSubtitle}</span>
+                        </div>
+                        <IntentModeSegmentedControl
+                          activeMode={activeIntentMode}
+                          disabled={llmBusy}
+                          groupTestId="settings-intent-mode-toggle"
+                          buttonTestIdPrefix="settings-intent-mode"
+                          onSelect={(mode) => void handleIntentModeChange(mode)}
+                        />
                       </div>
-                      <IntentModeSegmentedControl
-                        activeMode={activeIntentMode}
-                        disabled={llmBusy}
-                        groupTestId="settings-intent-mode-toggle"
-                        buttonTestIdPrefix="settings-intent-mode"
-                        onSelect={(mode) => void handleIntentModeChange(mode)}
-                      />
-                    </div>
+                    )}
                     <div className="settings-card">
                       <div>
                         <strong>Idioma das explicações</strong>
