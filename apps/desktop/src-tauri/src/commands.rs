@@ -3374,6 +3374,32 @@ pub async fn search_cover_candidates(
     Ok(candidates)
 }
 
+fn validate_local_cover_path(
+    raw_path: &str,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Local cover path cannot be empty".into());
+    }
+    let canonical = std::fs::canonicalize(trimmed)
+        .map_err(|e| format!("Invalid local cover path: {e}"))?;
+    if !canonical.is_file() {
+        return Err("Local cover path must point to a regular file".into());
+    }
+    let allowed = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canonical.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !allowed {
+        return Err(
+            "Local cover path is outside allowed directories (music, cache, or temp)".into(),
+        );
+    }
+    Ok(canonical)
+}
+
 #[tauri::command]
 pub async fn apply_album_cover(
     state: State<'_, CoreState>,
@@ -3401,7 +3427,18 @@ pub async fn apply_album_cover(
             .map_err(|e| e.to_string())?
             .0
     } else if let Some(path) = local_path.filter(|s| !s.trim().is_empty()) {
-        std::fs::read(&path).map_err(|e| format!("Failed to read local cover file: {e}"))?
+        let mut allowed_roots = Vec::new();
+        let music_dir = active_music_dir(&state);
+        if !music_dir.starts_with("content://") {
+            allowed_roots.push(std::path::PathBuf::from(music_dir));
+        }
+        if let Some(app_dir) = state.config.db_path().parent() {
+            allowed_roots.push(app_dir.join("covers"));
+            allowed_roots.push(app_dir.join("tmp"));
+        }
+        allowed_roots.push(std::env::temp_dir());
+        let safe_path = validate_local_cover_path(&path, &allowed_roots)?;
+        std::fs::read(&safe_path).map_err(|e| format!("Failed to read local cover file: {e}"))?
     } else {
         return Err("Either sourceUrl, localPath, or localBytesBase64 is required".into());
     };
@@ -4155,5 +4192,44 @@ mod tests {
         assert_eq!(missing, 1);
         assert_eq!(db.get_track("saf-1").unwrap().unwrap().status, "present");
         assert_eq!(db.get_track("saf-2").unwrap().unwrap().status, "missing");
+    }
+
+    #[test]
+    fn f20_validate_local_cover_path_rejects_outside_roots_and_symlinks() {
+        let base = std::env::temp_dir().join(format!("udeck_f20_test_{}", uuid::Uuid::new_v4()));
+        let allowed_root = base.join("covers");
+        std::fs::create_dir_all(&allowed_root).expect("create allowed root");
+        let valid_file = allowed_root.join("cover.jpg");
+        std::fs::write(&valid_file, b"fake-jpeg").expect("write valid file");
+
+        let roots = vec![allowed_root.clone()];
+
+        // Valid path inside allowed root passes
+        let ok = validate_local_cover_path(valid_file.to_str().unwrap(), &roots);
+        assert!(ok.is_ok(), "file inside allowed root should pass");
+
+        // /etc/passwd outside allowed root MUST be rejected
+        let etc_passwd = validate_local_cover_path("/etc/passwd", &roots);
+        assert!(etc_passwd.is_err(), "/etc/passwd must be rejected");
+
+        // Traversal escaping allowed root MUST be rejected
+        let traversal = format!("{}/../../etc/passwd", allowed_root.display());
+        assert!(
+            validate_local_cover_path(&traversal, &roots).is_err(),
+            "path traversal outside allowed root must be rejected"
+        );
+
+        // Symlink inside allowed root pointing to /etc/passwd MUST be rejected
+        #[cfg(unix)]
+        {
+            let link = allowed_root.join("evil.jpg");
+            std::os::unix::fs::symlink("/etc/passwd", &link).expect("symlink");
+            assert!(
+                validate_local_cover_path(link.to_str().unwrap(), &roots).is_err(),
+                "symlink escaping allowed root must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
