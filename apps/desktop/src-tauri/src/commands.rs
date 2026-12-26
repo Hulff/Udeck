@@ -1784,7 +1784,7 @@ pub async fn trash_execute(
     let trash_dir = if music_dir.starts_with("content://") {
         std::path::PathBuf::from(format!("{music_dir}/.trash"))
     } else {
-        state.config.trash_dir()
+        std::path::PathBuf::from(&music_dir).join(".trash")
     };
     let entry = move_tracks_to_trash(
         &state.db,

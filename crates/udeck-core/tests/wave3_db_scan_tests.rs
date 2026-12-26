@@ -151,3 +151,75 @@ fn f27_compute_duplicate_track_ids_matches_db_duplicate_track_ids() {
     let all = db.list_tracks("", true).unwrap();
     assert_eq!(compute_duplicate_track_ids(&all), db.duplicate_track_ids().unwrap());
 }
+
+#[tokio::test]
+async fn f30_replace_track_safely_records_activity_log_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let music_dir = dir.path().join("Music");
+    let trash_dir = music_dir.join(".trash");
+    fs::create_dir_all(&music_dir).expect("create music_dir");
+
+    let old_file = music_dir.join("old.m4a");
+    let new_file = music_dir.join("new.m4a");
+    fs::write(&old_file, b"old-bytes").unwrap();
+    fs::write(&new_file, b"new-bytes").unwrap();
+
+    let db = Database::open_in_memory().expect("db");
+    let mk = |id: &str, p: &std::path::Path| udeck_core::db::TrackRecord {
+        id: id.into(),
+        path: p.to_string_lossy().into_owned(),
+        title: "Song".into(),
+        artist: "Artist".into(),
+        album: "Alb".into(),
+        album_artist: "Artist".into(),
+        track_number: None,
+        disc_number: None,
+        year: None,
+        genre: String::new(),
+        labels: vec![],
+        duration_sec: 120,
+        bitrate_kbps: 256,
+        codec: "m4a".into(),
+        file_size_bytes: 9,
+        has_cover: false,
+        fingerprint: None,
+        is_live: false,
+        status: "present".into(),
+        created_at: 1000,
+    };
+    db.upsert_track(&mk("t-old", &old_file)).unwrap();
+
+    udeck_core::trash::replace_track_safely(
+        &db,
+        &udeck_core::adapters::FsStorage,
+        "t-old",
+        mk("t-new", &new_file),
+        &trash_dir,
+    )
+    .await
+    .expect("replace ok");
+
+    let acts = db.list_activity(10).expect("list_activity");
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts[0].action, "replace_track");
+    assert!(acts[0].targets_json.contains("t-old"));
+    assert!(acts[0].before_state_json.contains("old.m4a"));
+    assert!(acts[0].before_state_json.contains("new.m4a"));
+}
+
+#[test]
+fn f30_move_staged_file_to_dir_moves_downloaded_file_cleanly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let staging = dir.path().join("staging");
+    let music_dir = dir.path().join("music");
+    fs::create_dir_all(&staging).unwrap();
+    let staged_file = staging.join("track.m4a");
+    fs::write(&staged_file, b"audio-data").unwrap();
+
+    let dest = udeck_core::adapters::desktop_ytdlp::move_staged_file_to_dir(&staged_file, &music_dir)
+        .expect("move ok");
+    assert_eq!(dest, music_dir.join("track.m4a"));
+    assert!(dest.is_file());
+    assert!(!staged_file.exists());
+    assert_eq!(fs::read(&dest).unwrap(), b"audio-data");
+}
