@@ -1371,7 +1371,18 @@ impl MusicBrainzClient {
             "anniversary",
             "limited",
             "japanese",
+            "japan",
             "collector",
+            "exclusive",
+            "tour",
+            "target",
+            "walmart",
+            "itunes",
+            "spotify",
+            "b-side",
+            "reissue",
+            "clean",
+            "promo",
         ]
         .iter()
         .any(|m| hay.contains(m));
@@ -1390,8 +1401,6 @@ impl MusicBrainzClient {
         if !date.is_empty() {
             score += 5;
         }
-        let tc = tracks.len() as i32;
-        score += if is_standard { tc.min(30) } else { tc.min(10) };
 
         let info = AlbumEditionInfo {
             release_id,
@@ -1560,10 +1569,37 @@ impl MusicBrainzClient {
             })
             .collect();
 
+        // Compute modal track count among official standard editions (ties break to the smaller
+        // count so bonus-track editions do not displace the canonical standard release).
+        let mut counts: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        for (info, _, _) in &parsed {
+            if info.status.eq_ignore_ascii_case("official") && info.is_standard {
+                *counts.entry(info.track_count).or_insert(0) += 1;
+            }
+        }
+        let modal_track_count = counts
+            .into_iter()
+            .max_by(|(tc_a, freq_a), (tc_b, freq_b)| {
+                freq_a.cmp(freq_b).then_with(|| tc_b.cmp(tc_a))
+            })
+            .map(|(tc, _)| tc);
+
+        if let Some(modal_tc) = modal_track_count {
+            for (info, _, _) in &mut parsed {
+                if info.track_count == modal_tc && info.is_standard {
+                    info.score += 25;
+                } else if info.track_count > modal_tc && info.track_count <= modal_tc + 6 {
+                    info.score -= 15;
+                }
+            }
+        }
+
         parsed.sort_by(|a, b| {
             b.0.score
                 .cmp(&a.0.score)
-                .then_with(|| b.0.track_count.cmp(&a.0.track_count))
+                .then_with(|| b.0.is_standard.cmp(&a.0.is_standard))
+                .then_with(|| a.0.date.cmp(&b.0.date))
+                .then_with(|| a.0.track_count.cmp(&b.0.track_count))
                 .then_with(|| a.0.release_id.cmp(&b.0.release_id))
         });
 
@@ -2996,6 +3032,46 @@ mod tests {
         assert_eq!(out_c.tracks.len(), 1);
         assert_eq!(out_c.tracks[0].title, "R U Mine?");
         assert!(hits_c.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn prioritizes_standard_12_track_am_edition_over_14_track_bonus_and_japan_editions() {
+        let mk_tracks = |count: usize| -> String {
+            (1..=count)
+                .map(|i| {
+                    format!(
+                        r#"{{"position":{i},"title":"Track {i}","length":210000,"recording":{{"id":"rec-{i}"}}}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let t12 = mk_tracks(12);
+        let t14 = mk_tracks(14);
+        let releases_resp = format!(
+            r#"{{"releases":[
+                {{"id":"rel-deluxe-14","title":"AM (Deluxe Edition)","status":"Official","date":"2013-09-09","country":"GB","disambiguation":"","artist-credit":[{{"name":"Arctic Monkeys"}}],"media":[{{"tracks":[{t14}]}}]}},
+                {{"id":"rel-japan-14","title":"AM","status":"Official","date":"2013-09-04","country":"JP","disambiguation":"Japan","artist-credit":[{{"name":"Arctic Monkeys"}}],"media":[{{"tracks":[{t14}]}}]}},
+                {{"id":"rel-unlabeled-bonus-14","title":"AM","status":"Official","date":"2013-09-09","country":"XW","disambiguation":"","artist-credit":[{{"name":"Arctic Monkeys"}}],"media":[{{"tracks":[{t14}]}}]}},
+                {{"id":"rel-std-gb-12","title":"AM","status":"Official","date":"2013-09-09","country":"GB","disambiguation":"","artist-credit":[{{"name":"Arctic Monkeys"}}],"media":[{{"tracks":[{t12}]}}]}},
+                {{"id":"rel-std-us-12","title":"AM","status":"Official","date":"2013-09-10","country":"US","disambiguation":"","artist-credit":[{{"name":"Arctic Monkeys"}}],"media":[{{"tracks":[{t12}]}}]}}
+            ]}}"#
+        );
+        let leaked: &'static str = Box::leak(releases_resp.into_boxed_str());
+        let (base_url, _hits) = spawn_mock_mb_server(vec![leaked]).await;
+        let client = MusicBrainzClient::with_base_url_for_test(base_url);
+        let out = client
+            .get_album_tracks_detailed(None, "rg-am-12", None)
+            .await
+            .expect("am editions");
+        assert_eq!(out.editions.len(), 5);
+        assert_eq!(out.tracks.len(), 12, "must pick 12-track standard AM over 14-track bonus/japan/deluxe");
+        assert!(out.editions[0].is_standard);
+        assert_eq!(out.editions[0].track_count, 12);
+        let japan = out.editions.iter().find(|e| e.release_id == "rel-japan-14").unwrap();
+        assert!(!japan.is_standard, "Japan bonus edition must not be marked is_standard");
+        let deluxe = out.editions.iter().find(|e| e.release_id == "rel-deluxe-14").unwrap();
+        assert!(!deluxe.is_standard, "Deluxe edition must not be marked is_standard");
     }
 
     #[test]
