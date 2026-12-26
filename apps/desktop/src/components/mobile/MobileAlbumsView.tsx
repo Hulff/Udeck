@@ -4,7 +4,7 @@ import { ArrowLeft, Check, CheckSquare, Disc3, ImageIcon, ListPlus, Loader2, Mor
 import { cn } from "../../lib/cn";
 import { formatScorePercent } from "../../lib/score";
 import { groupTracksByAlbum, type AlbumGroup } from "../../lib/libraryViews";
-import { formatClock } from "../../lib/media";
+import { bumpCoverVersion, formatClock } from "../../lib/media";
 import { notify } from "../../lib/notify";
 import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
 import { CoverImage } from "../CoverImage";
@@ -53,6 +53,7 @@ export interface MobileAlbumsViewProps {
   onEnqueueTracks?: (trackIds: string[], mode: "end" | "next") => void;
   onOpenActions: (track: Track) => void;
   onEditTracks?: (tracks: Track[]) => void;
+  onTracksUpdated?: (tracks: Track[]) => void;
   onRefreshLibrary?: () => void;
   onDownloadMissingTracks?: (candidate: AlbumCandidate, releaseId: string | null, missingPositions: number[]) => void;
 }
@@ -67,6 +68,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
   onEnqueueTracks,
   onOpenActions,
   onEditTracks,
+  onTracksUpdated,
   onRefreshLibrary,
   onDownloadMissingTracks,
 }: MobileAlbumsViewProps) {
@@ -171,13 +173,26 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
     setEditSaving(true);
     setEditError(null);
     try {
+      const updatedTracks: Track[] = [];
       for (const tr of album.tracks) {
         const patch: Record<string, unknown> = {};
         if (cleanAlbum) patch.album = cleanAlbum;
         if (cleanArtist) patch.albumArtist = cleanArtist;
         if (parsedYear !== null) patch.year = parsedYear;
-        await tauriInvoke("track_update_tags", { trackId: tr.id, patch });
+        const updated = await tauriInvoke<Track | null>("track_update_tags", { trackId: tr.id, patch });
+        if (updated && typeof updated === "object" && "id" in updated) {
+          updatedTracks.push(updated);
+        } else {
+          updatedTracks.push({
+            ...tr,
+            ...(cleanAlbum ? { album: cleanAlbum } : {}),
+            ...(cleanArtist ? { album_artist: cleanArtist } : {}),
+            ...(parsedYear !== null ? { year: parsedYear } : {}),
+          });
+        }
       }
+      bumpCoverVersion(album.tracks.map((t) => t.id));
+      onTracksUpdated?.(updatedTracks);
       notify.success({
         title: "Álbum atualizado",
         description: `${album.tracks.length} faixa(s) atualizada(s).`,
@@ -391,6 +406,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
             trackIds={activeAlbum.tracks.map((t) => t.id)}
             onBack={() => setSheetView("main")}
             onApplied={() => {
+              bumpCoverVersion(activeAlbum.tracks.map((t) => t.id));
               setSheetView("main");
               onRefreshLibrary?.();
             }}

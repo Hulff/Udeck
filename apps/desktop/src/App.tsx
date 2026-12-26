@@ -1883,6 +1883,11 @@ export function App({
             onRetry: async () => {
               await engine.undoActivity(latest.id);
               bumpCoverVersion([trackId]);
+              if (engine.getTracksByIds) {
+                const restored = await engine.getTracksByIds([trackId]).catch(() => []);
+                if (restored.length > 0) syncTracksEverywhere(restored);
+              }
+              playbackEngine?.getQueue().then(setQueue).catch(() => {});
               setLibraryRefreshSignal((n) => n + 1);
               notify.info({ title: "Edição desfeita", description: updated.title });
             },
@@ -1895,6 +1900,7 @@ export function App({
   async function handleUndoTrackTags(activityId: string) {
     await engine.undoActivity(activityId);
     bumpCoverVersion();
+    playbackEngine?.getQueue().then(setQueue).catch(() => {});
     setLibraryRefreshSignal((n) => n + 1);
     notify.info({ title: "Edição desfeita", description: "Os valores anteriores e a capa foram restaurados." });
   }
@@ -2068,8 +2074,14 @@ export function App({
           description: `${res.updated.length} faixas editadas.`,
           retryLabel: "Desfazer",
           onRetry: async () => {
+            const ids = res.updated.map((t) => t.id);
             await engine.undoActivity(res.activityId);
-            bumpCoverVersion(res.updated.map((t) => t.id));
+            bumpCoverVersion(ids);
+            if (engine.getTracksByIds && ids.length > 0) {
+              const restored = await engine.getTracksByIds(ids).catch(() => []);
+              if (restored.length > 0) syncTracksEverywhere(restored);
+            }
+            playbackEngine?.getQueue().then(setQueue).catch(() => {});
             setLibraryRefreshSignal((n) => n + 1);
             notify.info({ title: "Edição em lote desfeita" });
           },
@@ -3112,6 +3124,19 @@ export function App({
         return;
       }
 
+      const timeoutOrPartialNotice = res.timed_out
+        ? "A busca no MusicBrainz expirou. Exibindo resultados parciais — tente novamente ou refine o nome."
+        : res.partial
+          ? "Resultados parciais do MusicBrainz (algumas consultas não concluíram). Tente novamente se necessário."
+          : undefined;
+
+      if (timeoutOrPartialNotice) {
+        notify.warning({
+          title: res.timed_out ? "Busca demorou mais que o esperado" : "Resultados parciais",
+          description: timeoutOrPartialNotice,
+        });
+      }
+
       updateAppMessage(appMsgId, requestId, (msg) => ({
         ...msg,
         loading: false,
@@ -3123,14 +3148,16 @@ export function App({
         showOtherTypes: false,
         intentSlotsHint: slotOverrides,
         suggestedQuery: res.suggested_query ?? undefined,
+        ...(timeoutOrPartialNotice ? { errorMessage: timeoutOrPartialNotice } : {}),
         sources: appendChatSource(msg.sources, {
           id: "musicbrainz-album-search",
           provider: "musicbrainz",
           label: `Catálogo de álbuns para “${cleanAlbum}”`,
           detail:
-            totalMatches === 0
+            timeoutOrPartialNotice ??
+            (totalMatches === 0
               ? "Nenhum álbum encontrado"
-              : `${totalMatches} ${totalMatches === 1 ? "álbum" : "álbuns"}`,
+              : `${totalMatches} ${totalMatches === 1 ? "álbum" : "álbuns"}`),
         }),
         canReopen: primary.length > 0 || other.length > 0,
         summary: msg.collapsed
@@ -5326,10 +5353,10 @@ export function App({
             onOpenSettings={() => void navigate("settings")}
             action={mobileHeaderAction}
             playing={clock.isPlaying}
-            engineMode={page === "chat" ? activeIntentMode : undefined}
+            engineMode={page === "chat" && capabilities.llm ? activeIntentMode : undefined}
             engineBusy={llmBusy}
             onToggleEngine={
-              page === "chat"
+              page === "chat" && capabilities.llm
                 ? () => void handleIntentModeChange(activeIntentMode === "quick" ? "hybrid" : "quick")
                 : undefined
             }
@@ -5768,13 +5795,15 @@ export function App({
                           )}
                         </div>
                         <div className="composer-footer">
-                          <IntentModeSegmentedControl
-                            activeMode={activeIntentMode}
-                            disabled={llmBusy}
-                            groupTestId="intent-mode-toggle"
-                            buttonTestIdPrefix="intent-mode"
-                            onSelect={(mode) => void handleIntentModeChange(mode)}
-                          />
+                          {capabilities.llm && (
+                            <IntentModeSegmentedControl
+                              activeMode={activeIntentMode}
+                              disabled={llmBusy}
+                              groupTestId="intent-mode-toggle"
+                              buttonTestIdPrefix="intent-mode"
+                              onSelect={(mode) => void handleIntentModeChange(mode)}
+                            />
+                          )}
                           <span className="mock-hint">
                             {engineMode === "demo"
                               ? "modo demonstração"
@@ -6559,19 +6588,21 @@ export function App({
                       title="Configurações"
                       description="Preferências do cliente desktop."
                     />
-                    <div className="settings-card">
-                      <div>
-                        <strong>Modo de conversa</strong>
-                        <span>{activeIntentMeta.settingsSubtitle}</span>
+                    {capabilities.llm && (
+                      <div className="settings-card">
+                        <div>
+                          <strong>Modo de conversa</strong>
+                          <span>{activeIntentMeta.settingsSubtitle}</span>
+                        </div>
+                        <IntentModeSegmentedControl
+                          activeMode={activeIntentMode}
+                          disabled={llmBusy}
+                          groupTestId="settings-intent-mode-toggle"
+                          buttonTestIdPrefix="settings-intent-mode"
+                          onSelect={(mode) => void handleIntentModeChange(mode)}
+                        />
                       </div>
-                      <IntentModeSegmentedControl
-                        activeMode={activeIntentMode}
-                        disabled={llmBusy}
-                        groupTestId="settings-intent-mode-toggle"
-                        buttonTestIdPrefix="settings-intent-mode"
-                        onSelect={(mode) => void handleIntentModeChange(mode)}
-                      />
-                    </div>
+                    )}
                     <div className="settings-card">
                       <div>
                         <strong>Idioma das explicações</strong>

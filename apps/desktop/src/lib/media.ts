@@ -2,6 +2,7 @@ const SAFE_API_COVER_RE = /^\/api\/(?:tracks|jobs|candidates)\/([^/?#]+)\/cover(
 
 const coverVersions = new Map<string, number>();
 let globalCoverVersion = 0;
+let lastGlobalBumpVersion = 0;
 
 export function bumpCoverVersion(trackIds?: string[]): number {
   globalCoverVersion += 1;
@@ -9,6 +10,8 @@ export function bumpCoverVersion(trackIds?: string[]): number {
     for (const id of trackIds) {
       if (id) coverVersions.set(id, globalCoverVersion);
     }
+  } else {
+    lastGlobalBumpVersion = globalCoverVersion;
   }
   return globalCoverVersion;
 }
@@ -23,8 +26,7 @@ export function getCoverVersionForUrl(url: string): number {
       decoded = match[1];
     }
     const specific = coverVersions.get(decoded) ?? 0;
-    if (specific > 0) return specific;
-    return coverVersions.size === 0 ? globalCoverVersion : 0;
+    return Math.max(specific, lastGlobalBumpVersion);
   }
   return globalCoverVersion;
 }

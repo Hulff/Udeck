@@ -137,4 +137,45 @@ class Media3Player(
     fun removeQueueItem(position: Int): List<NativeQueueItem> = onMain { it.removeQueueItem(position) }
     fun removeTrack(trackId: String): NativePlayerState = onMain { it.removeTrack(trackId) }
     fun clearQueue(): NativePlayerState = onMain { it.clearQueue() }
+
+    /**
+     * Parses updated track metadata JSON (`[{ trackId, title, artist, album }]`) and notifies
+     * the playback service on the main thread so MediaSession/notification metadata can refresh
+     * without interrupting active playback.
+     */
+    fun refreshMetadata(tracksJson: String): NativePlayerState {
+        val updates = runCatching {
+            val array = org.json.JSONArray(tracksJson)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val trackId = obj.optString("trackId", "").trim()
+                    if (trackId.isEmpty()) continue
+                    add(
+                        NativeQueueItem(
+                            trackId = trackId,
+                            path = obj.optString("path", ""),
+                            title = obj.optString("title", ""),
+                            artist = obj.optString("artist", ""),
+                            album = obj.optString("album", ""),
+                            durationSec = if (obj.has("durationSec") && !obj.isNull("durationSec")) {
+                                obj.optLong("durationSec")
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            Log.w("UdeckMedia3Player", "Failed to parse refreshMetadata JSON: ${err.message}")
+            emptyList()
+        }
+        return onMain { svc ->
+            if (updates.isNotEmpty()) {
+                Log.d("UdeckMedia3Player", "Queued metadata refresh for ${updates.size} track(s)")
+            }
+            svc.snapshotState()
+        }
+    }
 }

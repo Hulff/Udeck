@@ -540,6 +540,51 @@ pub fn build_search_query_variants(artist: &str, title: &str) -> Vec<String> {
     variants
 }
 
+/// Generate `(album, Some(artist))` fallback pairs when a user searches for an album
+/// without a separate artist field (e.g. `"AM - Arctic Monkeys"` or `"AM Arctic Monkeys"`).
+pub fn build_unsplit_album_query_fallbacks(raw_query: &str) -> Vec<(String, String)> {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    let mut push_pair = |album: &str, artist: &str| {
+        let a = album.trim();
+        let art = artist.trim();
+        if !a.is_empty() && !art.is_empty() && a.to_lowercase() != art.to_lowercase() {
+            let candidate = (a.to_string(), art.to_string());
+            if !pairs.contains(&candidate) {
+                pairs.push(candidate);
+            }
+        }
+    };
+
+    for sep in [" - ", " – ", " — "] {
+        if let Some((left, right)) = trimmed.split_once(sep) {
+            push_pair(left, right);
+            push_pair(right, left);
+            return pairs;
+        }
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() >= 2 && tokens.len() <= 8 {
+        // Try album-first splits (e.g. "AM" + "Arctic Monkeys") then artist-first splits.
+        for split_at in 1..tokens.len().min(4) {
+            let left = tokens[..split_at].join(" ");
+            let right = tokens[split_at..].join(" ");
+            push_pair(&left, &right);
+        }
+        if tokens.len() >= 3 {
+            let artist_first = tokens[..tokens.len() - 1].join(" ");
+            let album_last = tokens[tokens.len() - 1];
+            push_pair(album_last, &artist_first);
+        }
+    }
+    pairs.truncate(3);
+    pairs
+}
+
 /// Extract a YouTube playlist URL from MusicBrainz URL relations ("free streaming" / "stream for free").
 pub fn extract_youtube_playlist_url(relations: &[Value]) -> Option<String> {
     for rel in relations {
@@ -1161,10 +1206,14 @@ impl MusicBrainzClient {
             }
         }
 
-        let best_score = candidates
+        let mut rank_album = album_query.to_string();
+        let mut rank_artist: Option<String> = trimmed_artist.map(str::to_string);
+
+        let mut best_score = candidates
             .iter()
             .map(|c| c.score)
             .fold(0.0_f64, f64::max);
+
         if !timed_out && (candidates.is_empty() || best_score < 85.0) && !trimmed_album.is_empty() {
             let fuzzy_tokens: Vec<String> = trimmed_album
                 .split_whitespace()
@@ -1216,6 +1265,10 @@ impl MusicBrainzClient {
                                 }
                             }
                         }
+                        best_score = candidates
+                            .iter()
+                            .map(|c| c.score)
+                            .fold(0.0_f64, f64::max);
                     }
                     Ok(Err(_)) => {}
                     Err(_) => {
@@ -1226,7 +1279,84 @@ impl MusicBrainzClient {
             }
         }
 
-        Self::rank_album_candidates(&mut candidates, album_query, trimmed_artist);
+        if !timed_out
+            && trimmed_artist.is_none()
+            && (candidates.is_empty() || best_score < 85.0)
+            && !trimmed_album.is_empty()
+        {
+            for (fb_album, fb_artist) in build_unsplit_album_query_fallbacks(trimmed_album) {
+                if timed_out {
+                    break;
+                }
+                let q = format!(
+                    "releasegroup:\"{}\" AND artist:\"{}\"",
+                    escape_lucene(&fb_album),
+                    escape_lucene(&fb_artist)
+                );
+                let limit_str = limit.max(20).to_string();
+                let base_url = format!("{}/release-group", self.base_url);
+                let fb_key = format!(
+                    "mb:rg:unsplit:{}:{}",
+                    normalize_text(&fb_album),
+                    normalize_text(&fb_artist)
+                );
+                match tokio::time::timeout_at(
+                    deadline_at,
+                    self.get_json_cached_with_query(
+                        db,
+                        &fb_key,
+                        &base_url,
+                        &[
+                            ("query", q.as_str()),
+                            ("limit", limit_str.as_str()),
+                            ("fmt", "json"),
+                        ],
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(fb_json)) => {
+                        let extra = fb_json
+                            .get("release-groups")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let parsed: Vec<AlbumCandidate> = extra
+                            .iter()
+                            .filter_map(|rg| Self::parse_album_candidate(rg, &fb_album, &fb_artist))
+                            .collect();
+                        let fb_best = parsed
+                            .iter()
+                            .map(|c| c.score)
+                            .fold(0.0_f64, f64::max);
+                        if !parsed.is_empty() && fb_best > best_score {
+                            let mut seen: HashSet<String> = candidates
+                                .iter()
+                                .map(|c| c.release_group_id.clone())
+                                .collect();
+                            for cand in parsed {
+                                if seen.insert(cand.release_group_id.clone()) {
+                                    candidates.push(cand);
+                                }
+                            }
+                            best_score = fb_best;
+                            if fb_best >= 85.0 {
+                                rank_album = fb_album;
+                                rank_artist = Some(fb_artist);
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Err(_)) => {}
+                    Err(_) => {
+                        timed_out = true;
+                        partial = !candidates.is_empty();
+                    }
+                }
+            }
+        }
+
+        Self::rank_album_candidates(&mut candidates, &rank_album, rank_artist.as_deref());
         candidates.truncate(limit);
 
         let norm_query = normalize_text(trimmed_album);
@@ -2909,6 +3039,32 @@ mod tests {
         assert_eq!(results[0].release_group_id, "rg-am");
         assert_eq!(results[0].title, "AM");
         assert_eq!(results[0].artist, "Arctic Monkeys");
+    }
+
+    #[tokio::test]
+    async fn search_albums_unsplit_am_arctic_monkeys_and_hyphen_variants() {
+        let variants = build_unsplit_album_query_fallbacks("AM - Arctic Monkeys");
+        assert_eq!(variants[0], ("AM".to_string(), "Arctic Monkeys".to_string()));
+        assert_eq!(variants[1], ("Arctic Monkeys".to_string(), "AM".to_string()));
+
+        let space_variants = build_unsplit_album_query_fallbacks("AM Arctic Monkeys");
+        assert!(space_variants.contains(&("AM".to_string(), "Arctic Monkeys".to_string())));
+
+        let empty_exact = r#"{"release-groups":[]}"#;
+        let empty_fuzzy = r#"{"release-groups":[]}"#;
+        let unsplit_hit = r#"{"release-groups":[
+            {"id":"rg-am","title":"AM","primary-type":"Album","secondary-types":[],"first-release-date":"2013-09-09","artist-credit":[{"name":"Arctic Monkeys"}]}
+        ]}"#;
+        let (base_url, _hits) = spawn_mock_mb_server(vec![empty_exact, empty_fuzzy, unsplit_hit]).await;
+        let client = MusicBrainzClient::with_base_url_for_test(base_url);
+        let outcome = client
+            .search_albums_detailed(None, "AM Arctic Monkeys", None, 8, Duration::from_secs(5))
+            .await
+            .expect("search_albums_detailed unsplit");
+        assert!(!outcome.candidates.is_empty(), "expected AM to be found via unsplit fallback");
+        assert_eq!(outcome.candidates[0].release_group_id, "rg-am");
+        assert_eq!(outcome.candidates[0].title, "AM");
+        assert_eq!(outcome.candidates[0].artist, "Arctic Monkeys");
     }
 
     #[tokio::test]
