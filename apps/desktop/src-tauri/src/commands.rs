@@ -43,7 +43,7 @@ pub fn library_query(
     params: LibraryQueryParams,
 ) -> Result<LibraryQueryResult, String> {
     let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
-    let duplicates = state.db.duplicate_track_ids().map_err(|e| e.to_string())?;
+    let duplicates = udeck_core::db::compute_duplicate_track_ids(&tracks);
     query_library_tracks(&tracks, &params, &duplicates).map_err(|e| e.to_string())
 }
 
@@ -53,7 +53,7 @@ pub fn library_track_ids(
     params: LibraryQueryParams,
 ) -> Result<Vec<String>, String> {
     let tracks = state.db.list_tracks("", true).map_err(|e| e.to_string())?;
-    let duplicates = state.db.duplicate_track_ids().map_err(|e| e.to_string())?;
+    let duplicates = udeck_core::db::compute_duplicate_track_ids(&tracks);
     query_library_track_ids(&tracks, &params, &duplicates).map_err(|e| e.to_string())
 }
 

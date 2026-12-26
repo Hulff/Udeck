@@ -17,6 +17,24 @@ pub use models::{
     IntentDiagnosticRecord, PlanConfirmationRecord, TrackMetadataPatch, TrackRecord,
 };
 
+pub fn compute_duplicate_track_ids(tracks: &[TrackRecord]) -> std::collections::HashSet<String> {
+    let mut groups: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for track in tracks {
+        if track.status == "missing" {
+            continue;
+        }
+        if let Some(key) = duplicate_group_key(&track.artist, &track.title) {
+            groups.entry(key).or_default().push(track.id.clone());
+        }
+    }
+    groups
+        .into_values()
+        .filter(|ids| ids.len() >= 2)
+        .flatten()
+        .collect()
+}
+
 pub struct Database {
     db_path: Option<PathBuf>,
     conn: Mutex<Connection>,
@@ -169,18 +187,121 @@ impl Database {
 
     pub fn duplicate_track_ids(&self) -> CoreResult<std::collections::HashSet<String>> {
         let tracks = self.list_tracks("", false)?;
-        let mut groups: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        for track in tracks {
-            if let Some(key) = duplicate_group_key(&track.artist, &track.title) {
-                groups.entry(key).or_default().push(track.id);
+        Ok(compute_duplicate_track_ids(&tracks))
+    }
+
+    pub fn get_track_mtime_ms(&self, path: &str) -> CoreResult<Option<i64>> {
+        let conn = self.lock_conn()?;
+        let val: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT mtime_ms FROM tracks WHERE path = ?1",
+                params![path],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(val.flatten())
+    }
+
+    pub fn upsert_tracks_batch(&self, items: &[(TrackRecord, Option<i64>)]) -> CoreResult<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    r#"
+                    INSERT INTO tracks (
+                        id, path, title, artist, album, album_artist, track_number, disc_number, year,
+                        genre, labels_json, duration_sec, bitrate_kbps, codec, file_size_bytes,
+                        has_cover, fingerprint, is_live, status, created_at, mtime_ms
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                    ON CONFLICT(path) DO UPDATE SET
+                        title=excluded.title,
+                        artist=excluded.artist,
+                        album=excluded.album,
+                        album_artist=excluded.album_artist,
+                        track_number=excluded.track_number,
+                        disc_number=excluded.disc_number,
+                        year=excluded.year,
+                        genre=excluded.genre,
+                        labels_json=excluded.labels_json,
+                        duration_sec=excluded.duration_sec,
+                        bitrate_kbps=excluded.bitrate_kbps,
+                        codec=excluded.codec,
+                        file_size_bytes=excluded.file_size_bytes,
+                        has_cover=excluded.has_cover,
+                        fingerprint=excluded.fingerprint,
+                        is_live=excluded.is_live,
+                        status=excluded.status,
+                        mtime_ms=excluded.mtime_ms
+                    "#,
+                )
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for (track, mtime_ms) in items {
+                let clean_labels: Vec<String> = track
+                    .labels
+                    .iter()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                let labels_json = serde_json::to_string(&clean_labels)
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+                stmt.execute(params![
+                    track.id,
+                    track.path,
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.album_artist,
+                    track.track_number,
+                    track.disc_number,
+                    track.year,
+                    track.genre,
+                    labels_json,
+                    track.duration_sec,
+                    track.bitrate_kbps,
+                    track.codec,
+                    track.file_size_bytes,
+                    i32::from(track.has_cover),
+                    track.fingerprint,
+                    i32::from(track.is_live),
+                    track.status,
+                    track.created_at,
+                    mtime_ms,
+                ])
+                .map_err(|e| CoreError::Database(e.to_string()))?;
             }
         }
-        Ok(groups
-            .into_values()
-            .filter(|ids| ids.len() >= 2)
-            .flatten()
-            .collect())
+        tx.commit()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn mark_tracks_status_batch(&self, updates: &[(String, String)]) -> CoreResult<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE tracks SET status = ?1 WHERE id = ?2")
+                .map_err(|e| CoreError::Database(e.to_string()))?;
+            for (track_id, status) in updates {
+                stmt.execute(params![status, track_id])
+                    .map_err(|e| CoreError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(())
     }
 
     pub fn list_tracks(&self, query: &str, include_missing: bool) -> CoreResult<Vec<TrackRecord>> {

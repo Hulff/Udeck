@@ -8,7 +8,7 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 use crate::error::{CoreError, CoreResult};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 const BASE_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -118,6 +118,7 @@ const TRACK_EXTRA_COLS: &[(&str, &str)] = &[
     ("year", "INTEGER"),
     ("genre", "TEXT NOT NULL DEFAULT ''"),
     ("labels_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("mtime_ms", "INTEGER"),
 ];
 
 const JOB_EXTRA_COLS: &[(&str, &str)] = &[
@@ -218,6 +219,12 @@ pub fn init_schema(conn: &Connection, db_path: Option<&Path>) -> CoreResult<Opti
 
     if user_version < 3 {
         migrate_v3_strip_vevo_and_unify_artists(conn)?;
+    }
+
+    if user_version < 4 {
+        migrate_v4_indexes_and_mtime(conn)?;
+    } else {
+        ensure_secondary_indexes(conn)?;
     }
 
     if user_version < CURRENT_SCHEMA_VERSION {
@@ -350,6 +357,29 @@ pub fn migrate_v2_unify_album_artists(conn: &Connection) -> CoreResult<()> {
 pub fn migrate_v3_strip_vevo_and_unify_artists(conn: &Connection) -> CoreResult<()> {
     unify_artist_column(conn, "album_artist")?;
     unify_artist_column(conn, "artist")?;
+    Ok(())
+}
+
+pub fn ensure_secondary_indexes(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
+        CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+        CREATE INDEX IF NOT EXISTS idx_tracks_status ON tracks(status);
+        CREATE INDEX IF NOT EXISTS idx_download_jobs_album_batch_id ON download_jobs(album_batch_id);
+        "#,
+    )
+    .map_err(|e| CoreError::Database(e.to_string()))?;
+    Ok(())
+}
+
+pub fn migrate_v4_indexes_and_mtime(conn: &Connection) -> CoreResult<()> {
+    let track_cols = table_columns(conn, "tracks")?;
+    if !track_cols.contains("mtime_ms") {
+        conn.execute("ALTER TABLE tracks ADD COLUMN mtime_ms INTEGER", [])
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+    }
+    ensure_secondary_indexes(conn)?;
     Ok(())
 }
 
