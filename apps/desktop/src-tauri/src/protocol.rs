@@ -4,8 +4,6 @@ use http::{header, Request, Response, StatusCode};
 use udeck_core::covers::{
     album_cover_hash, find_folder_sidecar_cover, read_embedded_cover, resize_cover_tiers,
 };
-#[cfg(target_os = "android")]
-use udeck_core::covers::read_embedded_cover_from_bytes;
 
 use crate::state::CoreState;
 
@@ -56,6 +54,7 @@ where
     if let Some((raw_bytes, raw_mime)) = extract_raw() {
         if let Ok(tiers) = resize_cover_tiers(&raw_bytes) {
             let _ = std::fs::create_dir_all(covers_dir);
+            let _ = std::fs::remove_file(covers_dir.join(format!("{track_id}.bin")));
             let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.track_filename(track_id)), &tiers.thumb_jpeg);
             let _ = std::fs::write(covers_dir.join(CoverTier::Full.track_filename(track_id)), &tiers.full_jpeg);
             let chosen = match tier {
@@ -92,6 +91,23 @@ pub fn parse_cover_size(uri: &http::Uri) -> CoverTier {
     CoverTier::Full
 }
 
+pub fn has_version_query(uri: &http::Uri) -> bool {
+    uri.query().is_some_and(|query| {
+        query.split('&').any(|pair| {
+            pair.split_once('=')
+                .is_some_and(|(k, v)| k == "v" && !v.is_empty())
+        })
+    })
+}
+
+pub fn cache_control_for_uri(uri: &http::Uri) -> &'static str {
+    if has_version_query(uri) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache, must-revalidate"
+    }
+}
+
 /// Parse an HTTP `Range: bytes=start-end` header against `total_len`.
 pub fn parse_byte_range(range_header: &str, total_len: usize) -> Option<(usize, usize)> {
     if total_len == 0 {
@@ -118,6 +134,7 @@ fn respond_bytes_with_range(
     bytes: &[u8],
     mime: &str,
     range_header: Option<&str>,
+    cache_control: &str,
 ) -> Response<Vec<u8>> {
     if let Some(hdr) = range_header {
         if let Some((start, end)) = parse_byte_range(hdr, bytes.len()) {
@@ -126,7 +143,7 @@ fn respond_bytes_with_range(
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(header::CONTENT_TYPE, mime)
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "no-cache, must-revalidate")
+                .header(header::CACHE_CONTROL, cache_control)
                 .header(header::ACCEPT_RANGES, "bytes")
                 .header(
                     header::CONTENT_RANGE,
@@ -142,7 +159,7 @@ fn respond_bytes_with_range(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::CACHE_CONTROL, "no-cache, must-revalidate")
+        .header(header::CACHE_CONTROL, cache_control)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, bytes.len())
         .body(bytes.to_vec())
@@ -194,6 +211,7 @@ pub async fn handle_udeck_protocol(
         .headers()
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
+    let cache_control = cache_control_for_uri(req.uri());
 
     // udeck://cover/candidate/{candidate_id}
     if let Some(candidate_id) = path.strip_prefix("cover/candidate/") {
@@ -206,7 +224,7 @@ pub async fn handle_udeck_protocol(
         };
         if let Some(url) = target_url {
             if let Ok((bytes, mime)) = state.cover_search.download_cover_bytes(&url).await {
-                return respond_bytes_with_range(&bytes, &mime, range_hdr);
+                return respond_bytes_with_range(&bytes, &mime, range_hdr, cache_control);
             }
         }
         return empty_cors_response(StatusCode::NOT_FOUND);
@@ -231,7 +249,7 @@ pub async fn handle_udeck_protocol(
         let cached_path = covers_dir.join(tier.filename(album_hash));
         if let Ok(cached) = std::fs::read(&cached_path) {
             if !cached.is_empty() {
-                return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr, cache_control);
             }
         }
         return empty_cors_response(StatusCode::NOT_FOUND);
@@ -259,7 +277,7 @@ pub async fn handle_udeck_protocol(
             // 1. Fast per-track disk cache hit (Desktop + Android)
             if let Ok(cached) = std::fs::read(&track_tier_path) {
                 if !cached.is_empty() {
-                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr, cache_control);
                 }
             }
 
@@ -272,7 +290,7 @@ pub async fn handle_udeck_protocol(
             // Re-check per-track disk cache after acquiring permit
             if let Ok(cached) = std::fs::read(&track_tier_path) {
                 if !cached.is_empty() {
-                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr, cache_control);
                 }
             }
 
@@ -296,13 +314,6 @@ pub async fn handle_udeck_protocol(
                             }
                         }
                     }
-                    if raw_extracted.is_none() {
-                        if let Ok(audio_bytes) = state.storage.read_bytes(&track.path).await {
-                            if let Ok(Some((bytes, mime))) = read_embedded_cover_from_bytes(&audio_bytes) {
-                                raw_extracted = Some((bytes, mime));
-                            }
-                        }
-                    }
                 }
             } else if let Ok(Some((bytes, mime))) = read_embedded_cover(Path::new(&track.path)) {
                 raw_extracted = Some((bytes, mime));
@@ -320,21 +331,22 @@ pub async fn handle_udeck_protocol(
                     let _ = std::fs::create_dir_all(&covers_dir);
                     let _ = std::fs::remove_file(covers_dir.join(format!("track_{}_128.jpg", track.id)));
                     let _ = std::fs::remove_file(covers_dir.join(format!("track_{}_600.jpg", track.id)));
+                    let _ = std::fs::remove_file(&legacy_cache_path);
                     let _ = std::fs::write(covers_dir.join(CoverTier::Thumb.track_filename(&track.id)), &tiers.thumb_jpeg);
                     let _ = std::fs::write(covers_dir.join(CoverTier::Full.track_filename(&track.id)), &tiers.full_jpeg);
                     let chosen = match tier {
                         CoverTier::Thumb => tiers.thumb_jpeg,
                         CoverTier::Full => tiers.full_jpeg,
                     };
-                    return respond_bytes_with_range(&chosen, "image/jpeg", range_hdr);
+                    return respond_bytes_with_range(&chosen, "image/jpeg", range_hdr, cache_control);
                 }
-                return respond_bytes_with_range(&raw_bytes, &raw_mime, range_hdr);
+                return respond_bytes_with_range(&raw_bytes, &raw_mime, range_hdr, cache_control);
             }
 
             // 3. Fallback to album-level cache only when track has no embedded/sidecar cover
             if let Ok(cached) = std::fs::read(&album_tier_path) {
                 if !cached.is_empty() {
-                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr);
+                    return respond_bytes_with_range(&cached, detect_image_mime(&cached), range_hdr, cache_control);
                 }
             }
         }
@@ -356,7 +368,7 @@ pub async fn handle_udeck_protocol(
         }
         let cid = candidate_id.to_string();
         if let Ok(bytes) = state.downloader.preview_audio(&cid).await {
-            return respond_bytes_with_range(&bytes, "audio/mp4", range_hdr);
+            return respond_bytes_with_range(&bytes, "audio/mp4", range_hdr, cache_control);
         }
         return empty_cors_response(StatusCode::NOT_FOUND);
     }
@@ -483,5 +495,48 @@ mod tests {
             bytes_1, bytes_2,
             "Two tracks in the same album with distinct embedded covers must not share the same cached image"
         );
+    }
+
+    #[test]
+    fn cache_control_uses_immutable_only_when_version_query_present() {
+        let versioned: http::Uri = "udeck://cover/track/t-1?size=thumb&v=12345".parse().unwrap();
+        assert_eq!(
+            cache_control_for_uri(&versioned),
+            "public, max-age=31536000, immutable"
+        );
+        let unversioned: http::Uri = "udeck://cover/track/t-1?size=thumb".parse().unwrap();
+        assert_eq!(
+            cache_control_for_uri(&unversioned),
+            "no-cache, must-revalidate"
+        );
+        let empty_v: http::Uri = "udeck://cover/track/t-1?v=".parse().unwrap();
+        assert_eq!(
+            cache_control_for_uri(&empty_v),
+            "no-cache, must-revalidate"
+        );
+    }
+
+    #[test]
+    fn resolve_track_cover_cleans_legacy_bin_after_generating_tiers() {
+        let dir = std::env::temp_dir().join(format!("udeck_proto_bin_cleanup_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin_path = dir.join("track-bin.bin");
+        let png = make_solid_png_1x1(10, 200, 30);
+        std::fs::write(&bin_path, &png).unwrap();
+
+        let _ = resolve_track_cover_with_cache(
+            &dir,
+            "Artist",
+            "Album",
+            "track-bin",
+            CoverTier::Thumb,
+            || Some((png.clone(), "image/png".to_string())),
+        )
+        .expect("should resolve");
+
+        assert!(!bin_path.exists(), "legacy .bin file should be deleted after tier generation");
+        assert!(dir.join("track_track-bin_256.jpg").exists());
+        assert!(dir.join("track_track-bin_1000.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
