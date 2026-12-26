@@ -18,6 +18,7 @@ use crate::platform::validate_native_binary;
 use crate::ports::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader, SearchCandidate};
 
 const MIN_NATIVE_BINARY_BYTES: u64 = 100 * 1024;
+pub const COOKIE_EXTRACT_TIMEOUT_SECS: u64 = 25;
 
 struct TempFileGuard(PathBuf);
 
@@ -383,15 +384,45 @@ impl DesktopYtdlpDownloader {
         let tmp_path = self
             .ytdlp_dir
             .join(format!("cookies.{}.txt.extract", Uuid::new_v4().simple()));
-        let _extract_guard = create_private_temp_file(&tmp_path)?;
         let args = build_extract_browser_cookies_args(canonical_browser, &tmp_path)?;
 
         let mut cmd = self.base_command();
         cmd.args(&args);
-        let output = cmd
-            .output()
-            .await
+        self.run_extract_cookies_command(
+            canonical_browser,
+            &tmp_path,
+            cmd,
+            std::time::Duration::from_secs(COOKIE_EXTRACT_TIMEOUT_SECS),
+        )
+        .await
+    }
+
+    async fn run_extract_cookies_command(
+        &self,
+        canonical_browser: &str,
+        tmp_path: &Path,
+        mut cmd: Command,
+        timeout: std::time::Duration,
+    ) -> CoreResult<YtdlpCookiesStatus> {
+        let _extract_guard = create_private_temp_file(tmp_path)?;
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+        let child = cmd
+            .spawn()
             .map_err(|e| CoreError::Download(format!("Falha ao iniciar yt-dlp para extrair cookies: {e}")))?;
+        let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+            Ok(res) => res.map_err(|e| {
+                CoreError::Download(format!("Falha ao aguardar yt-dlp para extrair cookies: {e}"))
+            })?,
+            Err(_) => {
+                return Err(CoreError::Download(format!(
+                    "Tempo limite de {}s excedido ao extrair cookies do {canonical_browser}. Verifique se há um pedido de senha do chaveiro do sistema ou feche o navegador e tente novamente.",
+                    timeout.as_secs()
+                )));
+            }
+        };
 
         if !output.status.success() {
             let stderr_text = String::from_utf8_lossy(&output.stderr);
@@ -877,5 +908,33 @@ mod tests {
         // Simulate yt-dlp mutating or truncating its per-job cookie copy
         std::fs::write(&staged, "").unwrap();
         assert_eq!(std::fs::read_to_string(&master).unwrap(), master_content);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn extract_cookies_from_browser_times_out_and_cleans_up_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp_dir = dir.path().join("yt-dlp");
+        std::fs::create_dir_all(&ytdlp_dir).unwrap();
+        let tmp_path = ytdlp_dir.join("cookies.timeout.txt.extract");
+
+        let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), None, None);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 10"]);
+
+        let started = std::time::Instant::now();
+        let err = dl
+            .run_extract_cookies_command(
+                "firefox",
+                &tmp_path,
+                cmd,
+                std::time::Duration::from_millis(200),
+            )
+            .await
+            .expect_err("must time out when yt-dlp hangs");
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert!(err.to_string().contains("Tempo limite"), "err was: {err}");
+        assert!(!tmp_path.exists(), ".extract file must be deleted on timeout");
     }
 }
