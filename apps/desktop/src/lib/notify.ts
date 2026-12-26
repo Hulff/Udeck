@@ -79,6 +79,21 @@ function persistHistory(items: NotificationEntry[]): void {
   }
 }
 
+declare const __UDECK_APP_VERSION__: string | undefined;
+
+function resolveAppVersion(): string {
+  if (typeof globalThis !== "undefined") {
+    const override = (globalThis as { __UDECK_APP_VERSION__?: unknown }).__UDECK_APP_VERSION__;
+    if (typeof override === "string" && override.trim()) {
+      return override.trim();
+    }
+  }
+  if (typeof __UDECK_APP_VERSION__ === "string" && __UDECK_APP_VERSION__.trim()) {
+    return __UDECK_APP_VERSION__.trim();
+  }
+  return "dev";
+}
+
 export function formatErrorLog(
   action: string,
   error: unknown,
@@ -86,7 +101,7 @@ export function formatErrorLog(
 ): string {
   const lines: string[] = [
     `[${new Date().toISOString()}] ${action}`,
-    "appVersion: 3.0.0",
+    `appVersion: ${resolveAppVersion()}`,
   ];
   if (context) {
     for (const [key, value] of Object.entries(context)) {
