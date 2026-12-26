@@ -2664,6 +2664,95 @@ pub struct ConfirmAlbumInput {
     pub embed_cover: Option<bool>,
 }
 
+async fn resolve_album_cover_tiers(
+    cover_search: &udeck_core::cover_search::CoverSearchClient,
+    release_id: Option<&str>,
+    release_group_id: Option<&str>,
+    album_title: &str,
+    artist: &str,
+) -> Option<udeck_core::covers::CoverTiers> {
+    let mut urls: Vec<String> = Vec::new();
+    if let Some(rid) = release_id.map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(format!("https://coverartarchive.org/release/{rid}/front-500"));
+        urls.push(format!("https://coverartarchive.org/release/{rid}/front"));
+    }
+    if let Some(rgid) = release_group_id.map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(format!("https://coverartarchive.org/release-group/{rgid}/front-500"));
+        urls.push(format!("https://coverartarchive.org/release-group/{rgid}/front"));
+    }
+    for url in &urls {
+        if let Ok((raw_bytes, _mime)) = cover_search.download_cover_bytes(url).await {
+            if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&raw_bytes) {
+                return Some(tiers);
+            }
+        }
+    }
+    if !artist.trim().is_empty() || !album_title.trim().is_empty() {
+        let mbid = release_group_id.or(release_id);
+        if let Ok(candidates) = cover_search
+            .search_candidates(artist, album_title, mbid, None)
+            .await
+        {
+            for cand in candidates.into_iter().take(3) {
+                if let Ok((raw_bytes, _mime)) = cover_search.download_cover_bytes(&cand.full_url).await {
+                    if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&raw_bytes) {
+                        return Some(tiers);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn apply_album_track_tags_and_cover(
+    storage: &dyn udeck_core::ports::Storage,
+    out_path: &str,
+    staging_dir: &Path,
+    format_name: &str,
+    tag_patch: &AudioTagPatch,
+    cover_jpeg: Option<&[u8]>,
+) -> Result<(i64, bool), String> {
+    if out_path.starts_with("content://") {
+        let mut embedded = false;
+        let sz = modify_saf_file_via_staging(
+            storage,
+            out_path,
+            staging_dir,
+            "udeck_alb",
+            format_name,
+            |temp_path| {
+                write_audio_tags(temp_path, tag_patch).map_err(|e| e.to_string())?;
+                if let Some(jpeg) = cover_jpeg {
+                    if udeck_core::covers::embed_cover_jpeg(temp_path, jpeg).is_ok() {
+                        embedded = true;
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await?;
+        Ok((sz, embedded))
+    } else {
+        write_audio_tags(Path::new(out_path), tag_patch).map_err(|e| e.to_string())?;
+        let mut embedded = false;
+        if let Some(jpeg) = cover_jpeg {
+            if let Err(err) = udeck_core::covers::embed_cover_jpeg(Path::new(out_path), jpeg) {
+                crate::debug_log::log_debug(format!(
+                    "confirm_album cover embed failed path={out_path}: {err}"
+                ));
+            } else {
+                embedded = true;
+            }
+        }
+        let sz = std::fs::metadata(out_path)
+            .ok()
+            .and_then(|m| i64::try_from(m.len()).ok())
+            .unwrap_or(0);
+        Ok((sz, embedded))
+    }
+}
+
 #[tauri::command]
 pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput) -> Result<Value, String> {
     let _confirmation_guard = state.album_plan_lock.lock().await;
@@ -2735,17 +2824,47 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
         let jobs_mgr = state.jobs.clone();
         let db = state.db.clone();
         let storage = state.storage.clone();
+        let cover_search = state.cover_search.clone();
         let output_dir = active_music_dir(&state);
-        let staging_dir = state
+        let db_parent = state
             .config
             .db_path()
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join("tmp");
+            .to_path_buf();
+        let staging_dir = db_parent.join("tmp");
+        let covers_dir = db_parent.join("covers");
         let album_title_bg = album_title.clone();
         let album_artist_bg = artist.clone();
+        let release_id_bg = payload["release_id"].as_str().map(str::to_string);
+        let release_group_id_bg = payload["release_group_id"].as_str().map(str::to_string);
 
         tauri::async_runtime::spawn(async move {
+            let cover_tiers = if embed_cover {
+                let tiers = resolve_album_cover_tiers(
+                    &cover_search,
+                    release_id_bg.as_deref(),
+                    release_group_id_bg.as_deref(),
+                    &album_title_bg,
+                    &album_artist_bg,
+                )
+                .await;
+                if let Some(ref t) = tiers {
+                    let _ = std::fs::create_dir_all(&covers_dir);
+                    let album_hash = udeck_core::covers::album_cover_hash(
+                        &album_artist_bg,
+                        &album_title_bg,
+                        &batch_id,
+                    );
+                    let _ = std::fs::write(covers_dir.join(format!("{album_hash}_256.jpg")), &t.thumb_jpeg);
+                    let _ = std::fs::write(covers_dir.join(format!("{album_hash}_1000.jpg")), &t.full_jpeg);
+                }
+                tiers
+            } else {
+                None
+            };
+            let cover_jpeg_ref = cover_tiers.as_ref().map(|t| t.full_jpeg.as_slice());
+
             for (job_id, query, candidate_id, title, track_artist, pos) in pending_downloads {
                 let _ = jobs_mgr.update_status(&job_id, "downloading", 10.0, None, None);
                 let result = downloader
@@ -2772,49 +2891,27 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 year: album_year.map(Some),
                                 genre: None,
                             };
-                            let file_size_bytes = if out_path.starts_with("content://") {
-                                let patch_ref = &tag_patch;
-                                match modify_saf_file_via_staging(
-                                    storage.as_ref(),
-                                    out_path,
-                                    &staging_dir,
-                                    "udeck_alb",
-                                    format_name,
-                                    |temp_path| {
-                                        write_audio_tags(temp_path, patch_ref)
-                                            .map(|_| ())
-                                            .map_err(|e| e.to_string())
-                                    },
-                                )
-                                .await
-                                {
-                                    Ok(sz) => sz,
-                                    Err(err) => {
-                                        let _ = jobs_mgr.update_status(
-                                            &job_id,
-                                            "failed",
-                                            0.0,
-                                            Some(out_path),
-                                            Some(&format!("Falha ao gravar tags SAF: {err}")),
-                                        );
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                if let Err(err) = write_audio_tags(Path::new(out_path), &tag_patch) {
+                            let (file_size_bytes, has_cover) = match apply_album_track_tags_and_cover(
+                                storage.as_ref(),
+                                out_path,
+                                &staging_dir,
+                                format_name,
+                                &tag_patch,
+                                cover_jpeg_ref,
+                            )
+                            .await
+                            {
+                                Ok(pair) => pair,
+                                Err(err) => {
                                     let _ = jobs_mgr.update_status(
                                         &job_id,
                                         "failed",
                                         0.0,
                                         Some(out_path),
-                                        Some(&format!("Falha ao gravar tags: {err}")),
+                                        Some(&format!("Falha ao gravar tags/capa: {err}")),
                                     );
                                     continue;
                                 }
-                                std::fs::metadata(out_path)
-                                    .ok()
-                                    .and_then(|m| i64::try_from(m.len()).ok())
-                                    .unwrap_or(0)
                             };
 
                             let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
@@ -2834,7 +2931,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 bitrate_kbps: 0,
                                 codec: format_name.to_string(),
                                 file_size_bytes,
-                                has_cover: false,
+                                has_cover,
                                 fingerprint: None,
                                 is_live: false,
                                 status: "present".to_string(),
@@ -3839,5 +3936,90 @@ mod tests {
         .await
         .expect_err("must report empty catalog");
         assert!(empty_err.contains("catálogo do MusicBrainz"), "unexpected empty error: {empty_err}");
+    }
+
+    #[tokio::test]
+    async fn apply_album_track_tags_and_cover_embeds_cover_for_local_and_saf_tracks() {
+        let dir = std::env::temp_dir().join(format!("udeck_alb_cover_test_{}", uuid::Uuid::new_v4()));
+        let staging_dir = dir.join("staging");
+        std::fs::create_dir_all(&staging_dir).expect("staging dir");
+
+        let img_path = dir.join("cover.jpg");
+        let st_jpg = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64", "-frames:v", "1",
+                img_path.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg jpeg");
+        assert!(st_jpg.success());
+        let cover_bytes = std::fs::read(&img_path).expect("read jpeg");
+
+        let audio_path = dir.join("i_wanna_be_yours.m4a");
+        let st_aud = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac",
+                audio_path.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg audio");
+        assert!(st_aud.success());
+        let before_size = std::fs::metadata(&audio_path).unwrap().len() as i64;
+        let saf_initial = std::fs::read(&audio_path).unwrap();
+
+        let tag_patch = AudioTagPatch {
+            title: Some("I Wanna Be Yours".into()),
+            artist: Some("Arctic Monkeys".into()),
+            album: Some("AM".into()),
+            album_artist: Some("Arctic Monkeys".into()),
+            track_number: Some(Some(12)),
+            disc_number: Some(Some(1)),
+            year: Some(Some(2013)),
+            genre: None,
+        };
+        let storage = MockSafStorage {
+            initial: saf_initial,
+            fail_write: false,
+            written: Mutex::new(None),
+            copy_calls: Mutex::new(0),
+            write_file_calls: Mutex::new(0),
+        };
+
+        // Local file
+        let (local_size, local_has_cover) = apply_album_track_tags_and_cover(
+            &storage,
+            audio_path.to_str().unwrap(),
+            &staging_dir,
+            "m4a",
+            &tag_patch,
+            Some(&cover_bytes),
+        )
+        .await
+        .expect("local tag+cover");
+        assert!(local_has_cover, "must report has_cover=true after embedding");
+        assert!(local_size > before_size, "file size must grow after cover embed");
+        let meta = udeck_core::tags::read_audio_metadata(&audio_path).expect("read meta");
+        assert_eq!(meta.title, "I Wanna Be Yours");
+        assert!(meta.has_cover, "audio file must contain embedded cover");
+
+        // SAF file
+        let (saf_size, saf_has_cover) = apply_album_track_tags_and_cover(
+            &storage,
+            "content://tree/doc/i_wanna_be_yours.m4a",
+            &staging_dir,
+            "m4a",
+            &tag_patch,
+            Some(&cover_bytes),
+        )
+        .await
+        .expect("saf tag+cover");
+        assert!(saf_has_cover, "SAF track must report has_cover=true");
+        assert!(saf_size > before_size);
+        let written_bytes = storage.written.lock().unwrap().clone().expect("written SAF bytes");
+        let verify_path = dir.join("verify_saf.m4a");
+        std::fs::write(&verify_path, &written_bytes).expect("write verify");
+        assert!(udeck_core::tags::read_audio_metadata(&verify_path).unwrap().has_cover);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
