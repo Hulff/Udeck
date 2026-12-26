@@ -1186,8 +1186,10 @@ async fn execute_download_job(
                                         &m.album.unwrap_or_default(),
                                         &clean_artist,
                                     );
+                                    let raw_title = m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title);
+                                    let clean_title = udeck_core::tags::strip_duplicated_artist_prefix(&raw_title, &clean_artist);
                                     (
-                                        m.title.filter(|s| !s.is_empty()).unwrap_or(fallback_title),
+                                        clean_title,
                                         clean_artist,
                                         clean_album_artist,
                                         clean_album,
@@ -1262,16 +1264,26 @@ async fn execute_download_job(
                         }
                     }
                 } else if let Ok(meta) = udeck_core::tags::read_audio_metadata(Path::new(out_path)) {
-                    let title = if meta.title.trim().is_empty() {
-                        fallback_title
-                    } else {
-                        meta.title
-                    };
                     let artist = if meta.artist.trim().is_empty() {
                         fallback_artist
                     } else {
                         meta.artist
                     };
+                    let raw_title = if meta.title.trim().is_empty() {
+                        fallback_title
+                    } else {
+                        meta.title.clone()
+                    };
+                    let title = udeck_core::tags::strip_duplicated_artist_prefix(&raw_title, &artist);
+                    if title != meta.title && !meta.title.trim().is_empty() {
+                        let _ = write_audio_tags(
+                            Path::new(out_path),
+                            &AudioTagPatch {
+                                title: Some(title.clone()),
+                                ..Default::default()
+                            },
+                        );
+                    }
                     let track = TrackRecord {
                         id: track_id,
                         path: out_path.clone(),
@@ -2166,15 +2178,29 @@ fn normalize_album_match_key(raw: &str) -> String {
         .to_lowercase()
 }
 
-#[tauri::command]
-pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> Result<Value, String> {
+const ALBUM_SEARCH_CONCURRENCY: usize = 5;
+
+async fn plan_album_core(
+    db: &udeck_core::db::Database,
+    musicbrainz: &udeck_core::albums::MusicBrainzClient,
+    downloader: Arc<dyn udeck_core::ports::Downloader>,
+    input: AlbumPlanInput,
+) -> Result<Value, String> {
     use udeck_core::albums::AlbumTrackItem;
     use udeck_core::db::PlanConfirmationRecord;
     use uuid::Uuid;
 
+    let total_start = Instant::now();
     let rg_id = input.release_group_id.clone().unwrap_or_default();
     let mut inferred_year = input.year;
-    let source_tracks = if let Some(rows) = input.tracks {
+    let mut effective_release_id = input.release_id.clone();
+    let mut editions_json: Vec<Value> = Vec::new();
+    let mut fallback_edition_used = false;
+    let mut musicbrainz_editions_ms: u64 = 0;
+    let mut musicbrainz_tracks_ms: u64 = 0;
+    let mut musicbrainz_ms: u64 = 0;
+
+    let source_tracks = if let Some(rows) = input.tracks.filter(|r| !r.is_empty()) {
         rows.into_iter().filter_map(|v| {
             if inferred_year.is_none() {
                 inferred_year = v.get("year").and_then(Value::as_i64);
@@ -2189,11 +2215,87 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
             })
         }).collect::<Vec<_>>()
     } else {
-        state.musicbrainz.get_album_tracks(Some(&state.db), &rg_id).await.map_err(|e| e.to_string())?
+        let mb_start = Instant::now();
+        let requested_release_id = input.release_id.as_deref();
+        crate::debug_log::log_debug(format!(
+            "plan_album mb_lookup start album={:?} artist={:?} rg_id={:?} release_id={:?}",
+            input.title.as_deref().unwrap_or(""),
+            input.artist.as_deref().unwrap_or(""),
+            rg_id,
+            requested_release_id.unwrap_or(""),
+        ));
+        let outcome = match musicbrainz
+            .get_album_tracks_detailed(Some(db), &rg_id, requested_release_id)
+            .await
+        {
+            Ok(o) => o,
+            Err(e) => {
+                let msg = e.to_string();
+                let lower = msg.to_ascii_lowercase();
+                let is_timeout = lower.contains("timed out") || lower.contains("timeout");
+                crate::debug_log::log_debug(format!(
+                    "plan_album mb_lookup error album={:?} artist={:?} rg_id={:?} release_id={:?} timeout={is_timeout} err={msg}",
+                    input.title.as_deref().unwrap_or(""),
+                    input.artist.as_deref().unwrap_or(""),
+                    rg_id,
+                    requested_release_id.unwrap_or(""),
+                ));
+                return Err(if is_timeout {
+                    format!("Tempo esgotado ao consultar MusicBrainz para planejar o álbum: {msg}")
+                } else {
+                    format!("Erro parcial ao consultar MusicBrainz para planejar o álbum: {msg}")
+                });
+            }
+        };
+        musicbrainz_ms = mb_start.elapsed().as_millis() as u64;
+        if let Some(ref t) = outcome.timings_ms {
+            musicbrainz_editions_ms = t.musicbrainz_editions_ms;
+            musicbrainz_tracks_ms = t.musicbrainz_tracks_ms;
+            musicbrainz_ms = t.musicbrainz_ms.max(musicbrainz_ms);
+        }
+        if inferred_year.is_none() {
+            inferred_year = outcome.year;
+        }
+        if !outcome.release_id.is_empty() {
+            effective_release_id = Some(outcome.release_id.clone());
+        }
+        fallback_edition_used = outcome.fallback_edition_used;
+        editions_json = outcome
+            .editions
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "release_id": e.release_id,
+                    "title": e.title,
+                    "track_count": e.track_count,
+                    "date": e.date,
+                    "country": e.country,
+                    "disambiguation": e.disambiguation,
+                    "is_standard": e.is_standard,
+                })
+            })
+            .collect();
+        crate::debug_log::log_debug(format!(
+            "plan_album mb_lookup ok album={:?} artist={:?} rg_id={:?} requested_release_id={:?} effective_release_id={:?} editions={} tracks={} fallback={} mb_ms={musicbrainz_ms}",
+            input.title.as_deref().unwrap_or(""),
+            input.artist.as_deref().unwrap_or(""),
+            outcome.release_group_id,
+            requested_release_id.unwrap_or(""),
+            effective_release_id.as_deref().unwrap_or(""),
+            editions_json.len(),
+            outcome.tracks.len(),
+            fallback_edition_used,
+        ));
+        outcome.tracks
     };
-    if source_tracks.is_empty() { return Err("Álbum sem faixas para planejar".into()); }
+    if source_tracks.is_empty() {
+        return Err(format!(
+            "Álbum sem faixas no catálogo do MusicBrainz (edições verificadas: {}).",
+            editions_json.len()
+        ));
+    }
 
-    let existing_tracks = state.db.list_tracks("", false).unwrap_or_default();
+    let existing_tracks = db.list_tracks("", false).unwrap_or_default();
     let existing_keys: std::collections::HashSet<(String, String)> = existing_tracks
         .iter()
         .map(|t| (normalize_album_match_key(&t.artist), normalize_album_match_key(&t.title)))
@@ -2203,12 +2305,13 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
         .map(|t| normalize_album_match_key(&t.title))
         .collect();
 
+    let yt_start = Instant::now();
     let allow_live = input.allow_live.unwrap_or(false);
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(ALBUM_SEARCH_CONCURRENCY));
     let mut join_set = tokio::task::JoinSet::new();
     for (idx, track) in source_tracks.into_iter().enumerate() {
         let permit_sem = sem.clone();
-        let downloader = state.downloader.clone();
+        let downloader = downloader.clone();
         let include = input.include.clone();
         let exclude = input.exclude.clone();
         let range = input.range;
@@ -2231,6 +2334,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                 Err(e) => {
                     return (
                         idx,
+                        0u64,
                         serde_json::json!({
                             "position": track.position, "track_number": track.position, "disc": 1,
                             "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
@@ -2245,10 +2349,12 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     );
                 }
             };
+            let track_search_start = Instant::now();
             let query = format!("{} {}", track.artist, track.title).trim().to_string();
             let candidates = match downloader.search(&query, 8).await {
                 Ok(c) => c,
                 Err(e) => {
+                    let track_ms = track_search_start.elapsed().as_millis() as u64;
                     let msg = e.to_string();
                     let err_label = if msg.to_uppercase().contains("AUTH") || msg.contains("Sign in") {
                         "YOUTUBE_AUTH_REQUIRED".to_string()
@@ -2257,6 +2363,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     };
                     return (
                         idx,
+                        track_ms,
                         serde_json::json!({
                             "position": track.position, "track_number": track.position, "disc": 1,
                             "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
@@ -2271,6 +2378,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     );
                 }
             };
+            let track_ms = track_search_start.elapsed().as_millis() as u64;
             let expected_dur = track.duration_sec.and_then(|s| u32::try_from(s).ok());
             let matched = udeck_core::albums::match_track_sources(
                 &track.title,
@@ -2301,7 +2409,7 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
                     })
                 })
                 .collect::<Vec<_>>();
-            (idx, serde_json::json!({
+            (idx, track_ms, serde_json::json!({
                 "position": track.position, "track_number": track.position, "disc": 1,
                 "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
                 "recording_id": track.recording_id,
@@ -2321,8 +2429,10 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
             indexed.push(item);
         }
     }
-    indexed.sort_by_key(|(idx, _)| *idx);
-    let tracks: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
+    indexed.sort_by_key(|(idx, _, _)| *idx);
+    let per_track_ms: Vec<u64> = indexed.iter().map(|(_, ms, _)| *ms).collect();
+    let tracks: Vec<Value> = indexed.into_iter().map(|(_, _, v)| v).collect();
+    let youtube_search_ms = yt_start.elapsed().as_millis() as u64;
 
     if !tracks.is_empty()
         && tracks
@@ -2341,9 +2451,56 @@ pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> R
         .filter(|t| matches!(t["match_status"].as_str(), Some("error") | Some("not_found")))
         .count();
     let selected_duration_ms: i64 = tracks.iter().filter(|t| t["selected"] == true).filter_map(|t| t["duration_ms"].as_i64()).sum();
-    let response = serde_json::json!({"plan_id":plan_id,"expires_at":expires_at,"release_group_id":input.release_group_id,"release_id":input.release_id,"title":input.title.unwrap_or_default(),"artist":input.artist.unwrap_or_default(),"year":inferred_year,"allow_live":allow_live,"audio_format":input.audio_format.unwrap_or(DownloadFormat::M4a),"tracks":tracks,"selected_count":selected_count,"total_count":tracks.len(),"failed_count":failed_count,"selected_duration_ms":selected_duration_ms});
-    state.db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
+    let total_ms = total_start.elapsed().as_millis() as u64;
+    let timings_ms = serde_json::json!({
+        "musicbrainz_editions_ms": musicbrainz_editions_ms,
+        "musicbrainz_tracks_ms": musicbrainz_tracks_ms,
+        "musicbrainz_ms": musicbrainz_ms,
+        "youtube_search_ms": youtube_search_ms,
+        "total_ms": total_ms,
+        "per_track_ms": per_track_ms,
+    });
+    crate::debug_log::log_debug(format!(
+        "plan_album timings album={:?} artist={:?} rg_id={:?} release_id={:?} editions={} tracks={} mb_editions_ms={} mb_tracks_ms={} mb_ms={} yt_ms={} total_ms={} concurrency={}",
+        input.title.as_deref().unwrap_or(""),
+        input.artist.as_deref().unwrap_or(""),
+        input.release_group_id.as_deref().unwrap_or(""),
+        effective_release_id.as_deref().unwrap_or(""),
+        editions_json.len(),
+        tracks.len(),
+        musicbrainz_editions_ms,
+        musicbrainz_tracks_ms,
+        musicbrainz_ms,
+        youtube_search_ms,
+        total_ms,
+        ALBUM_SEARCH_CONCURRENCY,
+    ));
+    let response = serde_json::json!({
+        "plan_id": plan_id,
+        "expires_at": expires_at,
+        "release_group_id": input.release_group_id,
+        "release_id": effective_release_id,
+        "editions": editions_json,
+        "fallback_edition_used": fallback_edition_used,
+        "timings_ms": timings_ms,
+        "title": input.title.unwrap_or_default(),
+        "artist": input.artist.unwrap_or_default(),
+        "year": inferred_year,
+        "allow_live": allow_live,
+        "audio_format": input.audio_format.unwrap_or(DownloadFormat::M4a),
+        "tracks": tracks,
+        "selected_count": selected_count,
+        "total_count": tracks.len(),
+        "failed_count": failed_count,
+        "selected_duration_ms": selected_duration_ms,
+    });
+    db.insert_plan(&PlanConfirmationRecord { plan_id, kind:"album".into(), payload_json:response.to_string(), created_at:now, expires_at, consumed:false }).map_err(|e| e.to_string())?;
     Ok(response)
+}
+
+#[tauri::command]
+pub async fn plan_album(state: State<'_, CoreState>, input: AlbumPlanInput) -> Result<Value, String> {
+    plan_album_core(&state.db, &state.musicbrainz, state.downloader.clone(), input).await
 }
 
 #[tauri::command]
@@ -2507,6 +2664,95 @@ pub struct ConfirmAlbumInput {
     pub embed_cover: Option<bool>,
 }
 
+async fn resolve_album_cover_tiers(
+    cover_search: &udeck_core::cover_search::CoverSearchClient,
+    release_id: Option<&str>,
+    release_group_id: Option<&str>,
+    album_title: &str,
+    artist: &str,
+) -> Option<udeck_core::covers::CoverTiers> {
+    let mut urls: Vec<String> = Vec::new();
+    if let Some(rid) = release_id.map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(format!("https://coverartarchive.org/release/{rid}/front-500"));
+        urls.push(format!("https://coverartarchive.org/release/{rid}/front"));
+    }
+    if let Some(rgid) = release_group_id.map(str::trim).filter(|s| !s.is_empty()) {
+        urls.push(format!("https://coverartarchive.org/release-group/{rgid}/front-500"));
+        urls.push(format!("https://coverartarchive.org/release-group/{rgid}/front"));
+    }
+    for url in &urls {
+        if let Ok((raw_bytes, _mime)) = cover_search.download_cover_bytes(url).await {
+            if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&raw_bytes) {
+                return Some(tiers);
+            }
+        }
+    }
+    if !artist.trim().is_empty() || !album_title.trim().is_empty() {
+        let mbid = release_group_id.or(release_id);
+        if let Ok(candidates) = cover_search
+            .search_candidates(artist, album_title, mbid, None)
+            .await
+        {
+            for cand in candidates.into_iter().take(3) {
+                if let Ok((raw_bytes, _mime)) = cover_search.download_cover_bytes(&cand.full_url).await {
+                    if let Ok(tiers) = udeck_core::covers::resize_cover_tiers(&raw_bytes) {
+                        return Some(tiers);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn apply_album_track_tags_and_cover(
+    storage: &dyn udeck_core::ports::Storage,
+    out_path: &str,
+    staging_dir: &Path,
+    format_name: &str,
+    tag_patch: &AudioTagPatch,
+    cover_jpeg: Option<&[u8]>,
+) -> Result<(i64, bool), String> {
+    if out_path.starts_with("content://") {
+        let mut embedded = false;
+        let sz = modify_saf_file_via_staging(
+            storage,
+            out_path,
+            staging_dir,
+            "udeck_alb",
+            format_name,
+            |temp_path| {
+                write_audio_tags(temp_path, tag_patch).map_err(|e| e.to_string())?;
+                if let Some(jpeg) = cover_jpeg {
+                    if udeck_core::covers::embed_cover_jpeg(temp_path, jpeg).is_ok() {
+                        embedded = true;
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await?;
+        Ok((sz, embedded))
+    } else {
+        write_audio_tags(Path::new(out_path), tag_patch).map_err(|e| e.to_string())?;
+        let mut embedded = false;
+        if let Some(jpeg) = cover_jpeg {
+            if let Err(err) = udeck_core::covers::embed_cover_jpeg(Path::new(out_path), jpeg) {
+                crate::debug_log::log_debug(format!(
+                    "confirm_album cover embed failed path={out_path}: {err}"
+                ));
+            } else {
+                embedded = true;
+            }
+        }
+        let sz = std::fs::metadata(out_path)
+            .ok()
+            .and_then(|m| i64::try_from(m.len()).ok())
+            .unwrap_or(0);
+        Ok((sz, embedded))
+    }
+}
+
 #[tauri::command]
 pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput) -> Result<Value, String> {
     let _confirmation_guard = state.album_plan_lock.lock().await;
@@ -2542,27 +2788,68 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
             .get(&pos)
             .map(|s| s.as_str())
             .or_else(|| track["chosen"]["candidate_id"].as_str());
-        let Some(candidate_id) = candidate_id else { continue; };
         let job_id = format!("{plan_id}-{pos}");
         if let Some(existing) = state.db.get_job(&job_id).map_err(|e| e.to_string())? {
             jobs.push(existing);
             continue;
         }
-        let title = track["title"].as_str().unwrap_or_default().to_string();
         let track_artist = track["artist"].as_str().unwrap_or(&artist).to_string();
+        let raw_title = track["title"].as_str().unwrap_or_default();
+        let title = udeck_core::tags::strip_duplicated_artist_prefix(raw_title, &track_artist);
         let query = format!("{track_artist} - {title}");
-        let mut job = state.jobs.create_job_with_id(job_id.clone(), &query, format_name, input.chat_id.as_deref()).map_err(|e| e.to_string())?;
-        job.album_batch_id = Some(batch_id.clone());
-        job.album_title = Some(album_title.clone());
-        job.album_artist = Some(artist.clone());
-        job.track_number = Some(pos as i64);
-        job.year = album_year.map(|y| y as i64);
-        job.musicbrainz_release_group_id = payload["release_group_id"].as_str().map(str::to_string);
-        job.musicbrainz_release_id = payload["release_id"].as_str().map(str::to_string);
-        job.musicbrainz_recording_id = track["recording_id"].as_str().map(str::to_string);
-        job.musicbrainz_duration_ms = track["duration_ms"].as_i64();
-        job.musicbrainz_duration_match = Some(embed_cover && track["chosen"]["duration_sec"].as_i64().zip(track["duration_ms"].as_i64().map(|ms| ms / 1000)).is_some_and(|(a,b)| (a-b).abs() <= 15));
-        state.db.save_job(&job).map_err(|e| e.to_string())?;
+        let (status, error_message) = if candidate_id.is_some() {
+            ("queued".to_string(), None)
+        } else {
+            (
+                "failed".to_string(),
+                Some("Fonte de áudio não encontrada para esta faixa".to_string()),
+            )
+        };
+        let job_record = DownloadJobRecord {
+            job_id: job_id.clone(),
+            query: query.clone(),
+            source_url: String::new(),
+            format: format_name.to_string(),
+            status,
+            progress_pct: 0.0,
+            output_path: String::new(),
+            error_message,
+            created_at: chrono::Utc::now().timestamp(),
+            album_batch_id: Some(batch_id.clone()),
+            album_title: Some(album_title.clone()),
+            album_artist: Some(artist.clone()),
+            track_number: Some(pos as i64),
+            disc_number: Some(1),
+            year: album_year.map(|y| y as i64),
+            needs_review_candidates_json: None,
+            review_reason: None,
+            review_message: None,
+            existing_track_id: None,
+            track_id: None,
+            replace_track_id: None,
+            chat_id: input.chat_id.clone(),
+            attempt: 1,
+            musicbrainz_release_group_id: payload["release_group_id"].as_str().map(str::to_string),
+            musicbrainz_release_id: payload["release_id"].as_str().map(str::to_string),
+            musicbrainz_recording_id: track["recording_id"].as_str().map(str::to_string),
+            musicbrainz_duration_ms: track["duration_ms"].as_i64(),
+            musicbrainz_duration_sec: track["duration_ms"].as_i64().map(|ms| ms / 1000),
+            musicbrainz_duration_match: Some(
+                embed_cover
+                    && track["chosen"]["duration_sec"]
+                        .as_i64()
+                        .zip(track["duration_ms"].as_i64().map(|ms| ms / 1000))
+                        .is_some_and(|(a, b)| (a - b).abs() <= 15),
+            ),
+        };
+        let job = state
+            .jobs
+            .create_job_record(job_record)
+            .map_err(|e| e.to_string())?;
+        let Some(candidate_id) = candidate_id else {
+            jobs.push(job);
+            continue;
+        };
         jobs.push(job);
         pending_downloads.push((job_id, query, candidate_id.to_string(), title, track_artist, pos));
     }
@@ -2577,17 +2864,47 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
         let jobs_mgr = state.jobs.clone();
         let db = state.db.clone();
         let storage = state.storage.clone();
+        let cover_search = state.cover_search.clone();
         let output_dir = active_music_dir(&state);
-        let staging_dir = state
+        let db_parent = state
             .config
             .db_path()
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join("tmp");
+            .to_path_buf();
+        let staging_dir = db_parent.join("tmp");
+        let covers_dir = db_parent.join("covers");
         let album_title_bg = album_title.clone();
         let album_artist_bg = artist.clone();
+        let release_id_bg = payload["release_id"].as_str().map(str::to_string);
+        let release_group_id_bg = payload["release_group_id"].as_str().map(str::to_string);
 
         tauri::async_runtime::spawn(async move {
+            let cover_tiers = if embed_cover {
+                let tiers = resolve_album_cover_tiers(
+                    &cover_search,
+                    release_id_bg.as_deref(),
+                    release_group_id_bg.as_deref(),
+                    &album_title_bg,
+                    &album_artist_bg,
+                )
+                .await;
+                if let Some(ref t) = tiers {
+                    let _ = std::fs::create_dir_all(&covers_dir);
+                    let album_hash = udeck_core::covers::album_cover_hash(
+                        &album_artist_bg,
+                        &album_title_bg,
+                        &batch_id,
+                    );
+                    let _ = std::fs::write(covers_dir.join(format!("{album_hash}_256.jpg")), &t.thumb_jpeg);
+                    let _ = std::fs::write(covers_dir.join(format!("{album_hash}_1000.jpg")), &t.full_jpeg);
+                }
+                tiers
+            } else {
+                None
+            };
+            let cover_jpeg_ref = cover_tiers.as_ref().map(|t| t.full_jpeg.as_slice());
+
             for (job_id, query, candidate_id, title, track_artist, pos) in pending_downloads {
                 let _ = jobs_mgr.update_status(&job_id, "downloading", 10.0, None, None);
                 let result = downloader
@@ -2604,6 +2921,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                 match result {
                     Ok(progress) => {
                         if let Some(out_path) = progress.output_path.as_deref() {
+                            let _ = jobs_mgr.update_status(&job_id, "downloading", 70.0, Some(out_path), None);
                             let tag_patch = AudioTagPatch {
                                 title: Some(title.clone()),
                                 artist: Some(track_artist.clone()),
@@ -2614,49 +2932,27 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 year: album_year.map(Some),
                                 genre: None,
                             };
-                            let file_size_bytes = if out_path.starts_with("content://") {
-                                let patch_ref = &tag_patch;
-                                match modify_saf_file_via_staging(
-                                    storage.as_ref(),
-                                    out_path,
-                                    &staging_dir,
-                                    "udeck_alb",
-                                    format_name,
-                                    |temp_path| {
-                                        write_audio_tags(temp_path, patch_ref)
-                                            .map(|_| ())
-                                            .map_err(|e| e.to_string())
-                                    },
-                                )
-                                .await
-                                {
-                                    Ok(sz) => sz,
-                                    Err(err) => {
-                                        let _ = jobs_mgr.update_status(
-                                            &job_id,
-                                            "failed",
-                                            0.0,
-                                            Some(out_path),
-                                            Some(&format!("Falha ao gravar tags SAF: {err}")),
-                                        );
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                if let Err(err) = write_audio_tags(Path::new(out_path), &tag_patch) {
+                            let (file_size_bytes, has_cover) = match apply_album_track_tags_and_cover(
+                                storage.as_ref(),
+                                out_path,
+                                &staging_dir,
+                                format_name,
+                                &tag_patch,
+                                cover_jpeg_ref,
+                            )
+                            .await
+                            {
+                                Ok(pair) => pair,
+                                Err(err) => {
                                     let _ = jobs_mgr.update_status(
                                         &job_id,
                                         "failed",
                                         0.0,
                                         Some(out_path),
-                                        Some(&format!("Falha ao gravar tags: {err}")),
+                                        Some(&format!("Falha ao gravar tags/capa: {err}")),
                                     );
                                     continue;
                                 }
-                                std::fs::metadata(out_path)
-                                    .ok()
-                                    .and_then(|m| i64::try_from(m.len()).ok())
-                                    .unwrap_or(0)
                             };
 
                             let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
@@ -2676,7 +2972,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                 bitrate_kbps: 0,
                                 codec: format_name.to_string(),
                                 file_size_bytes,
-                                has_cover: false,
+                                has_cover,
                                 fingerprint: None,
                                 is_live: false,
                                 status: "present".to_string(),
@@ -3505,6 +3801,266 @@ mod tests {
             .expect("read dir")
             .collect();
         assert!(leftovers.is_empty(), "expected no leftover temp files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct DelayedMockDownloader {
+        delay_ms: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl udeck_core::ports::Downloader for DelayedMockDownloader {
+        async fn search(&self, query: &str, _limit: usize) -> udeck_core::error::CoreResult<Vec<SearchCandidate>> {
+            tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+            Ok(vec![SearchCandidate {
+                candidate_id: format!("cand-{query}"),
+                title: query.to_string(),
+                artist: "Arctic Monkeys".to_string(),
+                duration_sec: Some(200),
+            }])
+        }
+        async fn download(&self, _req: DownloadRequest) -> udeck_core::error::CoreResult<udeck_core::ports::DownloadProgress> {
+            Err(udeck_core::error::CoreError::Download("unused".into()))
+        }
+        async fn preview_audio(&self, _candidate_id: &str) -> udeck_core::error::CoreResult<Vec<u8>> {
+            Err(udeck_core::error::CoreError::Download("unused".into()))
+        }
+        async fn update_runtime(&self) -> udeck_core::error::CoreResult<String> {
+            Ok("ok".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_album_benchmark_concurrency() {
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let mb = udeck_core::albums::MusicBrainzClient::new("UdeckTest/1.0".into(), 60).expect("mb");
+        let downloader = Arc::new(DelayedMockDownloader { delay_ms: 150 });
+        let tracks: Vec<Value> = (1..=12)
+            .map(|i| {
+                serde_json::json!({
+                    "position": i,
+                    "title": format!("Track {i}"),
+                    "artist": "Arctic Monkeys",
+                    "duration_ms": 200_000,
+                })
+            })
+            .collect();
+        let res = plan_album_core(
+            &db,
+            &mb,
+            downloader,
+            AlbumPlanInput {
+                release_group_id: Some("rg-am".into()),
+                release_id: Some("rel-std".into()),
+                title: Some("AM".into()),
+                artist: Some("Arctic Monkeys".into()),
+                year: Some(2013),
+                tracks: Some(tracks),
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect("plan_album_core");
+        let timings = &res["timings_ms"];
+        eprintln!(
+            "BENCH concurrency={ALBUM_SEARCH_CONCURRENCY} youtube_search_ms={} total_ms={} per_track_ms={}",
+            timings["youtube_search_ms"], timings["total_ms"], timings["per_track_ms"]
+        );
+        assert_eq!(timings["per_track_ms"].as_array().unwrap().len(), 12);
+        assert_eq!(res["total_count"], 12);
+    }
+
+    async fn spawn_mock_mb_http(body: &'static str, status: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn plan_album_honors_release_id_and_distinguishes_mb_errors_from_empty_catalog() {
+        let releases_json = r#"{"releases":[
+            {"id":"rel-std","title":"AM","status":"Official","date":"2013-09-09","country":"GB","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"r1"}}]}]},
+            {"id":"rel-pref","title":"AM (Special)","status":"Official","date":"2013-10-01","country":"US","artist-credit":[{"name":"Arctic Monkeys"}],"media":[{"tracks":[{"position":1,"title":"Do I Wanna Know?","length":272000,"recording":{"id":"r1"}},{"position":2,"title":"R U Mine?","length":201000,"recording":{"id":"r2"}}]}]}
+        ]}"#;
+        let url_ok = spawn_mock_mb_http(releases_json, "200 OK").await;
+        let mb_ok = udeck_core::albums::MusicBrainzClient::with_base_url_for_test(url_ok);
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let dl = Arc::new(DelayedMockDownloader { delay_ms: 0 });
+        let res = plan_album_core(
+            &db,
+            &mb_ok,
+            dl.clone(),
+            AlbumPlanInput {
+                release_group_id: Some("rg-am".into()),
+                release_id: Some("rel-pref".into()),
+                title: Some("AM".into()),
+                artist: Some("Arctic Monkeys".into()),
+                year: None,
+                tracks: None,
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect("plan honoring release_id");
+        assert_eq!(res["release_id"], "rel-pref");
+        assert_eq!(res["total_count"], 2);
+        assert_eq!(res["fallback_edition_used"], false);
+        assert_eq!(res["editions"].as_array().unwrap().len(), 2);
+
+        // Partial/HTTP error from MB must NOT be reported as empty album
+        let url_err = spawn_mock_mb_http(r#"{"error":"unavailable"}"#, "500 Internal Server Error").await;
+        let mb_err = udeck_core::albums::MusicBrainzClient::with_base_url_for_test(url_err);
+        let err = plan_album_core(
+            &db,
+            &mb_err,
+            dl.clone(),
+            AlbumPlanInput {
+                release_group_id: Some("rg-err".into()),
+                release_id: None,
+                title: Some("Broken".into()),
+                artist: Some("Artist".into()),
+                year: None,
+                tracks: None,
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect_err("must report partial error");
+        assert!(err.contains("Erro parcial"), "unexpected error: {err}");
+
+        // Truly empty catalog
+        let url_empty = spawn_mock_mb_http(r#"{"releases":[]}"#, "200 OK").await;
+        let mb_empty = udeck_core::albums::MusicBrainzClient::with_base_url_for_test(url_empty);
+        let empty_err = plan_album_core(
+            &db,
+            &mb_empty,
+            dl,
+            AlbumPlanInput {
+                release_group_id: Some("rg-empty".into()),
+                release_id: None,
+                title: Some("Empty".into()),
+                artist: Some("Artist".into()),
+                year: None,
+                tracks: None,
+                include: None,
+                exclude: None,
+                range: None,
+                allow_live: Some(false),
+                audio_format: Some(DownloadFormat::M4a),
+            },
+        )
+        .await
+        .expect_err("must report empty catalog");
+        assert!(empty_err.contains("catálogo do MusicBrainz"), "unexpected empty error: {empty_err}");
+    }
+
+    #[tokio::test]
+    async fn apply_album_track_tags_and_cover_embeds_cover_for_local_and_saf_tracks() {
+        let dir = std::env::temp_dir().join(format!("udeck_alb_cover_test_{}", uuid::Uuid::new_v4()));
+        let staging_dir = dir.join("staging");
+        std::fs::create_dir_all(&staging_dir).expect("staging dir");
+
+        let img_path = dir.join("cover.jpg");
+        let st_jpg = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64", "-frames:v", "1",
+                img_path.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg jpeg");
+        assert!(st_jpg.success());
+        let cover_bytes = std::fs::read(&img_path).expect("read jpeg");
+
+        let audio_path = dir.join("i_wanna_be_yours.m4a");
+        let st_aud = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac",
+                audio_path.to_str().unwrap(),
+            ])
+            .status()
+            .expect("ffmpeg audio");
+        assert!(st_aud.success());
+        let before_size = std::fs::metadata(&audio_path).unwrap().len() as i64;
+        let saf_initial = std::fs::read(&audio_path).unwrap();
+
+        let tag_patch = AudioTagPatch {
+            title: Some("I Wanna Be Yours".into()),
+            artist: Some("Arctic Monkeys".into()),
+            album: Some("AM".into()),
+            album_artist: Some("Arctic Monkeys".into()),
+            track_number: Some(Some(12)),
+            disc_number: Some(Some(1)),
+            year: Some(Some(2013)),
+            genre: None,
+        };
+        let storage = MockSafStorage {
+            initial: saf_initial,
+            fail_write: false,
+            written: Mutex::new(None),
+            copy_calls: Mutex::new(0),
+            write_file_calls: Mutex::new(0),
+        };
+
+        // Local file
+        let (local_size, local_has_cover) = apply_album_track_tags_and_cover(
+            &storage,
+            audio_path.to_str().unwrap(),
+            &staging_dir,
+            "m4a",
+            &tag_patch,
+            Some(&cover_bytes),
+        )
+        .await
+        .expect("local tag+cover");
+        assert!(local_has_cover, "must report has_cover=true after embedding");
+        assert!(local_size > before_size, "file size must grow after cover embed");
+        let meta = udeck_core::tags::read_audio_metadata(&audio_path).expect("read meta");
+        assert_eq!(meta.title, "I Wanna Be Yours");
+        assert!(meta.has_cover, "audio file must contain embedded cover");
+
+        // SAF file
+        let (saf_size, saf_has_cover) = apply_album_track_tags_and_cover(
+            &storage,
+            "content://tree/doc/i_wanna_be_yours.m4a",
+            &staging_dir,
+            "m4a",
+            &tag_patch,
+            Some(&cover_bytes),
+        )
+        .await
+        .expect("saf tag+cover");
+        assert!(saf_has_cover, "SAF track must report has_cover=true");
+        assert!(saf_size > before_size);
+        let written_bytes = storage.written.lock().unwrap().clone().expect("written SAF bytes");
+        let verify_path = dir.join("verify_saf.m4a");
+        std::fs::write(&verify_path, &written_bytes).expect("write verify");
+        assert!(udeck_core::tags::read_audio_metadata(&verify_path).unwrap().has_cover);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-udeck-android"
-version = "3.0.0"
+version = "4.3.6"
 edition = "2021"
 license = "GPL-3.0-or-later"
 links = "tauri-plugin-udeck-android"

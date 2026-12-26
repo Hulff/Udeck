@@ -229,3 +229,70 @@ pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioM
 
     read_audio_metadata(path)
 }
+
+/// Strips a duplicated `"Artist - "` prefix (with `-`, `–`, or `—` separator) from a track title
+/// when it matches `artist` (case-insensitively, ignoring a trailing `" - Topic"` suffix on `artist`).
+/// Returns the trimmed title unchanged if the prefix does not match or if stripping would leave it empty.
+pub fn strip_duplicated_artist_prefix(title: &str, artist: &str) -> String {
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return String::new();
+    }
+    let trimmed_artist = artist.trim();
+    let base_artist = trimmed_artist
+        .strip_suffix(" - Topic")
+        .or_else(|| trimmed_artist.strip_suffix(" - topic"))
+        .unwrap_or(trimmed_artist)
+        .trim();
+    if base_artist.is_empty() {
+        return trimmed_title.to_string();
+    }
+
+    for sep in [" - ", " – ", " — "] {
+        if let Some((prefix, rest)) = trimmed_title.split_once(sep) {
+            let clean_prefix = prefix.trim();
+            let clean_rest = rest.trim();
+            if !clean_rest.is_empty()
+                && (clean_prefix.eq_ignore_ascii_case(base_artist)
+                    || clean_prefix.eq_ignore_ascii_case(trimmed_artist))
+            {
+                return clean_rest.to_string();
+            }
+        }
+    }
+    trimmed_title.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_duplicated_artist_prefix_cleans_yt_style_titles_without_hurting_valid_titles() {
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys - Do I Wanna Know?", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys – R U Mine?", "Arctic Monkeys - Topic"),
+            "R U Mine?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("arctic monkeys — I Wanna Be Yours", "Arctic Monkeys"),
+            "I Wanna Be Yours"
+        );
+        // Must not strip a different artist/prefix or leave empty
+        assert_eq!(
+            strip_duplicated_artist_prefix("Other - Song Title", "Arctic Monkeys"),
+            "Other - Song Title"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys - ", "Arctic Monkeys"),
+            "Arctic Monkeys -"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Do I Wanna Know?", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+    }
+}
