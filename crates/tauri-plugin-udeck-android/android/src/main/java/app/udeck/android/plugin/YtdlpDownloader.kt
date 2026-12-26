@@ -42,6 +42,7 @@ data class YtdlpCookiesStatus(
 class YtdlpDownloader(private val context: Context) {
     companion object {
         private const val MAX_COOKIES_BYTES = 512 * 1024
+        private const val MAX_RAW_COOKIES_READ_BYTES = 16 * 1024 * 1024
         private const val SEARCH_TIMEOUT_MS = 20_000L
         private const val YTDLP_FALLBACK_TAG = "2026.12.12"
         private const val YTDLP_FALLBACK_URL =
@@ -61,6 +62,58 @@ class YtdlpDownloader(private val context: Context) {
         private val YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{6,32}$")
         private val activeDownloads = AtomicInteger(0)
         private val initLock = Any()
+
+        private fun isYoutubeOrGoogleDomainName(domain: String): Boolean {
+            val normalized = domain.trim().trimStart('.').lowercase()
+            return YOUTUBE_COOKIE_DOMAINS.any { base ->
+                normalized == base || normalized.endsWith(".$base")
+            }
+        }
+
+        internal fun filterYoutubeCookies(content: String): String {
+            if (content.isBlank()) {
+                throw IllegalArgumentException("O arquivo de cookies está vazio.")
+            }
+            var totalValidEntries = 0
+            val keptLines = mutableListOf<String>()
+            for (rawLine in content.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) continue
+                val effective = when {
+                    trimmed.startsWith("#HttpOnly_") -> trimmed.removePrefix("#HttpOnly_")
+                    trimmed.startsWith("#") -> continue
+                    else -> trimmed
+                }
+                val cols = effective.split('\t')
+                if (cols.size != 7 || cols[0].isBlank() || cols[5].isBlank()) continue
+                totalValidEntries++
+                if (isYoutubeOrGoogleDomainName(cols[0])) {
+                    keptLines.add(trimmed)
+                }
+            }
+            if (totalValidEntries == 0) {
+                throw IllegalArgumentException(
+                    "Formato inválido: selecione ou cole um arquivo cookies.txt no formato Netscape (7 colunas separadas por Tab).",
+                )
+            }
+            if (keptLines.isEmpty()) {
+                throw IllegalArgumentException(
+                    "Nenhum cookie do YouTube encontrado no arquivo. Exporte os cookies enquanto estiver conectado em youtube.com.",
+                )
+            }
+            val filtered = buildString {
+                append("# Netscape HTTP Cookie File\n")
+                for (line in keptLines) {
+                    append(line).append('\n')
+                }
+            }
+            if (filtered.toByteArray(Charsets.UTF_8).size > MAX_COOKIES_BYTES) {
+                throw IllegalArgumentException(
+                    "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube.",
+                )
+            }
+            return filtered
+        }
 
         internal fun validateYoutubeUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim()
@@ -204,11 +257,11 @@ class YtdlpDownloader(private val context: Context) {
     }
 
     fun saveCookiesContent(content: String): YtdlpCookiesStatus {
-        validateNetscapeCookies(content)
+        val filtered = filterYoutubeCookies(content)
         val file = cookiesFile()
         file.parentFile?.mkdirs()
         val tmpFile = File(file.parentFile, "${file.name}.tmp")
-        tmpFile.writeText(content, Charsets.UTF_8)
+        tmpFile.writeText(filtered, Charsets.UTF_8)
         if (file.exists()) file.delete()
         if (!tmpFile.renameTo(file)) {
             tmpFile.copyTo(file, overwrite = true)
@@ -236,19 +289,21 @@ class YtdlpDownloader(private val context: Context) {
         val stream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Não foi possível abrir o arquivo selecionado.")
         val bytes = stream.use { input ->
-            val buffer = ByteArray(MAX_COOKIES_BYTES + 1)
+            val buffer = ByteArray(64 * 1024)
+            val out = java.io.ByteArrayOutputStream()
             var total = 0
-            while (total < buffer.size) {
-                val read = input.read(buffer, total, buffer.size - total)
+            while (true) {
+                val read = input.read(buffer)
                 if (read <= 0) break
                 total += read
+                if (total > MAX_RAW_COOKIES_READ_BYTES) {
+                    throw IllegalArgumentException(
+                        "O arquivo de cookies excede o limite de 16 MB. Exporte apenas os cookies do YouTube.",
+                    )
+                }
+                out.write(buffer, 0, read)
             }
-            if (total > MAX_COOKIES_BYTES) {
-                throw IllegalArgumentException(
-                    "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube.",
-                )
-            }
-            buffer.copyOf(total)
+            out.toByteArray()
         }
         return saveCookiesContent(bytes.toString(Charsets.UTF_8))
     }

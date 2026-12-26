@@ -1679,9 +1679,9 @@ pub async fn system_ytdlp_cookies_pick_file(
         let bytes = tokio::fs::read(handle.path())
             .await
             .map_err(|e| format!("Falha ao ler o arquivo selecionado: {e}"))?;
-        if bytes.len() > udeck_core::cookies::MAX_COOKIES_BYTES {
+        if bytes.len() > udeck_core::cookies::MAX_RAW_COOKIES_READ_BYTES {
             return Err(
-                "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube."
+                "O arquivo de cookies excede o limite de 16 MB. Exporte apenas os cookies do YouTube."
                     .to_string(),
             );
         }

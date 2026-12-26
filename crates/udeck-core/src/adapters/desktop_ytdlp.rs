@@ -19,6 +19,36 @@ use crate::ports::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader
 
 const MIN_NATIVE_BINARY_BYTES: u64 = 100 * 1024;
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn create_private_temp_file(path: &Path) -> CoreResult<TempFileGuard> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    drop(file);
+    Ok(TempFileGuard(path.to_path_buf()))
+}
+
 pub fn build_extract_browser_cookies_args(
     browser: &str,
     out_path: &Path,
@@ -312,18 +342,20 @@ impl DesktopYtdlpDownloader {
         std::fs::create_dir_all(&self.ytdlp_dir)?;
 
         let canonical_browser = normalize_cookie_browser(browser).map_err(CoreError::Download)?;
-        let tmp_path = self.cookies_path().with_extension("txt.extract");
+        let tmp_path = self
+            .ytdlp_dir
+            .join(format!("cookies.{}.txt.extract", Uuid::new_v4().simple()));
+        let _extract_guard = create_private_temp_file(&tmp_path)?;
         let args = build_extract_browser_cookies_args(canonical_browser, &tmp_path)?;
 
         let mut cmd = self.base_command();
         cmd.args(&args);
-        let output = cmd.output().await.map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            CoreError::Download(format!("Falha ao iniciar yt-dlp para extrair cookies: {e}"))
-        })?;
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| CoreError::Download(format!("Falha ao iniciar yt-dlp para extrair cookies: {e}")))?;
 
         if !output.status.success() {
-            let _ = std::fs::remove_file(&tmp_path);
             let stderr_text = String::from_utf8_lossy(&output.stderr);
             let lower = stderr_text.to_ascii_lowercase();
             if lower.contains("dpapi")
@@ -358,12 +390,8 @@ impl DesktopYtdlpDownloader {
             )));
         }
 
-        let extracted = std::fs::read_to_string(&tmp_path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            CoreError::Download(format!("Falha ao ler cookies extraídos: {e}"))
-        });
-        let _ = std::fs::remove_file(&tmp_path);
-        let content = extracted?;
+        let content = std::fs::read_to_string(&tmp_path)
+            .map_err(|e| CoreError::Download(format!("Falha ao ler cookies extraídos: {e}")))?;
 
         save_cookies_file(&self.cookies_path(), &content).map_err(CoreError::Download)
     }
@@ -767,5 +795,22 @@ mod tests {
         std::fs::set_permissions(&expected_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let err = dl.update_runtime().await.expect_err("must fail on nonzero exit");
         assert!(err.to_string().contains("update boom"), "err was: {err}");
+    }
+
+    #[test]
+    fn create_private_temp_file_sets_0600_and_removes_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/cookies.test.txt.extract");
+        {
+            let _guard = create_private_temp_file(&path).unwrap();
+            assert!(path.is_file());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+        assert!(!path.exists(), ".extract temp file must be removed on drop");
     }
 }

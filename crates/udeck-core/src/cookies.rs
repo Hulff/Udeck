@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_COOKIES_BYTES: usize = 512 * 1024;
+pub const MAX_RAW_COOKIES_READ_BYTES: usize = 16 * 1024 * 1024;
 pub const ALLOWED_COOKIE_BROWSERS: &[&str] = &["chrome", "firefox", "edge", "brave", "chromium"];
 
 pub fn normalize_cookie_browser(browser: &str) -> Result<&'static str, String> {
@@ -176,8 +177,71 @@ pub fn read_cookies_status(path: &Path) -> YtdlpCookiesStatus {
     }
 }
 
+/// Filters a Netscape `cookies.txt` payload to keep only YouTube/Google domains
+/// before enforcing `MAX_COOKIES_BYTES` (512 KB), preventing third-party cookie
+/// leakage and false size rejections on full-browser exports.
+pub fn filter_youtube_cookies(content: &str) -> Result<String, String> {
+    if content.trim().is_empty() {
+        return Err("O arquivo de cookies está vazio.".to_string());
+    }
+
+    let mut total_valid_entries = 0usize;
+    let mut kept_lines: Vec<String> = Vec::new();
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let effective = if let Some(rest) = trimmed.strip_prefix("#HttpOnly_") {
+            rest
+        } else if trimmed.starts_with('#') {
+            continue;
+        } else {
+            trimmed
+        };
+
+        let cols: Vec<&str> = effective.split('\t').collect();
+        if cols.len() != 7 || cols[0].trim().is_empty() || cols[5].trim().is_empty() {
+            continue;
+        }
+        total_valid_entries += 1;
+        if is_youtube_or_google_domain(cols[0]) {
+            kept_lines.push(trimmed.to_string());
+        }
+    }
+
+    if total_valid_entries == 0 {
+        return Err(
+            "Formato inválido: selecione ou cole um arquivo cookies.txt no formato Netscape (7 colunas separadas por Tab)."
+                .to_string(),
+        );
+    }
+    if kept_lines.is_empty() {
+        return Err(
+            "Nenhum cookie do YouTube encontrado no arquivo. Exporte os cookies enquanto estiver conectado em youtube.com."
+                .to_string(),
+        );
+    }
+
+    let mut filtered = String::from("# Netscape HTTP Cookie File\n");
+    for line in &kept_lines {
+        filtered.push_str(line);
+        filtered.push('\n');
+    }
+
+    if filtered.len() > MAX_COOKIES_BYTES {
+        return Err(
+            "O arquivo de cookies excede o limite de 512 KB. Exporte apenas os cookies do YouTube."
+                .to_string(),
+        );
+    }
+
+    Ok(filtered)
+}
+
 pub fn save_cookies_file(path: &Path, content: &str) -> Result<YtdlpCookiesStatus, String> {
-    validate_netscape_cookies(content)?;
+    let filtered = filter_youtube_cookies(content)?;
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -205,7 +269,7 @@ pub fn save_cookies_file(path: &Path, content: &str) -> Result<YtdlpCookiesStatu
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
 
-    if let Err(e) = file.write_all(content.as_bytes()) {
+    if let Err(e) = file.write_all(filtered.as_bytes()) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("Falha ao gravar arquivo temporário de cookies: {e}"));
@@ -348,5 +412,68 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "cookies file must have mode 0600, got {:o}", mode);
         assert!(!path.with_extension("txt.tmp").exists());
+    }
+
+    #[test]
+    fn filter_youtube_cookies_strips_third_party_domains_and_preserves_httponly() {
+        let raw = "\
+# Netscape HTTP Cookie File
+.bank.example.com\tTRUE\t/\tTRUE\t1799999999\tSESSION\tsecret_bank
+.github.com\tTRUE\t/\tTRUE\t1799999999\tuser_session\tsecret_gh
+notyoutube.com\tTRUE\t/\tTRUE\t1799999999\tSID\tspoof
+fakegoogle.com\tTRUE\t/\tTRUE\t1799999999\tSID\tspoof2
+.youtube.com\tTRUE\t/\tTRUE\t1799999999\tPREF\tf6=400
+#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1799999999\tLOGIN_INFO\tabc123
+m.youtube.com\tFALSE\t/\tTRUE\t1799999999\tVISITOR\tv1
+.youtu.be\tTRUE\t/\tTRUE\t1799999999\tYB\t1
+accounts.google.com\tTRUE\t/\tTRUE\t1799999999\tLSID\tlsid_val
+";
+        let filtered = filter_youtube_cookies(raw).unwrap();
+        assert!(!filtered.contains("bank.example.com"));
+        assert!(!filtered.contains("github.com"));
+        assert!(!filtered.contains("notyoutube.com"));
+        assert!(!filtered.contains("fakegoogle.com"));
+        assert!(filtered.contains(".youtube.com\tTRUE\t/\tTRUE\t1799999999\tPREF\tf6=400"));
+        assert!(filtered.contains("#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1799999999\tLOGIN_INFO\tabc123"));
+        assert!(filtered.contains("m.youtube.com\tFALSE\t/\tTRUE\t1799999999\tVISITOR\tv1"));
+        assert!(filtered.contains(".youtu.be\tTRUE\t/\tTRUE\t1799999999\tYB\t1"));
+        assert!(filtered.contains("accounts.google.com\tTRUE\t/\tTRUE\t1799999999\tLSID\tlsid_val"));
+        assert_eq!(validate_netscape_cookies(&filtered).unwrap(), 5);
+    }
+
+    #[test]
+    fn filter_allows_over_512kb_raw_when_youtube_subset_fits_and_rejects_oversized_youtube() {
+        let big_third_party = format!(
+            ".other-site.com\tTRUE\t/\tTRUE\t1799999999\tBIG\t{}\n",
+            "x".repeat(MAX_COOKIES_BYTES + 1024)
+        );
+        let raw = format!("{big_third_party}.youtube.com\tTRUE\t/\tTRUE\t1799999999\tLOGIN_INFO\tok\n");
+        let filtered = filter_youtube_cookies(&raw).unwrap();
+        assert!(!filtered.contains("other-site.com"));
+        assert_eq!(validate_netscape_cookies(&filtered).unwrap(), 1);
+
+        let oversized_yt = format!(
+            ".youtube.com\tTRUE\t/\tTRUE\t1799999999\tPREF\t{}\n",
+            "y".repeat(MAX_COOKIES_BYTES)
+        );
+        assert!(filter_youtube_cookies(&oversized_yt).is_err());
+    }
+
+    #[test]
+    fn save_cookies_file_writes_only_youtube_and_google_domains() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yt-dlp/cookies.txt");
+        let raw = "\
+.bank.example.com\tTRUE\t/\tTRUE\t1799999999\tBANK\tsecret
+.youtube.com\tTRUE\t/\tTRUE\t1799999999\tLOGIN_INFO\tok
+.google.com\tTRUE\t/\tTRUE\t1799999999\tSAPISID\tsap
+";
+        let status = save_cookies_file(&path, raw).unwrap();
+        assert!(status.configured);
+        assert_eq!(status.entry_count, 2);
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert!(!on_disk.contains("bank.example.com"));
+        assert!(on_disk.contains("LOGIN_INFO"));
+        assert!(on_disk.contains("SAPISID"));
     }
 }
