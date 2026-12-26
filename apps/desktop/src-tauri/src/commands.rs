@@ -827,6 +827,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             added,
             restored,
             missing: 0,
+            errors: Vec::new(),
         });
     }
     let root_path = Path::new(&root);

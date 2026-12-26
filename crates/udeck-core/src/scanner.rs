@@ -18,6 +18,8 @@ pub struct ReconcileStats {
     pub added: usize,
     pub restored: usize,
     pub missing: usize,
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 pub fn detect_is_live_basic(title: &str) -> bool {
@@ -42,16 +44,26 @@ pub fn reconcile_library(
     let mut scanned = 0usize;
     let mut added = 0usize;
     let mut restored = 0usize;
+    let mut errors = Vec::new();
 
-    for entry in WalkDir::new(music_dir)
-        .follow_links(true)
+    for entry_res in WalkDir::new(music_dir)
+        .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
             let p = e.path();
             p != trash_dir && e.file_name().to_string_lossy() != ".trash"
         })
-        .filter_map(Result::ok)
     {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(err) => {
+                errors.push(format!(
+                    "{}: {err}",
+                    err.path().unwrap_or(music_dir).display()
+                ));
+                continue;
+            }
+        };
         let path = entry.path();
         if !path.is_file() || !is_audio_extension(path) {
             continue;
@@ -60,19 +72,40 @@ pub fn reconcile_library(
         let path_str = path.to_string_lossy().into_owned();
         seen_paths.insert(path_str.clone());
 
-        let file_size = fs::metadata(path)?.len() as i64;
-        let existing = db.get_track_by_path(&path_str)?;
+        let file_size = match fs::metadata(path) {
+            Ok(m) => m.len() as i64,
+            Err(err) => {
+                errors.push(format!("{path_str}: {err}"));
+                continue;
+            }
+        };
+        let existing = match db.get_track_by_path(&path_str) {
+            Ok(ex) => ex,
+            Err(err) => {
+                errors.push(format!("{path_str}: {err}"));
+                continue;
+            }
+        };
         if let Some(ref ex) = existing {
             if ex.file_size_bytes == file_size {
                 if ex.status != "present" {
-                    db.mark_track_status(&ex.id, "present")?;
-                    restored += 1;
+                    if let Err(err) = db.mark_track_status(&ex.id, "present") {
+                        errors.push(format!("{path_str}: {err}"));
+                    } else {
+                        restored += 1;
+                    }
                 }
                 continue;
             }
         }
 
-        let meta = read_audio_metadata(path)?;
+        let meta = match read_audio_metadata(path) {
+            Ok(m) => m,
+            Err(err) => {
+                errors.push(format!("{path_str}: {err}"));
+                continue;
+            }
+        };
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -134,7 +167,10 @@ pub fn reconcile_library(
             created_at,
         };
 
-        db.upsert_track(&record)?;
+        if let Err(err) = db.upsert_track(&record) {
+            errors.push(format!("{}: {err}", record.path));
+            continue;
+        }
         if existing.is_none() {
             added += 1;
         } else if existing.as_ref().map(|e| e.status.as_str()) != Some("present") {
@@ -157,6 +193,7 @@ pub fn reconcile_library(
         added,
         restored,
         missing,
+        errors,
     })
 }
 
