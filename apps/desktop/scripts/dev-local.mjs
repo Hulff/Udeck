@@ -7,7 +7,11 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const apiDir = resolve(desktopDir, "../../core/python-api");
+// Legacy core/python-api was removed when the backend moved to Rust (crates/udeck-core + Tauri).
+// Keep an explicit override via UDECK_PYTHON_API_DIR only for historical/local experiments.
+const apiDir = process.env.UDECK_PYTHON_API_DIR?.trim()
+  ? resolve(process.env.UDECK_PYTHON_API_DIR)
+  : null;
 const token = randomBytes(32).toString("base64url");
 const host = "127.0.0.1";
 
@@ -40,8 +44,8 @@ function awaitApiReady(child) {
   return new Promise((resolveReady, reject) => {
     let buffer = "";
     const venvHint =
-      "Ensure core/python-api/.venv is set up:\n" +
-      "  python3 -m venv core/python-api/.venv && core/python-api/.venv/bin/pip install -r core/python-api/requirements.txt";
+      "The legacy core/python-api sidecar was removed (backend moved to crates/udeck-core + Tauri).\n" +
+      "Use `pnpm --filter @udeck/desktop tauri dev` for desktop development, or set UDECK_PYTHON_API_DIR to a compatible API directory.";
     const timeout = setTimeout(() => reject(new Error("Local API did not announce its port in time")), 15_000);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -90,6 +94,14 @@ function hostOriginGuard(expectedHost, expectedOrigin) {
       });
     },
   };
+}
+
+if (!apiDir || !existsSync(apiDir)) {
+  console.error(
+    "The legacy core/python-api directory no longer exists (backend migrated to Rust in crates/udeck-core + Tauri).\n" +
+      "Run `pnpm --filter @udeck/desktop tauri dev` instead, or set UDECK_PYTHON_API_DIR to a compatible Python API directory."
+  );
+  process.exit(1);
 }
 
 const vitePort = await reservePort();

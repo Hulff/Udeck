@@ -1,7 +1,7 @@
-# Browser local development
+# Browser local development (legacy note)
 
-Run `pnpm --filter @udeck/desktop dev:local` from the repository root. The launcher starts the Python API on an OS-selected loopback port and Vite on a reserved loopback port. `UDECK_PYTHON` may point to the Python interpreter that has `core/python-api` dependencies installed.
+The legacy `core/python-api` sidecar has been removed and replaced by the native Rust backend (`crates/udeck-core` + Tauri `udeck://` protocol and IPC commands).
 
-The browser uses same-origin `/local-api/*` URLs. The Vite process strips that prefix, forwards the request to the API, and adds the ephemeral bearer credential on the server side. Do not put the credential in client code, `VITE_*` variables, URLs, or browser storage. The launcher allows only its exact `127.0.0.1:<port>` Host and exact UI Origin for proxied calls; the API receives that origin through the opt-in `UDECK_ALLOWED_ORIGINS` setting. API Host checks remain enabled.
+For active desktop development, run `pnpm --filter @udeck/desktop tauri dev` (or `pnpm --filter @udeck/desktop dev` for frontend-only Vite iteration) from the repository root.
 
-Configure the browser engine as `new HttpEngine({ baseUrl: "/local-api" })`; this proxy mode omits the Authorization header so the launcher can add the credential. The launcher allows requests without an Origin header only for GET/HEAD (some same-origin browser GETs omit it), requires its exact Origin for other methods, rejects any supplied foreign Origin, and checks the exact Host on every request. This workflow is for local development only; it does not replace the Tauri sidecar credential handoff.
+`apps/desktop/scripts/dev-local.mjs` is kept only as a historical browser-proxy launcher; if you need to run it against an external compatible Python API checkout, set `UDECK_PYTHON_API_DIR` (and optionally `UDECK_PYTHON`).

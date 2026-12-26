@@ -5,7 +5,7 @@ Udeck is licensed under **GPL-3.0-or-later** (see [LICENSE](./LICENSE) for the f
 | Component | Version / Source | License | Platform |
 |---|---|---|---|
 | `yt-dlp` | `yt-dlp/yt-dlp` (`2026.12.12`) | `Unlicense` | Desktop + Android |
-| `youtubedl-android` (`library`, `ffmpeg`, `aria2c`) | `junkfood02/youtubedl-android` (`0.17.2`) | `GPL-3.0` | Android |
+| `youtubedl-android` (`library`, `ffmpeg`) | `junkfood02/youtubedl-android` (`0.17.2`) | `GPL-3.0` | Android |
 | `ffmpeg` | `BtbN/FFmpeg-Builds` (`autobuild-2026-11-30-12-45` / `ffmpeg-n9.1-7-gb19b76de55`) | `GPL-3.0` | Desktop |
 | `QuickJS` | `quickjs-ng/quickjs` (`v0.19.0`) | `MIT` | Desktop (primary JS runtime) |
 | `Deno` (optional fallback) | `denoland/deno` | `MIT` | Desktop (fallback only) |
