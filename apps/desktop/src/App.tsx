@@ -1883,6 +1883,11 @@ export function App({
             onRetry: async () => {
               await engine.undoActivity(latest.id);
               bumpCoverVersion([trackId]);
+              if (engine.getTracksByIds) {
+                const restored = await engine.getTracksByIds([trackId]).catch(() => []);
+                if (restored.length > 0) syncTracksEverywhere(restored);
+              }
+              engine.getQueue().then(setQueue).catch(() => {});
               setLibraryRefreshSignal((n) => n + 1);
               notify.info({ title: "Edição desfeita", description: updated.title });
             },
@@ -1895,6 +1900,7 @@ export function App({
   async function handleUndoTrackTags(activityId: string) {
     await engine.undoActivity(activityId);
     bumpCoverVersion();
+    engine.getQueue().then(setQueue).catch(() => {});
     setLibraryRefreshSignal((n) => n + 1);
     notify.info({ title: "Edição desfeita", description: "Os valores anteriores e a capa foram restaurados." });
   }
@@ -2068,8 +2074,14 @@ export function App({
           description: `${res.updated.length} faixas editadas.`,
           retryLabel: "Desfazer",
           onRetry: async () => {
+            const ids = res.updated.map((t) => t.id);
             await engine.undoActivity(res.activityId);
-            bumpCoverVersion(res.updated.map((t) => t.id));
+            bumpCoverVersion(ids);
+            if (engine.getTracksByIds && ids.length > 0) {
+              const restored = await engine.getTracksByIds(ids).catch(() => []);
+              if (restored.length > 0) syncTracksEverywhere(restored);
+            }
+            engine.getQueue().then(setQueue).catch(() => {});
             setLibraryRefreshSignal((n) => n + 1);
             notify.info({ title: "Edição em lote desfeita" });
           },
