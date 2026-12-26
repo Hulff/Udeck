@@ -119,6 +119,31 @@ fn needs_saf_topic_cleanup(ex: &TrackRecord) -> bool {
     ex.artist.to_ascii_lowercase().ends_with(" - topic")
 }
 
+fn should_skip_saf_track(ex: &TrackRecord, file_size: i64, cache_exists: bool) -> bool {
+    let cover_ok = !ex.has_cover || cache_exists;
+    ex.file_size_bytes == file_size
+        && ex.duration_sec > 0
+        && cover_ok
+        && !needs_saf_topic_cleanup(ex)
+}
+
+fn reconcile_missing_saf_tracks(
+    db: &udeck_core::db::Database,
+    seen_paths: &std::collections::HashSet<String>,
+) -> Result<usize, String> {
+    let mut missing = 0usize;
+    for track in db.list_tracks("", true).map_err(|e| e.to_string())? {
+        if track.path.starts_with("content://") && !seen_paths.contains(&track.path) {
+            if track.status != "missing" {
+                db.mark_track_status(&track.id, "missing")
+                    .map_err(|e| e.to_string())?;
+            }
+            missing += 1;
+        }
+    }
+    Ok(missing)
+}
+
 fn resolve_saf_track_fields(
     existing: Option<&TrackRecord>,
     extracted_genre: &str,
@@ -388,8 +413,10 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
         let mut db_has_cover = 0usize;
         let mut scan_errors = 0usize;
         let mut cancelled = false;
+        let mut seen_paths = std::collections::HashSet::with_capacity(total_entries);
 
         for (zero_idx, entry) in entries.iter().enumerate() {
+            seen_paths.insert(entry.path.clone());
             let idx = zero_idx + 1;
             if state.scan_control.is_cancelled() {
                 cancelled = true;
@@ -435,7 +462,6 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
 
             let existing = state.db.get_track_by_path(&entry.path).map_err(|e| e.to_string())?;
             if let Some(ref ex) = existing {
-                let needs_topic_cleanup = needs_saf_topic_cleanup(ex);
                 let cache_exists = state
                     .config
                     .db_path()
@@ -444,21 +470,20 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
                     .join("covers")
                     .join(format!("{}.bin", ex.id))
                     .is_file();
-                if ex.file_size_bytes == file_size
-                    && ex.duration_sec > 0
-                    && ex.has_cover
-                    && cache_exists
-                    && !needs_topic_cleanup
-                {
+                if should_skip_saf_track(ex, file_size, cache_exists) {
                     if ex.status != "present" {
                         let _ = state.db.mark_track_status(&ex.id, "present");
                         restored += 1;
                     }
                     lidas += 1;
                     existentes += 1;
-                    embedded_covers += 1;
-                    cached_on_disk += 1;
-                    db_has_cover += 1;
+                    if ex.has_cover {
+                        embedded_covers += 1;
+                        cached_on_disk += 1;
+                        db_has_cover += 1;
+                    } else {
+                        sem_capa += 1;
+                    }
                     crate::debug_log::log_debug(format!(
                         "scan.track.end scan_id={scan_id} idx={idx}/{total_entries} etapa=existente lidas={lidas} added={added} existentes={existentes} com_capa={embedded_covers} capa_gravada={cached_on_disk} erros={scan_errors}"
                     ));
@@ -790,6 +815,11 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             );
         }
 
+        let missing = if cancelled {
+            0
+        } else {
+            reconcile_missing_saf_tracks(&state.db, &seen_paths)?
+        };
         let final_status = if cancelled { "cancelled" } else { "completed" };
         emit_scan_progress(
             &app,
@@ -809,14 +839,15 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             None,
         );
         crate::debug_log::log_debug(format!(
-            "scan.summary scan_id={scan_id} status={final_status} total={total_entries} lidas={lidas} added={added} existentes={existentes} restored={restored} com_capa={embedded_covers} sem_capa={sem_capa} capa_gravada={cached_on_disk} db_has_cover={db_has_cover} erros={scan_errors} total_ms={}",
+            "scan.summary scan_id={scan_id} status={final_status} total={total_entries} lidas={lidas} added={added} existentes={existentes} restored={restored} missing={missing} com_capa={embedded_covers} sem_capa={sem_capa} capa_gravada={cached_on_disk} db_has_cover={db_has_cover} erros={scan_errors} total_ms={}",
             scan_start.elapsed().as_millis()
         ));
         eprintln!(
-            "[udeck-scan] scanned={} added={} restored={} embedded_covers={} cached_on_disk={} db_has_cover={} errors={}",
+            "[udeck-scan] scanned={} added={} restored={} missing={} embedded_covers={} cached_on_disk={} db_has_cover={} errors={}",
             entries.len(),
             added,
             restored,
+            missing,
             embedded_covers,
             cached_on_disk,
             db_has_cover,
@@ -826,7 +857,7 @@ pub async fn library_scan(app: tauri::AppHandle, state: State<'_, CoreState>) ->
             scanned: entries.len(),
             added,
             restored,
-            missing: 0,
+            missing,
             errors: Vec::new(),
         });
     }
@@ -4063,5 +4094,64 @@ mod tests {
         assert!(udeck_core::tags::read_audio_metadata(&verify_path).unwrap().has_cover);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f11_saf_fast_path_skips_coverless_tracks_and_reconciles_missing() {
+        let mut coverless = TrackRecord {
+            id: "saf-1".into(),
+            path: "content://tree/doc/1.m4a".into(),
+            title: "No Cover".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "".into(),
+            track_number: Some(1),
+            disc_number: None,
+            year: Some(2024),
+            genre: "".into(),
+            labels: vec![],
+            duration_sec: 180,
+            bitrate_kbps: 256,
+            codec: "m4a".into(),
+            file_size_bytes: 12345,
+            has_cover: false,
+            fingerprint: None,
+            is_live: false,
+            status: "present".into(),
+            created_at: 1000,
+        };
+        assert!(
+            should_skip_saf_track(&coverless, 12345, false),
+            "coverless SAF track with matching size and duration must take fast-path skip"
+        );
+        assert!(
+            !should_skip_saf_track(&coverless, 99999, false),
+            "size change must trigger re-extraction"
+        );
+        coverless.has_cover = true;
+        assert!(
+            !should_skip_saf_track(&coverless, 12345, false),
+            "track with has_cover=true and missing cache must not skip"
+        );
+        assert!(
+            should_skip_saf_track(&coverless, 12345, true),
+            "track with has_cover=true and existing cache must skip"
+        );
+
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let mut present_track = coverless.clone();
+        present_track.has_cover = false;
+        let mut vanished_track = coverless.clone();
+        vanished_track.id = "saf-2".into();
+        vanished_track.path = "content://tree/doc/2.m4a".into();
+        db.upsert_track(&present_track).expect("upsert 1");
+        db.upsert_track(&vanished_track).expect("upsert 2");
+
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(present_track.path.clone());
+        let missing = reconcile_missing_saf_tracks(&db, &seen).expect("reconcile missing");
+        assert_eq!(missing, 1);
+        assert_eq!(db.get_track("saf-1").unwrap().unwrap().status, "present");
+        assert_eq!(db.get_track("saf-2").unwrap().unwrap().status, "missing");
     }
 }
