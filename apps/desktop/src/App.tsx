@@ -105,7 +105,7 @@ import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { TagSuggestionInput } from "./components/TagSuggestionInput";
-import { Toaster } from "./components/Toaster";
+import { BatchProgressToast, Toaster } from "./components/Toaster";
 import { TrackTagEditorDrawer } from "./components/TrackTagEditorDrawer";
 import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
@@ -7440,6 +7440,19 @@ export function App({
           onOpenQueue={() => setMobileQueueSheetOpen(true)}
         />
       )}
+
+      <BatchProgressToast
+        jobs={downloadJobs}
+        isMobile={isMobileViewport}
+        hidden={page === "downloads" || downloadsDrawerOpen}
+        onOpenDownloads={() => {
+          if (isMobileViewport) {
+            void navigate("downloads");
+          } else if (hasDownloads) {
+            setDownloadsDrawerOpen(true);
+          }
+        }}
+      />
 
       <ScanProgressCard isMobile={isMobileViewport} />
 

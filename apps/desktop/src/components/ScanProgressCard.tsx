@@ -313,6 +313,10 @@ export const ScanProgressCard = memo(function ScanProgressCard({
     return null;
   }
 
+  if (isFinished && p.adicionadas === 0 && p.erros === 0) {
+    return null;
+  }
+
   return (
     <section
       aria-label="Progresso do escaneamento"
@@ -353,7 +357,9 @@ export const ScanProgressCard = memo(function ScanProgressCard({
                 ? p.status === "cancelled"
                   ? "Scan interrompido"
                   : "Concluído"
-                : `+${p.adicionadas} adicionadas · ${p.erros} erros`}
+                : p.adicionadas > 0 || p.erros > 0
+                  ? `+${p.adicionadas} adicionadas · ${p.erros} erros`
+                  : p.etapa}
             </div>
           </div>
           <ChevronUp size={16} className="shrink-0 text-text-muted" aria-hidden="true" />
