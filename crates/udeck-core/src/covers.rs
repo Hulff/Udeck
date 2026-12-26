@@ -59,10 +59,21 @@ pub fn album_cover_hash(artist: &str, album: &str, track_id: &str) -> String {
     digest.chars().take(24).collect()
 }
 
+fn center_square_crop(img: &DynamicImage) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    if w == h {
+        return img.clone();
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    img.crop_imm(x, y, side, side)
+}
+
 fn encode_resized_jpeg(img: &DynamicImage, max_dim: u32, filter: FilterType) -> CoreResult<Vec<u8>> {
     let (w, h) = img.dimensions();
     let resized = if w > max_dim || h > max_dim {
-        img.resize(max_dim, max_dim, filter)
+        img.resize_exact(max_dim, max_dim, filter)
     } else {
         img.clone()
     };
@@ -74,7 +85,7 @@ fn encode_resized_jpeg(img: &DynamicImage, max_dim: u32, filter: FilterType) -> 
     Ok(out)
 }
 
-/// Decode JPEG/PNG/WebP cover bytes and produce 128px and 600px JPEG tiers.
+/// Decode JPEG/PNG/WebP cover bytes, center square-crop non-square art, and produce 256px and 1000px JPEG tiers.
 pub fn resize_cover_tiers(raw_bytes: &[u8]) -> CoreResult<CoverTiers> {
     if raw_bytes.is_empty() {
         return Err(CoreError::Validation("Empty cover image bytes".into()));
@@ -87,8 +98,9 @@ pub fn resize_cover_tiers(raw_bytes: &[u8]) -> CoreResult<CoverTiers> {
     }
     let decoded = image::load_from_memory(raw_bytes)
         .map_err(|e| CoreError::Validation(format!("Unsupported or corrupt cover image: {e}")))?;
-    let thumb_jpeg = encode_resized_jpeg(&decoded, THUMB_MAX_DIM, FilterType::Lanczos3)?;
-    let full_jpeg = encode_resized_jpeg(&decoded, FULL_MAX_DIM, FilterType::Lanczos3)?;
+    let square = center_square_crop(&decoded);
+    let thumb_jpeg = encode_resized_jpeg(&square, THUMB_MAX_DIM, FilterType::Lanczos3)?;
+    let full_jpeg = encode_resized_jpeg(&square, FULL_MAX_DIM, FilterType::Lanczos3)?;
     Ok(CoverTiers {
         thumb_jpeg,
         full_jpeg,
@@ -508,5 +520,33 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resize_cover_tiers_center_crops_nonsquare_16_9_to_square() {
+        let mut buf = image::RgbImage::new(1280, 720);
+        // Paint left/right sidebars red and center 720x720 square green to verify center crop.
+        for (x, _y, px) in buf.enumerate_pixels_mut() {
+            if (280..1000).contains(&x) {
+                *px = image::Rgb([0, 200, 0]);
+            } else {
+                *px = image::Rgb([220, 0, 0]);
+            }
+        }
+        let mut raw_png = Vec::new();
+        DynamicImage::ImageRgb8(buf)
+            .write_to(&mut Cursor::new(&mut raw_png), image::ImageFormat::Png)
+            .expect("encode 16:9 png");
+
+        let tiers = resize_cover_tiers(&raw_png).expect("resize 16:9 tiers");
+        let thumb_img = image::load_from_memory(&tiers.thumb_jpeg).expect("decode thumb");
+        let full_img = image::load_from_memory(&tiers.full_jpeg).expect("decode full");
+
+        assert_eq!(thumb_img.dimensions(), (256, 256));
+        assert_eq!(full_img.dimensions(), (720, 720));
+
+        // Edge pixel of cropped image must come from the green center, not red sidebars.
+        let sample = full_img.to_rgb8().get_pixel(10, 360).0;
+        assert!(sample[1] > sample[0], "expected green center after crop, got {sample:?}");
     }
 }
