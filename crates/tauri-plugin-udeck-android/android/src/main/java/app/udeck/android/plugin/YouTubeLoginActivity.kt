@@ -9,6 +9,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -19,10 +20,27 @@ class YouTubeLoginActivity : Activity() {
     companion object {
         const val EXTRA_YT_COOKIE = "yt_cookie"
         const val EXTRA_GOOGLE_COOKIE = "google_cookie"
+        internal const val YOUTUBE_LOGIN_URL =
+            "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
         private const val YOUTUBE_MOBILE_URL = "https://m.youtube.com"
         private const val YOUTUBE_COOKIE_URL = "https://www.youtube.com"
         private const val GOOGLE_COOKIE_URL = "https://www.google.com"
-        private val AUTH_COOKIE_KEYS = listOf("LOGIN_INFO", "SAPISID", "__Secure-3PAPISID")
+
+        internal fun hasRequiredAuthCookies(cookieHeader: String?): Boolean {
+            if (cookieHeader.isNullOrBlank()) return false
+            val keys = cookieHeader.split(';')
+                .mapNotNull { part ->
+                    val trimmed = part.trim()
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx <= 0) return@mapNotNull null
+                    val key = trimmed.substring(0, eqIdx).trim()
+                    val value = trimmed.substring(eqIdx + 1).trim()
+                    if (key.isEmpty() || value.isEmpty()) null else key
+                }
+                .toSet()
+            return keys.contains("LOGIN_INFO") &&
+                (keys.contains("SAPISID") || keys.contains("__Secure-3PAPISID"))
+        }
     }
 
     private var webView: WebView? = null
@@ -107,7 +125,7 @@ class YouTubeLoginActivity : Activity() {
                 val isYoutubeHost = host == "youtube.com" || (host?.endsWith(".youtube.com") == true)
                 if (!isYoutubeHost) return
                 val (ytCookie, googleCookie) = readAuthCookies()
-                if (hasAuthCookie(ytCookie)) {
+                if (hasRequiredAuthCookies(ytCookie)) {
                     finishSuccess(ytCookie, googleCookie)
                 }
             }
@@ -117,7 +135,14 @@ class YouTubeLoginActivity : Activity() {
         root.addView(wv)
         setContentView(root)
 
-        wv.loadUrl(YOUTUBE_MOBILE_URL)
+        wv.clearCache(true)
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        cookieManager.removeAllCookies {
+            cookieManager.flush()
+            if (!finished && !isDestroyed && !isFinishing) {
+                wv.loadUrl(YOUTUBE_LOGIN_URL)
+            }
+        }
     }
 
     private fun readAuthCookies(): Pair<String?, String?> {
@@ -135,14 +160,6 @@ class YouTubeLoginActivity : Activity() {
             .ifBlank { null }
         val googleCookie = cm.getCookie(GOOGLE_COOKIE_URL)
         return mergedYt to googleCookie
-    }
-
-    private fun hasAuthCookie(cookieHeader: String?): Boolean {
-        if (cookieHeader.isNullOrBlank()) return false
-        return cookieHeader.split(';').any { part ->
-            val key = part.trim().substringBefore('=').trim()
-            AUTH_COOKIE_KEYS.contains(key)
-        }
     }
 
     private fun finishWithCurrentCookies() {
