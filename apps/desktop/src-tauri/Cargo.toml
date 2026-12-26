@@ -1,6 +1,6 @@
 [package]
 name = "udeck-desktop"
-version = "3.0.0"
+version = "4.3.6"
 description = "Udeck standalone native host"
 authors = ["Udeck"]
 edition = "2021"
