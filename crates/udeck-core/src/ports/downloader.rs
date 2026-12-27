@@ -41,10 +41,29 @@ pub struct DownloadProgress {
     pub output_path: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgressEvent {
+    pub job_id: String,
+    pub status: String,
+    pub stage: String,
+    pub stage_detail: Option<String>,
+    pub percent: Option<f32>,
+    pub speed_bytes_per_sec: Option<u64>,
+    pub eta_sec: Option<u64>,
+}
+
 #[async_trait]
 pub trait Downloader: Send + Sync {
     async fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchCandidate>>;
     async fn download(&self, request: DownloadRequest) -> CoreResult<DownloadProgress>;
+    async fn download_with_progress(
+        &self,
+        request: DownloadRequest,
+        _on_progress: std::sync::Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>,
+    ) -> CoreResult<DownloadProgress> {
+        self.download(request).await
+    }
     async fn preview_audio(&self, candidate_id: &str) -> CoreResult<Vec<u8>>;
     async fn update_runtime(&self) -> CoreResult<String>;
     async fn cancel(&self, _job_id: &str) -> CoreResult<bool> {

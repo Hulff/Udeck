@@ -1619,16 +1619,59 @@ export function App({
         if (!existing && !hasValidTitle) {
           return current;
         }
+        const isTerminal = !isActiveJobStatus(job.status);
         const merged: DownloadJob = existing
           ? {
+              ...existing,
               ...job,
               query: hasValidTitle ? job.query : existing.query,
+              source_url: job.source_url || existing.source_url,
               batchId: job.batchId ?? existing.batchId,
               album_batch_id: job.album_batch_id ?? existing.album_batch_id,
               album_title: job.album_title ?? existing.album_title,
+              album_artist: job.album_artist ?? existing.album_artist,
+              track_number: job.track_number ?? existing.track_number,
+              disc_number: job.disc_number ?? existing.disc_number,
+              year: job.year ?? existing.year,
+              coverRef: job.coverRef ?? existing.coverRef,
               chatId: job.chatId ?? existing.chatId,
+              created_at: job.created_at ?? existing.created_at,
+              trackId: job.trackId ?? existing.trackId,
+              existingTrackId: job.existingTrackId ?? existing.existingTrackId,
+              replaceTrackId: job.replaceTrackId ?? existing.replaceTrackId,
+              replace_track_id: job.replace_track_id ?? existing.replace_track_id,
+              musicbrainz_release_group_id:
+                job.musicbrainz_release_group_id ?? existing.musicbrainz_release_group_id,
+              musicbrainz_release_id:
+                job.musicbrainz_release_id ?? existing.musicbrainz_release_id,
+              musicbrainz_recording_id:
+                job.musicbrainz_recording_id ?? existing.musicbrainz_recording_id,
+              musicbrainz_duration_ms:
+                job.musicbrainz_duration_ms ?? existing.musicbrainz_duration_ms,
+              musicbrainz_duration_sec:
+                job.musicbrainz_duration_sec ?? existing.musicbrainz_duration_sec,
+              musicbrainz_duration_match:
+                job.musicbrainz_duration_match ?? existing.musicbrainz_duration_match,
+              progress_pct:
+                !isTerminal && isActiveJobStatus(existing.status) && job.progress === null
+                  ? Math.max(existing.progress_pct ?? 0, job.progress_pct ?? 0)
+                  : job.progress_pct,
+              stage: isTerminal ? undefined : job.stage,
+              stageDetail: isTerminal ? null : (job.stageDetail ?? job.stage_detail ?? null),
+              stage_detail: isTerminal ? null : (job.stage_detail ?? job.stageDetail ?? null),
+              speed: isTerminal ? null : (job.speed ?? null),
+              eta: isTerminal ? null : (job.eta ?? null),
             }
-          : job;
+          : isTerminal
+            ? {
+                ...job,
+                stage: undefined,
+                stageDetail: null,
+                stage_detail: null,
+                speed: null,
+                eta: null,
+              }
+            : job;
         const rest = current.filter((item) => item.job_id !== job.job_id);
         const sorted = [merged, ...rest].sort(
           (a, b) => downloadCreatedAt(b) - downloadCreatedAt(a),

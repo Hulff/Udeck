@@ -109,6 +109,134 @@ function mapActivityEntry(raw: Record<string, unknown>): ActivityLogEntry {
   };
 }
 
+const INDETERMINATE_DOWNLOAD_STAGES = new Set([
+  "resolving",
+  "extracting",
+  "extraction",
+  "preparing",
+  "solving_challenge",
+  "converting",
+  "embedding_cover",
+  "saving",
+  "tagging",
+  "indexing",
+]);
+
+const TERMINAL_DOWNLOAD_STATUSES = new Set([
+  "done",
+  "failed",
+  "error",
+  "canceled",
+  "cancelled",
+  "skipped",
+  "needs_review",
+]);
+
+const STAGE_PROGRESS_MILESTONES: Record<string, number> = {
+  extracting: 5,
+  extraction: 5,
+  preparing: 5,
+  resolving: 5,
+  solving_challenge: 12,
+  downloading: 18,
+  converting: 85,
+  embedding_cover: 90,
+  saving: 93,
+  tagging: 95,
+  indexing: 98,
+};
+
+export function normalizeDownloadEvent(raw: Record<string, unknown>): DownloadJob | null {
+  const jobId = String(raw.job_id ?? raw.jobId ?? "").trim();
+  if (!jobId || jobId === "null") return null;
+
+  const rawStatus = String(raw.status ?? "").trim();
+  const normalizedStatus =
+    rawStatus === "completed"
+      ? "done"
+      : rawStatus ||
+        (raw.percent === 100 || raw.progress === 100 ? "done" : "downloading");
+  const status = normalizedStatus as DownloadJob["status"];
+  const isTerminal = TERMINAL_DOWNLOAD_STATUSES.has(normalizedStatus);
+
+  const stage = isTerminal
+    ? undefined
+    : typeof raw.stage === "string" && raw.stage.trim()
+      ? raw.stage.trim()
+      : undefined;
+  const stageDetail = isTerminal
+    ? null
+    : typeof raw.stageDetail === "string"
+      ? raw.stageDetail
+      : typeof raw.stage_detail === "string"
+        ? raw.stage_detail
+        : null;
+
+  let progress: number | null;
+  if (normalizedStatus === "done") {
+    progress = 100;
+  } else if (normalizedStatus === "queued" || isTerminal) {
+    progress = 0;
+  } else if (raw.progress === null || raw.percent === null) {
+    progress = null;
+  } else if (
+    (stage && INDETERMINATE_DOWNLOAD_STAGES.has(stage)) ||
+    INDETERMINATE_DOWNLOAD_STAGES.has(normalizedStatus)
+  ) {
+    progress = null;
+  } else if (typeof raw.percent === "number") {
+    progress = raw.percent >= 0 ? Math.min(100, Math.round(raw.percent)) : null;
+  } else if (typeof raw.progress === "number") {
+    if (raw.progress < 0) {
+      progress = null;
+    } else if (raw.progress > 0 && raw.progress <= 1 && raw.progress_pct === undefined) {
+      progress = Math.min(100, Math.round(raw.progress * 100));
+    } else {
+      progress = Math.min(100, Math.round(raw.progress));
+    }
+  } else if (typeof raw.progress_pct === "number") {
+    progress = Math.min(100, Math.max(0, Math.round(raw.progress_pct)));
+  } else {
+    progress = null;
+  }
+
+  let progress_pct: number;
+  if (typeof progress === "number") {
+    progress_pct = progress;
+  } else if (typeof raw.progress_pct === "number" && raw.progress_pct > 0) {
+    progress_pct = Math.min(100, Math.round(raw.progress_pct));
+  } else {
+    progress_pct = STAGE_PROGRESS_MILESTONES[stage ?? normalizedStatus] ?? 0;
+  }
+
+  const speed =
+    !isTerminal && typeof raw.speed === "number" && raw.speed > 0 ? raw.speed : null;
+  const eta =
+    !isTerminal && typeof raw.eta === "number" && raw.eta >= 0 ? raw.eta : null;
+
+  const query =
+    typeof raw.query === "string"
+      ? raw.query
+      : typeof raw.title === "string"
+        ? raw.title
+        : "";
+
+  return {
+    ...(raw as unknown as DownloadJob),
+    job_id: jobId,
+    query,
+    format: String(raw.format ?? "m4a") as DownloadJob["format"],
+    status,
+    progress,
+    progress_pct,
+    stage,
+    stageDetail,
+    stage_detail: stageDetail,
+    speed,
+    eta,
+  };
+}
+
 function mapTrackWithCover(raw: Record<string, unknown>): Track {
   const id = String(raw.id ?? "");
   const hasCover = Boolean(raw.has_cover ?? raw.hasCover ?? false);
@@ -540,29 +668,8 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     subscribeDownloads(onEvent) {
       return tauriListen<Record<string, unknown>>("downloads:event", (raw) => {
-        const jobId = String(raw.job_id ?? raw.jobId ?? "");
-        if (!jobId) return;
-        const pctRaw =
-          typeof raw.progress_pct === "number"
-            ? raw.progress_pct
-            : typeof raw.percent === "number"
-              ? raw.percent
-              : typeof raw.progress === "number"
-                ? raw.progress <= 1 && raw.progress > 0
-                  ? raw.progress * 100
-                  : raw.progress
-                : 0;
-        const progress = pctRaw >= 0 ? Math.min(100, Math.round(pctRaw)) : 0;
-        const status = String(raw.status ?? (progress >= 100 ? "completed" : "downloading")) as DownloadJob["status"];
-        const job: DownloadJob = {
-          ...(raw as unknown as DownloadJob),
-          job_id: jobId,
-          query: String(raw.query ?? raw.title ?? "Download"),
-          format: String(raw.format ?? "m4a") as DownloadJob["format"],
-          status,
-          progress,
-          stage: typeof raw.stage === "string" ? raw.stage : undefined,
-        };
+        const job = normalizeDownloadEvent(raw);
+        if (!job) return;
         trackJob(job);
         onEvent(job);
       });

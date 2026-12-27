@@ -2090,7 +2090,11 @@ html {
   text-align: right;
 }
 
+.job-status.resolving,
 .job-status.downloading,
+.job-status.converting,
+.job-status.tagging,
+.job-status.indexing,
 .job-status.done {
   color: var(--color-accent);
 }

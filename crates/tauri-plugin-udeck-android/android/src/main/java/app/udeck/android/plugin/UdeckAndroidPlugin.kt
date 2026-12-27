@@ -274,18 +274,20 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                     format = format,
                     title = title,
                     jobId = reqJobId,
-                ) { jobId, percent, stage ->
-                    val safePct = if (percent >= 0f) percent else 0f
+                ) { jobId, snapshot ->
                     trigger(
                         "downloads:event",
                         JSObject()
                             .put("jobId", jobId)
                             .put("query", title ?: query)
                             .put("format", format)
-                            .put("status", "downloading")
-                            .put("progress", (safePct / 100f).toDouble())
-                            .put("percent", percent)
-                            .put("stage", stage),
+                            .put("status", snapshot.stage.jobStatus)
+                            .put("stage", snapshot.stage.wireStage)
+                            .put("stageDetail", snapshot.detail ?: org.json.JSONObject.NULL)
+                            .put("progress", snapshot.percent?.toDouble() ?: org.json.JSONObject.NULL)
+                            .put("percent", snapshot.percent?.toDouble() ?: org.json.JSONObject.NULL)
+                            .put("speed", snapshot.speedBytesPerSec ?: org.json.JSONObject.NULL)
+                            .put("eta", snapshot.etaSec ?: org.json.JSONObject.NULL),
                     )
                 }
                 JSObject()

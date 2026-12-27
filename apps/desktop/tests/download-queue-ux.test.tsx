@@ -256,4 +256,71 @@ describe("DownloadQueuePanel UX improvements", () => {
     expect(tracksWrap.className).not.toContain("pr-1");
     expect(tracksWrap.className).not.toContain("max-h-[280px]");
   });
+
+  it("renders descriptive PT-BR labels and indeterminate bars instead of 0% for non-byte stages", () => {
+    const jobs: DownloadJob[] = [
+      makeJob({ job_id: "st-q", query: "A - Queued", status: "queued", progress: 0, progress_pct: 0 }),
+      makeJob({ job_id: "st-ex", query: "A - Extracting", status: "resolving", stage: "extracting", progress: null, progress_pct: 5 }),
+      makeJob({ job_id: "st-js", query: "A - Challenge", status: "resolving", stage: "solving_challenge", stageDetail: "Desafio 2", progress: null, progress_pct: 12 }),
+      makeJob({ job_id: "st-dl0", query: "A - Init DL", status: "downloading", stage: "downloading", progress: null, progress_pct: 18 }),
+      makeJob({ job_id: "st-dl", query: "A - Active DL", status: "downloading", stage: "downloading", progress: 42, progress_pct: 42, speed: 1_500_000, eta: 4, stageDetail: "Parte 4/17" }),
+      makeJob({ job_id: "st-cv", query: "A - Convert", status: "converting", stage: "converting", progress: null, progress_pct: 85 }),
+      makeJob({ job_id: "st-cov", query: "A - Cover", status: "tagging", stage: "embedding_cover", progress: null, progress_pct: 90 }),
+      makeJob({ job_id: "st-sav", query: "A - Save", status: "indexing", stage: "saving", progress: null, progress_pct: 93 }),
+      makeJob({ job_id: "st-tag", query: "A - Tag", status: "tagging", stage: "tagging", progress: null, progress_pct: 95 }),
+      makeJob({ job_id: "st-idx", query: "A - Index", status: "indexing", stage: "indexing", progress: null, progress_pct: 98 }),
+    ];
+
+    render(
+      <DownloadQueuePanel
+        jobs={jobs}
+        busy={false}
+        hasOpenPlan={false}
+        jobActionId={null}
+        variant="page"
+        onClearLogs={vi.fn()}
+        onCancelJob={vi.fn()}
+        onRequestCancelBatch={vi.fn()}
+        onCopyText={vi.fn()}
+      />,
+    );
+
+    const q = screen.getByTestId("download-job-st-q");
+    expect(q).toHaveTextContent("Na fila");
+    expect(q).toHaveTextContent("M4A · Aguardando");
+    expect(q.querySelector(".job-progress")?.className).not.toContain("indeterminate");
+
+    const ex = screen.getByTestId("download-job-st-ex");
+    expect(ex).toHaveTextContent("Obtendo informações");
+    expect(ex).toHaveTextContent("M4A · Buscando faixa…");
+    expect(ex.querySelector(".job-progress")?.className).toContain("indeterminate");
+
+    const js = screen.getByTestId("download-job-st-js");
+    expect(js).toHaveTextContent("Verificando YouTube");
+    expect(js).toHaveTextContent("M4A · Desafio 2");
+    expect(js).not.toHaveTextContent("0%");
+    expect(js.querySelector(".job-progress")?.className).toContain("indeterminate");
+
+    const dl0 = screen.getByTestId("download-job-st-dl0");
+    expect(dl0).toHaveTextContent("Baixando");
+    expect(dl0).toHaveTextContent("M4A · Iniciando…");
+    expect(dl0.querySelector(".job-progress")?.className).toContain("indeterminate");
+
+    const dl = screen.getByTestId("download-job-st-dl");
+    expect(dl).toHaveTextContent("Baixando");
+    expect(dl).toHaveTextContent("M4A · 42% · 1.5 MB/s · 0:04 · Parte 4/17");
+    expect(dl.querySelector(".job-progress")?.className).not.toContain("indeterminate");
+
+    const cv = screen.getByTestId("download-job-st-cv");
+    expect(cv).toHaveTextContent("Convertendo áudio");
+    expect(cv.querySelector(".job-progress")?.className).toContain("indeterminate");
+
+    const cov = screen.getByTestId("download-job-st-cov");
+    expect(cov).toHaveTextContent("Adicionando capa");
+    expect(cov).not.toHaveTextContent("embedding_cover");
+
+    expect(screen.getByTestId("download-job-st-sav")).toHaveTextContent("Salvando arquivo");
+    expect(screen.getByTestId("download-job-st-tag")).toHaveTextContent("Aplicando tags");
+    expect(screen.getByTestId("download-job-st-idx")).toHaveTextContent("Indexando");
+  });
 });

@@ -19,7 +19,10 @@ use udeck_core::library_query::{
     LibraryQueryResult,
 };
 use udeck_core::plans::{consume_confirmed_plan, create_plan, PlanCard};
-use udeck_core::ports::{DownloadFormat, DownloadRequest, PlayerOptions, PlayerState, QueueItem, SearchCandidate};
+use udeck_core::ports::{
+    DownloadFormat, DownloadProgressEvent, DownloadRequest, PlayerOptions, PlayerState, QueueItem,
+    SearchCandidate,
+};
 use udeck_core::rules::duplicate_group_key;
 use udeck_core::scanner::{deterministic_track_id, reconcile_library, ReconcileStats};
 use udeck_core::tags::{write_audio_tags, AudioTagPatch};
@@ -1148,6 +1151,49 @@ pub async fn search_tracks(
         .map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_download_stage(
+    app: &tauri::AppHandle,
+    job_id: &str,
+    query: &str,
+    format: &str,
+    status: &str,
+    stage: &str,
+    stage_detail: Option<&str>,
+    percent: Option<f32>,
+    speed: Option<u64>,
+    eta: Option<u64>,
+) {
+    let progress_pct = percent.map(|p| f64::from(p.clamp(0.0, 100.0))).unwrap_or_else(|| {
+        match stage {
+            "extracting" | "resolving" => 5.0,
+            "solving_challenge" => 12.0,
+            "downloading" => 18.0,
+            "converting" => 85.0,
+            "embedding_cover" => 90.0,
+            "saving" => 93.0,
+            "tagging" => 95.0,
+            "indexing" => 98.0,
+            _ => 0.0,
+        }
+    });
+    let _ = app.emit(
+        "downloads:event",
+        serde_json::json!({
+            "job_id": job_id,
+            "query": query,
+            "format": format,
+            "status": status,
+            "stage": stage,
+            "stage_detail": stage_detail,
+            "progress": percent,
+            "progress_pct": progress_pct,
+            "speed": speed,
+            "eta": eta,
+        }),
+    );
+}
+
 async fn execute_download_job(
     app: &tauri::AppHandle,
     state: &CoreState,
@@ -1160,25 +1206,71 @@ async fn execute_download_job(
         DownloadFormat::Opus => "opus",
         DownloadFormat::Mp3 => "mp3",
     };
-    #[cfg(not(target_os = "android"))]
-    let _ = (app, fmt_str);
     let out_dir = active_music_dir(state);
     let query_for_fallback = job.query.clone();
+    let _ = state
+        .jobs
+        .update_status(&job.job_id, "resolving", 0.0, None, None);
+    emit_download_stage(
+        app,
+        &job.job_id,
+        &job.query,
+        fmt_str,
+        "resolving",
+        "extracting",
+        None,
+        None,
+        None,
+        None,
+    );
+    let app_for_dl = app.clone();
+    let job_id_for_dl = job.job_id.clone();
+    let query_for_dl = job.query.clone();
+    let fmt_for_dl = fmt_str.to_string();
+    let progress_cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> = Arc::new(move |ev| {
+        emit_download_stage(
+            &app_for_dl,
+            &job_id_for_dl,
+            &query_for_dl,
+            &fmt_for_dl,
+            &ev.status,
+            &ev.stage,
+            ev.stage_detail.as_deref(),
+            ev.percent,
+            ev.speed_bytes_per_sec,
+            ev.eta_sec,
+        );
+    });
     let res = state
         .downloader
-        .download(DownloadRequest {
-            job_id: Some(job.job_id.clone()),
-            query: job.query.clone(),
-            candidate_id,
-            format: fmt,
-            output_dir: out_dir,
-            title: None,
-            artist: None,
-        })
+        .download_with_progress(
+            DownloadRequest {
+                job_id: Some(job.job_id.clone()),
+                query: job.query.clone(),
+                candidate_id,
+                format: fmt,
+                output_dir: out_dir,
+                title: None,
+                artist: None,
+            },
+            progress_cb,
+        )
         .await;
     match res {
         Ok(progress) => {
             if let Some(ref out_path) = progress.output_path {
+                emit_download_stage(
+                    app,
+                    &job.job_id,
+                    &job.query,
+                    fmt_str,
+                    "indexing",
+                    "indexing",
+                    None,
+                    None,
+                    None,
+                    None,
+                );
                 let track_id = deterministic_track_id(out_path);
                 let (fallback_artist, fallback_title) = query_for_fallback
                     .split_once(" - ")
@@ -1485,7 +1577,10 @@ pub async fn batch_cancel(
         if job.album_batch_id.as_deref() != Some(batch_id.as_str()) {
             continue;
         }
-        if matches!(job.status.as_str(), "queued" | "downloading" | "needs_review") {
+        if matches!(
+            job.status.as_str(),
+            "queued" | "resolving" | "downloading" | "converting" | "tagging" | "indexing" | "needs_review"
+        ) {
             let _ = state.downloader.cancel(&job.job_id).await;
             if let Ok(rec) = state.jobs.cancel_job(&job.job_id) {
                 updated.push(rec);
@@ -3010,7 +3105,11 @@ async fn apply_album_track_tags_and_cover(
 }
 
 #[tauri::command]
-pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput) -> Result<Value, String> {
+pub async fn confirm_album(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    input: ConfirmAlbumInput,
+) -> Result<Value, String> {
     let _confirmation_guard = state.album_plan_lock.lock().await;
     let plan_id = input.plan_id.trim();
     if plan_id.is_empty() { return Err("PLAN_EXPIRED".into()); }
@@ -3116,6 +3215,7 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
     state.db.update_plan_payload(plan_id, &plan.payload_json).map_err(|e| e.to_string())?;
 
     if !pending_downloads.is_empty() {
+        let app_bg = app.clone();
         let downloader = state.downloader.clone();
         let jobs_mgr = state.jobs.clone();
         let db = state.db.clone();
@@ -3162,22 +3262,68 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
             let cover_jpeg_ref = cover_tiers.as_ref().map(|t| t.full_jpeg.as_slice());
 
             for (job_id, query, candidate_id, title, track_artist, pos) in pending_downloads {
-                let _ = jobs_mgr.update_status(&job_id, "downloading", 10.0, None, None);
+                let _ = jobs_mgr.update_status(&job_id, "resolving", 0.0, None, None);
+                emit_download_stage(
+                    &app_bg,
+                    &job_id,
+                    &query,
+                    format_name,
+                    "resolving",
+                    "extracting",
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                let app_track = app_bg.clone();
+                let job_id_track = job_id.clone();
+                let query_track = query.clone();
+                let fmt_track = format_name.to_string();
+                let progress_cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> =
+                    Arc::new(move |ev| {
+                        emit_download_stage(
+                            &app_track,
+                            &job_id_track,
+                            &query_track,
+                            &fmt_track,
+                            &ev.status,
+                            &ev.stage,
+                            ev.stage_detail.as_deref(),
+                            ev.percent,
+                            ev.speed_bytes_per_sec,
+                            ev.eta_sec,
+                        );
+                    });
                 let result = downloader
-                    .download(DownloadRequest {
-                        job_id: Some(job_id.clone()),
-                        query,
-                        candidate_id,
-                        format,
-                        output_dir: output_dir.clone(),
-                        title: Some(title.clone()),
-                        artist: Some(track_artist.clone()),
-                    })
+                    .download_with_progress(
+                        DownloadRequest {
+                            job_id: Some(job_id.clone()),
+                            query: query.clone(),
+                            candidate_id,
+                            format,
+                            output_dir: output_dir.clone(),
+                            title: Some(title.clone()),
+                            artist: Some(track_artist.clone()),
+                        },
+                        progress_cb,
+                    )
                     .await;
                 match result {
                     Ok(progress) => {
                         if let Some(out_path) = progress.output_path.as_deref() {
-                            let _ = jobs_mgr.update_status(&job_id, "downloading", 70.0, Some(out_path), None);
+                            let _ = jobs_mgr.update_status(&job_id, "tagging", 85.0, Some(out_path), None);
+                            emit_download_stage(
+                                &app_bg,
+                                &job_id,
+                                &query,
+                                format_name,
+                                "tagging",
+                                "tagging",
+                                None,
+                                None,
+                                None,
+                                None,
+                            );
                             let tag_patch = AudioTagPatch {
                                 title: Some(title.clone()),
                                 artist: Some(track_artist.clone()),
@@ -3211,6 +3357,19 @@ pub async fn confirm_album(state: State<'_, CoreState>, input: ConfirmAlbumInput
                                         continue;
                                     }
                                 };
+
+                            emit_download_stage(
+                                &app_bg,
+                                &job_id,
+                                &query,
+                                format_name,
+                                "indexing",
+                                "indexing",
+                                None,
+                                None,
+                                None,
+                                None,
+                            );
 
                             let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
                             let record = TrackRecord {

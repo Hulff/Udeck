@@ -18,6 +18,7 @@ class DownloadService : Service() {
         const val ACTION_STOP = "app.udeck.android.ACTION_DOWNLOAD_STOP"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_PERCENT = "extra_percent"
+        const val EXTRA_STAGE_TEXT = "extra_stage_text"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -43,7 +44,8 @@ class DownloadService : Service() {
 
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Baixando faixa..."
         val percent = intent?.getIntExtra(EXTRA_PERCENT, -1) ?: -1
-        val notification = buildNotification(title, percent)
+        val stageText = intent?.getStringExtra(EXTRA_STAGE_TEXT)
+        val notification = buildNotification(title, percent, stageText)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -61,10 +63,10 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(title: String, percent: Int): Notification {
+    private fun buildNotification(title: String, percent: Int, stageText: String?): Notification {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Udeck")
+            .setContentTitle(stageText?.takeIf { it.isNotBlank() } ?: "Udeck")
             .setContentText(title)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

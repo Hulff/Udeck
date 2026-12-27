@@ -163,7 +163,8 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
       return sum + 100;
     }
     if (ACTIVE_STATUSES.has(j.status)) {
-      return sum + Math.max(0, Math.min(100, Number(j.progress_pct) || 0));
+      const pct = typeof j.progress === "number" ? j.progress : Number(j.progress_pct) || 0;
+      return sum + Math.max(0, Math.min(100, pct));
     }
     return sum;
   }, 0);

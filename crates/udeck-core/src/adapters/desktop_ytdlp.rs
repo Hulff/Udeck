@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
+use regex::Regex;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::cookies::{
@@ -17,7 +18,10 @@ use crate::cookies::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::platform::validate_native_binary;
-use crate::ports::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader, SearchCandidate};
+use crate::ports::{
+    DownloadFormat, DownloadProgress, DownloadProgressEvent, DownloadRequest, Downloader,
+    SearchCandidate,
+};
 
 const MIN_NATIVE_BINARY_BYTES: u64 = 100 * 1024;
 pub const COOKIE_EXTRACT_TIMEOUT_SECS: u64 = 25;
@@ -114,8 +118,13 @@ pub fn move_staged_file_to_dir(staged: &Path, out_dir: &Path) -> CoreResult<Path
     Ok(dest)
 }
 
+pub const YTDLP_OUTPUT_PREFIX: &str = "UDECK_OUTPUT_PATH:";
+
 pub fn build_download_args(fmt_str: &str, template: &Path, source_url: &str) -> Vec<String> {
     vec![
+        "--newline".to_string(),
+        "--progress".to_string(),
+        "--no-quiet".to_string(),
         "-x".to_string(),
         "--audio-format".to_string(),
         fmt_str.to_string(),
@@ -124,11 +133,294 @@ pub fn build_download_args(fmt_str: &str, template: &Path, source_url: &str) -> 
         "--no-playlist".to_string(),
         "--windows-filenames".to_string(),
         "--print".to_string(),
-        "after_move:filepath".to_string(),
+        format!("after_move:{YTDLP_OUTPUT_PREFIX}%(filepath)s"),
         "-o".to_string(),
         template.to_str().unwrap_or("%(title)s.%(ext)s").to_string(),
         source_url.to_string(),
     ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YtdlpProgressStage {
+    Extracting,
+    SolvingChallenge,
+    Downloading,
+    Converting,
+    EmbeddingCover,
+    Saving,
+}
+
+impl YtdlpProgressStage {
+    pub fn wire_stage(self) -> &'static str {
+        match self {
+            Self::Extracting => "extracting",
+            Self::SolvingChallenge => "solving_challenge",
+            Self::Downloading => "downloading",
+            Self::Converting => "converting",
+            Self::EmbeddingCover => "embedding_cover",
+            Self::Saving => "saving",
+        }
+    }
+
+    pub fn job_status(self) -> &'static str {
+        match self {
+            Self::Extracting | Self::SolvingChallenge => "resolving",
+            Self::Downloading => "downloading",
+            Self::Converting => "converting",
+            Self::EmbeddingCover => "tagging",
+            Self::Saving => "indexing",
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Extracting => 1,
+            Self::SolvingChallenge => 2,
+            Self::Downloading => 3,
+            Self::Converting => 4,
+            Self::EmbeddingCover => 5,
+            Self::Saving => 6,
+        }
+    }
+}
+
+pub struct YtdlpProgressTracker {
+    job_id: String,
+    current_stage: YtdlpProgressStage,
+    last_download_percent: Option<f32>,
+    last_speed_bytes_per_sec: Option<u64>,
+    last_eta_sec: Option<u64>,
+    frag_detail: Option<String>,
+    challenge_count: usize,
+}
+
+impl YtdlpProgressTracker {
+    pub fn new(job_id: impl Into<String>) -> Self {
+        Self {
+            job_id: job_id.into(),
+            current_stage: YtdlpProgressStage::Extracting,
+            last_download_percent: None,
+            last_speed_bytes_per_sec: None,
+            last_eta_sec: None,
+            frag_detail: None,
+            challenge_count: 0,
+        }
+    }
+
+    pub fn current_snapshot(&self) -> DownloadProgressEvent {
+        self.build_snapshot(None)
+    }
+
+    pub fn enter_stage(
+        &mut self,
+        stage: YtdlpProgressStage,
+        detail: Option<String>,
+    ) -> DownloadProgressEvent {
+        if stage.rank() > self.current_stage.rank() {
+            self.current_stage = stage;
+            if stage != YtdlpProgressStage::Downloading {
+                self.last_speed_bytes_per_sec = None;
+                self.last_eta_sec = None;
+            }
+        }
+        self.build_snapshot(detail)
+    }
+
+    pub fn on_line(&mut self, line: &str) -> DownloadProgressEvent {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(detected) = Self::detect_stage(&lower) {
+            if detected.rank() > self.current_stage.rank() {
+                self.current_stage = detected;
+                if self.current_stage != YtdlpProgressStage::Downloading {
+                    self.last_speed_bytes_per_sec = None;
+                    self.last_eta_sec = None;
+                }
+            }
+        }
+
+        if self.current_stage == YtdlpProgressStage::SolvingChallenge
+            && lower.contains("solving js challenge")
+        {
+            self.challenge_count += 1;
+        }
+
+        if self.current_stage == YtdlpProgressStage::Downloading {
+            let frag = Self::parse_fragment(trimmed);
+            if let Some((cur, total)) = frag {
+                self.frag_detail = Some(format!("Parte {cur}/{total}"));
+            }
+
+            let regex_pct = if lower.contains("[download]") {
+                Self::parse_percent(trimmed)
+            } else {
+                None
+            };
+            let parsed_pct = regex_pct.or_else(|| {
+                frag.map(|(cur, total)| ((cur as f32 / total as f32) * 100.0).clamp(0.0, 100.0))
+            });
+            if let Some(pct) = parsed_pct {
+                self.last_download_percent = Some(
+                    self.last_download_percent
+                        .map_or(pct, |prev| prev.max(pct)),
+                );
+            }
+
+            if let Some(speed) = Self::parse_speed_bytes_per_sec(trimmed) {
+                self.last_speed_bytes_per_sec = Some(speed);
+            }
+            if let Some(eta) = Self::parse_eta_seconds(trimmed) {
+                self.last_eta_sec = Some(eta);
+            }
+        }
+
+        self.build_snapshot(None)
+    }
+
+    fn detect_stage(lower: &str) -> Option<YtdlpProgressStage> {
+        if lower.is_empty() {
+            return None;
+        }
+        if lower.contains("[embedthumbnail]")
+            || lower.contains("[thumbnailsconvertor]")
+            || lower.contains("[metadata]")
+            || lower.contains("embedding thumbnail")
+            || lower.contains("adding thumbnail")
+        {
+            Some(YtdlpProgressStage::EmbeddingCover)
+        } else if lower.contains("[extractaudio]")
+            || lower.contains("[ffmpeg]")
+            || lower.contains("[fixup")
+            || lower.contains("[videoremuxer]")
+        {
+            Some(YtdlpProgressStage::Converting)
+        } else if lower.contains("[download]") || lower.contains("[hlsnative]") {
+            Some(YtdlpProgressStage::Downloading)
+        } else if lower.contains("[jsc:")
+            || lower.contains("solving js challenge")
+            || lower.contains("challenge solver")
+            || lower.contains("n challenge")
+        {
+            Some(YtdlpProgressStage::SolvingChallenge)
+        } else if lower.contains("[youtube]")
+            || lower.contains("extracting url")
+            || lower.contains("downloading webpage")
+            || lower.contains("downloading tv")
+            || lower.contains("downloading player")
+        {
+            Some(YtdlpProgressStage::Extracting)
+        } else {
+            None
+        }
+    }
+
+    fn parse_percent(line: &str) -> Option<f32> {
+        static PCT_RE: OnceLock<Regex> = OnceLock::new();
+        let re = PCT_RE.get_or_init(|| Regex::new(r"(\d+(?:\.\d+)?)%").unwrap());
+        let cap = re.captures(line)?;
+        let val = cap.get(1)?.as_str().parse::<f32>().ok()?;
+        Some(val.clamp(0.0, 100.0))
+    }
+
+    fn parse_fragment(line: &str) -> Option<(u32, u32)> {
+        static FRAG_RE: OnceLock<Regex> = OnceLock::new();
+        let re = FRAG_RE.get_or_init(|| Regex::new(r"(?i)\(frag\s+(\d+)/(\d+)\)").unwrap());
+        let cap = re.captures(line)?;
+        let cur = cap.get(1)?.as_str().parse::<u32>().ok()?;
+        let total = cap.get(2)?.as_str().parse::<u32>().ok()?;
+        if total == 0 {
+            return None;
+        }
+        Some((cur.min(total), total))
+    }
+
+    fn parse_speed_bytes_per_sec(line: &str) -> Option<u64> {
+        static SPEED_RE: OnceLock<Regex> = OnceLock::new();
+        let re = SPEED_RE
+            .get_or_init(|| Regex::new(r"(?i)at\s+~?([\d.]+)\s*(B|KiB|MiB|GiB|KB|MB|GB)/s").unwrap());
+        let cap = re.captures(line)?;
+        let val = cap.get(1)?.as_str().parse::<f64>().ok()?;
+        let unit = cap.get(2)?.as_str().to_ascii_lowercase();
+        let mult = match unit.as_str() {
+            "b" => 1.0,
+            "kib" => 1024.0,
+            "mib" => 1024.0 * 1024.0,
+            "gib" => 1024.0 * 1024.0 * 1024.0,
+            "kb" => 1000.0,
+            "mb" => 1000.0 * 1000.0,
+            "gb" => 1000.0 * 1000.0 * 1000.0,
+            _ => return None,
+        };
+        let bytes = (val * mult) as u64;
+        (bytes > 0).then_some(bytes)
+    }
+
+    fn parse_eta_seconds(line: &str) -> Option<u64> {
+        static ETA_RE: OnceLock<Regex> = OnceLock::new();
+        let re = ETA_RE
+            .get_or_init(|| Regex::new(r"(?i)ETA\s+(?:(\d+):)?(\d{1,2}):(\d{2})").unwrap());
+        let cap = re.captures(line)?;
+        let hours = cap
+            .get(1)
+            .and_then(|m| m.as_str().parse::<u64>().ok())
+            .unwrap_or(0);
+        let mins = cap.get(2)?.as_str().parse::<u64>().ok()?;
+        let secs = cap.get(3)?.as_str().parse::<u64>().ok()?;
+        Some(hours * 3600 + mins * 60 + secs)
+    }
+
+    fn build_snapshot(&self, detail_override: Option<String>) -> DownloadProgressEvent {
+        match self.current_stage {
+            YtdlpProgressStage::Downloading => DownloadProgressEvent {
+                job_id: self.job_id.clone(),
+                status: self.current_stage.job_status().to_string(),
+                stage: self.current_stage.wire_stage().to_string(),
+                stage_detail: detail_override.or_else(|| self.frag_detail.clone()),
+                percent: self.last_download_percent,
+                speed_bytes_per_sec: self.last_speed_bytes_per_sec,
+                eta_sec: self.last_eta_sec,
+            },
+            YtdlpProgressStage::SolvingChallenge => DownloadProgressEvent {
+                job_id: self.job_id.clone(),
+                status: self.current_stage.job_status().to_string(),
+                stage: self.current_stage.wire_stage().to_string(),
+                stage_detail: detail_override.or_else(|| {
+                    (self.challenge_count > 1).then(|| format!("Desafio {}", self.challenge_count))
+                }),
+                percent: None,
+                speed_bytes_per_sec: None,
+                eta_sec: None,
+            },
+            _ => DownloadProgressEvent {
+                job_id: self.job_id.clone(),
+                status: self.current_stage.job_status().to_string(),
+                stage: self.current_stage.wire_stage().to_string(),
+                stage_detail: detail_override,
+                percent: None,
+                speed_bytes_per_sec: None,
+                eta_sec: None,
+            },
+        }
+    }
+}
+
+pub fn extract_output_path(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let prefixed = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(YTDLP_OUTPUT_PREFIX))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .last()
+        .map(str::to_string);
+    if prefixed.is_some() {
+        return prefixed;
+    }
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .last()
+        .map(str::to_string)
 }
 
 pub struct DesktopYtdlpDownloader {
@@ -314,6 +606,7 @@ impl DesktopYtdlpDownloader {
         &self,
         job_id: &str,
         mut cmd: Command,
+        on_progress: Option<Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>>,
     ) -> CoreResult<std::process::Output> {
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -341,40 +634,106 @@ impl DesktopYtdlpDownloader {
             }
         };
 
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-        let stdout_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(ref mut out) = stdout {
-                let _ = out.read_to_end(&mut buf).await;
+        async fn read_stream_with_lines(
+            mut reader: Option<impl tokio::io::AsyncRead + Unpin>,
+            line_tx: mpsc::UnboundedSender<String>,
+        ) -> Vec<u8> {
+            let mut all = Vec::new();
+            let mut pending = Vec::new();
+            let mut buf = [0u8; 4096];
+            let Some(ref mut r) = reader else {
+                return all;
+            };
+            while let Ok(n) = r.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let slice = &buf[..n];
+                all.extend_from_slice(slice);
+                for &b in slice {
+                    if b == b'\n' || b == b'\r' {
+                        if !pending.is_empty() {
+                            let line = String::from_utf8_lossy(&pending).into_owned();
+                            let _ = line_tx.send(line);
+                            pending.clear();
+                        }
+                    } else {
+                        pending.push(b);
+                    }
+                }
             }
-            buf
-        });
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(ref mut err) = stderr {
-                let _ = err.read_to_end(&mut buf).await;
+            if !pending.is_empty() {
+                let line = String::from_utf8_lossy(&pending).into_owned();
+                let _ = line_tx.send(line);
             }
-            buf
-        });
+            all
+        }
 
-        let wait_result = tokio::select! {
-            _ = &mut cancel_rx => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                stdout_task.abort();
-                stderr_task.abort();
-                Err(CoreError::Download(format!("Download cancelado: {job_id}")))
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+        let stdout_task = tokio::spawn(read_stream_with_lines(stdout, line_tx.clone()));
+        let stderr_task = tokio::spawn(read_stream_with_lines(stderr, line_tx));
+
+        let mut tracker = YtdlpProgressTracker::new(job_id);
+        let mut last_emitted = tracker.current_snapshot();
+        let mut last_emit_at = tokio::time::Instant::now();
+        if let Some(ref cb) = on_progress {
+            cb(last_emitted.clone());
+        }
+
+        let mut process_line = |line: &str| {
+            let snapshot = tracker.on_line(line);
+            let Some(ref cb) = on_progress else {
+                return;
+            };
+            let stage_changed =
+                snapshot.stage != last_emitted.stage || snapshot.stage_detail != last_emitted.stage_detail;
+            let percent_advanced = match (last_emitted.percent, snapshot.percent) {
+                (None, Some(_)) => true,
+                (Some(prev), Some(next)) => (next - prev) >= 1.0 || next >= 100.0,
+                _ => false,
+            };
+            let elapsed = last_emit_at.elapsed() >= std::time::Duration::from_millis(250);
+            if stage_changed || percent_advanced || (elapsed && snapshot != last_emitted) {
+                last_emitted = snapshot.clone();
+                last_emit_at = tokio::time::Instant::now();
+                cb(snapshot);
             }
-            status = child.wait() => {
-                let status = status.map_err(|e| CoreError::Download(format!("yt-dlp wait failed: {e}")))?;
-                let stdout_bytes = stdout_task.await.unwrap_or_default();
-                let stderr_bytes = stderr_task.await.unwrap_or_default();
-                Ok(std::process::Output {
-                    status,
-                    stdout: stdout_bytes,
-                    stderr: stderr_bytes,
-                })
+        };
+
+        let mut lines_open = true;
+        let wait_result = loop {
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    break Err(CoreError::Download(format!("Download cancelado: {job_id}")));
+                }
+                maybe_line = line_rx.recv(), if lines_open => {
+                    match maybe_line {
+                        Some(line) => process_line(&line),
+                        None => lines_open = false,
+                    }
+                }
+                status = child.wait() => {
+                    let status = match status {
+                        Ok(s) => s,
+                        Err(e) => break Err(CoreError::Download(format!("yt-dlp wait failed: {e}"))),
+                    };
+                    let stdout_bytes = stdout_task.await.unwrap_or_default();
+                    let stderr_bytes = stderr_task.await.unwrap_or_default();
+                    while let Ok(line) = line_rx.try_recv() {
+                        process_line(&line);
+                    }
+                    break Ok(std::process::Output {
+                        status,
+                        stdout: stdout_bytes,
+                        stderr: stderr_bytes,
+                    });
+                }
             }
         };
 
@@ -646,6 +1005,15 @@ impl Downloader for DesktopYtdlpDownloader {
     }
 
     async fn download(&self, request: DownloadRequest) -> CoreResult<DownloadProgress> {
+        let noop: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> = Arc::new(|_| {});
+        self.download_with_progress(request, noop).await
+    }
+
+    async fn download_with_progress(
+        &self,
+        request: DownloadRequest,
+        on_progress: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>,
+    ) -> CoreResult<DownloadProgress> {
         self.validate_runtime_binaries()?;
         let source_url = self.resolve_ephemeral_url(&request.candidate_id)?;
         let out_dir = Path::new(&request.output_dir);
@@ -670,7 +1038,9 @@ impl Downloader for DesktopYtdlpDownloader {
         let dl_args = build_download_args(fmt_str, &template, &source_url);
         cmd.args(&dl_args);
 
-        let output = self.run_tracked_command(&job_id, cmd).await?;
+        let output = self
+            .run_tracked_command(&job_id, cmd, Some(Arc::clone(&on_progress)))
+            .await?;
 
         if !output.status.success() {
             let stderr_tail = String::from_utf8_lossy(&output.stderr)
@@ -686,15 +1056,19 @@ impl Downloader for DesktopYtdlpDownloader {
             return Err(CoreError::Download(detail));
         }
 
-        let printed_path = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .last()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let printed_path = extract_output_path(&output.stdout);
 
         let final_path = match printed_path {
             Some(staged_str) => {
+                on_progress(DownloadProgressEvent {
+                    job_id: job_id.clone(),
+                    status: YtdlpProgressStage::Saving.job_status().to_string(),
+                    stage: YtdlpProgressStage::Saving.wire_stage().to_string(),
+                    stage_detail: None,
+                    percent: None,
+                    speed_bytes_per_sec: None,
+                    eta_sec: None,
+                });
                 let moved = move_staged_file_to_dir(Path::new(&staged_str), out_dir);
                 Some(moved?.to_string_lossy().into_owned())
             }
@@ -897,7 +1271,7 @@ mod tests {
             let mut cmd = Command::new("sh");
             cmd.args(["-c", "sleep 30"]);
             let handle = tokio::spawn(async move {
-                dl_bg.run_tracked_command("job-kill-me", cmd).await
+                dl_bg.run_tracked_command("job-kill-me", cmd, None).await
             });
 
             // Wait until the job is registered in active_jobs
@@ -1108,5 +1482,67 @@ mod tests {
         .await;
         assert_eq!(to_status, CookiesSessionCheckStatus::Untestable);
         assert!(to_msg.unwrap().contains("Tempo limite"));
+    }
+
+    #[test]
+    fn progress_tracker_is_monotonic_and_parses_speed_eta_frag_and_output_path() {
+        let mut tracker = YtdlpProgressTracker::new("job-1");
+        let init = tracker.current_snapshot();
+        assert_eq!(init.stage, "extracting");
+        assert_eq!(init.status, "resolving");
+        assert_eq!(init.percent, None);
+
+        let jsc1 = tracker.on_line("[youtube] [jsc:quickjs] Solving JS challenges using quickjs");
+        assert_eq!(jsc1.stage, "solving_challenge");
+        assert_eq!(jsc1.status, "resolving");
+        assert_eq!(jsc1.percent, None);
+        assert_eq!(jsc1.stage_detail, None);
+
+        let jsc2 = tracker.on_line("[youtube] [jsc:quickjs] Solving JS challenges using quickjs");
+        assert_eq!(jsc2.stage, "solving_challenge");
+        assert_eq!(jsc2.stage_detail.as_deref(), Some("Desafio 2"));
+
+        // Never regresses back to extracting
+        let reg = tracker.on_line("[youtube] Mtd24QIBJ5Y: Downloading player");
+        assert_eq!(reg.stage, "solving_challenge");
+
+        let dl = tracker.on_line(
+            "[download]  23.5% of ~  7.20MiB at    1.50MiB/s ETA 00:12 (frag 4/17)",
+        );
+        assert_eq!(dl.stage, "downloading");
+        assert_eq!(dl.status, "downloading");
+        assert!((dl.percent.unwrap() - 23.5).abs() < 0.01);
+        assert_eq!(dl.speed_bytes_per_sec, Some((1.50 * 1024.0 * 1024.0) as u64));
+        assert_eq!(dl.eta_sec, Some(12));
+        assert_eq!(dl.stage_detail.as_deref(), Some("Parte 4/17"));
+
+        // Non-progress line must preserve last percent
+        let noise = tracker.on_line("[debug] [hlsnative] Downloading m3u8 manifest");
+        assert_eq!(noise.stage, "downloading");
+        assert!((noise.percent.unwrap() - 23.5).abs() < 0.01);
+
+        // Converting and deleting original file never regress
+        let conv = tracker.on_line("[ExtractAudio] Destination: track.m4a");
+        assert_eq!(conv.stage, "converting");
+        assert_eq!(conv.status, "converting");
+        assert_eq!(conv.percent, None);
+
+        let del = tracker.on_line("Deleting original file track.webm (pass -k to keep)");
+        assert_eq!(del.stage, "converting");
+        assert_eq!(del.percent, None);
+
+        let cover = tracker.on_line("[EmbedThumbnail] ffmpeg: Adding thumbnail to track.m4a");
+        assert_eq!(cover.stage, "embedding_cover");
+        assert_eq!(cover.status, "tagging");
+
+        let saving = tracker.enter_stage(YtdlpProgressStage::Saving, None);
+        assert_eq!(saving.stage, "saving");
+        assert_eq!(saving.status, "indexing");
+
+        let stdout = b"[download] 100%\nUDECK_OUTPUT_PATH:/tmp/staging/track.m4a\nDeleting original file\n";
+        assert_eq!(
+            extract_output_path(stdout).as_deref(),
+            Some("/tmp/staging/track.m4a")
+        );
     }
 }

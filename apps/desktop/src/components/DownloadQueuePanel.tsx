@@ -151,22 +151,85 @@ function slugifyAlbumKey(album: string): string {
     .replace(/^-+|-+$/g, "") || "avulsas";
 }
 
-function downloadStatusLabel(status: DownloadJob["status"]) {
-  const labels: Record<DownloadJob["status"], string> = {
+const INDETERMINATE_STAGES = new Set([
+  "resolving",
+  "extracting",
+  "extraction",
+  "preparing",
+  "solving_challenge",
+  "converting",
+  "embedding_cover",
+  "saving",
+  "tagging",
+  "indexing",
+]);
+
+const INDETERMINATE_STAGE_HINTS: Record<string, string> = {
+  queued: "Aguardando",
+  resolving: "Buscando faixa…",
+  extracting: "Buscando faixa…",
+  extraction: "Buscando faixa…",
+  preparing: "Preparando…",
+  solving_challenge: "Resolvendo desafio…",
+  downloading: "Iniciando…",
+  converting: "FFmpeg…",
+  embedding_cover: "Capa e tags…",
+  saving: "Gravando…",
+  tagging: "Metadados…",
+  indexing: "Biblioteca…",
+};
+
+function downloadStatusLabel(stageOrStatus: string) {
+  const labels: Record<string, string> = {
     queued: "Na fila",
-    resolving: "Resolvendo",
+    resolving: "Obtendo informações",
+    extracting: "Obtendo informações",
+    extraction: "Obtendo informações",
+    preparing: "Obtendo informações",
+    solving_challenge: "Verificando YouTube",
     downloading: "Baixando",
-    converting: "Convertendo",
+    converting: "Convertendo áudio",
+    embedding_cover: "Adicionando capa",
+    saving: "Salvando arquivo",
     tagging: "Aplicando tags",
     indexing: "Indexando",
     done: "Concluído",
+    completed: "Concluído",
     error: "Falhou",
     failed: "Falhou",
     needs_review: "Precisa de revisão",
     canceled: "Cancelado",
+    cancelled: "Cancelado",
     skipped: "Ignorado",
   };
-  return labels[status] ?? status;
+  return labels[stageOrStatus] ?? stageOrStatus;
+}
+
+function formatProgressMeta(
+  job: DownloadJob,
+  stageKey: string,
+  isIndeterminate: boolean,
+  pct: number,
+  speedText: string,
+  etaText: string,
+): string {
+  const fmt = (job.format || "m4a").toUpperCase();
+  const detail = (job.stageDetail ?? job.stage_detail ?? "").trim();
+
+  if (job.status === "queued") {
+    return `${fmt} · Aguardando`;
+  }
+  if (job.status === "done") {
+    return `${fmt} · 100%`;
+  }
+  if (!isActiveJobStatus(job.status)) {
+    return fmt;
+  }
+  if (isIndeterminate) {
+    const hint = detail || INDETERMINATE_STAGE_HINTS[stageKey] || "Aguarde…";
+    return `${fmt} · ${hint}`;
+  }
+  return [fmt, `${pct}%`, speedText, etaText, detail].filter(Boolean).join(" · ");
 }
 
 function formatSpeed(bytesPerSec?: number | null) {
@@ -242,11 +305,16 @@ export function DownloadQueuePanel({
     const isNeedsReview = job.status === "needs_review";
     const logLines = (job.log_tail ?? []).map(sanitizeDiagnosticLine);
     const isLogExpanded = expandedLogs[job.job_id] ?? (isFailed && logLines.length > 0);
-    const stageKey = (job.stage ?? job.status) as DownloadJob["status"];
-    const isIndeterminate = job.progress === null;
-    const pct = Math.round(job.progress ?? job.progress_pct);
+    const isTerminal = !isActiveJobStatus(job.status);
+    const stageKey = isTerminal ? job.status : String(job.stage || job.status);
+    const isIndeterminate =
+      isActiveJobStatus(job.status) &&
+      job.status !== "queued" &&
+      (job.progress === null || INDETERMINATE_STAGES.has(stageKey));
+    const pct = Math.max(0, Math.min(100, Math.round(job.progress ?? job.progress_pct ?? 0)));
     const speedText = formatSpeed(job.speed);
     const etaText = formatEta(job.eta);
+    const progressMeta = formatProgressMeta(job, stageKey, isIndeterminate, pct, speedText, etaText);
     const rawError = getJobErrorMessage(job);
     const isAuthError = isFailed && isYoutubeAuthError(rawError);
     const shortError = isNeedsReview
@@ -283,11 +351,7 @@ export function DownloadQueuePanel({
                 <strong title={job.query}>{cleanTitle}</strong>
                 <div className="download-job-badges">
                   <span className={`job-status ${job.status}`}>{downloadStatusLabel(stageKey)}</span>
-                  <span className="job-format-progress">
-                    {(job.format || "m4a").toUpperCase()} · {isIndeterminate ? "…" : `${pct}%`}
-                    {speedText ? ` · ${speedText}` : ""}
-                    {etaText ? ` · ${etaText}` : ""}
-                  </span>
+                  <span className="job-format-progress">{progressMeta}</span>
                 </div>
               </div>
             </div>

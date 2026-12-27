@@ -122,6 +122,8 @@ export const DownloadJobSchema = z.object({
   format: DownloadFormatSchema,
   status: DownloadStatusSchema,
   stage: z.string().optional(),
+  stage_detail: z.string().nullable().optional(),
+  stageDetail: z.string().nullable().optional(),
   progress_pct: z.number().min(0).max(100),
   progress: z.number().min(0).max(100).nullable().optional(),
   speed: z.number().nullable().optional(),

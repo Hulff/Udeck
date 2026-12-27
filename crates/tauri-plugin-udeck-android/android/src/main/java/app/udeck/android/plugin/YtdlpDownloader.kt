@@ -351,6 +351,7 @@ class YtdlpDownloader(private val context: Context) {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
             val lower = trimmed.lowercase()
+            if (lower.startsWith("[debug] command-line config:")) continue
             if (lower.contains("js runtimes") ||
                 lower.contains("challenge") ||
                 lower.contains("ejs") ||
@@ -589,6 +590,10 @@ class YtdlpDownloader(private val context: Context) {
                     exitCode = response.exitCode,
                     timedOut = timedOut.get(),
                     output = combined,
+                )
+                UdeckDebugLog.d(
+                    context,
+                    "ytdlp.cookie_test end status=$checkStatus",
                 )
                 status.copy(sessionCheckStatus = checkStatus, sessionCheckMessage = checkMsg)
             } catch (err: Throwable) {
@@ -880,12 +885,20 @@ class YtdlpDownloader(private val context: Context) {
         return "desconhecida"
     }
 
-    private fun mapYtdlpStage(line: String?): String {
-        val trimmed = line.orEmpty().lowercase()
-        return when {
-            trimmed.contains("[embedthumbnail]") || trimmed.contains("embedding") -> "embedding_cover"
-            trimmed.contains("[extractaudio]") || trimmed.contains("[ffmpeg]") -> "converting"
-            else -> "downloading"
+    private fun notifyDownloadService(
+        title: String,
+        snapshot: YtdlpProgressSnapshot,
+    ) {
+        val pctInt = snapshot.percent?.toInt()?.coerceIn(0, 100) ?: -1
+        runCatching {
+            context.startService(
+                Intent(context, DownloadService::class.java).apply {
+                    action = DownloadService.ACTION_START
+                    putExtra(DownloadService.EXTRA_TITLE, title)
+                    putExtra(DownloadService.EXTRA_PERCENT, pctInt)
+                    putExtra(DownloadService.EXTRA_STAGE_TEXT, snapshot.stage.notificationLabel)
+                },
+            )
         }
     }
 
@@ -896,7 +909,7 @@ class YtdlpDownloader(private val context: Context) {
         format: String = "m4a",
         title: String? = null,
         jobId: String? = null,
-        onProgress: ((String, Float, String) -> Unit)? = null,
+        onProgress: ((String, YtdlpProgressSnapshot) -> Unit)? = null,
     ): YtdlpDownloadResult {
         init()
         val effectiveJobId = jobId?.takeIf { it.isNotBlank() && it != "null" } ?: UUID.randomUUID().toString()
@@ -957,39 +970,41 @@ class YtdlpDownloader(private val context: Context) {
                 context,
                 "ytdlp.download.start jobId=$effectiveJobId format=$format ytdlpVersion=$ytdlpVer ytdlpAndroid=${UdeckDebugLog.YTDLP_ANDROID_VERSION} extractorClient=$extractorClient args=${UdeckDebugLog.sanitizeArgs(cliArgs)}",
             )
-            var lastNotifiedPct = -1
-            var currentStage = "extraction"
-            var stageStartMs = SystemClock.elapsedRealtime()
-            val execStartMs = stageStartMs
+            val tracker = YtdlpProgressTracker()
+            val displayTitle = title ?: queryOrUrl
+            var lastEmitted = tracker.currentSnapshot()
+            var lastEmitMs = SystemClock.elapsedRealtime()
+            var currentStage = lastEmitted.stage.wireStage
+            var stageStartMs = lastEmitMs
+            val execStartMs = lastEmitMs
+            onProgress?.invoke(effectiveJobId, lastEmitted)
             val response = try {
-                YoutubeDL.getInstance().execute(request, processId) { progress, _, line ->
+                YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                     if (line != null) {
                         logVerboseDiagnostics("ytdlp.download", line)
                     }
-                    val pctInt = progress.toInt().coerceIn(0, 100)
-                    if (progress >= 0f && (lastNotifiedPct < 0 || pctInt - lastNotifiedPct >= 5 || pctInt == 100)) {
-                        lastNotifiedPct = pctInt
-                        runCatching {
-                            context.startService(
-                                Intent(context, DownloadService::class.java).apply {
-                                    action = DownloadService.ACTION_START
-                                    putExtra(DownloadService.EXTRA_TITLE, title ?: queryOrUrl)
-                                    putExtra(DownloadService.EXTRA_PERCENT, pctInt)
-                                },
-                            )
-                        }
-                    }
-                    val nextStage = mapYtdlpStage(line)
-                    if (nextStage != currentStage) {
-                        val nowMs = SystemClock.elapsedRealtime()
+                    val snapshot = tracker.onLine(progress, etaInSeconds, line)
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (snapshot.stage.wireStage != currentStage) {
                         UdeckDebugLog.d(
                             context,
-                            "ytdlp.download.stage jobId=$effectiveJobId prevStage=$currentStage prevStageMs=${nowMs - stageStartMs} nextStage=$nextStage",
+                            "ytdlp.download.stage jobId=$effectiveJobId prevStage=$currentStage prevStageMs=${nowMs - stageStartMs} nextStage=${snapshot.stage.wireStage}",
                         )
-                        currentStage = nextStage
+                        currentStage = snapshot.stage.wireStage
                         stageStartMs = nowMs
                     }
-                    onProgress?.invoke(effectiveJobId, progress, nextStage)
+                    val stageChanged = snapshot.stage != lastEmitted.stage || snapshot.detail != lastEmitted.detail
+                    val prevPct = lastEmitted.percent
+                    val nextPct = snapshot.percent
+                    val percentAdvanced = nextPct != null &&
+                        (prevPct == null || (nextPct - prevPct) >= 1f || nextPct >= 100f)
+                    val intervalElapsed = (nowMs - lastEmitMs) >= 300L
+                    if (stageChanged || percentAdvanced || (intervalElapsed && snapshot != lastEmitted)) {
+                        lastEmitted = snapshot
+                        lastEmitMs = nowMs
+                        notifyDownloadService(displayTitle, snapshot)
+                        onProgress?.invoke(effectiveJobId, snapshot)
+                    }
                 }
             } catch (err: Throwable) {
                 val execMs = SystemClock.elapsedRealtime() - execStartMs
@@ -1017,6 +1032,10 @@ class YtdlpDownloader(private val context: Context) {
                 ?.filter { it.isFile && it.extension.lowercase() in audioExts }
                 ?.maxByOrNull { it.lastModified() }
                 ?: error("No downloaded audio produced in staging directory")
+
+            val savingSnapshot = tracker.enterStage(YtdlpStage.SAVING)
+            notifyDownloadService(displayTitle, savingSnapshot)
+            onProgress?.invoke(effectiveJobId, savingSnapshot)
 
             val safStartMs = SystemClock.elapsedRealtime()
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(outputTreeUri))

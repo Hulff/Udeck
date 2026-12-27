@@ -3,7 +3,10 @@ pub mod llm;
 pub mod player;
 pub mod storage;
 
-pub use downloader::{DownloadFormat, DownloadProgress, DownloadRequest, Downloader, SearchCandidate};
+pub use downloader::{
+    DownloadFormat, DownloadProgress, DownloadProgressEvent, DownloadRequest, Downloader,
+    SearchCandidate,
+};
 pub use llm::{LlmEngine, LlmStatus, NoopLlmEngine};
 pub use player::{Player, PlayerOptions, PlayerState, QueueItem};
 pub use storage::{Storage, StorageEntry};

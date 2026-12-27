@@ -137,7 +137,10 @@ impl JobManager {
     pub fn recover_orphaned_jobs(&self) -> CoreResult<usize> {
         let mut recovered = 0usize;
         for mut job in self.db.list_jobs()? {
-            if job.status == "queued" || job.status == "downloading" {
+            if matches!(
+                job.status.as_str(),
+                "queued" | "resolving" | "downloading" | "converting" | "tagging" | "indexing"
+            ) {
                 job.status = "failed".to_string();
                 job.progress_pct = 0.0;
                 job.error_message = Some(

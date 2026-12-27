@@ -46,4 +46,14 @@ describe("deriveDownloadBatch partial progress (wave1b)", () => {
     const batch = deriveDownloadBatch("batch-13", jobs);
     expect(batch.progressPct).toBe(25);
   });
+
+  it("prefers live numeric job.progress over initial progress_pct during active downloads", () => {
+    const jobs: DownloadJob[] = [
+      makeBatchJob(1, { status: "downloading", progress: 60, progress_pct: 10 }),
+      makeBatchJob(2, { status: "queued", progress: 0, progress_pct: 0 }),
+    ];
+
+    const batch = deriveDownloadBatch("batch-13", jobs);
+    expect(batch.progressPct).toBe(30);
+  });
 });

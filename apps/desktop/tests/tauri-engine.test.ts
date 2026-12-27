@@ -5,7 +5,7 @@ import {
   QueueItemSchema,
 } from "@udeck/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTauriEngine } from "../src/engine/tauriEngine";
+import { createTauriEngine, normalizeDownloadEvent } from "../src/engine/tauriEngine";
 import { tauriInvoke } from "../src/lib/tauriBridge";
 import { buildIntentSummaryChips } from "../src/lib/intentSummary";
 import { resolveSafeCoverUrl } from "../src/lib/media";
@@ -231,5 +231,61 @@ describe("TauriEngine & udeck:// cover protocol (UI-01..UI-03)", () => {
       album: null,
       forceRefresh: true,
     });
+  });
+
+  it("normalizes download events without turning indeterminate stages or -1 percent into 0%", () => {
+    const neg = normalizeDownloadEvent({
+      jobId: "j-neg",
+      query: "Track",
+      format: "m4a",
+      status: "downloading",
+      stage: "downloading",
+      percent: -1,
+    });
+    expect(neg).not.toBeNull();
+    expect(neg!.progress).toBeNull();
+
+    // Small positive percentage (e.g. 0.5%) must NOT be multiplied by 100
+    const halfPct = normalizeDownloadEvent({
+      jobId: "j-half",
+      query: "Track",
+      format: "m4a",
+      status: "downloading",
+      stage: "downloading",
+      percent: 0.5,
+      speed: 1_572_864,
+      eta: 12,
+      stageDetail: "Parte 1/17",
+    });
+    expect(halfPct!.progress).toBe(1);
+    expect(halfPct!.speed).toBe(1_572_864);
+    expect(halfPct!.eta).toBe(12);
+    expect(halfPct!.stageDetail).toBe("Parte 1/17");
+
+    const challenge = normalizeDownloadEvent({
+      jobId: "j-chal",
+      query: "Track",
+      format: "m4a",
+      status: "resolving",
+      stage: "solving_challenge",
+      stageDetail: "Desafio 2",
+      progress: null,
+      percent: null,
+    });
+    expect(challenge!.progress).toBeNull();
+    expect(challenge!.progress_pct).toBe(12);
+    expect(challenge!.stageDetail).toBe("Desafio 2");
+
+    const done = normalizeDownloadEvent({
+      jobId: "j-done",
+      query: "Track",
+      format: "m4a",
+      status: "completed",
+      stage: "saving",
+      percent: 100,
+    });
+    expect(done!.status).toBe("done");
+    expect(done!.progress).toBe(100);
+    expect(done!.stage).toBeUndefined();
   });
 });
