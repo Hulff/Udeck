@@ -63,6 +63,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   });
 
   const railRef = useRef<HTMLDivElement | null>(null);
+  const innerRailRef = useRef<HTMLDivElement | null>(null);
   const slotRefs = useRef<(HTMLDivElement | null)[]>([]);
   const vinylRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const rafRef = useRef<number | null>(null);
@@ -330,19 +331,22 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             dragStateRef.current.active = false;
             setIsMouseDragging(false);
 
-            const rail = railRef.current;
-            const railRect = rail ? rail.getBoundingClientRect() : null;
+            const innerRect = innerRailRef.current?.getBoundingClientRect() ?? null;
             const centers: number[] = [];
             let hasLayout = true;
-            for (let i = 0; i < queue.length; i += 1) {
-              const el = slotRefs.current[i];
-              if (!el) {
-                hasLayout = false;
-                break;
+            if (innerRect && innerRect.width > 0) {
+              // innerRailRef sits inside .vq-rail's padding-inline and scrolls with rail.scrollLeft,
+              // so innerRect.left + i * SLOT_W + SLOT_W / 2 is the exact un-transformed center of slot i.
+              for (let i = 0; i < queue.length; i += 1) {
+                centers.push(innerRect.left + i * SLOT_W + SLOT_W / 2);
               }
-              if (rail && railRect && el.offsetWidth > 0) {
-                centers.push(railRect.left - rail.scrollLeft + el.offsetLeft + el.offsetWidth / 2);
-              } else {
+            } else {
+              for (let i = 0; i < queue.length; i += 1) {
+                const el = slotRefs.current[i];
+                if (!el) {
+                  hasLayout = false;
+                  break;
+                }
                 const rect = el.getBoundingClientRect();
                 if (rect.width <= 0) {
                   hasLayout = false;
@@ -616,6 +620,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
             )}
           >
             <div
+              ref={innerRailRef}
               className="relative h-[68px] shrink-0"
               style={{ width: queue.length * SLOT_W }}
             >
