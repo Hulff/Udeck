@@ -331,7 +331,7 @@ describe("Bug #14: preserve library scroll position, search, filters and view mo
 
     const callsBeforeBulkSave = queryLibrarySpy.mock.calls.length;
 
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Salvar$/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Salvar/i }));
     const confirmBtn = await screen.findByRole("button", { name: /Aplicar alterações/i });
     await act(async () => {
       fireEvent.click(confirmBtn);
@@ -394,7 +394,7 @@ describe("Bug #14: preserve library scroll position, search, filters and view mo
     const titleInput = within(dialog).getByLabelText(/Título/i);
     fireEvent.change(titleInput, { target: { value: "Faixa Um Editada" } });
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole("button", { name: /^Salvar$/i }));
+      fireEvent.click(within(dialog).getByRole("button", { name: /^Salvar/i }));
     });
 
     await waitFor(() => {

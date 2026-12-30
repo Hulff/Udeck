@@ -212,18 +212,35 @@ export function usePaginatedLibrary({
   const patchTracks = useCallback((updatedTracks: Track[]) => {
     if (updatedTracks.length === 0) return;
     const byId = new Map(updatedTracks.map((t) => [t.id, t]));
+    const activeFilters = filtersRef.current;
     setResult((prev) => {
       let changed = false;
-      const nextItems = prev.items.map((item) => {
+      let removedCount = 0;
+      const nextItems: Track[] = [];
+      for (const item of prev.items) {
         const updated = byId.get(item.id);
-        if (!updated || updated === item) return item;
-        changed = true;
-        return updated;
-      });
+        if (!updated) {
+          nextItems.push(item);
+          continue;
+        }
+        if (updated !== item) {
+          changed = true;
+        }
+        const isComplete =
+          updated.tagsComplete ??
+          (Boolean(updated.title.trim()) && Boolean(updated.artist.trim()) && Boolean(updated.album.trim()));
+        if (activeFilters.status === "incomplete_tags" && isComplete) {
+          changed = true;
+          removedCount += 1;
+          continue;
+        }
+        nextItems.push(updated);
+      }
       if (!changed) return prev;
       return {
         ...prev,
         items: nextItems,
+        filtered_count: Math.max(0, prev.filtered_count - removedCount),
       };
     });
   }, []);
