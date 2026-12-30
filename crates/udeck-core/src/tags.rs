@@ -188,10 +188,18 @@ pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioM
         tag.set_title(title.clone());
     }
     if let Some(artist) = &patch.artist {
-        tag.set_artist(artist.clone());
+        if artist.trim().is_empty() {
+            tag.remove_artist();
+        } else {
+            tag.set_artist(artist.clone());
+        }
     }
     if let Some(album) = &patch.album {
-        tag.set_album(album.clone());
+        if album.trim().is_empty() {
+            tag.remove_album();
+        } else {
+            tag.set_album(album.clone());
+        }
     }
     if let Some(album_artist) = &patch.album_artist {
         if album_artist.trim().is_empty() {
@@ -409,5 +417,56 @@ mod tests {
             strip_duplicated_artist_prefix(" - Shaman", "Shaman"),
             "- Shaman"
         );
+    }
+
+    #[test]
+    fn write_audio_tags_clears_artist_and_album_when_empty_while_preserving_other_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio_path = dir.path().join("sample.m4a");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+                audio_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run ffmpeg");
+        assert!(status.status.success(), "ffmpeg failed");
+
+        write_audio_tags(
+            &audio_path,
+            &AudioTagPatch {
+                title: Some("Track One".into()),
+                artist: Some("Artist One".into()),
+                album: Some("Album One".into()),
+                album_artist: Some("Album Artist One".into()),
+                year: Some(Some(2022)),
+                genre: Some("Rock".into()),
+                ..Default::default()
+            },
+        )
+        .expect("seed tags");
+
+        let cleared = write_audio_tags(
+            &audio_path,
+            &AudioTagPatch {
+                artist: Some(String::new()),
+                album: Some("   ".into()),
+                ..Default::default()
+            },
+        )
+        .expect("clear artist and album");
+
+        assert_eq!(cleared.artist, "");
+        assert_eq!(cleared.album, "");
+        assert_eq!(cleared.title, "Track One");
+        assert_eq!(cleared.album_artist, "Album Artist One");
+        assert_eq!(cleared.year, Some(2022));
+        assert_eq!(cleared.genre, "Rock");
     }
 }

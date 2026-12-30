@@ -8098,9 +8098,11 @@ export function App({
                   const p = plan.bulkPlan.patch;
                   const changes: string[] = [];
                   if (p.artist !== undefined) changes.push(`Artista: ${t.artist || "—"} → ${p.artist || "—"}`);
+                  if (p.albumArtist !== undefined) changes.push(`Artista do álbum: ${t.albumArtist || t.album_artist || "—"} → ${p.albumArtist || "—"}`);
                   if (p.album !== undefined) changes.push(`Álbum: ${t.album || "—"} → ${p.album || "—"}`);
                   if (p.genre !== undefined) changes.push(`Gênero: ${t.genre || "—"} → ${p.genre || "—"}`);
                   if (p.year !== undefined) changes.push(`Ano: ${t.year ?? "—"} → ${p.year ?? "—"}`);
+                  if (p.labels !== undefined && p.labels.length === 0) changes.push(`Etiquetas: ${(t.labels ?? []).join(", ") || "—"} → —`);
                   if (plan.bulkPlan.addLabels?.length) changes.push(`+ Etiquetas: ${plan.bulkPlan.addLabels.join(", ")}`);
                   return (
                     <div key={t.id} className="rounded-[8px] border border-border bg-bg px-3 py-2 text-[12px]">
