@@ -169,6 +169,7 @@ function shuffleIds(ids: string[]): string[] {
 export interface LibraryViewProps {
   engineMode: "demo" | "local";
   refreshSignal: number;
+  trackPatches?: { version: number; tracks: Track[] };
   viewMode?: LibraryViewMode;
   onViewModeChange?: (mode: LibraryViewMode) => void;
   onNavigateOrganizeTags?: () => void;
@@ -209,6 +210,7 @@ export interface LibraryViewProps {
 export function LibraryViewImpl({
   engineMode,
   refreshSignal,
+  trackPatches,
   viewMode = "list",
   onViewModeChange,
   onNavigateOrganizeTags,
@@ -252,6 +254,7 @@ export function LibraryViewImpl({
     hasMore,
     loadMore,
     reload,
+    patchTracks,
   } = usePaginatedLibrary({
     filters: effectiveQueryFilters,
     refreshSignal,
@@ -259,6 +262,13 @@ export function LibraryViewImpl({
     pageSize: LIBRARY_PAGE_SIZE,
     loadAll: viewMode === "albums" || viewMode === "artists",
   });
+  const lastTrackPatchVersionRef = useRef<number>(0);
+  useEffect(() => {
+    if (!trackPatches || trackPatches.version === 0) return;
+    if (trackPatches.version === lastTrackPatchVersionRef.current) return;
+    lastTrackPatchVersionRef.current = trackPatches.version;
+    patchTracks(trackPatches.tracks);
+  }, [trackPatches, patchTracks]);
   const displayedItems = useMemo(
     () => expandSearchTracksForViewMode(result.items, filters.q, viewMode),
     [result.items, filters.q, viewMode],

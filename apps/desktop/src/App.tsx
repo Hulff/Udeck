@@ -459,13 +459,21 @@ export function App({
   const [incompleteTagsCount, setIncompleteTagsCount] = useState<number>(0);
   const [mobileIncompleteTracks, setMobileIncompleteTracks] = useState<Track[]>([]);
   const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
+  const [libraryTrackPatches, setLibraryTrackPatches] = useState<{ version: number; tracks: Track[] }>(() => ({
+    version: 0,
+    tracks: [],
+  }));
   useEffect(() => {
     const onCoversUpdated = (event: Event) => {
       const detail = (event as CustomEvent<{ trackIds?: string[] }>).detail;
       const trackIds = Array.isArray(detail?.trackIds) ? detail.trackIds : undefined;
       bumpCoverVersion(trackIds);
+      if (!trackIds || trackIds.length === 0) {
+        setLibraryRefreshSignal((n) => n + 1);
+        return;
+      }
+      const patched: Track[] = [];
       setTrackCache((prev) => {
-        if (!trackIds || trackIds.length === 0) return prev;
         let changed = false;
         const next = new Map(prev);
         for (const id of trackIds) {
@@ -474,16 +482,20 @@ export function App({
           const refreshedCover = existing.coverRef
             ? applyCoverCacheBuster(existing.coverRef)
             : applyCoverCacheBuster(`https://udeck.localhost/cover/track/${encodeURIComponent(id)}`);
-          next.set(id, {
+          const updated: Track = {
             ...existing,
             has_cover: true,
             coverRef: refreshedCover,
-          });
+          };
+          next.set(id, updated);
+          patched.push(updated);
           changed = true;
         }
         return changed ? next : prev;
       });
-      setLibraryRefreshSignal((n) => n + 1);
+      if (patched.length > 0) {
+        setLibraryTrackPatches((prev) => ({ version: prev.version + 1, tracks: patched }));
+      }
     };
     window.addEventListener("udeck:covers-updated", onCoversUpdated);
     return () => window.removeEventListener("udeck:covers-updated", onCoversUpdated);
@@ -2086,7 +2098,7 @@ export function App({
       });
       return changed ? next : prev;
     });
-    setLibraryRefreshSignal((n) => n + 1);
+    setLibraryTrackPatches((prev) => ({ version: prev.version + 1, tracks: updatedTracks }));
   }, [mergeTracksIntoCache]);
 
   async function handleSaveTrackTags(trackId: string, patch: TrackTagsPatch) {
@@ -2105,10 +2117,15 @@ export function App({
               bumpCoverVersion([trackId]);
               if (engine.getTracksByIds) {
                 const restored = await engine.getTracksByIds([trackId]).catch(() => []);
-                if (restored.length > 0) syncTracksEverywhere(restored);
+                if (restored.length > 0) {
+                  syncTracksEverywhere(restored);
+                } else {
+                  setLibraryRefreshSignal((n) => n + 1);
+                }
+              } else {
+                setLibraryRefreshSignal((n) => n + 1);
               }
               playbackEngine?.getQueue().then(setQueue).catch(() => {});
-              setLibraryRefreshSignal((n) => n + 1);
               notify.info({ title: "Edição desfeita", description: updated.title });
             },
           }
@@ -2299,10 +2316,15 @@ export function App({
             bumpCoverVersion(ids);
             if (engine.getTracksByIds && ids.length > 0) {
               const restored = await engine.getTracksByIds(ids).catch(() => []);
-              if (restored.length > 0) syncTracksEverywhere(restored);
+              if (restored.length > 0) {
+                syncTracksEverywhere(restored);
+              } else {
+                setLibraryRefreshSignal((n) => n + 1);
+              }
+            } else {
+              setLibraryRefreshSignal((n) => n + 1);
             }
             playbackEngine?.getQueue().then(setQueue).catch(() => {});
-            setLibraryRefreshSignal((n) => n + 1);
             notify.info({ title: "Edição em lote desfeita" });
           },
         });
@@ -6356,6 +6378,7 @@ export function App({
                     <LibraryView
                       engineMode={engineMode === "demo" ? "demo" : "local"}
                       refreshSignal={libraryRefreshSignal}
+                      trackPatches={libraryTrackPatches}
                       viewMode={libraryViewMode}
                       onViewModeChange={handleLibraryViewModeChangeMobile}
                       onNavigateOrganizeTags={handleNavigateOrganizeTags}
