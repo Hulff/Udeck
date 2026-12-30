@@ -26,6 +26,7 @@ import {
 import {
   formatChatEventPtBr,
   getJobBatchId,
+  getJobErrorMessage,
   type AlbumCandidate,
   type AppChatMessage,
   type ArtistCandidate,
@@ -43,7 +44,8 @@ import { ReviewJobCard } from "./ReviewJobCard";
 import { YouTubeEmbedPreview } from "./YouTubeEmbedPreview";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
 import { Source } from "./ai-elements/sources";
-import { isYoutubeAuthError, YOUTUBE_AUTH_FRIENDLY_MESSAGE } from "../lib/youtubeErrors";
+import { isYoutubeAuthError } from "../lib/youtubeErrors";
+import { classifyDownloadError } from "../lib/downloadErrors";
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -64,6 +66,7 @@ interface ChatMessageListProps {
   onSelectLatestChoice: (message: AppChatMessage, kind: "tracks" | "albums") => void;
   onSelectClarificationOption?: (message: AppChatMessage, option: ClarificationOption) => void;
   onRetryBatchFailed?: (batchId: string, messageId: string) => void;
+  onRetryJob?: (job: DownloadJob) => void;
   onSkipBatchFailed?: (batchId: string, jobIds: string[], messageId: string) => void;
   onSearchAnotherVersion?: (query: string) => void;
   onConnectYoutubeAndRetry?: (job: DownloadJob) => void;
@@ -223,6 +226,7 @@ export function ChatMessageList({
   onSelectLatestChoice,
   onSelectClarificationOption,
   onRetryBatchFailed,
+  onRetryJob,
   onSkipBatchFailed,
   onSearchAnotherVersion,
   onConnectYoutubeAndRetry,
@@ -411,14 +415,15 @@ export function ChatMessageList({
                         className="m-0 mt-1 p-0 list-none grid gap-1.5 border-t border-border pt-2 min-w-0"
                       >
                         {outcome.failedJobs.map((failure) => {
-                          const isAuth = isYoutubeAuthError(failure.errorMessage);
-                          const displayReason = isAuth
-                            ? YOUTUBE_AUTH_FRIENDLY_MESSAGE
-                            : failure.errorMessage;
+                          const classified = classifyDownloadError(failure.errorMessage);
+                          const isAuth = classified.isAuthError;
+                          const isNetwork = classified.isNetworkError;
+                          const displayReason = classified.friendlyMessage || failure.errorMessage;
                           const detailKey = `${msg.id}:${failure.jobId}`;
                           const isDetailOpen = Boolean(expandedOutcomeErrors[detailKey]);
                           const hasExtraDetail =
-                            isAuth && failure.errorMessage.trim() !== YOUTUBE_AUTH_FRIENDLY_MESSAGE;
+                            (isAuth || isNetwork) &&
+                            failure.errorMessage.trim() !== displayReason;
                           return (
                             <li
                               key={failure.jobId}
@@ -441,7 +446,13 @@ export function ChatMessageList({
                                       }))
                                     }
                                   >
-                                    {isDetailOpen ? "Ocultar detalhe" : "Ver detalhe"}
+                                    {isNetwork
+                                      ? isDetailOpen
+                                        ? "Ocultar detalhes"
+                                        : "Detalhes"
+                                      : isDetailOpen
+                                        ? "Ocultar detalhe"
+                                        : "Ver detalhe"}
                                   </button>
                                 </span>
                               )}
@@ -566,6 +577,12 @@ export function ChatMessageList({
               typeof msg.planMeta?.singleReviewJobId === "string" ? msg.planMeta.singleReviewJobId : null;
             if (singleReviewJobId) {
               const liveReviewJob = downloadJobs.find((j) => j.job_id === singleReviewJobId);
+              const isSingleFailed =
+                liveReviewJob && (liveReviewJob.status === "failed" || liveReviewJob.status === "error");
+              const singleRawError = liveReviewJob ? getJobErrorMessage(liveReviewJob) : null;
+              const singleClassified = classifyDownloadError(singleRawError);
+              const singleDetailKey = `single:${singleReviewJobId}`;
+              const isSingleDetailOpen = Boolean(expandedOutcomeErrors[singleDetailKey]);
               return (
                 <div
                   key={msg.id}
@@ -574,6 +591,47 @@ export function ChatMessageList({
                   className="rounded-[12px] border border-border bg-surface p-4 grid gap-3"
                 >
                   <p className="text-[13px] text-text m-0 leading-relaxed">{msg.text}</p>
+                  {isSingleFailed && liveReviewJob && (
+                    <div className="grid gap-2">
+                      {singleClassified.friendlyMessage && (
+                        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                          <span className="text-warning">{singleClassified.friendlyMessage}</span>
+                          {singleClassified.hasDetails && (
+                            <button
+                              type="button"
+                              className="text-link-button min-h-[28px] p-0 text-[11px]"
+                              aria-expanded={isSingleDetailOpen}
+                              onClick={() =>
+                                setExpandedOutcomeErrors((cur) => ({
+                                  ...cur,
+                                  [singleDetailKey]: !isSingleDetailOpen,
+                                }))
+                              }
+                            >
+                              {isSingleDetailOpen ? "Ocultar detalhes" : "Detalhes"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {singleClassified.hasDetails && isSingleDetailOpen && singleClassified.rawMessage && (
+                        <pre className="m-0 whitespace-pre-wrap break-words rounded-[8px] border border-border bg-surface-raised p-2 font-mono text-[11px] text-text-muted">
+                          {singleClassified.rawMessage}
+                        </pre>
+                      )}
+                      {onRetryJob && (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="primary-button min-h-[44px] px-4 text-[13px]"
+                            disabled={busy}
+                            onClick={() => onRetryJob(liveReviewJob)}
+                          >
+                            Tentar novamente
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {liveReviewJob?.status === "needs_review" && onResolveReview && (
                     <ReviewJobCard
                       job={liveReviewJob}

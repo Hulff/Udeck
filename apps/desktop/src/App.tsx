@@ -104,6 +104,7 @@ import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
 import { isJobYoutubeAuthFailed, retryAllAuthFailedJobs } from "./lib/youtubeErrors";
+import { registerOnlineAutoRetry } from "./lib/downloadErrors";
 import { transferFavorite } from "./hooks/useFavorites";
 import { NowPlayingBar } from "./components/NowPlayingBar";
 import { PlayerView } from "./components/PlayerView";
@@ -1455,7 +1456,7 @@ export function App({
           m.role === "app" && (m.planMeta?.singleReviewJobId === job.job_id || m.id === deterministicId),
       );
 
-      if (job.status !== "needs_review" && !existingSingle) continue;
+      if (job.status !== "needs_review" && job.status !== "error" && job.status !== "failed" && !existingSingle) continue;
 
       const nextText =
         job.status === "needs_review"
@@ -2459,6 +2460,61 @@ export function App({
       reportFailure(`Não foi possível copiar ${label}`, new Error("Área de transferência indisponível"));
     }
   }
+
+  async function retrySingleDownloadJob(job: DownloadJob) {
+    setJobActionId(job.job_id);
+    setDownloadJobs((current) =>
+      current.map((item) =>
+        item.job_id === job.job_id
+          ? {
+              ...item,
+              status: "queued" as const,
+              stage: "queued" as const,
+              progress: 0,
+              progress_pct: 0,
+              error: null,
+              error_message: null,
+              errorMessage: null,
+            }
+          : item,
+      ),
+    );
+    try {
+      const updated = await engine.retryJob(job.job_id);
+      if (updated) {
+        setDownloadJobs((current) =>
+          [updated, ...current.filter((item) => item.job_id !== updated.job_id)]
+            .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
+            .slice(0, 40),
+        );
+      }
+      notify.success({
+        title: "Na fila",
+        description: `${job.query} · ${(job.format || "m4a").toUpperCase()}`,
+      });
+    } catch (error) {
+      reportFailure("Não foi possível tentar o download novamente", error, () => void retrySingleDownloadJob(job));
+    } finally {
+      setJobActionId((current) => (current === job.job_id ? null : current));
+    }
+  }
+
+  useEffect(() => {
+    return registerOnlineAutoRetry(
+      () => downloadJobsRef.current,
+      async (jobId) => {
+        const updated = await engine.retryJob(jobId);
+        if (updated) {
+          setDownloadJobs((current) =>
+            [updated, ...current.filter((item) => item.job_id !== updated.job_id)]
+              .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
+              .slice(0, 40),
+          );
+        }
+        return updated;
+      },
+    );
+  }, [engine]);
 
   async function retryBatchJobs(batchId: string, messageId?: string) {
     if (messageId) {
@@ -4500,6 +4556,7 @@ export function App({
     jobActionId,
     onClearLogs: () => void clearDownloadLogs(),
     onCancelJob: (job: DownloadJob) => void cancelDownloadJob(job),
+    onRetryJob: (job: DownloadJob) => void retrySingleDownloadJob(job),
     onRequestCancelBatch: (batchId: string, title: string, activeCount: number) =>
       setPlan({ type: "cancel_batch", batchId, title, activeCount }),
     onCopyText: (label: string, text: string, id: string, setter: (value: string | null) => void) =>
@@ -5860,6 +5917,7 @@ export function App({
                     }}
                     onSelectClarificationOption={(msg, option) => void handleSelectClarificationOption(msg, option)}
                     onRetryBatchFailed={(batchId, msgId) => void retryBatchJobs(batchId, msgId)}
+                    onRetryJob={(job) => void retrySingleDownloadJob(job)}
                     onSkipBatchFailed={(batchId, jobIds, msgId) => void skipBatchJobs(batchId, jobIds, msgId)}
                     onSearchAnotherVersion={(q) => void handleComposerSubmit(q, "track")}
                     onConnectYoutubeAndRetry={downloadPanelProps.onConnectYoutubeAndRetry}
