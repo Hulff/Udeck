@@ -3390,4 +3390,173 @@ mod tests {
         assert_eq!(out["selectedReleaseId"], "rel-am");
         assert_eq!(out["patch"]["trackNumber"], 1);
     }
+
+    #[test]
+    fn musicbrainz_user_agent_includes_app_name_version_and_contact() {
+        let cfg = crate::config::AppConfig::new(
+            std::path::PathBuf::from("/tmp/udeck-data"),
+            std::path::PathBuf::from("/tmp/udeck-music"),
+        );
+        assert!(cfg.musicbrainz_user_agent.starts_with("Udeck/"));
+        assert!(cfg.musicbrainz_user_agent.contains(env!("CARGO_PKG_VERSION")));
+        assert!(
+            cfg.musicbrainz_user_agent.contains("https://")
+                || cfg.musicbrainz_user_agent.contains("@"),
+            "User-Agent must include contact URL or email: {}",
+            cfg.musicbrainz_user_agent
+        );
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_global_rate_limit_queue_enforces_1rps_across_clients() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let timestamps = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Instant>::new()));
+        let ts_clone = std::sync::Arc::clone(&timestamps);
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    ts_clone.lock().unwrap().push(Instant::now());
+                    let body = r#"{"artists":[]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+
+        let mut client_a = MusicBrainzClient::new("UdeckTest/1.0 (https://udeck.app)".into(), 60)
+            .expect("client a");
+        client_a.base_url = format!("http://{addr}");
+        let mut client_b = MusicBrainzClient::new("UdeckTest/1.0 (https://udeck.app)".into(), 60)
+            .expect("client b");
+        client_b.base_url = format!("http://{addr}");
+
+        let (res_a, res_b) = tokio::join!(
+            client_a.search_artists(None, "Artist A", 1),
+            client_b.search_artists(None, "Artist B", 1),
+        );
+        res_a.expect("res_a");
+        res_b.expect("res_b");
+
+        let recorded = timestamps.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        let gap = recorded[1].duration_since(recorded[0]);
+        assert!(
+            gap >= Duration::from_millis(950),
+            "Expected global >= 1 req/s queue across clients, got gap {:?}",
+            gap
+        );
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_503_retries_up_to_3_times_4_attempts_and_respects_retry_after() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_clone = std::sync::Arc::clone(&attempts);
+        let seen_ua = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_ua_clone = std::sync::Arc::clone(&seen_ua);
+
+        tokio::spawn(async move {
+            for idx in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req_str = String::from_utf8_lossy(&buf[..n]);
+                    if idx == 0 {
+                        for line in req_str.lines() {
+                            if line.to_ascii_lowercase().starts_with("user-agent:") {
+                                *seen_ua_clone.lock().unwrap() = line.to_string();
+                            }
+                        }
+                    }
+                    attempts_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if idx < 3 {
+                        let reply = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    } else {
+                        let body = r#"{"artists":[{"id":"a1","name":"Daft Punk","disambiguation":"","score":100}]}"#;
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        let client = MusicBrainzClient::with_base_url_for_test(format!("http://{addr}"));
+        let artists = client
+            .search_artists(None, "Daft Punk", 1)
+            .await
+            .expect("should succeed on 4th attempt after 3 retries");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(artists.len(), 1);
+        assert!(seen_ua.lock().unwrap().contains("UdeckTest/1.0"));
+
+        // Verify exponential backoff schedule: 1s, 2s, 4s + jitter
+        for attempt_idx in 0..3u32 {
+            let d = compute_musicbrainz_retry_delay(attempt_idx, None);
+            let base = Duration::from_secs(1u64 << attempt_idx);
+            assert!(d >= base && d <= base + Duration::from_millis(500), "attempt {attempt_idx}: {d:?}");
+        }
+        assert_eq!(
+            compute_musicbrainz_retry_delay(0, Some(3)),
+            Duration::from_secs(3),
+            "Retry-After header must be respected"
+        );
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_503_retry_aborts_on_cancellation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let reply = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = MusicBrainzClient::with_base_url_for_test(format!("http://{addr}"));
+        let cancel = MusicBrainzCancelToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            cancel_clone.cancel();
+        });
+
+        let started = Instant::now();
+        let res = client
+            .get_json_cancellable(&format!("{}/artist?query=test&fmt=json", client.base_url), &cancel)
+            .await;
+        assert!(res.is_err());
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "Expected immediate abort on cancellation, took {:?}",
+            started.elapsed()
+        );
+    }
 }
