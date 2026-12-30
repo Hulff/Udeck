@@ -1378,6 +1378,18 @@ export function LibraryViewImpl({
           selectedCount={selectedIds.length}
           totalSelectableCount={result.filtered_count}
           onSelectAll={() => void toggleSelectAllFiltered()}
+          onPlaySelected={
+            onPlayTracks
+              ? () => {
+                  const ids = result.items
+                    .filter((t) => selectedIdSet.has(t.id) && t.status !== "missing")
+                    .map((t) => t.id);
+                  if (ids.length > 0) onPlayTracks(ids, 0);
+                  setSelectedIds([]);
+                  setMobileSelectionMode(false);
+                }
+              : undefined
+          }
           onEnqueueSelected={
             onEnqueueTracks
               ? () => {

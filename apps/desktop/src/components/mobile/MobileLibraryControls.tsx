@@ -42,6 +42,7 @@ export interface MobileLibraryControlsProps {
   selectedCount: number;
   totalSelectableCount?: number;
   onSelectAll?: () => void;
+  onPlaySelected?: () => void;
   onEnqueueSelected?: () => void;
   onEditSelected: () => void;
   onTrashSelected?: () => void;
@@ -70,6 +71,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
   selectedCount,
   totalSelectableCount,
   onSelectAll,
+  onPlaySelected,
   onEnqueueSelected,
   onEditSelected,
   onTrashSelected,
@@ -242,6 +244,17 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
                     onClick={onSelectAll}
                   >
                     <CheckSquare size={18} aria-hidden="true" />
+                  </button>
+                )}
+                {onPlaySelected && (
+                  <button
+                    type="button"
+                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-accent hover:bg-surface-raised"
+                    aria-label="Tocar agora"
+                    title="Tocar agora"
+                    onClick={onPlaySelected}
+                  >
+                    <Play size={18} aria-hidden="true" />
                   </button>
                 )}
                 {onEnqueueSelected && (
