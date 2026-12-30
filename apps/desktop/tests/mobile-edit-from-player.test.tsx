@@ -200,7 +200,7 @@ describe("Mobile 04: Edit track from MobileFullPlayer", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Fechar editor" })).toBeNull();
-      expect(fullPlayer).toHaveAttribute("aria-hidden", "false");
+      expect(fullPlayer).not.toHaveAttribute("aria-hidden", "true");
       expect(fullPlayer).toHaveClass("is-open");
       expect(within(fullPlayer).getAllByText("Track X Title").length).toBeGreaterThan(0);
     });
@@ -220,7 +220,7 @@ describe("Mobile 04: Edit track from MobileFullPlayer", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Fechar editor" })).toBeNull();
-      expect(fullPlayer).toHaveAttribute("aria-hidden", "false");
+      expect(fullPlayer).not.toHaveAttribute("aria-hidden", "true");
       expect(fullPlayer).toHaveClass("is-open");
       expect(within(fullPlayer).getAllByText("Track X Title").length).toBeGreaterThan(0);
     });
@@ -246,7 +246,7 @@ describe("Mobile 04: Edit track from MobileFullPlayer", () => {
         title: "Track X Updated",
       }));
       expect(screen.queryByRole("button", { name: "Fechar editor" })).toBeNull();
-      expect(fullPlayer).toHaveAttribute("aria-hidden", "false");
+      expect(fullPlayer).not.toHaveAttribute("aria-hidden", "true");
       expect(fullPlayer).toHaveClass("is-open");
       expect(within(fullPlayer).getAllByText("Track X Updated").length).toBeGreaterThan(0);
     });

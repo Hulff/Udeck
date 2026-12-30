@@ -729,6 +729,7 @@ export function App({
   const dialogTitleRef = useRef<HTMLHeadingElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
+  const [playerEditingTrack, setPlayerEditingTrack] = useState<Track | null>(null);
   const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
   const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
   const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags" | "albums" | "normalize">("duplicates");
@@ -5243,6 +5244,7 @@ export function App({
   useEffect(() => {
     if (!isMobileViewport) {
       setMobileFullPlayerOpen(false);
+      setPlayerEditingTrack(null);
       setMobileQueueSheetOpen(false);
       if (page === "downloads") {
         setPage("chat");
@@ -7878,10 +7880,7 @@ export function App({
             onClose={() => setMobileFullPlayerOpen(false)}
             track={matchedLibraryTrack ?? null}
             onEditCurrentTrack={(t) => {
-              setMobileFullPlayerOpen(false);
-              setOrganizeSubTab("tags");
-              setOrganizeEditingTracks([t]);
-              setPage("duplicates");
+              setPlayerEditingTrack(t);
             }}
             title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
             artist={currentPlayingTrack?.artist || "Artista desconhecido"}
@@ -7944,6 +7943,21 @@ export function App({
             onRemoveItem={(pos) => void handleRemoveQueueItem(pos)}
             onClearQueue={() => void handleClearQueue()}
           />
+
+          {playerEditingTrack && (
+            <TrackTagEditorDrawer
+              tracks={[playerEditingTrack]}
+              suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
+              suggestMusicBrainzMetadata={(trackId, overrides) => engine.suggestMusicBrainzMetadata(trackId, overrides)}
+              onClose={() => setPlayerEditingTrack(null)}
+              onSaveSingle={handleSaveTrackTags}
+              onUndoSingle={handleUndoTrackTags}
+              onRequestBulkConfirm={(bulkPlan, targetTracks) => {
+                setPlayerEditingTrack(null);
+                setPlan({ type: "bulk_edit", bulkPlan, tracks: targetTracks });
+              }}
+            />
+          )}
         </>
       )}
 
