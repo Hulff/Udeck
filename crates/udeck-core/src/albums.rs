@@ -745,6 +745,62 @@ pub struct AlbumSearchOutcome {
     pub timed_out: bool,
 }
 
+static GLOBAL_MB_RATE_LIMITER: std::sync::OnceLock<Arc<RateLimiter>> =
+    std::sync::OnceLock::new();
+
+pub fn global_musicbrainz_rate_limiter() -> Arc<RateLimiter> {
+    GLOBAL_MB_RATE_LIMITER
+        .get_or_init(|| Arc::new(RateLimiter::new(Duration::from_millis(1050))))
+        .clone()
+}
+
+#[derive(Clone, Default)]
+pub struct MusicBrainzCancelToken {
+    tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl MusicBrainzCancelToken {
+    pub fn new() -> Self {
+        let (tx, _) = tokio::sync::watch::channel(false);
+        Self { tx: Arc::new(tx) }
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.tx.borrow()
+    }
+
+    pub async fn cancelled(&self) {
+        let mut rx = self.tx.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+}
+
+/// Compute retry delay: respect `Retry-After` header when present, otherwise
+/// exponential backoff 1s, 2s, 4s + jitter (0..250ms).
+pub fn compute_musicbrainz_retry_delay(attempt: u32, retry_after_sec: Option<u64>) -> Duration {
+    if let Some(secs) = retry_after_sec {
+        return Duration::from_secs(secs.min(60));
+    }
+    let base_secs = 1u64 << attempt.min(2);
+    let jitter_ms = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos()
+        % 250) as u64;
+    Duration::from_secs(base_secs) + Duration::from_millis(jitter_ms)
+}
+
 pub struct MusicBrainzClient {
     http: Client,
     user_agent: String,
@@ -763,7 +819,7 @@ impl MusicBrainzClient {
             http,
             user_agent,
             base_url: MB_BASE_URL.to_string(),
-            limiter: Arc::new(RateLimiter::new(Duration::from_millis(1150))),
+            limiter: global_musicbrainz_rate_limiter(),
             cache_ttl_sec,
         })
     }
@@ -772,6 +828,7 @@ impl MusicBrainzClient {
     pub fn with_base_url_for_test(base_url: String) -> Self {
         Self {
             http: Client::builder()
+                .no_proxy()
                 .timeout(Duration::from_secs(5))
                 .build()
                 .expect("test http client"),
@@ -803,6 +860,15 @@ impl MusicBrainzClient {
             .await
     }
 
+    pub async fn get_json_cancellable(
+        &self,
+        url: &str,
+        cancel: &MusicBrainzCancelToken,
+    ) -> CoreResult<Value> {
+        self.get_json_cached_with_query_cancellable(None, "", url, &[], false, Some(cancel))
+            .await
+    }
+
     async fn get_json_cached_with_query_options(
         &self,
         db: Option<&Database>,
@@ -811,8 +877,28 @@ impl MusicBrainzClient {
         params: &[(&str, &str)],
         force_refresh: bool,
     ) -> CoreResult<Value> {
+        self.get_json_cached_with_query_cancellable(
+            db,
+            cache_key,
+            url,
+            params,
+            force_refresh,
+            None,
+        )
+        .await
+    }
+
+    async fn get_json_cached_with_query_cancellable(
+        &self,
+        db: Option<&Database>,
+        cache_key: &str,
+        url: &str,
+        params: &[(&str, &str)],
+        force_refresh: bool,
+        cancel: Option<&MusicBrainzCancelToken>,
+    ) -> CoreResult<Value> {
         let now = Utc::now().timestamp();
-        if !force_refresh {
+        if !force_refresh && !cache_key.is_empty() {
             if let Some(database) = db {
                 if let Some(cached) = database.get_album_cache(cache_key, now)? {
                     if let Ok(parsed) = serde_json::from_str::<Value>(&cached) {
@@ -824,8 +910,20 @@ impl MusicBrainzClient {
 
         let mut resp = None;
         let mut last_status: Option<u16> = None;
-        for attempt in 0..3 {
-            self.limiter.wait().await;
+        for attempt in 0..4u32 {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(CoreError::Download("MusicBrainz request cancelled".into()));
+            }
+            if let Some(c) = cancel {
+                tokio::select! {
+                    _ = self.limiter.wait() => {}
+                    _ = c.cancelled() => {
+                        return Err(CoreError::Download("MusicBrainz request cancelled".into()));
+                    }
+                }
+            } else {
+                self.limiter.wait().await;
+            }
             let mut req = self
                 .http
                 .get(url)
@@ -834,25 +932,42 @@ impl MusicBrainzClient {
             if !params.is_empty() {
                 req = req.query(params);
             }
-            let r = req
-                .send()
-                .await
-                .map_err(|e| CoreError::Download(format!("MusicBrainz request failed: {e}")))?;
+            let r = if let Some(c) = cancel {
+                tokio::select! {
+                    res = req.send() => res,
+                    _ = c.cancelled() => {
+                        return Err(CoreError::Download("MusicBrainz request cancelled".into()));
+                    }
+                }
+            } else {
+                req.send().await
+            }
+            .map_err(|e| CoreError::Download(format!("MusicBrainz request failed: {e}")))?;
             let status_code = r.status().as_u16();
             if r.status().is_success() {
                 resp = Some(r);
                 break;
             }
             last_status = Some(status_code);
-            if (status_code == 503 || status_code == 429) && attempt < 2 {
+            if (status_code == 503 || status_code == 429) && attempt < 3 {
                 let retry_after_sec = r
                     .headers()
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .unwrap_or((attempt as u64 + 1) * 2)
-                    .clamp(1, 8);
-                tokio::time::sleep(Duration::from_secs(retry_after_sec)).await;
+                    .and_then(|s| s.trim().parse::<u64>().ok());
+                let delay = compute_musicbrainz_retry_delay(attempt, retry_after_sec);
+                if !delay.is_zero() {
+                    if let Some(c) = cancel {
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {}
+                            _ = c.cancelled() => {
+                                return Err(CoreError::Download("MusicBrainz request cancelled".into()));
+                            }
+                        }
+                    } else {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
                 continue;
             }
             return Err(CoreError::Download(format!(
@@ -869,18 +984,20 @@ impl MusicBrainzClient {
             .await
             .map_err(|e| CoreError::Download(format!("MusicBrainz JSON decode failed: {e}")))?;
 
-        let empty = is_empty_catalog_response(&val);
-        let ttl = if !empty {
-            Some(self.cache_ttl_sec)
-        } else if cache_key.starts_with("mb:rg:") {
-            Some(60)
-        } else {
-            None
-        };
-        if let Some(ttl_sec) = ttl {
-            if let Some(database) = db {
-                if let Ok(serialized) = serde_json::to_string(&val) {
-                    let _ = database.set_album_cache(cache_key, &serialized, now, now + ttl_sec);
+        if !cache_key.is_empty() {
+            let empty = is_empty_catalog_response(&val);
+            let ttl = if !empty {
+                Some(self.cache_ttl_sec)
+            } else if cache_key.starts_with("mb:rg:") {
+                Some(60)
+            } else {
+                None
+            };
+            if let Some(ttl_sec) = ttl {
+                if let Some(database) = db {
+                    if let Ok(serialized) = serde_json::to_string(&val) {
+                        let _ = database.set_album_cache(cache_key, &serialized, now, now + ttl_sec);
+                    }
                 }
             }
         }
@@ -3389,5 +3506,180 @@ mod tests {
         let out = build_recording_suggestion_from_json(&json, &track, &before);
         assert_eq!(out["selectedReleaseId"], "rel-am");
         assert_eq!(out["patch"]["trackNumber"], 1);
+    }
+
+    #[test]
+    fn musicbrainz_user_agent_includes_app_name_version_and_contact() {
+        let cfg = crate::config::AppConfig::new(
+            std::path::PathBuf::from("/tmp/udeck-data"),
+            std::path::PathBuf::from("/tmp/udeck-music"),
+        );
+        assert!(cfg.musicbrainz_user_agent.starts_with("Udeck/"));
+        assert!(cfg.musicbrainz_user_agent.contains(env!("CARGO_PKG_VERSION")));
+        assert!(
+            cfg.musicbrainz_user_agent.contains("https://")
+                || cfg.musicbrainz_user_agent.contains("@"),
+            "User-Agent must include contact URL or email: {}",
+            cfg.musicbrainz_user_agent
+        );
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_global_rate_limit_queue_enforces_1rps_across_clients() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let timestamps = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Instant>::new()));
+        let ts_clone = std::sync::Arc::clone(&timestamps);
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    ts_clone.lock().unwrap().push(Instant::now());
+                    let body = r#"{"artists":[]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+
+        let mut client_a = MusicBrainzClient::new("UdeckTest/1.0 (https://udeck.app)".into(), 60)
+            .expect("client a");
+        client_a.base_url = format!("http://{addr}");
+        client_a.http = Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let mut client_b = MusicBrainzClient::new("UdeckTest/1.0 (https://udeck.app)".into(), 60)
+            .expect("client b");
+        client_b.base_url = format!("http://{addr}");
+        client_b.http = Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+
+        let (res_a, res_b) = tokio::join!(
+            client_a.search_artists(None, "Artist A", 1),
+            client_b.search_artists(None, "Artist B", 1),
+        );
+        res_a.expect("res_a");
+        res_b.expect("res_b");
+
+        let recorded = timestamps.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        let gap = recorded[1].duration_since(recorded[0]);
+        assert!(
+            gap >= Duration::from_millis(950),
+            "Expected global >= 1 req/s queue across clients, got gap {:?}",
+            gap
+        );
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_503_retries_up_to_3_times_4_attempts_and_respects_retry_after() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_clone = std::sync::Arc::clone(&attempts);
+        let seen_ua = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_ua_clone = std::sync::Arc::clone(&seen_ua);
+
+        tokio::spawn(async move {
+            for idx in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req_str = String::from_utf8_lossy(&buf[..n]);
+                    if idx == 0 {
+                        for line in req_str.lines() {
+                            if line.to_ascii_lowercase().starts_with("user-agent:") {
+                                *seen_ua_clone.lock().unwrap() = line.to_string();
+                            }
+                        }
+                    }
+                    attempts_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if idx < 3 {
+                        let reply = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    } else {
+                        let body = r#"{"artists":[{"id":"a1","name":"Daft Punk","disambiguation":"","score":100}]}"#;
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        let client = MusicBrainzClient::with_base_url_for_test(format!("http://{addr}"));
+        let artists = client
+            .search_artists(None, "Daft Punk", 1)
+            .await
+            .expect("should succeed on 4th attempt after 3 retries");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(artists.len(), 1);
+        assert!(seen_ua.lock().unwrap().contains("UdeckTest/1.0"));
+
+        // Verify exponential backoff schedule: 1s, 2s, 4s + jitter
+        for attempt_idx in 0..3u32 {
+            let d = compute_musicbrainz_retry_delay(attempt_idx, None);
+            let base = Duration::from_secs(1u64 << attempt_idx);
+            assert!(d >= base && d <= base + Duration::from_millis(500), "attempt {attempt_idx}: {d:?}");
+        }
+        assert_eq!(
+            compute_musicbrainz_retry_delay(0, Some(3)),
+            Duration::from_secs(3),
+            "Retry-After header must be respected"
+        );
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_503_retry_aborts_on_cancellation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let reply = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+
+        let client = MusicBrainzClient::with_base_url_for_test(format!("http://{addr}"));
+        let cancel = MusicBrainzCancelToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            cancel_clone.cancel();
+        });
+
+        let started = Instant::now();
+        let res = client
+            .get_json_cancellable(&format!("{}/artist?query=test&fmt=json", client.base_url), &cancel)
+            .await;
+        let err_msg = res.expect_err("expected cancellation error").to_string();
+        assert!(
+            err_msg.contains("cancelled"),
+            "Expected cancellation error, got: {err_msg}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "Expected immediate abort on cancellation, took {:?}",
+            started.elapsed()
+        );
     }
 }

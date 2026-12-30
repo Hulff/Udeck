@@ -4228,7 +4228,14 @@ html {
 
 @media (max-width: 760px) { .now-playing-dock-container--floating { left: 0; padding-inline: 8px; } }
 
+.mb-panel-transition {
+  transition: max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .mb-panel-transition {
+    transition: none;
+  }
   .now-playing-dock { animation: none; }
   .now-playing-dock-side,
   .now-playing-core-progress,
