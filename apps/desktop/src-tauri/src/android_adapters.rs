@@ -303,6 +303,8 @@ impl AndroidMedia3Player {
                 single: s.options.single,
                 consume: s.options.consume,
             },
+            queue_version: 0,
+            can_restore_order: false,
         }
     }
 }

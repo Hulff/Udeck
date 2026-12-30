@@ -197,6 +197,8 @@ impl LinuxMpdPlayer {
                 single: map.get("single").copied() == Some("1"),
                 consume: map.get("consume").copied() == Some("1"),
             },
+            queue_version: 0,
+            can_restore_order: false,
         }
     }
 }

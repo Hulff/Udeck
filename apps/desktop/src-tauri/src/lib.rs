@@ -206,6 +206,7 @@ pub fn run() {
             commands::player_seek,
             commands::player_volume,
             commands::player_options,
+            commands::player_restore_queue_order,
             commands::player_remove_track,
             commands::player_clear_queue,
             commands::player_set_mpris_override,

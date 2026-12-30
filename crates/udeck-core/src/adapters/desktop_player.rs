@@ -614,7 +614,11 @@ fn spawn_audio_thread(
                                         DesktopAudioPlayer::apply_position(&mut guard, Some(pos));
                                     } else if guard.state.options.consume {
                                         if pos < guard.queue.len() {
-                                            guard.queue.remove(pos);
+                                            let removed_id = guard.queue.remove(pos).track_id;
+                                            if let Some(ref mut orig) = guard.original_queue {
+                                                orig.retain(|q| q.track_id != removed_id);
+                                            }
+                                            guard.state.queue_version += 1;
                                         }
                                         let next_idx = if guard.queue.is_empty() {
                                             None
@@ -675,6 +679,7 @@ fn spawn_audio_thread(
 
 struct InnerPlayerState {
     queue: Vec<QueueItem>,
+    original_queue: Option<Vec<QueueItem>>,
     state: PlayerState,
     mpris_enabled: bool,
     controls: Option<MediaControls>,
@@ -721,6 +726,7 @@ impl DesktopAudioPlayer {
         let (events_tx, _) = broadcast::channel(64);
         let inner = Arc::new(Mutex::new(InnerPlayerState {
             queue: Vec::new(),
+            original_queue: None,
             state: PlayerState {
                 status: "stopped".to_string(),
                 current_track_id: None,
@@ -734,6 +740,8 @@ impl DesktopAudioPlayer {
                     single: false,
                     consume: false,
                 },
+                queue_version: 0,
+                can_restore_order: false,
             },
             mpris_enabled: enable_mpris,
             controls: None,
@@ -775,6 +783,7 @@ impl DesktopAudioPlayer {
                     pos
                 });
             }
+            guard.state.queue_version += 1;
         }
         Ok(guard.queue.clone())
     }
@@ -786,8 +795,13 @@ impl DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             if position < guard.queue.len() {
-                guard.queue.remove(position);
+                let removed = guard.queue.remove(position);
+                if let Some(ref mut orig) = guard.original_queue {
+                    orig.retain(|q| q.track_id != removed.track_id);
+                }
                 if guard.queue.is_empty() {
+                    guard.original_queue = None;
+                    guard.state.can_restore_order = false;
                     Self::apply_position(&mut guard, None);
                     let _ = self.audio_tx.send(AudioCmd::Stop);
                 } else if let Some(pos) = guard.state.queue_position {
@@ -799,6 +813,7 @@ impl DesktopAudioPlayer {
                         guard.state.queue_position = Some(pos - 1);
                     }
                 }
+                guard.state.queue_version += 1;
                 Self::sync_mpris(&mut guard);
             }
             (guard.queue.clone(), guard.state.clone())
@@ -931,6 +946,65 @@ impl DesktopAudioPlayer {
     fn emit_state(&self, state: &PlayerState) {
         let _ = self.events_tx.send(state.clone());
     }
+
+    fn fisher_yates_shuffle(slice: &mut [QueueItem]) {
+        let len = slice.len();
+        if len <= 1 {
+            return;
+        }
+        let before_ids: Vec<String> = slice.iter().map(|q| q.track_id.clone()).collect();
+        let mut seed = (uuid::Uuid::new_v4().as_u128() as u64) ^ 0x9E37_79B9_7F4A_7C15;
+        if seed == 0 {
+            seed = 0x517c_c1b7_2722_0a95;
+        }
+        for i in (1..len).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let j = (seed as usize) % (i + 1);
+            slice.swap(i, j);
+        }
+        // Guarantee a visible permutation when at least 2 distinct items exist.
+        if slice.iter().map(|q| q.track_id.as_str()).eq(before_ids.iter().map(String::as_str)) {
+            slice.swap(0, 1);
+        }
+    }
+
+    fn shuffle_remaining_in_place(guard: &mut InnerPlayerState) {
+        if guard.queue.len() <= 1 {
+            return;
+        }
+        if guard.original_queue.is_none() {
+            guard.original_queue = Some(guard.queue.clone());
+        }
+        let current_id = guard.state.current_track_id.clone().or_else(|| {
+            guard
+                .state
+                .queue_position
+                .and_then(|pos| guard.queue.get(pos).map(|q| q.track_id.clone()))
+        });
+        let current_idx = current_id
+            .as_deref()
+            .and_then(|id| guard.queue.iter().position(|q| q.track_id == id))
+            .or(guard.state.queue_position);
+
+        if let Some(pos) = current_idx {
+            if pos + 1 < guard.queue.len() {
+                Self::fisher_yates_shuffle(&mut guard.queue[pos + 1..]);
+                guard.state.queue_position = Some(pos);
+            } else {
+                // At the last item: shuffle all other items and place them after the current item.
+                let current_item = guard.queue.remove(pos);
+                Self::fisher_yates_shuffle(&mut guard.queue[..]);
+                guard.queue.insert(0, current_item);
+                guard.state.queue_position = Some(0);
+            }
+        } else {
+            Self::fisher_yates_shuffle(&mut guard.queue[..]);
+        }
+        guard.state.can_restore_order = guard.original_queue.is_some();
+        guard.state.queue_version += 1;
+    }
 }
 
 #[async_trait]
@@ -960,6 +1034,9 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.queue = items;
+            guard.original_queue = None;
+            guard.state.can_restore_order = false;
+            guard.state.queue_version += 1;
             if guard.queue.is_empty() {
                 Self::apply_position(&mut guard, None);
             } else {
@@ -990,12 +1067,16 @@ impl Player for DesktopAudioPlayer {
                 .collect();
             for item in items {
                 if existing_ids.insert(item.track_id.clone()) {
+                    if let Some(ref mut orig) = guard.original_queue {
+                        orig.push(item.clone());
+                    }
                     guard.queue.push(item);
                 }
             }
             if was_empty && !guard.queue.is_empty() {
                 Self::apply_position(&mut guard, Some(0));
             }
+            guard.state.queue_version += 1;
             guard.state.clone()
         };
         self.emit_state(&snapshot);
@@ -1142,6 +1223,42 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.state.options = options;
+            if options.random {
+                Self::shuffle_remaining_in_place(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn restore_queue_order(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if let Some(orig) = guard.original_queue.take() {
+                let current_id = guard.state.current_track_id.clone().or_else(|| {
+                    guard
+                        .state
+                        .queue_position
+                        .and_then(|pos| guard.queue.get(pos).map(|q| q.track_id.clone()))
+                });
+                let live_ids: std::collections::HashSet<String> =
+                    guard.queue.iter().map(|q| q.track_id.clone()).collect();
+                guard.queue = orig
+                    .into_iter()
+                    .filter(|item| live_ids.contains(&item.track_id))
+                    .collect();
+                guard.state.queue_position = current_id
+                    .as_deref()
+                    .and_then(|id| guard.queue.iter().position(|q| q.track_id == id));
+                guard.state.options.random = false;
+                guard.state.can_restore_order = false;
+                guard.state.queue_version += 1;
+                Self::sync_mpris(&mut guard);
+            }
             guard.state.clone()
         };
         self.emit_state(&snapshot);
@@ -1165,7 +1282,12 @@ impl Player for DesktopAudioPlayer {
 
             if !removed_indices.is_empty() {
                 guard.queue.retain(|item| item.track_id != track_id);
+                if let Some(ref mut orig) = guard.original_queue {
+                    orig.retain(|item| item.track_id != track_id);
+                }
                 if guard.queue.is_empty() {
+                    guard.original_queue = None;
+                    guard.state.can_restore_order = false;
                     Self::apply_position(&mut guard, None);
                 } else if let Some(pos) = current_pos {
                     if removed_indices.contains(&pos) {
@@ -1180,6 +1302,7 @@ impl Player for DesktopAudioPlayer {
                 if guard.queue.is_empty() {
                     let _ = self.audio_tx.send(AudioCmd::Stop);
                 }
+                guard.state.queue_version += 1;
                 Self::sync_mpris(&mut guard);
             }
             guard.state.clone()
@@ -1195,6 +1318,9 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.queue.clear();
+            guard.original_queue = None;
+            guard.state.can_restore_order = false;
+            guard.state.queue_version += 1;
             Self::apply_position(&mut guard, None);
             let _ = self.audio_tx.send(AudioCmd::Stop);
             Self::sync_mpris(&mut guard);
