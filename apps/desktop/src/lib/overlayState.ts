@@ -30,6 +30,10 @@ function getSnapshot(): boolean {
   return openCount > 0;
 }
 
+export function hasOpenOverlay(): boolean {
+  return openCount > 0;
+}
+
 export function useHasOpenOverlay(): boolean {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

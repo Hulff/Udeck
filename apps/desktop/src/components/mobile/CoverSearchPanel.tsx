@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ImageIcon, Loader2, Search } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { resolveSafeCoverUrl } from "../../lib/media";
 import { tauriInvoke } from "../../lib/tauriBridge";
 import { ClearableInput } from "../ui/ClearableInput";
 
@@ -141,6 +142,7 @@ export function CoverSearchPanel({
   const [formCollapsed, setFormCollapsed] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failedCandidateIds, setFailedCandidateIds] = useState<Record<string, boolean>>({});
   const searchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -440,12 +442,27 @@ export function CoverSearchPanel({
                   )}
                 >
                   <div className="relative aspect-square w-full overflow-hidden bg-surface">
-                    <img
-                      src={cand.preview_url}
-                      alt={cand.album_title}
-                      className="h-full w-full object-cover"
-                      loading="lazy"
-                    />
+                    {(() => {
+                      const safeThumbUrl = resolveSafeCoverUrl(cand.preview_url);
+                      if (!safeThumbUrl || failedCandidateIds[cand.id]) {
+                        return (
+                          <div className="grid h-full w-full place-items-center text-text-muted">
+                            <ImageIcon size={20} aria-hidden="true" />
+                          </div>
+                        );
+                      }
+                      return (
+                        <img
+                          src={safeThumbUrl}
+                          alt={cand.album_title}
+                          className="h-full w-full object-cover"
+                          loading="lazy"
+                          onError={() =>
+                            setFailedCandidateIds((prev) => ({ ...prev, [cand.id]: true }))
+                          }
+                        />
+                      );
+                    })()}
                     {selected && (
                       <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-on-accent">
                         <Check size={12} aria-hidden="true" />

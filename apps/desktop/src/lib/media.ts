@@ -76,12 +76,27 @@ export function resolveSafeCoverUrl(raw?: string | null): string | null {
   if (/^https?:\/\/udeck\.localhost\/cover\//i.test(trimmed) && !trimmed.includes("..")) {
     return applyCoverCacheBuster(trimmed);
   }
+  if (/^(?:asset:\/\/|https?:\/\/asset\.localhost\/)/i.test(trimmed) && !trimmed.includes("..")) {
+    return trimmed;
+  }
   const apiMatch = trimmed.match(SAFE_API_COVER_RE);
   if (apiMatch && apiMatch[1] !== "." && apiMatch[1] !== "..") {
     return `/local-api${trimmed}`;
   }
   if (trimmed.startsWith("/local-api/") && !trimmed.includes("..")) {
     return trimmed;
+  }
+  if (
+    (/^\//.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) &&
+    !trimmed.includes("..") &&
+    typeof window !== "undefined"
+  ) {
+    const convertFileSrc = (
+      window as unknown as { __TAURI_INTERNALS__?: { convertFileSrc?: (path: string) => string } }
+    ).__TAURI_INTERNALS__?.convertFileSrc;
+    if (typeof convertFileSrc === "function") {
+      return convertFileSrc(trimmed);
+    }
   }
   return null;
 }

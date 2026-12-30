@@ -92,6 +92,9 @@ describe("Phase 5: 3 isolated track edit screens", () => {
     );
 
     const applyBtn = await screen.findByRole("button", { name: /Salvar capa/i });
+    expect(applyBtn).toBeDisabled();
+    fireEvent.load(screen.getByTestId("cover-sheet-preview-img"));
+    expect(applyBtn).toBeEnabled();
     fireEvent.click(applyBtn);
 
     await waitFor(() => {
