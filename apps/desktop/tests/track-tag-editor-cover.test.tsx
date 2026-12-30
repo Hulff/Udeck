@@ -102,6 +102,7 @@ describe("TrackCoverSheet (Alterar capa)", () => {
     expect(await screen.findByTestId("cover-sheet-preview")).toBeTruthy();
     expect(invokeSpy).not.toHaveBeenCalledWith("apply_album_cover", expect.anything());
 
+    fireEvent.load(screen.getByTestId("cover-sheet-preview-img"));
     await act(async () => {
       fireEvent.click(screen.getByTestId("cover-sheet-save-btn"));
     });

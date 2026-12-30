@@ -119,9 +119,11 @@ describe("Mobile Bug #15: CoverImage & TrackCoverSheet letterbox handling", () =
     fireEvent.click(cropBtn);
 
     expect(await screen.findByTestId("cover-sheet-preview")).toBeTruthy();
-    expect(screen.getByTestId("cover-sheet-preview-img")).toBeTruthy();
+    const previewImg = screen.getByTestId("cover-sheet-preview-img");
+    expect(previewImg).toBeTruthy();
     expect(invokeSpy).not.toHaveBeenCalledWith("trim_track_cover", expect.anything());
 
+    fireEvent.load(previewImg);
     await act(async () => {
       fireEvent.click(screen.getByTestId("cover-sheet-save-btn"));
     });

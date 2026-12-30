@@ -801,6 +801,21 @@ export function App({
       cancelled = true;
     };
   }, [page, engine]);
+
+  useEffect(() => {
+    if (page !== "duplicates") return;
+    if (engineMode === "api" && connection !== "connected") return;
+    let cancelled = false;
+    void engine
+      .listDuplicates()
+      .then((groups) => {
+        if (!cancelled) setDupes(groups);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [page, engine, engineMode, connection]);
   const getCandidateEmbed = useMemo(
     () => (engine.getCandidateEmbed ? engine.getCandidateEmbed.bind(engine) : undefined),
     [engine],
@@ -4537,11 +4552,13 @@ export function App({
 
   useEffect(() => {
     const onPopState = () => {
+      const next = parseLocationState();
       if (hasOpenOverlay()) {
         window.dispatchEvent(new CustomEvent("udeck:close-sheets"));
-        return;
+        if (next.page === pageRef.current || next.page === "chat") {
+          return;
+        }
       }
-      const next = parseLocationState();
       setMenuOpen(false);
       setPlan(null);
       setAlbumPlan(null);

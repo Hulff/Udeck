@@ -111,7 +111,7 @@ describe("MusicBrainz release options in TrackTagEditorDrawer", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /buscar dados no musicbrainz|search musicbrainz/i }));
+    fireEvent.click(screen.getByRole("button", { name: /buscar dados|search data|search musicbrainz/i }));
     const releaseList = await screen.findByTestId("musicbrainz-release-options");
     expect(releaseList).toBeTruthy();
 

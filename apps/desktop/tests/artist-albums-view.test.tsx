@@ -290,7 +290,7 @@ describe("MobileArtistsView", () => {
 
     const albumInput = screen.getByLabelText("Álbum");
     fireEvent.change(albumInput, { target: { value: "Powerslave (Remastered)" } });
-    fireEvent.click(screen.getByText("Salvar"));
+    fireEvent.click(screen.getByText(/^Salvar/));
 
     expect(onSaveBulk).toHaveBeenCalledTimes(1);
     expect(onSaveBulk.mock.calls[0][0].patch).toEqual({ album: "Powerslave (Remastered)" });

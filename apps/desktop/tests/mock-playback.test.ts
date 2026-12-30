@@ -34,6 +34,7 @@ describe("mockEngine PlaybackEngine implementation", () => {
       consume: false,
       single: false,
       queueVersion: 0,
+      canRestoreOrder: false,
       errorCode: null,
       errorMessage: null,
     });
