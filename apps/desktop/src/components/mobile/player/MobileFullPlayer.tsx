@@ -29,6 +29,8 @@ export interface MobileFullPlayerProps {
   random: boolean;
   repeatMode: "off" | "queue" | "track";
   consume: boolean;
+  canRestoreOrder?: boolean;
+  shuffleSeq?: number;
   queue: QueueItemInput[];
   activeTrackId?: string | null;
   resolveCoverRef?: (item: QueueItemInput) => string | null;
@@ -37,6 +39,7 @@ export interface MobileFullPlayerProps {
   onNext: () => void;
   onSeek: (sec: number) => void;
   onToggleRandom: () => void;
+  onRestoreOrder?: () => void;
   onToggleRepeat: () => void;
   onToggleConsume: () => void;
   onPlayIndex: (index: number) => void;
@@ -60,6 +63,8 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   random,
   repeatMode,
   consume,
+  canRestoreOrder,
+  shuffleSeq,
   queue,
   activeTrackId,
   resolveCoverRef,
@@ -68,6 +73,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   onNext,
   onSeek,
   onToggleRandom,
+  onRestoreOrder,
   onToggleRepeat,
   onToggleConsume,
   onPlayIndex,
@@ -273,10 +279,13 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
               curIdx={currentIdx}
               isPlaying={isPlaying}
               consume={consume}
+              canRestoreOrder={canRestoreOrder}
+              shuffleSeq={shuffleSeq}
               resolveCoverRef={resolveCoverRef}
               onTogglePlayPause={onTogglePlayPause}
               onPlayIndex={onPlayIndex}
               onToggleConsume={onToggleConsume}
+              onRestoreOrder={onRestoreOrder}
               onClearQueue={onClearQueue}
               onMoveQueueItem={onMoveQueueItem}
               onRemoveQueueItem={onRemoveQueueItem}

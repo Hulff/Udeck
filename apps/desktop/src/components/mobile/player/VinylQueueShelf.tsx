@@ -15,29 +15,39 @@ const SWIPE_DELETE_THRESHOLD_PX = -56;
 const MOUSE_MOVE_SLOP_PX = 8;
 const TOUCH_MOVE_SLOP_PX = 14;
 
+const MAX_SHUFFLE_ANIMATED_COVERS = 6;
+
 export interface VinylQueueShelfProps {
   queue: QueueItemInput[];
   curIdx: number;
   isPlaying: boolean;
   consume: boolean;
+  canRestoreOrder?: boolean;
+  shuffleSeq?: number;
   resolveCoverRef?: (item: QueueItemInput) => string | null;
   onTogglePlayPause: () => void;
   onPlayIndex: (index: number) => void;
   onToggleConsume: () => void;
+  onRestoreOrder?: () => void;
   onClearQueue: () => void;
   onMoveQueueItem?: (fromPosition: number, toPosition: number) => void;
   onRemoveQueueItem?: (position: number) => void;
 }
+
+type ShuffleAnimPhase = "idle" | "gather" | "split" | "distribute" | "fade";
 
 export const VinylQueueShelf = memo(function VinylQueueShelf({
   queue,
   curIdx,
   isPlaying,
   consume,
+  canRestoreOrder = false,
+  shuffleSeq = 0,
   resolveCoverRef,
   onTogglePlayPause,
   onPlayIndex,
   onToggleConsume,
+  onRestoreOrder,
   onClearQueue,
   onMoveQueueItem,
   onRemoveQueueItem,
@@ -53,6 +63,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   const [isRailScrolling, setIsRailScrolling] = useState(false);
   const [consumeInfoOpen, setConsumeInfoOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [shufflePhase, setShufflePhase] = useState<ShuffleAnimPhase>("idle");
+  const shuffleTimersRef = useRef<number[]>([]);
   const [windowRange, setWindowRange] = useState<{ start: number; end: number }>(() => {
     const center = Math.max(0, safeCurIdx);
     const half = Math.ceil(FALLBACK_VIEWPORT_W / SLOT_W / 2) + OVERSCAN_SLOTS;
@@ -238,8 +250,49 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   }, [queue.length]);
 
   useEffect(() => {
+    if (!shuffleSeq || shuffleSeq <= 0 || queue.length <= 1) {
+      return;
+    }
+    for (const t of shuffleTimersRef.current) {
+      window.clearTimeout(t);
+    }
+    shuffleTimersRef.current = [];
+
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (reducedMotion) {
+      setShufflePhase("fade");
+      const tEnd = window.setTimeout(() => {
+        setShufflePhase("idle");
+      }, 200);
+      shuffleTimersRef.current = [tEnd];
+      return () => {
+        window.clearTimeout(tEnd);
+      };
+    }
+
+    setShufflePhase("gather");
+    const tSplit = window.setTimeout(() => setShufflePhase("split"), 150);
+    const tDist = window.setTimeout(() => setShufflePhase("distribute"), 400);
+    const tIdle = window.setTimeout(() => setShufflePhase("idle"), 600);
+    shuffleTimersRef.current = [tSplit, tDist, tIdle];
+
+    return () => {
+      window.clearTimeout(tSplit);
+      window.clearTimeout(tDist);
+      window.clearTimeout(tIdle);
+    };
+  }, [shuffleSeq, queue.length]);
+
+  useEffect(() => {
     return () => {
       clearSlotTimer();
+      for (const t of shuffleTimersRef.current) {
+        window.clearTimeout(t);
+      }
       if (scrollIdleTimerRef.current !== null) {
         window.clearTimeout(scrollIdleTimerRef.current);
       }
@@ -505,7 +558,11 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
   };
 
   return (
-    <section className="mp-queue-shelf flex w-full shrink-0 flex-col gap-1" aria-label="Fila de reprodução">
+    <section
+      className="mp-queue-shelf flex w-full shrink-0 flex-col gap-1"
+      aria-label="Fila de reprodução"
+      data-shuffle-phase={shufflePhase}
+    >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-text">
@@ -547,6 +604,16 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
               className="h-[25px] w-[24px] rounded-l-none rounded-r-full border border-l-0 border-border bg-surface"
             />
           </div>
+          {canRestoreOrder && onRestoreOrder && (
+            <button
+              type="button"
+              data-testid="vq-restore-order-btn"
+              onClick={onRestoreOrder}
+              className="inline-flex h-[25px] items-center rounded-full border border-border bg-surface px-2.5 text-[10.5px] font-medium text-text hover:border-accent"
+            >
+              Restaurar ordem
+            </button>
+          )}
           {queue.length > 1 && (
             <button
               type="button"
@@ -624,7 +691,17 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
               className="relative h-[68px] shrink-0"
               style={{ width: queue.length * SLOT_W }}
             >
-              {visibleIndices.map((idx) => {
+              {(() => {
+                const animatedSet = new Set<number>();
+                if (shufflePhase !== "idle") {
+                  const sortedByFocus = [...visibleIndices].sort(
+                    (a, b) => Math.abs(a - focusedIdx) - Math.abs(b - focusedIdx),
+                  );
+                  for (const idx of sortedByFocus.slice(0, MAX_SHUFFLE_ANIMATED_COVERS)) {
+                    animatedSet.add(idx);
+                  }
+                }
+                return visibleIndices.map((idx) => {
                 const item = queue[idx];
                 if (!item) return null;
                 const isCurrent = idx === safeCurIdx;
@@ -632,6 +709,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                 const isReorderingThis = reorderFromIdx === idx;
                 const isDropTarget = reorderFromIdx !== null && reorderToIdx === idx && reorderToIdx !== reorderFromIdx;
                 const isSwipingThis = swipeDeleteIdx === idx;
+                const isShuffleAnimated = animatedSet.has(idx);
                 const rawCoverSrc = resolveCoverRef ? resolveCoverRef(item) : null;
                 const coverSrc = toCoverSizeUrl(rawCoverSrc, "thumb");
                 let siblingShiftX = 0;
@@ -684,6 +762,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                     tabIndex={0}
                     draggable={false}
                     aria-label={`${idx + 1}. ${item.title} — ${item.artist}`}
+                    data-shuffle-animated={isShuffleAnimated ? "true" : undefined}
                     style={slotStyle}
                     onContextMenu={(e) => e.preventDefault()}
                     onPointerDown={(e) => handleSlotPointerDown(idx, e)}
@@ -718,6 +797,7 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                       "vq-slot relative flex h-[68px] w-[68px] aspect-square shrink-0 cursor-pointer items-center justify-center",
                       reorderFromIdx !== null ? "touch-none" : "touch-pan-x",
                       isDropTarget && "ring-2 ring-accent rounded-[10px]",
+                      isShuffleAnimated && `vq-slot-shuffle-${shufflePhase}`,
                     )}
                   >
                     {/* Peeking inner vinyl disc: render cover only when peeking */}
@@ -797,7 +877,8 @@ export const VinylQueueShelf = memo(function VinylQueueShelf({
                     </div>
                   </div>
                 );
-              })}
+              });
+              })()}
             </div>
           </div>
 

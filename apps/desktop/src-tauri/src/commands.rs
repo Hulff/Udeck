@@ -2143,6 +2143,15 @@ pub async fn player_options(
 }
 
 #[tauri::command]
+pub async fn player_restore_queue_order(state: State<'_, CoreState>) -> Result<PlayerState, String> {
+    state
+        .player
+        .restore_queue_order()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn player_remove_track(
     state: State<'_, CoreState>,
     track_id: String,

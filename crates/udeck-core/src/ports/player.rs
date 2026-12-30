@@ -32,6 +32,10 @@ pub struct PlayerState {
     pub duration_sec: Option<f64>,
     pub volume: u8,
     pub options: PlayerOptions,
+    #[serde(default)]
+    pub queue_version: u64,
+    #[serde(default)]
+    pub can_restore_order: bool,
 }
 
 #[async_trait]
@@ -47,6 +51,9 @@ pub trait Player: Send + Sync {
     async fn seek(&self, seconds: f64) -> CoreResult<PlayerState>;
     async fn set_volume(&self, volume: u8) -> CoreResult<PlayerState>;
     async fn set_options(&self, options: PlayerOptions) -> CoreResult<PlayerState>;
+    async fn restore_queue_order(&self) -> CoreResult<PlayerState> {
+        self.state().await
+    }
     async fn remove_track(&self, track_id: &str) -> CoreResult<PlayerState>;
     async fn clear_queue(&self) -> CoreResult<PlayerState>;
     async fn notify_library_updated(&self) -> CoreResult<()>;

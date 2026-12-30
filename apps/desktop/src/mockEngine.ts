@@ -951,6 +951,7 @@ function createInitialPlayerState(): PlayerState {
     random: false,
     consume: false,
     queueVersion: 0,
+    canRestoreOrder: false,
     errorCode: null,
     errorMessage: null,
   };
@@ -1100,13 +1101,56 @@ function resolveQueueItem(trackId: string, position: number): MockQueueItem {
   };
 }
 
-function pickRandomQueueIndex(length: number, excludeIndex: number): number {
-  if (length <= 1) return 0;
-  if (excludeIndex < 0 || excludeIndex >= length) {
-    return Math.floor(Math.random() * length);
+function fisherYatesShuffleItems(items: QueueItem[]): QueueItem[] {
+  const copy = items.map((item) => ({ ...item }));
+  if (copy.length <= 1) return copy;
+  const beforeIds = copy.map((q) => q.trackId);
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
   }
-  const offset = Math.floor(Math.random() * (length - 1));
-  return offset >= excludeIndex ? offset + 1 : offset;
+  if (copy.every((q, idx) => q.trackId === beforeIds[idx])) {
+    const tmp = copy[0];
+    copy[0] = copy[1];
+    copy[1] = tmp;
+  }
+  return copy;
+}
+
+let originalPlaybackQueue: QueueItem[] | null = null;
+
+function shuffleRemainingInPlace(): void {
+  if (playbackQueue.length <= 1) return;
+  if (originalPlaybackQueue === null) {
+    originalPlaybackQueue = playbackQueue.map((item) => ({ ...item }));
+  }
+  const curId = playerState.trackId ?? playbackQueue[currentQueueIndex]?.trackId ?? null;
+  const curIdx =
+    curId !== null
+      ? playbackQueue.findIndex((item) => item.trackId === curId)
+      : currentQueueIndex;
+
+  if (curIdx >= 0 && curIdx + 1 < playbackQueue.length) {
+    const head = playbackQueue.slice(0, curIdx + 1);
+    const tail = fisherYatesShuffleItems(playbackQueue.slice(curIdx + 1));
+    playbackQueue = [...head, ...tail];
+    currentQueueIndex = curIdx;
+  } else if (curIdx >= 0 && curIdx + 1 === playbackQueue.length) {
+    const currentItem = playbackQueue[curIdx];
+    const others = playbackQueue.filter((_, idx) => idx !== curIdx);
+    playbackQueue = [currentItem, ...fisherYatesShuffleItems(others)];
+    currentQueueIndex = 0;
+  } else {
+    playbackQueue = fisherYatesShuffleItems(playbackQueue);
+  }
+  recalculateQueuePositions();
+  playerState = {
+    ...playerState,
+    canRestoreOrder: true,
+    queueVersion: playerState.queueVersion + 1,
+  };
 }
 
 function stopAtQueueEnd(incrementQueueVersion = false): void {
@@ -1127,17 +1171,19 @@ function stopAtQueueEnd(incrementQueueVersion = false): void {
 function advancePlaybackOnEnd(): void {
   let queueChanged = false;
   if (playerState.consume && currentQueueIndex >= 0 && currentQueueIndex < playbackQueue.length) {
-    playbackQueue.splice(currentQueueIndex, 1);
+    const removed = playbackQueue.splice(currentQueueIndex, 1)[0];
+    if (originalPlaybackQueue && removed?.trackId) {
+      originalPlaybackQueue = originalPlaybackQueue.filter((q) => q.trackId !== removed.trackId);
+    }
     recalculateQueuePositions();
     queueChanged = true;
     if (playbackQueue.length === 0) {
+      originalPlaybackQueue = null;
       stopAtQueueEnd(true);
       return;
     }
     let nextIdx: number;
-    if (playerState.random) {
-      nextIdx = pickRandomQueueIndex(playbackQueue.length, -1);
-    } else if (currentQueueIndex >= playbackQueue.length) {
+    if (currentQueueIndex >= playbackQueue.length) {
       if (!playerState.repeat) {
         stopAtQueueEnd(true);
         return;
@@ -1167,23 +1213,15 @@ function advancePlaybackOnEnd(): void {
   }
 
   let nextIdx: number;
-  if (playerState.random) {
-    if (playbackQueue.length === 1 && !playerState.repeat) {
+  const candidate = currentQueueIndex + 1;
+  if (candidate >= playbackQueue.length) {
+    if (!playerState.repeat) {
       stopAtQueueEnd(false);
       return;
     }
-    nextIdx = pickRandomQueueIndex(playbackQueue.length, currentQueueIndex);
+    nextIdx = 0;
   } else {
-    const candidate = currentQueueIndex + 1;
-    if (candidate >= playbackQueue.length) {
-      if (!playerState.repeat) {
-        stopAtQueueEnd(false);
-        return;
-      }
-      nextIdx = 0;
-    } else {
-      nextIdx = candidate;
-    }
+    nextIdx = candidate;
   }
 
   currentQueueIndex = nextIdx;
@@ -1222,6 +1260,7 @@ export function resetMockPlayback(): void {
   stopPlaybackTimer();
   playerState = createInitialPlayerState();
   playbackQueue = [];
+  originalPlaybackQueue = null;
   currentQueueIndex = -1;
   nextMockSongId = 1;
   mpdSettings = createInitialMpdSettings();
@@ -3386,6 +3425,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       return { ...playerState };
     }
     playbackQueue = validIds.map((id, idx) => resolveQueueItem(id, idx));
+    originalPlaybackQueue = null;
     const idx = Math.max(0, Math.min(playbackQueue.length - 1, Math.trunc(startIndex)));
     currentQueueIndex = idx;
     const current = playbackQueue[idx];
@@ -3396,6 +3436,7 @@ export const mockEngine: PrototypePlaybackEngine = {
       songId: current.songId ?? null,
       elapsedSec: 0,
       durationSec: current.durationSec ?? 0,
+      canRestoreOrder: false,
       queueVersion: playerState.queueVersion + 1,
       errorCode: null,
       errorMessage: null,
@@ -3495,23 +3536,15 @@ export const mockEngine: PrototypePlaybackEngine = {
       return { ...playerState };
     }
     let nextIdx: number;
-    if (playerState.random) {
-      if (playbackQueue.length === 1 && !playerState.repeat) {
+    const candidate = currentQueueIndex < 0 ? 0 : currentQueueIndex + 1;
+    if (candidate >= playbackQueue.length) {
+      if (!playerState.repeat) {
         stopAtQueueEnd(false);
         return { ...playerState };
       }
-      nextIdx = pickRandomQueueIndex(playbackQueue.length, currentQueueIndex);
+      nextIdx = 0;
     } else {
-      const candidate = currentQueueIndex < 0 ? 0 : currentQueueIndex + 1;
-      if (candidate >= playbackQueue.length) {
-        if (!playerState.repeat) {
-          stopAtQueueEnd(false);
-          return { ...playerState };
-        }
-        nextIdx = 0;
-      } else {
-        nextIdx = candidate;
-      }
+      nextIdx = candidate;
     }
     currentQueueIndex = nextIdx;
     const item = playbackQueue[nextIdx];
@@ -3572,7 +3605,32 @@ export const mockEngine: PrototypePlaybackEngine = {
       ...(options.random !== undefined ? { random: Boolean(options.random) } : {}),
       ...(options.consume !== undefined ? { consume: Boolean(options.consume) } : {}),
     };
+    if (options.random === true) {
+      shuffleRemainingInPlace();
+    }
     emitPlayerState();
+    return { ...playerState };
+  },
+  async restoreQueueOrder(): Promise<PlayerState> {
+    if (originalPlaybackQueue !== null) {
+      const curId = playerState.trackId ?? playbackQueue[currentQueueIndex]?.trackId ?? null;
+      const liveIds = new Set(playbackQueue.map((item) => item.trackId));
+      playbackQueue = originalPlaybackQueue
+        .filter((item) => liveIds.has(item.trackId))
+        .map((item) => ({ ...item }));
+      recalculateQueuePositions();
+      currentQueueIndex = curId
+        ? playbackQueue.findIndex((item) => item.trackId === curId)
+        : currentQueueIndex;
+      originalPlaybackQueue = null;
+      playerState = {
+        ...playerState,
+        random: false,
+        canRestoreOrder: false,
+        queueVersion: playerState.queueVersion + 1,
+      };
+      emitPlayerState();
+    }
     return { ...playerState };
   },
   async getQueue(): Promise<QueueItem[]> {
@@ -3639,6 +3697,8 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
   async clearQueue(): Promise<QueueItem[]> {
     playbackQueue = [];
+    originalPlaybackQueue = null;
+    playerState = { ...playerState, canRestoreOrder: false };
     stopAtQueueEnd(true);
     return [];
   },

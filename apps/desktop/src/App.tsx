@@ -742,6 +742,7 @@ export function App({
   const dialogTitleRef = useRef<HTMLHeadingElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
+  const [shuffleAnimSeq, setShuffleAnimSeq] = useState(0);
   const [playerEditingTrack, setPlayerEditingTrack] = useState<Track | null>(null);
   const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
   const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
@@ -1054,6 +1055,7 @@ export function App({
         prev.single === next.single &&
         prev.consume === next.consume &&
         prev.queueVersion === next.queueVersion &&
+        prev.canRestoreOrder === next.canRestoreOrder &&
         prev.errorCode === next.errorCode &&
         prev.errorMessage === next.errorMessage
       ) {
@@ -4790,16 +4792,31 @@ export function App({
   async function handleToggleRandom() {
     if (!playbackEngine) return;
     try {
+      const nextRandom = !playerState.random;
       receivePlayerState(
         await playbackEngine.setOptions({
-          random: !playerState.random,
+          random: nextRandom,
           repeat: Boolean(playerState.repeat),
           single: Boolean(playerState.single),
           consume: Boolean(playerState.consume),
         }),
       );
+      if (nextRandom) {
+        setShuffleAnimSeq((s) => s + 1);
+      }
+      setQueue(await playbackEngine.getQueue());
     } catch (error) {
       reportFailure("Não foi possível alterar o modo aleatório", error);
+    }
+  }
+
+  async function handleRestoreQueueOrder() {
+    if (!playbackEngine || typeof playbackEngine.restoreQueueOrder !== "function") return;
+    try {
+      receivePlayerState(await playbackEngine.restoreQueueOrder());
+      setQueue(await playbackEngine.getQueue());
+    } catch (error) {
+      reportFailure("Não foi possível restaurar a ordem da fila", error);
     }
   }
 
@@ -7920,6 +7937,8 @@ export function App({
             random={playerState.random}
             repeatMode={playerState.repeat ? (playerState.single ? "track" : "queue") : "off"}
             consume={playerState.consume}
+            canRestoreOrder={Boolean(playerState.canRestoreOrder)}
+            shuffleSeq={shuffleAnimSeq}
             queue={displayQueue}
             activeTrackId={activeTrackId}
             resolveCoverRef={(item) =>
@@ -7930,6 +7949,7 @@ export function App({
             onNext={() => void handleNextTrack()}
             onSeek={(sec) => void handleSeekTrack(sec)}
             onToggleRandom={() => void handleToggleRandom()}
+            onRestoreOrder={() => void handleRestoreQueueOrder()}
             onToggleRepeat={() => void handleToggleRepeat()}
             onToggleConsume={() => void handleToggleConsume()}
             onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}

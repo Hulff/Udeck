@@ -75,6 +75,10 @@ impl Player for SwitchablePlayer {
         self.current().await.set_options(options).await
     }
 
+    async fn restore_queue_order(&self) -> CoreResult<PlayerState> {
+        self.current().await.restore_queue_order().await
+    }
+
     async fn remove_track(&self, track_id: &str) -> CoreResult<PlayerState> {
         self.current().await.remove_track(track_id).await
     }

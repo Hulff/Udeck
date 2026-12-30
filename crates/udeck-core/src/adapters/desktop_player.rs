@@ -614,7 +614,11 @@ fn spawn_audio_thread(
                                         DesktopAudioPlayer::apply_position(&mut guard, Some(pos));
                                     } else if guard.state.options.consume {
                                         if pos < guard.queue.len() {
-                                            guard.queue.remove(pos);
+                                            let removed_id = guard.queue.remove(pos).track_id;
+                                            if let Some(ref mut orig) = guard.original_queue {
+                                                orig.retain(|q| q.track_id != removed_id);
+                                            }
+                                            guard.state.queue_version += 1;
                                         }
                                         let next_idx = if guard.queue.is_empty() {
                                             None
@@ -675,6 +679,7 @@ fn spawn_audio_thread(
 
 struct InnerPlayerState {
     queue: Vec<QueueItem>,
+    original_queue: Option<Vec<QueueItem>>,
     state: PlayerState,
     mpris_enabled: bool,
     controls: Option<MediaControls>,
@@ -721,6 +726,7 @@ impl DesktopAudioPlayer {
         let (events_tx, _) = broadcast::channel(64);
         let inner = Arc::new(Mutex::new(InnerPlayerState {
             queue: Vec::new(),
+            original_queue: None,
             state: PlayerState {
                 status: "stopped".to_string(),
                 current_track_id: None,
@@ -734,6 +740,8 @@ impl DesktopAudioPlayer {
                     single: false,
                     consume: false,
                 },
+                queue_version: 0,
+                can_restore_order: false,
             },
             mpris_enabled: enable_mpris,
             controls: None,
@@ -775,6 +783,7 @@ impl DesktopAudioPlayer {
                     pos
                 });
             }
+            guard.state.queue_version += 1;
         }
         Ok(guard.queue.clone())
     }
@@ -786,8 +795,13 @@ impl DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             if position < guard.queue.len() {
-                guard.queue.remove(position);
+                let removed = guard.queue.remove(position);
+                if let Some(ref mut orig) = guard.original_queue {
+                    orig.retain(|q| q.track_id != removed.track_id);
+                }
                 if guard.queue.is_empty() {
+                    guard.original_queue = None;
+                    guard.state.can_restore_order = false;
                     Self::apply_position(&mut guard, None);
                     let _ = self.audio_tx.send(AudioCmd::Stop);
                 } else if let Some(pos) = guard.state.queue_position {
@@ -799,6 +813,7 @@ impl DesktopAudioPlayer {
                         guard.state.queue_position = Some(pos - 1);
                     }
                 }
+                guard.state.queue_version += 1;
                 Self::sync_mpris(&mut guard);
             }
             (guard.queue.clone(), guard.state.clone())
@@ -931,6 +946,65 @@ impl DesktopAudioPlayer {
     fn emit_state(&self, state: &PlayerState) {
         let _ = self.events_tx.send(state.clone());
     }
+
+    fn fisher_yates_shuffle(slice: &mut [QueueItem]) {
+        let len = slice.len();
+        if len <= 1 {
+            return;
+        }
+        let before_ids: Vec<String> = slice.iter().map(|q| q.track_id.clone()).collect();
+        let mut seed = (uuid::Uuid::new_v4().as_u128() as u64) ^ 0x9E37_79B9_7F4A_7C15;
+        if seed == 0 {
+            seed = 0x517c_c1b7_2722_0a95;
+        }
+        for i in (1..len).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let j = (seed as usize) % (i + 1);
+            slice.swap(i, j);
+        }
+        // Guarantee a visible permutation when at least 2 distinct items exist.
+        if slice.iter().map(|q| q.track_id.as_str()).eq(before_ids.iter().map(String::as_str)) {
+            slice.swap(0, 1);
+        }
+    }
+
+    fn shuffle_remaining_in_place(guard: &mut InnerPlayerState) {
+        if guard.queue.len() <= 1 {
+            return;
+        }
+        if guard.original_queue.is_none() {
+            guard.original_queue = Some(guard.queue.clone());
+        }
+        let current_id = guard.state.current_track_id.clone().or_else(|| {
+            guard
+                .state
+                .queue_position
+                .and_then(|pos| guard.queue.get(pos).map(|q| q.track_id.clone()))
+        });
+        let current_idx = current_id
+            .as_deref()
+            .and_then(|id| guard.queue.iter().position(|q| q.track_id == id))
+            .or(guard.state.queue_position);
+
+        if let Some(pos) = current_idx {
+            if pos + 1 < guard.queue.len() {
+                Self::fisher_yates_shuffle(&mut guard.queue[pos + 1..]);
+                guard.state.queue_position = Some(pos);
+            } else {
+                // At the last item: shuffle all other items and place them after the current item.
+                let current_item = guard.queue.remove(pos);
+                Self::fisher_yates_shuffle(&mut guard.queue[..]);
+                guard.queue.insert(0, current_item);
+                guard.state.queue_position = Some(0);
+            }
+        } else {
+            Self::fisher_yates_shuffle(&mut guard.queue[..]);
+        }
+        guard.state.can_restore_order = guard.original_queue.is_some();
+        guard.state.queue_version += 1;
+    }
 }
 
 #[async_trait]
@@ -960,6 +1034,9 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.queue = items;
+            guard.original_queue = None;
+            guard.state.can_restore_order = false;
+            guard.state.queue_version += 1;
             if guard.queue.is_empty() {
                 Self::apply_position(&mut guard, None);
             } else {
@@ -990,12 +1067,16 @@ impl Player for DesktopAudioPlayer {
                 .collect();
             for item in items {
                 if existing_ids.insert(item.track_id.clone()) {
+                    if let Some(ref mut orig) = guard.original_queue {
+                        orig.push(item.clone());
+                    }
                     guard.queue.push(item);
                 }
             }
             if was_empty && !guard.queue.is_empty() {
                 Self::apply_position(&mut guard, Some(0));
             }
+            guard.state.queue_version += 1;
             guard.state.clone()
         };
         self.emit_state(&snapshot);
@@ -1142,6 +1223,42 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.state.options = options;
+            if options.random {
+                Self::shuffle_remaining_in_place(&mut guard);
+            }
+            guard.state.clone()
+        };
+        self.emit_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    async fn restore_queue_order(&self) -> CoreResult<PlayerState> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
+            if let Some(orig) = guard.original_queue.take() {
+                let current_id = guard.state.current_track_id.clone().or_else(|| {
+                    guard
+                        .state
+                        .queue_position
+                        .and_then(|pos| guard.queue.get(pos).map(|q| q.track_id.clone()))
+                });
+                let live_ids: std::collections::HashSet<String> =
+                    guard.queue.iter().map(|q| q.track_id.clone()).collect();
+                guard.queue = orig
+                    .into_iter()
+                    .filter(|item| live_ids.contains(&item.track_id))
+                    .collect();
+                guard.state.queue_position = current_id
+                    .as_deref()
+                    .and_then(|id| guard.queue.iter().position(|q| q.track_id == id));
+                guard.state.options.random = false;
+                guard.state.can_restore_order = false;
+                guard.state.queue_version += 1;
+                Self::sync_mpris(&mut guard);
+            }
             guard.state.clone()
         };
         self.emit_state(&snapshot);
@@ -1165,7 +1282,12 @@ impl Player for DesktopAudioPlayer {
 
             if !removed_indices.is_empty() {
                 guard.queue.retain(|item| item.track_id != track_id);
+                if let Some(ref mut orig) = guard.original_queue {
+                    orig.retain(|item| item.track_id != track_id);
+                }
                 if guard.queue.is_empty() {
+                    guard.original_queue = None;
+                    guard.state.can_restore_order = false;
                     Self::apply_position(&mut guard, None);
                 } else if let Some(pos) = current_pos {
                     if removed_indices.contains(&pos) {
@@ -1180,6 +1302,7 @@ impl Player for DesktopAudioPlayer {
                 if guard.queue.is_empty() {
                     let _ = self.audio_tx.send(AudioCmd::Stop);
                 }
+                guard.state.queue_version += 1;
                 Self::sync_mpris(&mut guard);
             }
             guard.state.clone()
@@ -1195,6 +1318,9 @@ impl Player for DesktopAudioPlayer {
                 .lock()
                 .map_err(|_| CoreError::Playback("Player mutex poisoned".into()))?;
             guard.queue.clear();
+            guard.original_queue = None;
+            guard.state.can_restore_order = false;
+            guard.state.queue_version += 1;
             Self::apply_position(&mut guard, None);
             let _ = self.audio_tx.send(AudioCmd::Stop);
             Self::sync_mpris(&mut guard);
@@ -1438,5 +1564,164 @@ mod tests {
             assert_eq!(guard.state.status, "stopped");
             assert_eq!(guard.state.elapsed_sec, 0.0);
         }
+    }
+
+    #[tokio::test]
+    async fn shuffle_reorders_only_remaining_tracks_and_restores_original_order() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let ids: Vec<String> = (1..=10).map(|i| format!("t{i}")).collect();
+        for id in &ids {
+            seed_track(&db, id, &format!("Track {id}"));
+        }
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(ids.clone(), 3).await.expect("play at index 3 (t4)");
+        player.seek(25.0).await.expect("seek");
+
+        // Enable shuffle: only items after current (indices 4..10) may change; 0..=3 stay put
+        let st = player
+            .set_options(PlayerOptions {
+                random: true,
+                repeat: false,
+                single: false,
+                consume: false,
+            })
+            .await
+            .expect("enable random");
+        assert_eq!(st.status, "playing");
+        assert_eq!(st.current_track_id.as_deref(), Some("t4"));
+        assert_eq!(st.queue_position, Some(3));
+        assert!(st.elapsed_sec >= 25.0, "playback must not be interrupted");
+
+        let shuffled_queue: Vec<String> = player
+            .queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|q| q.track_id)
+            .collect();
+        assert_eq!(&shuffled_queue[..=3], &ids[..=3]);
+        let mut after_sorted = shuffled_queue[4..].to_vec();
+        let mut expected_after = ids[4..].to_vec();
+        after_sorted.sort();
+        expected_after.sort();
+        assert_eq!(after_sorted, expected_after);
+        assert_ne!(&shuffled_queue[4..], &ids[4..], "remaining tracks should be shuffled");
+
+        // Restore original order while keeping current item playing
+        let restored_st = player.restore_queue_order().await.expect("restore order");
+        assert_eq!(restored_st.status, "playing");
+        assert_eq!(restored_st.current_track_id.as_deref(), Some("t4"));
+        assert_eq!(restored_st.queue_position, Some(3));
+        let restored_queue: Vec<String> = player
+            .queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|q| q.track_id)
+            .collect();
+        assert_eq!(restored_queue, ids);
+    }
+
+    #[tokio::test]
+    async fn shuffle_at_last_item_places_shuffled_others_after_current() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let ids: Vec<String> = (1..=8).map(|i| format!("t{i}")).collect();
+        for id in &ids {
+            seed_track(&db, id, &format!("Track {id}"));
+        }
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(ids.clone(), 7).await.expect("play at last item (t8)");
+
+        let st = player
+            .set_options(PlayerOptions {
+                random: true,
+                repeat: false,
+                single: false,
+                consume: false,
+            })
+            .await
+            .expect("shuffle at last");
+        assert_eq!(st.current_track_id.as_deref(), Some("t8"));
+        assert_eq!(st.queue_position, Some(0));
+
+        let q: Vec<String> = player
+            .queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.track_id)
+            .collect();
+        assert_eq!(q[0], "t8");
+        let mut rest = q[1..].to_vec();
+        let mut expected_rest = ids[..7].to_vec();
+        rest.sort();
+        expected_rest.sort();
+        assert_eq!(rest, expected_rest);
+    }
+
+    #[tokio::test]
+    async fn twenty_tracks_multiple_shuffles_and_next_plays_all_without_skip_or_repeat() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let ids: Vec<String> = (1..=20).map(|i| format!("t{i:02}")).collect();
+        for id in &ids {
+            seed_track(&db, id, &format!("Track {id}"));
+        }
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(ids.clone(), 0).await.expect("play 20 tracks");
+
+        // Shuffle multiple times while advancing
+        let mut played = vec![player.state().await.unwrap().current_track_id.unwrap()];
+        for step in 0..19 {
+            if step == 0 || step == 5 || step == 12 {
+                player
+                    .set_options(PlayerOptions {
+                        random: true,
+                        repeat: false,
+                        single: false,
+                        consume: false,
+                    })
+                    .await
+                    .expect("reshuffle");
+            }
+            let st = player.next().await.expect("next");
+            assert_eq!(st.status, "playing", "must not stop early at step {step}");
+            played.push(st.current_track_id.expect("track id"));
+        }
+
+        // All 20 tracks played exactly once
+        assert_eq!(played.len(), 20);
+        let unique: std::collections::HashSet<&String> = played.iter().collect();
+        assert_eq!(unique.len(), 20);
+
+        // Next at the end without repeat stops cleanly
+        let end_st = player.next().await.expect("next past end");
+        assert_eq!(end_st.status, "stopped");
+        assert_eq!(end_st.current_track_id, None);
+
+        // With repeat active, next at the end wraps to index 0
+        player.play(ids.clone(), 19).await.expect("play at end");
+        player
+            .set_options(PlayerOptions {
+                random: true,
+                repeat: true,
+                single: false,
+                consume: false,
+            })
+            .await
+            .expect("repeat + random");
+        let q = player.queue().await.unwrap();
+        let last_pos = q.len() - 1;
+        // Advance to end then wrap
+        let mut cur = player.state().await.unwrap();
+        while cur.queue_position != Some(last_pos) {
+            cur = player.next().await.unwrap();
+        }
+        let wrapped = player.next().await.unwrap();
+        assert_eq!(wrapped.status, "playing");
+        assert_eq!(wrapped.queue_position, Some(0));
+        assert_eq!(wrapped.current_track_id.as_deref(), Some(q[0].track_id.as_str()));
     }
 }

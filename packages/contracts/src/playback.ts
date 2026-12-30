@@ -23,6 +23,7 @@ export const PlayerStateSchema = z.object({
   random: z.boolean(),
   consume: z.boolean(),
   queueVersion: z.number().int().min(0),
+  canRestoreOrder: z.boolean().optional(),
   errorCode: z.string().nullable().optional(),
   errorMessage: z.string().nullable().optional(),
 });
@@ -169,6 +170,7 @@ export interface PlaybackEngine {
   seek(elapsedSec: number): Promise<PlayerState>;
   setVolume(volume: number): Promise<PlayerState>;
   setOptions(options: PlayerOptionsPatch): Promise<PlayerState>;
+  restoreQueueOrder?(): Promise<PlayerState>;
   getQueue(): Promise<QueueItem[]>;
   moveQueueItem(fromPosition: number, toPosition: number): Promise<QueueItem[]>;
   removeQueueItem(position: number): Promise<QueueItem[]>;

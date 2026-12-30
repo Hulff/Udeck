@@ -281,6 +281,7 @@ function mapPlayerState(raw: Record<string, unknown> | null | undefined): Player
     random: Boolean(r.random ?? opts.random ?? false),
     consume: Boolean(r.consume ?? opts.consume ?? false),
     queueVersion: Number(r.queueVersion ?? r.queue_version ?? 0),
+    canRestoreOrder: Boolean(r.canRestoreOrder ?? r.can_restore_order ?? false),
     errorCode: (r.errorCode ?? null) as string | null,
     errorMessage: (r.errorMessage ?? null) as string | null,
   };
@@ -1481,6 +1482,12 @@ export function createTauriEngine(): PrototypePlaybackEngine {
             consume: Boolean(options.consume),
           },
         }),
+      );
+    },
+
+    async restoreQueueOrder() {
+      return mapPlayerState(
+        await tauriInvoke<Record<string, unknown>>("player_restore_queue_order"),
       );
     },
 
