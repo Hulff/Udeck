@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { scrollFocusedFieldIntoView, useKeyboardViewport } from "../../hooks/useKeyboardViewport";
 import { acquireOverlay, releaseOverlay } from "../../lib/overlayState";
 
 export interface MobileSheetProps {
@@ -30,6 +31,16 @@ export function MobileSheet({
   const [dragDeltaY, setDragDeltaY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
   const didDragRef = useRef(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const { keyboardOpen, viewportHeight, keyboardInset } = useKeyboardViewport(open);
+
+  useEffect(() => {
+    if (!keyboardOpen || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (bodyRef.current?.contains(active)) {
+      scrollFocusedFieldIntoView(active);
+    }
+  }, [keyboardOpen, viewportHeight]);
 
   useEffect(() => {
     if (!open) {
@@ -100,6 +111,7 @@ export function MobileSheet({
     <div
       className="mobile-sheet-backdrop fixed inset-0 z-[70] flex items-end justify-center bg-black/65"
       role="presentation"
+      style={keyboardOpen && keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
@@ -113,18 +125,23 @@ export function MobileSheet({
         aria-modal="true"
         aria-label={title ?? "Opções"}
         data-testid={testId}
+        data-keyboard-open={keyboardOpen ? "true" : undefined}
         onClick={(e) => e.stopPropagation()}
-        className="mobile-sheet flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text"
+        className={`mobile-sheet ${keyboardOpen ? "is-keyboard-open " : ""}flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text`}
         style={{
           height: targetHeight,
-          maxHeight: "90vh",
-          paddingBottom: "env(safe-area-inset-bottom)",
+          maxHeight: keyboardOpen && viewportHeight !== null ? `${viewportHeight}px` : "90vh",
+          paddingBottom: keyboardOpen ? "0px" : "env(safe-area-inset-bottom)",
           transform: dragDeltaY > 0 ? `translateY(${Math.min(dragDeltaY, 240)}px)` : undefined,
           transition: dragStartYRef.current === null ? "height 180ms ease-out, transform 160ms ease-out" : "none",
         }}
       >
         <div
-          className="flex shrink-0 cursor-grab touch-none justify-center py-2.5"
+          className={
+            keyboardOpen
+              ? "flex shrink-0 cursor-grab touch-none justify-center py-1"
+              : "flex shrink-0 cursor-grab touch-none justify-center py-2.5"
+          }
           onPointerDown={handleDragStart}
           onPointerMove={handleDragMove}
           onPointerUp={handleDragEnd}
@@ -150,10 +167,17 @@ export function MobileSheet({
         </div>
 
         {(title || headerRight) && (
-          <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 pb-2.5 pt-0.5">
+          <header
+            data-compact={keyboardOpen ? "true" : undefined}
+            className={
+              keyboardOpen
+                ? "is-compact flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 pb-1.5 pt-0"
+                : "flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 pb-2.5 pt-0.5"
+            }
+          >
             <div className="min-w-0 flex-1">
               {title && <h2 className="truncate text-[15px] font-semibold text-text">{title}</h2>}
-              {subtitle && <p className="truncate text-[12px] text-text-muted">{subtitle}</p>}
+              {subtitle && !keyboardOpen && <p className="truncate text-[12px] text-text-muted">{subtitle}</p>}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {headerRight}
@@ -174,6 +198,8 @@ export function MobileSheet({
         )}
 
         <div
+          ref={bodyRef}
+          onFocus={(e) => scrollFocusedFieldIntoView(e.target)}
           className={
             disableBodyScroll
               ? "flex min-h-0 flex-1 flex-col overflow-hidden"

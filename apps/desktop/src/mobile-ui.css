@@ -437,6 +437,23 @@
     padding-bottom: calc(env(safe-area-inset-bottom) + var(--floating-player-clearance, 0px));
   }
 
+  [data-vaul-drawer][data-vaul-drawer-direction="bottom"][data-keyboard-open="true"],
+  .mobile-sheet.is-keyboard-open {
+    padding-bottom: 0 !important;
+  }
+
+  [data-vaul-drawer][data-keyboard-open="true"] > div:first-child {
+    margin-top: 6px;
+  }
+
+  [data-slot="drawer-header"][data-compact="true"] {
+    padding: 6px 12px;
+  }
+
+  [data-slot="drawer-footer"][data-compact="true"] {
+    padding: 8px 12px;
+  }
+
   .app-ambient-backdrop,
   .player-ambient-orb,
   .welcome-icon-glow,
