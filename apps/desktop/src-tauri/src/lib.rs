@@ -248,6 +248,7 @@ pub fn run() {
             commands::android_open_battery_settings,
             commands::search_cover_candidates,
             commands::apply_album_cover,
+            commands::trim_track_cover,
             commands::batch_fetch_missing_covers,
             commands::cancel_batch_fetch_covers,
         ])

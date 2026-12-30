@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "@udeck/contracts";
-import { ArrowRight, Disc3, FolderOpen, Search } from "lucide-react";
+import { ArrowRight, Crop, Disc3, FolderOpen, Search } from "lucide-react";
 import { CoverImage } from "../../components/CoverImage";
 import { clearDecodedCoverCache } from "../../components/DeferredCover";
 import { CoverSearchPanel, type CoverCandidate } from "../../components/mobile/CoverSearchPanel";
@@ -31,6 +31,7 @@ export function TrackCoverSheet({
     previewUrl: string;
     sourceUrl?: string;
     localBytesBase64?: string;
+    cropExisting?: boolean;
     label?: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -66,15 +67,21 @@ export function TrackCoverSheet({
     setError(null);
     try {
       try {
-        await tauriInvoke("apply_album_cover", {
-          trackIds: [track.id],
-          artist: track.artist || track.albumArtist || track.album_artist || "",
-          album: track.album || "",
-          sourceUrl: pendingCover.sourceUrl ?? null,
-          localBytesBase64: pendingCover.localBytesBase64 ?? null,
-          embedInFiles: true,
-          singleTrackOnly: true,
-        });
+        if (pendingCover.cropExisting) {
+          await tauriInvoke("trim_track_cover", {
+            trackId: track.id,
+          });
+        } else {
+          await tauriInvoke("apply_album_cover", {
+            trackIds: [track.id],
+            artist: track.artist || track.albumArtist || track.album_artist || "",
+            album: track.album || "",
+            sourceUrl: pendingCover.sourceUrl ?? null,
+            localBytesBase64: pendingCover.localBytesBase64 ?? null,
+            embedInFiles: true,
+            singleTrackOnly: true,
+          });
+        }
       } catch (err) {
         if (isTauriRuntime()) throw err;
       }
@@ -154,6 +161,25 @@ export function TrackCoverSheet({
               <FolderOpen size={16} aria-hidden="true" />
               <span>Escolher do aparelho</span>
             </button>
+            {(track.has_cover || track.coverRef) && (
+              <button
+                type="button"
+                data-testid="cover-sheet-crop-borders-btn"
+                onClick={() => {
+                  setError(null);
+                  setPendingCover({
+                    previewUrl: toCoverSizeUrl(track.coverRef, "full") || "",
+                    cropExisting: true,
+                    label: "Recorte de bordas",
+                  });
+                  setStep("preview");
+                }}
+                className="secondary-button inline-flex min-h-[46px] items-center justify-center gap-2 text-[13.5px] sm:col-span-2"
+              >
+                <Crop size={16} aria-hidden="true" />
+                <span>Recortar bordas</span>
+              </button>
+            )}
           </div>
 
           <input
@@ -234,7 +260,7 @@ export function TrackCoverSheet({
                   src={pendingCover.previewUrl}
                   alt="Prévia da nova capa"
                   data-testid="cover-sheet-preview-img"
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-cover object-center"
                 />
               </div>
               <span className="text-[11px] font-medium text-accent">Nova capa</span>

@@ -39,21 +39,26 @@ function detectLetterboxScale(img: HTMLImageElement, cacheKey: string, highQuali
     ctx.drawImage(img, 0, 0, size, size);
     const data = ctx.getImageData(0, 0, size, size).data;
 
-    const isDarkRow = (y: number) => {
+    const isBarRow = (y: number, white: boolean) => {
       for (let x = 2; x < size - 2; x += 2) {
         const idx = (y * size + x) * 4;
-        if (data[idx] > 22 || data[idx + 1] > 22 || data[idx + 2] > 22) {
+        if (white) {
+          if (data[idx] < 235 || data[idx + 1] < 235 || data[idx + 2] < 235) {
+            return false;
+          }
+        } else if (data[idx] > 22 || data[idx + 1] > 22 || data[idx + 2] > 22) {
           return false;
         }
       }
       return true;
     };
+    const isLetterboxRow = (y: number) => isBarRow(y, false) || isBarRow(y, true);
 
     const maxScan = Math.floor(size * 0.32);
     let topBars = 0;
-    while (topBars < maxScan && isDarkRow(topBars)) topBars += 1;
+    while (topBars < maxScan && isLetterboxRow(topBars)) topBars += 1;
     let bottomBars = 0;
-    while (bottomBars < maxScan && isDarkRow(size - 1 - bottomBars)) bottomBars += 1;
+    while (bottomBars < maxScan && isLetterboxRow(size - 1 - bottomBars)) bottomBars += 1;
 
     const minBar = Math.min(topBars, bottomBars);
     const minBarThreshold = highQuality ? 4 : 2;
