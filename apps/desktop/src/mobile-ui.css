@@ -480,6 +480,10 @@
 
   .conversation {
     width: 100%;
+    max-width: 100%;
+    margin-inline: 0;
+    box-sizing: border-box;
+    scrollbar-gutter: auto;
     padding: 12px;
     padding-bottom: calc(16px + var(--floating-player-clearance, 0px));
     align-items: flex-start;
@@ -730,6 +734,7 @@
   .messages,
   .messages > *,
   .messages .glass-card,
+  .messages .album-picker,
   .messages .results-panel,
   .messages .result-card,
   .messages .album-opt,
@@ -765,7 +770,6 @@
 
   .result-card .similar,
   .plan-track-title,
-  .plan-track .text-text,
   [data-testid^="batch-outcome-"] p,
   [data-testid^="batch-outcome-"] > div > span {
     display: block;
@@ -779,7 +783,6 @@
 
   .result-card .similar::-webkit-scrollbar,
   .plan-track-title::-webkit-scrollbar,
-  .plan-track .text-text::-webkit-scrollbar,
   [data-testid^="batch-outcome-"] p::-webkit-scrollbar,
   [data-testid^="batch-outcome-"] > div > span::-webkit-scrollbar {
     display: none;
