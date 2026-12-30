@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronRight, Music2, X } from "lucide-react";
 import { CoverImage } from "./CoverImage";
 import { isYoutubeAuthError, YOUTUBE_AUTH_FRIENDLY_MESSAGE } from "../lib/youtubeErrors";
+import { classifyDownloadError } from "../lib/downloadErrors";
 import {
   deriveDownloadBatch,
   getJobBatchId,
@@ -76,6 +77,7 @@ interface DownloadQueuePanelProps {
   onCopyText: (label: string, text: string, id: string, setter: (v: string | null) => void) => void;
   onGoToChatMessage?: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) => void;
   onReplaceJob?: (job: DownloadJob) => void;
+  onRetryJob?: (job: DownloadJob) => void;
   onOpenCookiesSettings?: () => void;
   onConnectYoutubeAndRetry?: (job: DownloadJob) => void;
 }
@@ -268,6 +270,7 @@ export function DownloadQueuePanel({
   onCopyText,
   onGoToChatMessage,
   onReplaceJob,
+  onRetryJob,
   onOpenCookiesSettings,
   onConnectYoutubeAndRetry,
 }: DownloadQueuePanelProps) {
@@ -316,21 +319,32 @@ export function DownloadQueuePanel({
     const etaText = formatEta(job.eta);
     const progressMeta = formatProgressMeta(job, stageKey, isIndeterminate, pct, speedText, etaText);
     const rawError = getJobErrorMessage(job);
-    const isAuthError = isFailed && isYoutubeAuthError(rawError);
+    const classifiedError = classifyDownloadError(rawError);
+    const isAuthError = isFailed && (classifiedError.isAuthError || isYoutubeAuthError(rawError));
+    const isNetworkError = isFailed && classifiedError.isNetworkError;
     const shortError = isNeedsReview
       ? null
       : isAuthError
         ? YOUTUBE_AUTH_FRIENDLY_MESSAGE
-        : getHumanErrorMessage(job);
+        : isNetworkError
+          ? classifiedError.friendlyMessage
+          : getHumanErrorMessage(job);
     const rawErrorSanitized = rawError ? sanitizeDiagnosticLine(rawError) : null;
     const hasDistinctRawError = Boolean(
-      isAuthError && rawErrorSanitized && rawErrorSanitized !== shortError,
+      (isAuthError || isNetworkError) && rawErrorSanitized && rawErrorSanitized !== shortError,
     );
     const canExpandError = Boolean(
       shortError &&
         (hasDistinctRawError || shortError.length > 90 || shortError.includes("\n")),
     );
     const isErrorExpanded = Boolean(expandedErrors[job.job_id]);
+    const expandErrorLabel = isNetworkError
+      ? isErrorExpanded
+        ? "Ocultar detalhes"
+        : "Detalhes"
+      : isErrorExpanded
+        ? "Ocultar erro"
+        : "Ver erro completo";
 
     const cleanTitle = formatCleanTrackTitle(job);
 
@@ -402,7 +416,7 @@ export function DownloadQueuePanel({
                       }))
                     }
                   >
-                    {isErrorExpanded ? "Ocultar erro" : "Ver erro completo"}
+                    {expandErrorLabel}
                   </button>
                   {isErrorExpanded && (
                     <button
@@ -507,6 +521,18 @@ export function DownloadQueuePanel({
               aria-label={`Cancelar download de ${job.query}`}
             >
               {jobActionId === job.job_id ? "Aguarde…" : "Cancelar"}
+            </button>
+          </div>
+        )}
+        {isFailed && onRetryJob && (
+          <div className="download-job-actions">
+            <button
+              type="button"
+              className="primary-button min-h-[44px] px-3 text-[12px]"
+              onClick={() => onRetryJob(job)}
+              disabled={jobActionId === job.job_id || hasOpenPlan || busy}
+            >
+              Tentar novamente
             </button>
           </div>
         )}
