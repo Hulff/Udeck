@@ -332,7 +332,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
 
     // Change only Gênero -> Rock (untouched fields stay unchanged)
     fireEvent.change(within(drawer).getByLabelText("Gênero"), { target: { value: "Rock" } });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Salvar" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Salvar em 6 faixas" }));
 
     // Confirm Plan Card shows first 5 + "e mais 1"
     const planDialog = await screen.findByRole("dialog", { name: "Editar 6 faixas" });

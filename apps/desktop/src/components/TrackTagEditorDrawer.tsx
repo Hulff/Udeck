@@ -10,7 +10,7 @@ import {
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
-import { ArrowRight, Disc3, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowRight, Disc3, Plus, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { CoverImage } from "@/components/CoverImage";
 import { Button } from "@/components/ui/button";
 import { ClearableInput } from "@/components/ui/ClearableInput";
@@ -45,6 +45,9 @@ interface TrackTagEditorDrawerProps {
   ) => Promise<MusicBrainzMetadataSuggestion>;
   onRequestBulkConfirm: (plan: BulkEditPlan, tracks: Track[]) => void;
 }
+
+type BatchFieldKey = "artist" | "albumArtist" | "album" | "year" | "genre";
+type BatchFieldState = "keep" | "change" | "clear";
 
 function resolveSharedValue<T>(items: Track[], getter: (t: Track) => T): { mixed: boolean; value: T | undefined } {
   if (items.length === 0) return { mixed: false, value: undefined };
@@ -247,6 +250,23 @@ export function TrackTagEditorDrawer({
     [tracks],
   );
   const sharedGenre = useMemo(() => resolveSharedValue(tracks, (t) => t.genre ?? ""), [tracks]);
+  const sharedLabels = useMemo(() => {
+    if (tracks.length === 0) return { mixed: false, value: [] as string[] };
+    const first = normalizeLabelsList(tracks[0]?.labels);
+    const firstKey = first.join("\0");
+    const allSame = tracks.every((t) => normalizeLabelsList(t.labels).join("\0") === firstKey);
+    return allSame ? { mixed: false, value: first } : { mixed: true, value: [] as string[] };
+  }, [tracks]);
+
+  const hasAnyArtist = useMemo(() => tracks.some((t) => (t.artist ?? "").trim().length > 0), [tracks]);
+  const hasAnyAlbumArtist = useMemo(
+    () => tracks.some((t) => (t.albumArtist ?? t.album_artist ?? "").trim().length > 0),
+    [tracks],
+  );
+  const hasAnyAlbum = useMemo(() => tracks.some((t) => (t.album ?? "").trim().length > 0), [tracks]);
+  const hasAnyYear = useMemo(() => tracks.some((t) => t.year !== null && t.year !== undefined), [tracks]);
+  const hasAnyGenre = useMemo(() => tracks.some((t) => (t.genre ?? "").trim().length > 0), [tracks]);
+  const hasAnyLabels = useMemo(() => tracks.some((t) => (t.labels ?? []).length > 0), [tracks]);
 
   const initialTitle = sharedTitle.mixed ? "" : sharedTitle.value ?? "";
   const initialArtist = sharedArtist.mixed ? "" : sharedArtist.value ?? "";
@@ -276,7 +296,14 @@ export function TrackTagEditorDrawer({
   const [labels, setLabels] = useState<string[]>(initialLabels);
   const [addLabels, setAddLabels] = useState<string[]>([]);
   const [labelDraft, setLabelDraft] = useState<string>("");
-  const [dirtyFields, setDirtyFields] = useState<Set<string>>(() => new Set());
+  const [batchStates, setBatchStates] = useState<Record<BatchFieldKey, BatchFieldState>>({
+    artist: "keep",
+    albumArtist: "keep",
+    album: "keep",
+    year: "keep",
+    genre: "keep",
+  });
+  const [labelsBatchState, setLabelsBatchState] = useState<BatchFieldState>("keep");
   const [errors, setErrors] = useState<Partial<Record<keyof TrackTagsPatch, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -322,7 +349,14 @@ export function TrackTagEditorDrawer({
     setLabels(initialLabels);
     setAddLabels([]);
     setLabelDraft("");
-    setDirtyFields(new Set());
+    setBatchStates({
+      artist: "keep",
+      albumArtist: "keep",
+      album: "keep",
+      year: "keep",
+      genre: "keep",
+    });
+    setLabelsBatchState("keep");
     setErrors({});
     setSubmitError(null);
     setSaving(false);
@@ -406,8 +440,12 @@ export function TrackTagEditorDrawer({
       : labels.length !== initialLabels.length || labels.some((l, i) => l !== initialLabels[i]));
 
   const isDirty = useMemo(() => {
+    if (isBulk) {
+      const anyFieldDirty = Object.values(batchStates).some((state) => state !== "keep");
+      const anyLabelsDirty = labelsBatchState !== "keep" || pendingLabel.length > 0;
+      return anyFieldDirty || anyLabelsDirty;
+    }
     if (labelsDirty) return true;
-    if (isBulk) return dirtyFields.size > 0;
     return (
       title !== initialTitle ||
       artist !== initialArtist ||
@@ -421,7 +459,9 @@ export function TrackTagEditorDrawer({
   }, [
     labelsDirty,
     isBulk,
-    dirtyFields,
+    batchStates,
+    labelsBatchState,
+    pendingLabel,
     title,
     initialTitle,
     artist,
@@ -440,12 +480,47 @@ export function TrackTagEditorDrawer({
     initialGenre,
   ]);
 
-  const markDirty = (field: string) => {
+  const handleBatchFieldChange = (
+    field: BatchFieldKey,
+    nextVal: string,
+    initialVal: string,
+    isMixed: boolean,
+    hasAny: boolean,
+    setter: (val: string) => void,
+  ) => {
     setConfirmDiscardOpen(false);
-    setDirtyFields((prev) => {
-      if (prev.has(field)) return prev;
-      const next = new Set(prev);
-      next.add(field);
+    setter(nextVal);
+    if (!isBulk) {
+      return;
+    }
+    setBatchStates((prev) => {
+      const current = prev[field];
+      if (nextVal === "") {
+        const nextState: BatchFieldState =
+          current === "clear" ? "clear" : !isMixed && hasAny ? "clear" : "keep";
+        return { ...prev, [field]: nextState };
+      }
+      if (current !== "clear" && !isMixed && nextVal === initialVal) {
+        return { ...prev, [field]: "keep" };
+      }
+      return { ...prev, [field]: "change" };
+    });
+  };
+
+  const handleBatchClear = (field: BatchFieldKey, setter: (val: string) => void) => {
+    setConfirmDiscardOpen(false);
+    setter("");
+    setBatchStates((prev) => ({ ...prev, [field]: "clear" }));
+  };
+
+  const handleBatchRestore = (field: BatchFieldKey, initialVal: string, setter: (val: string) => void) => {
+    setConfirmDiscardOpen(false);
+    setter(initialVal);
+    setBatchStates((prev) => ({ ...prev, [field]: "keep" }));
+    setErrors((prev) => {
+      if (!(field in prev)) return prev;
+      const next = { ...prev };
+      delete next[field as keyof TrackTagsPatch];
       return next;
     });
   };
@@ -459,12 +534,77 @@ export function TrackTagEditorDrawer({
     onClose();
   };
 
+  const renderBatchActionButton = (
+    field: BatchFieldKey,
+    label: string,
+    initialVal: string,
+    hasAny: boolean,
+    setter: (val: string) => void,
+  ) => {
+    if (!isBulk) return null;
+    const state = batchStates[field];
+    if (state === "keep") {
+      if (!hasAny) return null;
+      return (
+        <Button
+          type="button"
+          variant="secondary"
+          className="h-10 w-10 shrink-0 p-0 text-text-muted hover:text-warning"
+          aria-label={`Limpar ${label}`}
+          title={`Limpar ${label}`}
+          onClick={() => handleBatchClear(field, setter)}
+        >
+          <X size={15} aria-hidden="true" />
+        </Button>
+      );
+    }
+    return (
+      <Button
+        type="button"
+        variant="secondary"
+        className="h-10 w-10 shrink-0 p-0 text-text-muted hover:text-text"
+        aria-label={`Restaurar ${label}`}
+        title={`Restaurar ${label}`}
+        onClick={() => handleBatchRestore(field, initialVal, setter)}
+      >
+        <RotateCcw size={15} aria-hidden="true" />
+      </Button>
+    );
+  };
+
+  const getBatchInputProps = (field: BatchFieldKey, isMixed: boolean, defaultPlaceholder: string) => {
+    if (!isBulk) {
+      return {
+        placeholder: defaultPlaceholder,
+        className: undefined,
+        "data-batch-state": undefined,
+      };
+    }
+    const state = batchStates[field];
+    return {
+      placeholder:
+        state === "clear"
+          ? "Será removido"
+          : state === "keep" && isMixed
+            ? "Vários valores"
+            : defaultPlaceholder,
+      className:
+        state === "change"
+          ? "border-accent bg-accent/10 text-accent font-medium"
+          : state === "clear"
+            ? "border-warning bg-warning/10 placeholder:text-warning"
+            : undefined,
+      "data-batch-state": state,
+    };
+  };
+
   const addLabelValue = (raw: string) => {
     const clean = normalizeTagText(raw);
     if (!clean) return;
     setConfirmDiscardOpen(false);
     if (isBulk) {
       setAddLabels((prev) => normalizeLabelsList([...prev, clean]));
+      setLabelsBatchState("change");
     } else {
       setLabels((prev) => normalizeLabelsList([...prev, clean]));
     }
@@ -497,16 +637,37 @@ export function TrackTagEditorDrawer({
       : addLabels;
 
     const patch: TrackTagsPatch = {};
-    if (!isBulk || dirtyFields.has("title")) patch.title = title;
-    if (!isBulk || dirtyFields.has("artist")) patch.artist = artist;
-    if (!isBulk || dirtyFields.has("albumArtist")) patch.albumArtist = albumArtist;
-    if (!isBulk || dirtyFields.has("album")) patch.album = album;
-    if (!isBulk || dirtyFields.has("year")) patch.year = parsedYear;
-    if (!isBulk || dirtyFields.has("trackNumber")) patch.trackNumber = parsedTrackNum;
-    if (!isBulk || dirtyFields.has("discNumber")) patch.discNumber = parsedDiscNum;
-    if (section !== "info") {
-      if (!isBulk || dirtyFields.has("genre")) patch.genre = genre;
-      if (!isBulk) patch.labels = effectiveLabels;
+    if (!isBulk) {
+      patch.title = title;
+      patch.artist = artist;
+      patch.albumArtist = albumArtist;
+      patch.album = album;
+      patch.year = parsedYear;
+      patch.trackNumber = parsedTrackNum;
+      patch.discNumber = parsedDiscNum;
+      if (section !== "info") {
+        patch.genre = genre;
+        patch.labels = effectiveLabels;
+      }
+    } else {
+      if (batchStates.artist === "clear") patch.artist = "";
+      else if (batchStates.artist === "change") patch.artist = artist;
+
+      if (batchStates.albumArtist === "clear") patch.albumArtist = "";
+      else if (batchStates.albumArtist === "change") patch.albumArtist = albumArtist;
+
+      if (batchStates.album === "clear") patch.album = "";
+      else if (batchStates.album === "change") patch.album = album;
+
+      if (batchStates.year === "clear") patch.year = null;
+      else if (batchStates.year === "change") patch.year = parsedYear;
+
+      if (section !== "info") {
+        if (batchStates.genre === "clear") patch.genre = "";
+        else if (batchStates.genre === "change") patch.genre = genre;
+
+        if (labelsBatchState === "clear") patch.labels = [];
+      }
     }
 
     const validation = validateTrackTagsPatch(patch);
@@ -518,11 +679,12 @@ export function TrackTagEditorDrawer({
     setErrors({});
 
     if (isBulk) {
+      const bulkAddLabels = labelsBatchState === "clear" ? [] : effectiveAddLabels;
       onRequestBulkConfirm(
         {
           trackIds: tracks.map((t) => t.id),
           patch,
-          ...(effectiveAddLabels.length > 0 ? { addLabels: effectiveAddLabels } : {}),
+          ...(bulkAddLabels.length > 0 ? { addLabels: bulkAddLabels } : {}),
         },
         tracks,
       );
@@ -1093,7 +1255,7 @@ export function TrackTagEditorDrawer({
                     aria-invalid={Boolean(errors.title)}
                     placeholder="Título da faixa"
                     onChange={(e) => {
-                      markDirty("title");
+                      setConfirmDiscardOpen(false);
                       setTitle(e.target.value);
                       setMbQueryTitle(e.target.value);
                       setMbQueryCustom(false);
@@ -1104,33 +1266,66 @@ export function TrackTagEditorDrawer({
               )}
 
               <div>
-                <Label htmlFor={`${baseId}-artist`}>Artista</Label>
-                <TagSuggestionInput
-                  id={`${baseId}-artist`}
-                  value={artist}
-                  suggestions={artistSuggestions}
-                  placeholder={isBulk && sharedArtist.mixed ? "Vários valores" : "Nome do artista"}
-                  onChange={(val) => {
-                    markDirty("artist");
-                    setArtist(val);
-                    setMbQueryArtist(val);
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={`${baseId}-artist`}>Artista</Label>
+                  {isBulk && batchStates.artist === "clear" && (
+                    <span className="text-[11px] font-medium text-warning">Será removido</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <TagSuggestionInput
+                    id={`${baseId}-artist`}
+                    value={artist}
+                    suggestions={artistSuggestions}
+                    {...getBatchInputProps("artist", sharedArtist.mixed, "Nome do artista")}
+                    onChange={(val) => {
+                      handleBatchFieldChange("artist", val, initialArtist, sharedArtist.mixed, hasAnyArtist, (next) => {
+                        setArtist(next);
+                        setMbQueryArtist(next);
+                        setMbQueryCustom(false);
+                      });
+                    }}
+                  />
+                  {renderBatchActionButton("artist", "Artista", initialArtist, hasAnyArtist, (next) => {
+                    setArtist(next);
+                    setMbQueryArtist(next);
                     setMbQueryCustom(false);
-                  }}
-                />
+                  })}
+                </div>
               </div>
 
               <div>
-                <Label htmlFor={`${baseId}-album-artist`}>Artista do álbum</Label>
-                <TagSuggestionInput
-                  id={`${baseId}-album-artist`}
-                  value={albumArtist}
-                  suggestions={albumArtistSuggestions}
-                  placeholder={isBulk && sharedAlbumArtist.mixed ? "Vários valores" : "Artista principal do álbum"}
-                  onChange={(val) => {
-                    markDirty("albumArtist");
-                    setAlbumArtist(val);
-                  }}
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={`${baseId}-album-artist`}>Artista do álbum</Label>
+                  {isBulk && batchStates.albumArtist === "clear" && (
+                    <span className="text-[11px] font-medium text-warning">Será removido</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <TagSuggestionInput
+                    id={`${baseId}-album-artist`}
+                    value={albumArtist}
+                    suggestions={albumArtistSuggestions}
+                    {...getBatchInputProps("albumArtist", sharedAlbumArtist.mixed, "Artista principal do álbum")}
+                    onChange={(val) => {
+                      handleBatchFieldChange(
+                        "albumArtist",
+                        val,
+                        initialAlbumArtist,
+                        sharedAlbumArtist.mixed,
+                        hasAnyAlbumArtist,
+                        setAlbumArtist,
+                      );
+                    }}
+                  />
+                  {renderBatchActionButton(
+                    "albumArtist",
+                    "Artista do álbum",
+                    initialAlbumArtist,
+                    hasAnyAlbumArtist,
+                    setAlbumArtist,
+                  )}
+                </div>
               </div>
             </section>
 
@@ -1141,37 +1336,57 @@ export function TrackTagEditorDrawer({
               </div>
 
               <div>
-                <Label htmlFor={`${baseId}-album`}>Álbum</Label>
-                <TagSuggestionInput
-                  id={`${baseId}-album`}
-                  value={album}
-                  suggestions={albumSuggestions}
-                  placeholder={isBulk && sharedAlbum.mixed ? "Vários valores" : "Nome do álbum"}
-                  onChange={(val) => {
-                    markDirty("album");
-                    setAlbum(val);
-                    setMbQueryAlbum(val);
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={`${baseId}-album`}>Álbum</Label>
+                  {isBulk && batchStates.album === "clear" && (
+                    <span className="text-[11px] font-medium text-warning">Será removido</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <TagSuggestionInput
+                    id={`${baseId}-album`}
+                    value={album}
+                    suggestions={albumSuggestions}
+                    {...getBatchInputProps("album", sharedAlbum.mixed, "Nome do álbum")}
+                    onChange={(val) => {
+                      handleBatchFieldChange("album", val, initialAlbum, sharedAlbum.mixed, hasAnyAlbum, (next) => {
+                        setAlbum(next);
+                        setMbQueryAlbum(next);
+                        setMbQueryCustom(false);
+                      });
+                    }}
+                  />
+                  {renderBatchActionButton("album", "Álbum", initialAlbum, hasAnyAlbum, (next) => {
+                    setAlbum(next);
+                    setMbQueryAlbum(next);
                     setMbQueryCustom(false);
-                  }}
-                />
+                  })}
+                </div>
               </div>
 
               <div className={isBulk ? "grid grid-cols-1 gap-3" : "grid grid-cols-3 gap-2.5"}>
                 <div>
-                  <Label htmlFor={`${baseId}-year`}>Ano</Label>
-                  <TagSuggestionInput
-                    id={`${baseId}-year`}
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    value={yearText}
-                    suggestions={yearSuggestions}
-                    aria-invalid={Boolean(errors.year)}
-                    placeholder={isBulk && sharedYear.mixed ? "Vários valores" : "2024"}
-                    onChange={(val) => {
-                      markDirty("year");
-                      setYearText(val);
-                    }}
-                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`${baseId}-year`}>Ano</Label>
+                    {isBulk && batchStates.year === "clear" && (
+                      <span className="text-[11px] font-medium text-warning">Será removido</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <TagSuggestionInput
+                      id={`${baseId}-year`}
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={yearText}
+                      suggestions={yearSuggestions}
+                      aria-invalid={Boolean(errors.year)}
+                      {...getBatchInputProps("year", sharedYear.mixed, "2024")}
+                      onChange={(val) => {
+                        handleBatchFieldChange("year", val, initialYearText, sharedYear.mixed, hasAnyYear, setYearText);
+                      }}
+                    />
+                    {renderBatchActionButton("year", "Ano", initialYearText, hasAnyYear, setYearText)}
+                  </div>
                   {errors.year && <small className="field-error mt-1 block">{errors.year}</small>}
                 </div>
 
@@ -1188,7 +1403,7 @@ export function TrackTagEditorDrawer({
                         aria-invalid={Boolean(errors.trackNumber)}
                         placeholder="1"
                         onChange={(e) => {
-                          markDirty("trackNumber");
+                          setConfirmDiscardOpen(false);
                           setTrackNumText(e.target.value);
                         }}
                       />
@@ -1205,7 +1420,7 @@ export function TrackTagEditorDrawer({
                         aria-invalid={Boolean(errors.discNumber)}
                         placeholder="1"
                         onChange={(e) => {
-                          markDirty("discNumber");
+                          setConfirmDiscardOpen(false);
                           setDiscNumText(e.target.value);
                         }}
                       />
@@ -1225,17 +1440,24 @@ export function TrackTagEditorDrawer({
               </div>
 
               <div>
-                <Label htmlFor={`${baseId}-genre`}>Gênero</Label>
-                <TagSuggestionInput
-                  id={`${baseId}-genre`}
-                  value={genre}
-                  suggestions={genreSuggestions}
-                  placeholder={isBulk && sharedGenre.mixed ? "Vários valores" : "Ex.: Rock, Jazz"}
-                  onChange={(val) => {
-                    markDirty("genre");
-                    setGenre(val);
-                  }}
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={`${baseId}-genre`}>Gênero</Label>
+                  {isBulk && batchStates.genre === "clear" && (
+                    <span className="text-[11px] font-medium text-warning">Será removido</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <TagSuggestionInput
+                    id={`${baseId}-genre`}
+                    value={genre}
+                    suggestions={genreSuggestions}
+                    {...getBatchInputProps("genre", sharedGenre.mixed, "Ex.: Rock, Jazz")}
+                    onChange={(val) => {
+                      handleBatchFieldChange("genre", val, initialGenre, sharedGenre.mixed, hasAnyGenre, setGenre);
+                    }}
+                  />
+                  {renderBatchActionButton("genre", "Gênero", initialGenre, hasAnyGenre, setGenre)}
+                </div>
               </div>
             </section>
 
@@ -1248,14 +1470,37 @@ export function TrackTagEditorDrawer({
               </div>
 
               <div>
-                <Label htmlFor={`${baseId}-label`}>Etiquetas</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={`${baseId}-label`}>Etiquetas</Label>
+                  {isBulk && labelsBatchState === "clear" && (
+                    <span className="text-[11px] font-medium text-warning">Será removido</span>
+                  )}
+                  {isBulk && labelsBatchState === "keep" && sharedLabels.mixed && (
+                    <span className="text-[11px] text-text-muted">Vários valores</span>
+                  )}
+                  {isBulk && labelsBatchState === "keep" && !sharedLabels.mixed && sharedLabels.value.length > 0 && (
+                    <span className="text-[11px] text-text">{sharedLabels.value.join(", ")}</span>
+                  )}
+                </div>
                 <div className="flex gap-2">
                   <div className="min-w-0 flex-1">
                     <TagSuggestionInput
                       id={`${baseId}-label`}
                       value={labelDraft}
                       suggestions={labelSuggestions}
-                      placeholder="Nova etiqueta..."
+                      placeholder={
+                        isBulk && labelsBatchState === "clear"
+                          ? "Será removido"
+                          : "Nova etiqueta..."
+                      }
+                      className={
+                        isBulk && labelsBatchState === "clear"
+                          ? "border-warning bg-warning/10 placeholder:text-warning"
+                          : isBulk && labelsBatchState === "change"
+                            ? "border-accent bg-accent/10 text-accent font-medium"
+                            : undefined
+                      }
+                      data-batch-state={isBulk ? labelsBatchState : undefined}
                       aria-label="Nova etiqueta"
                       onChange={(val) => {
                         if (val.includes(",")) {
@@ -1264,6 +1509,9 @@ export function TrackTagEditorDrawer({
                           setLabelDraft(parts[parts.length - 1] ?? "");
                         } else {
                           setLabelDraft(val);
+                          if (isBulk && val.trim().length > 0) {
+                            setLabelsBatchState("change");
+                          }
                         }
                       }}
                       onSelectSuggestion={(val) => addLabelValue(val)}
@@ -1284,6 +1532,40 @@ export function TrackTagEditorDrawer({
                   >
                     <Plus size={16} />
                   </Button>
+                  {isBulk && labelsBatchState === "keep" && hasAnyLabels && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="h-11 min-h-[44px] w-11 shrink-0 p-0 text-text-muted hover:text-warning"
+                      aria-label="Limpar Etiquetas"
+                      title="Limpar Etiquetas"
+                      onClick={() => {
+                        setConfirmDiscardOpen(false);
+                        setAddLabels([]);
+                        setLabelDraft("");
+                        setLabelsBatchState("clear");
+                      }}
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </Button>
+                  )}
+                  {isBulk && labelsBatchState !== "keep" && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="h-11 min-h-[44px] w-11 shrink-0 p-0 text-text-muted hover:text-text"
+                      aria-label="Restaurar Etiquetas"
+                      title="Restaurar Etiquetas"
+                      onClick={() => {
+                        setConfirmDiscardOpen(false);
+                        setAddLabels([]);
+                        setLabelDraft("");
+                        setLabelsBatchState("keep");
+                      }}
+                    >
+                      <RotateCcw size={15} aria-hidden="true" />
+                    </Button>
+                  )}
                 </div>
                 {(isBulk ? addLabels : labels).length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1291,12 +1573,25 @@ export function TrackTagEditorDrawer({
                       <button
                         key={lbl}
                         type="button"
-                        className="active-filter-chip"
+                        className={
+                          isBulk && labelsBatchState === "change"
+                            ? "active-filter-chip border-accent bg-accent/10 text-accent"
+                            : "active-filter-chip"
+                        }
                         aria-label={`Remover etiqueta ${lbl}`}
                         onClick={() => {
                           setConfirmDiscardOpen(false);
-                          if (isBulk) setAddLabels((prev) => prev.filter((x) => x !== lbl));
-                          else setLabels((prev) => prev.filter((x) => x !== lbl));
+                          if (isBulk) {
+                            setAddLabels((prev) => {
+                              const next = prev.filter((x) => x !== lbl);
+                              if (next.length === 0 && labelDraft.trim().length === 0) {
+                                setLabelsBatchState("keep");
+                              }
+                              return next;
+                            });
+                          } else {
+                            setLabels((prev) => prev.filter((x) => x !== lbl));
+                          }
                         }}
                       >
                         <span>{lbl}</span>
@@ -1332,7 +1627,7 @@ export function TrackTagEditorDrawer({
                 Cancelar
               </Button>
               <Button type="submit" variant="primary" disabled={!isDirty || saving}>
-                {saving ? "Salvando..." : "Salvar"}
+                {saving ? "Salvando..." : isBulk ? `Salvar em ${tracks.length} faixas` : "Salvar"}
               </Button>
             </DrawerFooter>
           )}

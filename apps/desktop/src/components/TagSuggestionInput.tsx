@@ -17,6 +17,7 @@ export interface TagSuggestionInputProps {
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
   disabled?: boolean;
   inputRef?: Ref<HTMLInputElement>;
+  "data-batch-state"?: string;
 }
 
 function normalizeForMatch(text: string): string {
@@ -42,6 +43,7 @@ export function TagSuggestionInput({
   onKeyDown,
   disabled,
   inputRef,
+  "data-batch-state": dataBatchState,
 }: TagSuggestionInputProps) {
   const [open, setOpen] = useState(false);
   const [hasTypedSinceFocus, setHasTypedSinceFocus] = useState(false);
@@ -165,6 +167,7 @@ export function TagSuggestionInput({
         disabled={disabled}
         placeholder={placeholder}
         className={className}
+        data-batch-state={dataBatchState}
         value={value}
         onFocus={() => {
           didSelectViaMouseDownRef.current = false;

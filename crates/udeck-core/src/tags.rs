@@ -188,10 +188,18 @@ pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioM
         tag.set_title(title.clone());
     }
     if let Some(artist) = &patch.artist {
-        tag.set_artist(artist.clone());
+        if artist.trim().is_empty() {
+            tag.remove_artist();
+        } else {
+            tag.set_artist(artist.clone());
+        }
     }
     if let Some(album) = &patch.album {
-        tag.set_album(album.clone());
+        if album.trim().is_empty() {
+            tag.remove_album();
+        } else {
+            tag.set_album(album.clone());
+        }
     }
     if let Some(album_artist) = &patch.album_artist {
         if album_artist.trim().is_empty() {
