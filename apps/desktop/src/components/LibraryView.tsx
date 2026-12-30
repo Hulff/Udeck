@@ -338,9 +338,13 @@ export function LibraryViewImpl({
     savePersistedLibraryFilters(filters);
   }, [filters]);
 
-  // Debounce text search ~200ms into filters.q.
+  // Debounce text search ~200ms into filters.q (clear immediately when emptied).
   useEffect(() => {
     if (searchDraft === filters.q) return;
+    if (searchDraft === "") {
+      setFilters((prev) => (prev.q === "" ? prev : { ...prev, q: "" }));
+      return;
+    }
     const timer = window.setTimeout(() => {
       setFilters((prev) => (prev.q === searchDraft ? prev : { ...prev, q: searchDraft }));
     }, 200);
@@ -1342,6 +1346,20 @@ export function LibraryViewImpl({
         <MobileLibraryControls
           searchDraft={searchDraft}
           onSearchChange={setSearchDraft}
+          artistOptions={result.facets.artists}
+          selectedArtists={filters.artists}
+          onAddArtistChip={(artist) =>
+            setFilters((prev) => ({
+              ...prev,
+              artists: prev.artists.includes(artist) ? prev.artists : [...prev.artists, artist],
+            }))
+          }
+          onRemoveArtistChip={(artist) =>
+            setFilters((prev) => ({
+              ...prev,
+              artists: prev.artists.filter((a) => a !== artist),
+            }))
+          }
           activeGroupCount={activeGroupCount}
           onOpenFilters={() => setPopoverOpen(true)}
           sortLabel={
@@ -1372,7 +1390,7 @@ export function LibraryViewImpl({
               }));
             }
           }}
-          summaryText={`${anyFilterActive ? `${result.filtered_count} de ${result.total_count}` : result.filtered_count} ${result.filtered_count === 1 ? "faixa" : "faixas"}`}
+          summaryText={`${anyFilterActive ? `${result.filtered_count} de ${result.total_count}` : result.filtered_count} ${(anyFilterActive ? result.total_count : result.filtered_count) === 1 ? "faixa" : "faixas"}`}
           loading={loading}
           canPlayFiltered={Boolean(onPlayTracks && canPlayFiltered)}
           onPlayAll={() => void handlePlayAllFiltered()}

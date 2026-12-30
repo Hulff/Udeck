@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { memo, useMemo } from "react";
+import { normalizeLibraryText } from "@udeck/contracts";
 import {
   Album,
   ArrowUpDown,
@@ -23,6 +24,10 @@ export type MobileLibraryViewMode = "list" | "albums" | "artists" | "grid";
 export interface MobileLibraryControlsProps {
   searchDraft: string;
   onSearchChange: (value: string) => void;
+  artistOptions?: Array<{ value: string; count: number }>;
+  selectedArtists?: string[];
+  onAddArtistChip?: (artist: string) => void;
+  onRemoveArtistChip?: (artist: string) => void;
   activeGroupCount: number;
   onOpenFilters: () => void;
   sortLabel: string;
@@ -52,6 +57,10 @@ export interface MobileLibraryControlsProps {
 export const MobileLibraryControls = memo(function MobileLibraryControls({
   searchDraft,
   onSearchChange,
+  artistOptions = [],
+  selectedArtists = [],
+  onAddArtistChip,
+  onRemoveArtistChip,
   activeGroupCount,
   onOpenFilters,
   sortLabel,
@@ -77,6 +86,41 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
   onTrashSelected,
   onClearSelected,
 }: MobileLibraryControlsProps) {
+  const artistSuggestions = useMemo(() => {
+    const norm = normalizeLibraryText(searchDraft.trim());
+    if (!norm || artistOptions.length === 0) return [];
+    const selectedSet = new Set(selectedArtists);
+    return artistOptions
+      .filter((opt) => !selectedSet.has(opt.value) && normalizeLibraryText(opt.value).includes(norm))
+      .slice(0, 6);
+  }, [artistOptions, selectedArtists, searchDraft]);
+
+  const handleSearchInputChange = (rawValue: string) => {
+    if (rawValue.includes(",") && onAddArtistChip && artistOptions.length > 0) {
+      const parts = rawValue.split(",");
+      const remaining = parts[parts.length - 1] ?? "";
+      const tokens = parts.slice(0, -1).map((t) => t.trim()).filter(Boolean);
+      let matchedAny = false;
+      for (const token of tokens) {
+        const normToken = normalizeLibraryText(token);
+        if (!normToken) continue;
+        const match =
+          artistOptions.find((opt) => normalizeLibraryText(opt.value) === normToken) ??
+          artistOptions.find((opt) => normalizeLibraryText(opt.value).startsWith(normToken)) ??
+          artistOptions.find((opt) => normalizeLibraryText(opt.value).includes(normToken));
+        if (match) {
+          onAddArtistChip(match.value);
+          matchedAny = true;
+        }
+      }
+      if (matchedAny) {
+        onSearchChange(remaining.trimStart());
+        return;
+      }
+    }
+    onSearchChange(rawValue);
+  };
+
   return (
     <div
       className="mobile-library-top flex shrink-0 flex-col gap-2.5 px-4 pt-2.5 pb-1.5"
@@ -94,7 +138,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
               type="search"
               enterKeyHint="search"
               value={searchDraft}
-              onChange={(e) => onSearchChange(e.target.value)}
+              onChange={(e) => handleSearchInputChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.currentTarget.blur();
@@ -105,6 +149,51 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
               className="h-[44px] w-full rounded-[10px] border border-border bg-surface pl-9 pr-3 text-[14px] text-text placeholder:text-text-muted outline-none focus:border-accent"
             />
           </div>
+          {artistSuggestions.length > 0 && onAddArtistChip && (
+            <div
+              role="listbox"
+              aria-label="Sugestões de artistas"
+              className="mt-1.5 flex flex-col overflow-hidden rounded-[10px] border border-border bg-surface shadow-sm"
+            >
+              {artistSuggestions.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  onClick={() => {
+                    onAddArtistChip(opt.value);
+                    onSearchChange("");
+                  }}
+                  className="flex min-h-[40px] items-center justify-between border-b border-border/60 px-3 text-left text-[13px] text-text last:border-b-0 hover:bg-surface-raised"
+                >
+                  <span className="truncate font-medium">{opt.value}</span>
+                  <span className="ml-2 shrink-0 text-[11.5px] text-text-muted tabular-nums">
+                    {opt.count} {opt.count === 1 ? "faixa" : "faixas"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {selectedArtists.length > 0 && (
+            <div
+              className="mt-1.5 flex flex-wrap items-center gap-1.5"
+              aria-label="Artistas filtrados"
+            >
+              {selectedArtists.map((artist) => (
+                <button
+                  key={artist}
+                  type="button"
+                  aria-label={`Remover filtro artista ${artist}`}
+                  onClick={() => onRemoveArtistChip?.(artist)}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-accent bg-surface-raised px-2.5 text-[11.5px] font-medium text-text"
+                >
+                  <span>Artista: {artist}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

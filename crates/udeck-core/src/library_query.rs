@@ -67,6 +67,7 @@ pub struct LibraryFacets {
 pub struct LibraryQueryResult {
     pub items: Vec<TrackRecord>,
     pub total: usize,
+    pub total_count: usize,
     pub next_cursor: Option<String>,
     pub facets: LibraryFacets,
 }
@@ -300,7 +301,7 @@ fn query_library_tracks_inner(
         }
         if skip != Some("artists")
             && !artist_set.is_empty()
-            && !artist_set.contains(track.artist.as_str())
+            && !artist_set.contains(track.artist.trim())
         {
             return false;
         }
@@ -394,6 +395,7 @@ fn query_library_tracks_inner(
         ordered.then_with(|| a.id.cmp(&b.id))
     });
 
+    let total_count = all_tracks.iter().filter(|t| t.status != "missing").count();
     let total = filtered.len();
     let items = if full_ids_only {
         filtered
@@ -414,6 +416,7 @@ fn query_library_tracks_inner(
         return Ok(LibraryQueryResult {
             items,
             total,
+            total_count,
             next_cursor: None,
             facets: LibraryFacets {
                 artists: Vec::new(),
@@ -502,6 +505,7 @@ fn query_library_tracks_inner(
     Ok(LibraryQueryResult {
         items,
         total,
+        total_count,
         next_cursor,
         facets: LibraryFacets {
             artists: to_facet_vec(artist_counts),
@@ -637,5 +641,46 @@ mod tests {
         .expect("ogg filter should succeed");
         assert_eq!(ogg_res.total, 1);
         assert_eq!(ogg_res.items[0].id, "2");
+    }
+
+    #[test]
+    fn multi_artist_or_filter_combines_with_query_and_returns_total_library_count() {
+        let mut missing_track = sample_track("5", "Ghost", "Matuê", "m4a", 500);
+        missing_track.status = "missing".into();
+
+        let tracks = vec![
+            sample_track("1", "Love Song", "oShaman", "m4a", 100),
+            sample_track("2", "Night Ride", "oShaman", "opus", 200),
+            sample_track("3", "Love Flow", "WIU", "mp3", 300),
+            sample_track("4", "Vampiro", "Matuê", "m4a", 400),
+            missing_track,
+        ];
+
+        // Multi-artist OR without q: returns all tracks from oShaman and WIU (3 of 4 present)
+        let or_res = query_library_tracks(
+            &tracks,
+            &LibraryQueryParams {
+                artists: Some(vec!["oShaman".into(), "WIU".into()]),
+                ..Default::default()
+            },
+            &HashSet::new(),
+        )
+        .expect("multi-artist OR query succeeds");
+        assert_eq!(or_res.total, 3);
+        assert_eq!(or_res.total_count, 4);
+
+        // Multi-artist OR combined with q="love": returns only matching tracks (2 of 4 present)
+        let combined_res = query_library_tracks(
+            &tracks,
+            &LibraryQueryParams {
+                artists: Some(vec!["oShaman".into(), "WIU".into()]),
+                q: Some("love".into()),
+                ..Default::default()
+            },
+            &HashSet::new(),
+        )
+        .expect("combined artist + q query succeeds");
+        assert_eq!(combined_res.total, 2);
+        assert_eq!(combined_res.total_count, 4);
     }
 }
