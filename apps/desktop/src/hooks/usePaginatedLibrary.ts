@@ -43,6 +43,7 @@ export interface UsePaginatedLibraryResult {
   hasMore: boolean;
   loadMore: () => Promise<void>;
   reload: () => Promise<void>;
+  patchTracks: (updatedTracks: Track[]) => void;
 }
 
 function mergeUniqueTracks(existing: Track[], incoming: Track[]): Track[] {
@@ -208,6 +209,25 @@ export function usePaginatedLibrary({
     await fetchPage(filtersRef.current, null, false);
   }, [fetchPage]);
 
+  const patchTracks = useCallback((updatedTracks: Track[]) => {
+    if (updatedTracks.length === 0) return;
+    const byId = new Map(updatedTracks.map((t) => [t.id, t]));
+    setResult((prev) => {
+      let changed = false;
+      const nextItems = prev.items.map((item) => {
+        const updated = byId.get(item.id);
+        if (!updated || updated === item) return item;
+        changed = true;
+        return updated;
+      });
+      if (!changed) return prev;
+      return {
+        ...prev,
+        items: nextItems,
+      };
+    });
+  }, []);
+
   return {
     result,
     loading,
@@ -216,5 +236,6 @@ export function usePaginatedLibrary({
     hasMore: Boolean(result.next_cursor),
     loadMore,
     reload,
+    patchTracks,
   };
 }
