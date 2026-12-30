@@ -3908,6 +3908,98 @@ pub async fn apply_album_cover(
     })
 }
 
+/// Trim solid white/black letterbox bars and center-crop an existing track cover to 1:1 square.
+#[tauri::command]
+pub async fn trim_track_cover(
+    state: State<'_, CoreState>,
+    track_id: String,
+) -> Result<ApplyAlbumCoverResult, String> {
+    let tr = state
+        .db
+        .get_track(&track_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Track not found: {track_id}"))?;
+
+    let covers_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("covers");
+    let album_hash = udeck_core::covers::album_cover_hash(&tr.artist, &tr.album, &tr.id);
+
+    let embedded_bytes = if !tr.path.starts_with("content://") {
+        udeck_core::covers::read_embedded_cover(std::path::Path::new(&tr.path))
+            .ok()
+            .flatten()
+            .map(|(bytes, _)| bytes)
+    } else {
+        None
+    };
+
+    let raw_bytes = if let Some(bytes) = embedded_bytes {
+        bytes
+    } else {
+        let candidates = [
+            covers_dir.join(format!("track_{}_1000.jpg", tr.id)),
+            covers_dir.join(format!("{album_hash}_1000.jpg")),
+            covers_dir.join(format!("track_{}_256.jpg", tr.id)),
+            covers_dir.join(format!("{album_hash}_256.jpg")),
+        ];
+        candidates
+            .iter()
+            .find_map(|p| std::fs::read(p).ok())
+            .ok_or_else(|| "Track has no cover to trim".to_string())?
+    };
+
+    let tiers = udeck_core::covers::resize_cover_tiers(&raw_bytes).map_err(|e| e.to_string())?;
+    let track_ids = vec![tr.id.clone()];
+    udeck_core::covers::write_cover_cache_tiers(&covers_dir, &album_hash, &track_ids, &tiers, true)
+        .map_err(|e| e.to_string())?;
+
+    let staging_dir = state
+        .config
+        .db_path()
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("tmp");
+
+    if tr.path.starts_with("content://") {
+        let codec_lower = tr.codec.trim().to_ascii_lowercase();
+        let ext = match codec_lower.as_str() {
+            "" | "aac" | "mp4" => "m4a",
+            "mpeg" => "mp3",
+            other => other,
+        };
+        let full_jpeg = &tiers.full_jpeg;
+        modify_saf_file_via_staging(
+            state.storage.as_ref(),
+            &tr.path,
+            &staging_dir,
+            "udeck_cover",
+            ext,
+            |temp_path| {
+                udeck_core::covers::embed_cover_jpeg(temp_path, full_jpeg).map_err(|e| e.to_string())
+            },
+        )
+        .await?;
+    } else {
+        udeck_core::covers::embed_cover_jpeg(std::path::Path::new(&tr.path), &tiers.full_jpeg)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let patch = udeck_core::db::TrackMetadataPatch {
+        has_cover: Some(true),
+        ..Default::default()
+    };
+    let _ = state.db.update_track_metadata(&tr.id, &patch);
+
+    Ok(ApplyAlbumCoverResult {
+        album_hash,
+        updated_tracks: 1,
+    })
+}
+
 #[tauri::command]
 pub async fn cancel_batch_fetch_covers(state: State<'_, CoreState>) -> Result<(), String> {
     state

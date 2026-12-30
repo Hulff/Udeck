@@ -59,6 +59,108 @@ pub fn album_cover_hash(artist: &str, album: &str, track_id: &str) -> String {
     digest.chars().take(24).collect()
 }
 
+fn row_is_solid_bar(rgb: &image::RgbImage, y: u32, white: bool) -> bool {
+    let w = rgb.width();
+    let step = (w / 32).max(1);
+    let mut total = 0u32;
+    let mut matched = 0u32;
+    let mut x = 0;
+    while x < w {
+        let [r, g, b] = rgb.get_pixel(x, y).0;
+        let ok = if white {
+            r >= 240 && g >= 240 && b >= 240
+        } else {
+            r <= 18 && g <= 18 && b <= 18
+        };
+        if ok {
+            matched += 1;
+        }
+        total += 1;
+        x += step;
+    }
+    total > 0 && matched * 100 >= total * 95
+}
+
+fn col_is_solid_bar(rgb: &image::RgbImage, x: u32, y_start: u32, y_end: u32, white: bool) -> bool {
+    let span = y_end.saturating_sub(y_start);
+    if span == 0 {
+        return false;
+    }
+    let step = (span / 32).max(1);
+    let mut total = 0u32;
+    let mut matched = 0u32;
+    let mut y = y_start;
+    while y < y_end {
+        let [r, g, b] = rgb.get_pixel(x, y).0;
+        let ok = if white {
+            r >= 240 && g >= 240 && b >= 240
+        } else {
+            r <= 18 && g <= 18 && b <= 18
+        };
+        if ok {
+            matched += 1;
+        }
+        total += 1;
+        y += step;
+    }
+    total > 0 && matched * 100 >= total * 95
+}
+
+fn trim_letterbox_bars(img: &DynamicImage) -> DynamicImage {
+    let rgb = img.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    if w < 32 || h < 32 {
+        return img.clone();
+    }
+
+    let max_y_trim = (h * 35) / 100;
+    let mut top = 0u32;
+    while top < max_y_trim && (row_is_solid_bar(&rgb, top, true) || row_is_solid_bar(&rgb, top, false)) {
+        top += 1;
+    }
+    let mut bottom = 0u32;
+    while bottom < max_y_trim
+        && h - 1 - bottom > top
+        && (row_is_solid_bar(&rgb, h - 1 - bottom, true) || row_is_solid_bar(&rgb, h - 1 - bottom, false))
+    {
+        bottom += 1;
+    }
+
+    let (y_start, y_end) = if h.saturating_sub(top + bottom) >= (h / 4).max(16) {
+        (top, h - bottom)
+    } else {
+        (0, h)
+    };
+
+    let max_x_trim = (w * 35) / 100;
+    let mut left = 0u32;
+    while left < max_x_trim
+        && (col_is_solid_bar(&rgb, left, y_start, y_end, true)
+            || col_is_solid_bar(&rgb, left, y_start, y_end, false))
+    {
+        left += 1;
+    }
+    let mut right = 0u32;
+    while right < max_x_trim
+        && w - 1 - right > left
+        && (col_is_solid_bar(&rgb, w - 1 - right, y_start, y_end, true)
+            || col_is_solid_bar(&rgb, w - 1 - right, y_start, y_end, false))
+    {
+        right += 1;
+    }
+
+    let (x_start, x_end) = if w.saturating_sub(left + right) >= (w / 4).max(16) {
+        (left, w - right)
+    } else {
+        (0, w)
+    };
+
+    if x_start == 0 && y_start == 0 && x_end == w && y_end == h {
+        return img.clone();
+    }
+    img.crop_imm(x_start, y_start, x_end - x_start, y_end - y_start)
+}
+
 fn center_square_crop(img: &DynamicImage) -> DynamicImage {
     let (w, h) = img.dimensions();
     if w == h {
@@ -98,7 +200,8 @@ pub fn resize_cover_tiers(raw_bytes: &[u8]) -> CoreResult<CoverTiers> {
     }
     let decoded = image::load_from_memory(raw_bytes)
         .map_err(|e| CoreError::Validation(format!("Unsupported or corrupt cover image: {e}")))?;
-    let square = center_square_crop(&decoded);
+    let trimmed = trim_letterbox_bars(&decoded);
+    let square = center_square_crop(&trimmed);
     let thumb_jpeg = encode_resized_jpeg(&square, THUMB_MAX_DIM, FilterType::Lanczos3)?;
     let full_jpeg = encode_resized_jpeg(&square, FULL_MAX_DIM, FilterType::Lanczos3)?;
     Ok(CoverTiers {
@@ -552,9 +655,9 @@ mod tests {
 
     #[test]
     fn resize_cover_tiers_trims_white_letterbox_bars_from_square_cover() {
-        let mut buf = image::RgbImage::new(400, 400);
+        let mut buf = image::RgbImage::new(600, 600);
         for (_x, y, px) in buf.enumerate_pixels_mut() {
-            if (80..320).contains(&y) {
+            if (120..480).contains(&y) {
                 *px = image::Rgb([0, 180, 0]);
             } else {
                 *px = image::Rgb([255, 255, 255]);
@@ -570,11 +673,11 @@ mod tests {
         let full_img = image::load_from_memory(&tiers.full_jpeg).expect("decode full");
 
         assert_eq!(thumb_img.dimensions(), (256, 256));
-        assert_eq!(full_img.dimensions(), (240, 240));
+        assert_eq!(full_img.dimensions(), (360, 360));
 
         let full_rgb = full_img.to_rgb8();
-        let top_px = full_rgb.get_pixel(120, 5).0;
-        let bottom_px = full_rgb.get_pixel(120, 234).0;
+        let top_px = full_rgb.get_pixel(180, 5).0;
+        let bottom_px = full_rgb.get_pixel(180, 354).0;
         assert!(
             top_px[1] > top_px[0] + 50 && top_px[1] > top_px[2] + 50,
             "expected green at top edge after trimming white bar, got {top_px:?}"
