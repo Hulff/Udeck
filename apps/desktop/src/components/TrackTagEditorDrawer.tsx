@@ -28,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TagSuggestionInput } from "@/components/TagSuggestionInput";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { scrollFocusedFieldIntoView, useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import { bumpCoverVersion } from "@/lib/media";
 
 interface TrackTagEditorDrawerProps {
@@ -221,6 +222,7 @@ export function TrackTagEditorDrawer({
 }: TrackTagEditorDrawerProps) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const direction = isDesktop ? "right" : "bottom";
+  const { keyboardOpen, viewportHeight, keyboardInset } = useKeyboardViewport(!isDesktop);
   const isBulk = tracks.length > 1;
   const single = tracks[0];
 
@@ -551,6 +553,14 @@ export function TrackTagEditorDrawer({
     }
   };
 
+  useEffect(() => {
+    if (!keyboardOpen || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (formRef.current?.contains(active)) {
+      scrollFocusedFieldIntoView(active);
+    }
+  }, [keyboardOpen, viewportHeight]);
+
   const descriptionText = isBulk
     ? `${tracks.length} faixas selecionadas`
     : formatSafeDisplayPath(single?.path ?? "");
@@ -565,6 +575,13 @@ export function TrackTagEditorDrawer({
     >
       <DrawerContent
         aria-label={isBulk ? `Editar ${tracks.length} faixas` : "Editar tags"}
+        data-keyboard-open={keyboardOpen ? "true" : undefined}
+        className={keyboardOpen ? "is-keyboard-open" : undefined}
+        style={
+          keyboardOpen && viewportHeight !== null
+            ? { maxHeight: `${viewportHeight}px`, bottom: `${keyboardInset}px` }
+            : undefined
+        }
         onOpenAutoFocus={(event) => {
           event.preventDefault();
         }}
@@ -587,7 +604,10 @@ export function TrackTagEditorDrawer({
           }
         }}
       >
-        <DrawerHeader>
+        <DrawerHeader
+          data-compact={keyboardOpen ? "true" : undefined}
+          className={keyboardOpen ? "is-compact px-3 py-1.5" : undefined}
+        >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
@@ -596,11 +616,17 @@ export function TrackTagEditorDrawer({
                   <span className="text-[11px] font-medium text-warning">Alterações não salvas</span>
                 )}
               </div>
-              <DrawerDescription title={descriptionText}>{descriptionText}</DrawerDescription>
+              {!keyboardOpen && (
+                <DrawerDescription title={descriptionText}>{descriptionText}</DrawerDescription>
+              )}
             </div>
             <button
               type="button"
-              className="icon-button inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border-0"
+              className={
+                keyboardOpen
+                  ? "icon-button inline-grid min-h-[36px] min-w-[36px] shrink-0 place-items-center rounded-[10px] border-0"
+                  : "icon-button inline-grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[10px] border-0"
+              }
               aria-label="Fechar editor"
               onClick={requestClose}
             >
@@ -638,12 +664,13 @@ export function TrackTagEditorDrawer({
         <form
           ref={formRef}
           className="flex min-h-0 flex-1 flex-col"
+          onFocus={(e) => scrollFocusedFieldIntoView(e.target)}
           onSubmit={(e) => {
             e.preventDefault();
             void submitForm();
           }}
         >
-          <div className="flex-1 space-y-5 overflow-y-auto p-4">
+          <div className={keyboardOpen ? "flex-1 space-y-3 overflow-y-auto p-3 pb-5" : "flex-1 space-y-5 overflow-y-auto p-4"}>
         {!isBulk && suggestMusicBrainzMetadata && (
           <section className="mb-panel-transition rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
             {(() => {
@@ -1297,7 +1324,10 @@ export function TrackTagEditorDrawer({
           </div>
 
           {!appliedActivityId && !(!isBulk && musicBrainzSuggestion?.matched) && (
-            <DrawerFooter>
+            <DrawerFooter
+              data-compact={keyboardOpen ? "true" : undefined}
+              className={keyboardOpen ? "is-compact p-2 pb-2" : undefined}
+            >
               <Button type="button" variant="secondary" onClick={requestClose} disabled={saving}>
                 Cancelar
               </Button>
