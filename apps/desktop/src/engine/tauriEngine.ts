@@ -306,7 +306,7 @@ function mapLibraryQueryResult(raw: Record<string, unknown> | null | undefined):
   const r = raw ?? {};
   const rawItems = Array.isArray(r.items) ? (r.items as Array<Record<string, unknown>>) : [];
   const items = rawItems.map(mapTrackWithCover);
-  const totalCount = Number(r.total_count ?? r.total ?? items.length);
+  const totalCount = Number(r.total_count ?? r.totalCount ?? r.total ?? items.length);
   const filteredCount = Number(r.filtered_count ?? r.total ?? items.length);
   const totalDurationSec = Number(
     r.total_duration_sec ?? items.reduce((acc, t) => acc + (Number(t.duration_sec) || 0), 0),

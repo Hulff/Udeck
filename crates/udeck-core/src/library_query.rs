@@ -67,6 +67,7 @@ pub struct LibraryFacets {
 pub struct LibraryQueryResult {
     pub items: Vec<TrackRecord>,
     pub total: usize,
+    pub total_count: usize,
     pub next_cursor: Option<String>,
     pub facets: LibraryFacets,
 }
@@ -300,7 +301,7 @@ fn query_library_tracks_inner(
         }
         if skip != Some("artists")
             && !artist_set.is_empty()
-            && !artist_set.contains(track.artist.as_str())
+            && !artist_set.contains(track.artist.trim())
         {
             return false;
         }
@@ -394,6 +395,7 @@ fn query_library_tracks_inner(
         ordered.then_with(|| a.id.cmp(&b.id))
     });
 
+    let total_count = all_tracks.iter().filter(|t| t.status != "missing").count();
     let total = filtered.len();
     let items = if full_ids_only {
         filtered
@@ -414,6 +416,7 @@ fn query_library_tracks_inner(
         return Ok(LibraryQueryResult {
             items,
             total,
+            total_count,
             next_cursor: None,
             facets: LibraryFacets {
                 artists: Vec::new(),
@@ -502,6 +505,7 @@ fn query_library_tracks_inner(
     Ok(LibraryQueryResult {
         items,
         total,
+        total_count,
         next_cursor,
         facets: LibraryFacets {
             artists: to_facet_vec(artist_counts),
