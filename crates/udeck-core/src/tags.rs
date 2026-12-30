@@ -296,4 +296,73 @@ mod tests {
             "Do I Wanna Know?"
         );
     }
+
+    #[test]
+    fn strip_duplicated_artist_prefix_supports_fuzzy_and_separator_variants() {
+        // Case, accent, space, and punctuation-insensitive comparison
+        assert_eq!(
+            strip_duplicated_artist_prefix("Árctic-Mönkeys! - Do I Wanna Know?", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("ArcticMonkeys - Do I Wanna Know?", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+
+        // Separators: -, –, —, |, :, // at start or end of title
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys | R U Mine?", "Arctic Monkeys"),
+            "R U Mine?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys: Arabella", "Arctic Monkeys"),
+            "Arabella"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys // Snap Out of It", "Arctic Monkeys"),
+            "Snap Out of It"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Do I Wanna Know? - Arctic Monkeys", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("R U Mine? | Arctic Monkeys", "Arctic Monkeys"),
+            "R U Mine?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arabella // Arctic Monkeys", "Arctic Monkeys"),
+            "Arabella"
+        );
+
+        // Damerau-Levenshtein distance <= 1 when normalized artist length >= 5
+        assert_eq!(
+            strip_duplicated_artist_prefix("Shaman - Mudar (Demon Slayer)", "oShaman"),
+            "Mudar (Demon Slayer)"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Mudar (Demon Slayer) - Sahman", "Shaman"),
+            "Mudar (Demon Slayer)"
+        );
+
+        // Exact match required when normalized artist length < 5
+        assert_eq!(
+            strip_duplicated_artist_prefix("Aba - Dancing Queen", "Abba"),
+            "Aba - Dancing Queen"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("ABBA - Dancing Queen", "Abba"),
+            "Dancing Queen"
+        );
+
+        // Preserves parentheticals, never returns empty, leaves titles without artist unchanged
+        assert_eq!(
+            strip_duplicated_artist_prefix("Bem ou Mal", "Shaman"),
+            "Bem ou Mal"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix(" - Shaman", "Shaman"),
+            "- Shaman"
+        );
+    }
 }
