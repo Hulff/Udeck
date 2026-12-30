@@ -5,7 +5,7 @@ import { CoverImage } from "../../components/CoverImage";
 import { clearDecodedCoverCache } from "../../components/DeferredCover";
 import { CoverSearchPanel, type CoverCandidate } from "../../components/mobile/CoverSearchPanel";
 import { MobileSheet } from "../../components/mobile/MobileSheet";
-import { bumpCoverVersion, toCoverSizeUrl } from "../../lib/media";
+import { bumpCoverVersion, resolveSafeCoverUrl, toCoverSizeUrl } from "../../lib/media";
 import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
 import { buildTrackNormalizationPlan } from "../normalization/trackNormalization";
 
@@ -27,6 +27,7 @@ export function TrackCoverSheet({
   onApplied,
 }: TrackCoverSheetProps) {
   const [step, setStep] = useState<SheetStep>("main");
+  const [previousStep, setPreviousStep] = useState<"main" | "search">("main");
   const [pendingCover, setPendingCover] = useState<{
     previewUrl: string;
     sourceUrl?: string;
@@ -34,21 +35,26 @@ export function TrackCoverSheet({
     cropExisting?: boolean;
     label?: string;
   } | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<"loading" | "loaded" | "error">("loading");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (track && suggestedCoverUrl) {
+      setPreviousStep("main");
       setStep("preview");
       setPendingCover({
         previewUrl: suggestedCoverUrl,
         sourceUrl: suggestedCoverUrl,
         label: suggestedCoverLabel ?? "Capa sugerida (MusicBrainz)",
       });
+      setPreviewStatus(resolveSafeCoverUrl(suggestedCoverUrl) ? "loading" : "error");
     } else {
+      setPreviousStep("main");
       setStep("main");
       setPendingCover(null);
+      setPreviewStatus("loading");
     }
     setSaving(false);
     setError(null);
@@ -167,11 +173,14 @@ export function TrackCoverSheet({
                 data-testid="cover-sheet-crop-borders-btn"
                 onClick={() => {
                   setError(null);
+                  const cropPreviewUrl = toCoverSizeUrl(track.coverRef, "full") || "";
                   setPendingCover({
-                    previewUrl: toCoverSizeUrl(track.coverRef, "full") || "",
+                    previewUrl: cropPreviewUrl,
                     cropExisting: true,
                     label: "Recorte de bordas",
                   });
+                  setPreviewStatus(resolveSafeCoverUrl(cropPreviewUrl) ? "loading" : "error");
+                  setPreviousStep("main");
                   setStep("preview");
                 }}
                 className="secondary-button inline-flex min-h-[46px] items-center justify-center gap-2 text-[13.5px] sm:col-span-2"
@@ -199,6 +208,8 @@ export function TrackCoverSheet({
                   localBytesBase64: reader.result,
                   label: file.name,
                 });
+                setPreviewStatus(resolveSafeCoverUrl(reader.result) ? "loading" : "error");
+                setPreviousStep("main");
                 setStep("preview");
               };
               reader.readAsDataURL(file);
@@ -222,15 +233,23 @@ export function TrackCoverSheet({
               sourceUrl: cand.full_url,
               label: cand.album_title || cand.artist_name,
             });
+            setPreviewStatus(resolveSafeCoverUrl(cand.preview_url) ? "loading" : "error");
+            setPreviousStep("search");
             setStep("preview");
           }}
         />
       )}
 
-      {track && step === "preview" && pendingCover && (
+      {track && step === "preview" && pendingCover && (() => {
+        const safePreviewUrl = resolveSafeCoverUrl(pendingCover.previewUrl);
+        const trackTitleText = track.title || "Sem título";
+        const trackArtistText = track.artist || track.albumArtist || track.album_artist || "Artista desconhecido";
+        const trackAlbumText = track.album || "Sem álbum";
+        return (
         <div className="flex flex-col gap-4 px-4 py-4" data-testid="cover-sheet-preview">
-          <div className="flex items-center justify-center gap-3">
-            <div className="flex flex-col items-center gap-1">
+          <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-2.5">
+            <div className="flex flex-col items-center gap-1.5 rounded-[12px] border border-border bg-bg/60 p-2.5 text-center">
+              <span className="text-[11px] font-medium text-text-muted">Antes</span>
               <div className="relative h-24 w-24 overflow-hidden rounded-[10px] border border-border bg-bg">
                 {track.coverRef ? (
                   <CoverImage
@@ -249,21 +268,43 @@ export function TrackCoverSheet({
                   </div>
                 )}
               </div>
-              <span className="text-[11px] text-text-muted">Atual</span>
+              <div className="flex w-full min-w-0 flex-col gap-0.5 text-[11px]">
+                <span className="truncate font-semibold text-text">{trackTitleText}</span>
+                <span className="truncate text-text-muted">{trackArtistText}</span>
+                <span className="truncate text-text-muted">{trackAlbumText}</span>
+              </div>
             </div>
 
-            <ArrowRight size={18} className="text-text-muted" aria-hidden="true" />
+            <ArrowRight size={18} className="mt-12 text-text-muted" aria-hidden="true" />
 
-            <div className="flex flex-col items-center gap-1">
-              <div className="relative h-28 w-28 overflow-hidden rounded-[12px] border-2 border-accent bg-bg">
-                <img
-                  src={pendingCover.previewUrl}
-                  alt="Prévia da nova capa"
-                  data-testid="cover-sheet-preview-img"
-                  className="h-full w-full object-cover object-center"
-                />
+            <div className="flex flex-col items-center gap-1.5 rounded-[12px] border border-accent/40 bg-bg/60 p-2.5 text-center">
+              <span className="text-[11px] font-medium text-accent">Depois</span>
+              <div className="relative h-24 w-24 overflow-hidden rounded-[10px] border-2 border-accent bg-bg">
+                {safePreviewUrl && (
+                  <img
+                    src={safePreviewUrl}
+                    alt="Prévia da nova capa"
+                    data-testid="cover-sheet-preview-img"
+                    onLoad={() => setPreviewStatus("loaded")}
+                    onError={() => setPreviewStatus("error")}
+                    className={
+                      previewStatus === "error"
+                        ? "hidden"
+                        : "h-full w-full object-cover object-center"
+                    }
+                  />
+                )}
+                {(!safePreviewUrl || previewStatus === "error") && (
+                  <div className="grid h-full w-full place-items-center text-text-muted">
+                    <Disc3 size={24} aria-hidden="true" />
+                  </div>
+                )}
               </div>
-              <span className="text-[11px] font-medium text-accent">Nova capa</span>
+              <div className="flex w-full min-w-0 flex-col gap-0.5 text-[11px]">
+                <span className="truncate font-semibold text-text">{trackTitleText}</span>
+                <span className="truncate text-text-muted">{trackArtistText}</span>
+                <span className="truncate text-text-muted">{trackAlbumText}</span>
+              </div>
             </div>
           </div>
 
@@ -273,9 +314,9 @@ export function TrackCoverSheet({
             </p>
           )}
 
-          {error && (
+          {(error || previewStatus === "error" || !safePreviewUrl) && (
             <p className="m-0 text-center text-[12px] text-danger" role="alert">
-              {error}
+              {error ?? "Não foi possível carregar a prévia da capa."}
             </p>
           )}
 
@@ -283,23 +324,24 @@ export function TrackCoverSheet({
             <button
               type="button"
               disabled={saving}
-              onClick={() => setStep("main")}
+              onClick={() => setStep(previousStep)}
               className="secondary-button min-h-[44px] flex-1 text-[13px]"
             >
               Voltar
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || previewStatus !== "loaded" || !safePreviewUrl}
               data-testid="cover-sheet-save-btn"
               onClick={() => void handleSave()}
-              className="primary-button min-h-[44px] flex-1 text-[13px]"
+              className="primary-button min-h-[44px] flex-1 text-[13px] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {saving ? "Salvando…" : "Salvar capa"}
             </button>
           </div>
         </div>
-      )}
+        );
+      })()}
     </MobileSheet>
   );
 }

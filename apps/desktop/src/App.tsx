@@ -36,6 +36,7 @@ import { BootLoadingScreen } from "./components/BootLoadingScreen";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { useCoverPalette } from "./hooks/useCoverPalette";
 import { applyCoverCacheBuster, bumpCoverVersion } from "./lib/media";
+import { hasOpenOverlay } from "./lib/overlayState";
 import { formatMusicFolderDisplay } from "./lib/formatMusicFolder";
 import { useIsMobile } from "./hooks/useIsMobile";
 import {
@@ -4511,6 +4512,10 @@ export function App({
 
   useEffect(() => {
     const onPopState = () => {
+      if (hasOpenOverlay()) {
+        window.dispatchEvent(new CustomEvent("udeck:close-sheets"));
+        return;
+      }
       const next = parseLocationState();
       setMenuOpen(false);
       setPlan(null);
