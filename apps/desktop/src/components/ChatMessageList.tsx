@@ -954,7 +954,7 @@ export function ChatMessageList({
                     )}
                     <div>
                       {filteredAlbums.map((cand, pos) => (
-                        <article key={cand.id} className="album-opt">
+                        <article key={cand.id} className="album-opt min-w-0 max-w-full">
                           <div className="disc-badge overflow-hidden" aria-hidden="true">
                             {cand.cover_url ? (
                               <CoverImage src={cand.cover_url} alt={cand.title} className="h-full w-full object-cover" fallback={<Disc3 size={18} />} />
@@ -962,8 +962,8 @@ export function ChatMessageList({
                               <Disc3 size={18} />
                             )}
                           </div>
-                          <div className="result-info">
-                            <div className="result-title">{cand.title}</div>
+                          <div className="result-info min-w-0 max-w-full">
+                            <div className="result-title min-w-0 max-w-full truncate" title={cand.title}>{cand.title}</div>
                             <div className="result-meta tabular-nums">
                               <span>{cand.artist}</span>
                               {formatCandidateDate(cand) && (
@@ -997,7 +997,7 @@ export function ChatMessageList({
                       {others.length > 0 &&
                         msg.showOtherTypes &&
                         filteredOthers.map((cand) => (
-                          <article key={cand.id} className="album-opt">
+                          <article key={cand.id} className="album-opt min-w-0 max-w-full">
                             <div className="disc-badge overflow-hidden" aria-hidden="true">
                               {cand.cover_url ? (
                                 <CoverImage src={cand.cover_url} alt={cand.title} className="h-full w-full object-cover" fallback={<Disc3 size={18} />} />
@@ -1005,8 +1005,8 @@ export function ChatMessageList({
                                 <Disc3 size={18} />
                               )}
                             </div>
-                            <div className="result-info">
-                              <div className="result-title">{cand.title}</div>
+                            <div className="result-info min-w-0 max-w-full">
+                              <div className="result-title min-w-0 max-w-full truncate" title={cand.title}>{cand.title}</div>
                               <div className="result-meta tabular-nums">
                                 <span>{cand.artist}</span>
                                 {formatCandidateDate(cand) && (
@@ -1160,11 +1160,11 @@ export function ChatMessageList({
                         key={artist.id}
                         type="button"
                         disabled={!isLatestInteractive || busy}
-                        className="min-h-[44px] flex items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-bg px-3 py-2 text-left hover:border-accent"
+                        className="min-h-[44px] w-full min-w-0 max-w-full overflow-hidden flex items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-bg px-3 py-2 text-left hover:border-accent"
                         onClick={() => onSelectArtistCandidate(msg, artist)}
                       >
-                        <span className="text-[14px] font-medium text-text">{artist.name}</span>
-                        <span className="text-[12px] text-text-muted">
+                        <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-text">{artist.name}</span>
+                        <span className="min-w-0 max-w-[45%] truncate text-right text-[12px] text-text-muted">
                           {[artist.country, artist.begin_year ? `desde ${artist.begin_year}` : null, artist.disambiguation]
                             .filter(Boolean)
                             .join(" · ") || "Artista"}
@@ -1232,7 +1232,7 @@ export function ChatMessageList({
                         key={option.id}
                         type="button"
                         disabled={!isLatestInteractive || busy}
-                        className="min-h-[44px] rounded-[10px] border border-border-strong bg-bg px-3.5 py-2.5 text-left text-[13px] text-text hover:border-accent"
+                        className="min-h-[44px] w-full min-w-0 max-w-full overflow-hidden break-words rounded-[10px] border border-border-strong bg-bg px-3.5 py-2.5 text-left text-[13px] text-text hover:border-accent"
                         onClick={() => onSelectClarificationOption?.(msg, option)}
                       >
                         {option.label}
@@ -1320,7 +1320,7 @@ export function ChatMessageList({
                           const isPreviewOpen = activePreviewKey === previewKey;
                           return (
                             <div key={result.id}>
-                              <article className="result-card track-result">
+                              <article className="result-card track-result min-w-0 max-w-full">
                                 <button
                                   type="button"
                                   className={`thumb-wrap secondary-button min-h-[44px]${isPreviewOpen ? " previewing" : ""}`}
@@ -1347,7 +1347,7 @@ export function ChatMessageList({
                                 </button>
                                 <div className="result-info min-w-0 max-w-full">
                                   <h3
-                                    className="result-title min-w-0 max-w-full overflow-x-auto whitespace-nowrap no-scrollbar"
+                                    className="result-title min-w-0 max-w-full truncate"
                                     title={result.title}
                                   >
                                     {result.title}
