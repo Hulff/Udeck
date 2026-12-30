@@ -220,7 +220,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     await screen.findByText("Old Title");
     fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
     const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados" }));
     const proposalHeadline = await within(drawer).findByTestId("musicbrainz-proposal-headline");
     expect(within(proposalHeadline).getByText("Dados encontrados no MusicBrainz")).toBeInTheDocument();
     expect(proposalHeadline).toHaveTextContent("Confiança");
@@ -263,7 +263,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     await screen.findByText("Same title");
     fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
     const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados" }));
     expect(await within(drawer).findByRole("checkbox", { name: "Aplicar Artista" })).toBeChecked();
     fireEvent.click(within(drawer).getByRole("button", { name: "Aplicar 1 alteração" }));
     await waitFor(() => expect(engine.updateTrackTags).toHaveBeenCalledWith("mb-empty", { artist: "New Artist" }));
@@ -287,7 +287,7 @@ describe("Library metadata editing, validation, labels, filters, and bulk undo",
     await screen.findByText("Track");
     fireEvent.keyDown(document.querySelector(".library-dense-row")!, { key: "Enter" });
     const drawer = await screen.findByRole("dialog", { name: "Editar tags" });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados no MusicBrainz" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Buscar dados" }));
     expect(await within(drawer).findByTestId("musicbrainz-no-proposal")).toHaveTextContent("180.0 s");
     expect(within(drawer).getByTestId("musicbrainz-no-proposal")).toHaveTextContent("210.0 s");
   });

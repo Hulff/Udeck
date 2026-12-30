@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import fs from "node:fs";
 import path from "node:path";
 import type { MusicBrainzMetadataSuggestion, Track } from "@udeck/contracts";
@@ -65,9 +65,9 @@ describe("Mobile #20 MusicBrainz panel redesign", () => {
     expect(tuner).toBeInTheDocument();
 
     // Labeled search fields inside tuner
-    expect(screen.getByLabelText(/Título na busca/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Artista na busca/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Álbum na busca/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Título na busca/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Artista na busca/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Álbum na busca/i)).toBeInTheDocument();
     expect(tuner.querySelectorAll("label").length).toBeGreaterThanOrEqual(3);
   });
 
@@ -96,7 +96,7 @@ describe("Mobile #20 MusicBrainz panel redesign", () => {
     const searchingCard = await screen.findByTestId("musicbrainz-searching");
     expect(searchingCard).toHaveTextContent(/Tentativa 1 de 4/i);
 
-    const cancelBtn = screen.getByRole("button", { name: /^Cancelar$/i });
+    const cancelBtn = within(searchingCard).getByRole("button", { name: /^Cancelar$/i });
     fireEvent.click(cancelBtn);
 
     await waitFor(() => {

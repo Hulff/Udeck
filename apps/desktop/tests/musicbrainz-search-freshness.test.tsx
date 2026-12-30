@@ -64,7 +64,7 @@ describe("MusicBrainz search freshness", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /buscar dados no musicbrainz|search musicbrainz/i }));
+    fireEvent.click(screen.getByRole("button", { name: /buscar dados|search data/i }));
     expect(await screen.findByTestId("musicbrainz-no-proposal")).toBeTruthy();
     expect(suggestMock).toHaveBeenNthCalledWith(1, "t-mb-fresh-1", {
       title: "Song A",
@@ -77,7 +77,7 @@ describe("MusicBrainz search freshness", () => {
     const albumInput = screen.getByLabelText("Álbum");
     fireEvent.change(albumInput, { target: { value: "" } });
 
-    fireEvent.click(screen.getByRole("button", { name: /buscar de novo|search again/i }));
+    fireEvent.click(screen.getByRole("button", { name: /tentar novamente|try again/i }));
     expect(await screen.findByTestId("musicbrainz-proposal-headline")).toBeTruthy();
     expect(screen.queryByTestId("musicbrainz-no-proposal")).toBeNull();
     expect(suggestMock).toHaveBeenNthCalledWith(2, "t-mb-fresh-1", {
@@ -107,7 +107,7 @@ describe("MusicBrainz search freshness", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /buscar dados no musicbrainz|search musicbrainz/i }));
+    fireEvent.click(screen.getByRole("button", { name: /buscar dados|search data/i }));
 
     // Switch to another track while first request is still pending
     rerender(

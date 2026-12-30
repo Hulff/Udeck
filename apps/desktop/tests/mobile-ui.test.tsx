@@ -921,7 +921,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     const titleInput = screen.getByDisplayValue("Let It Happen");
     expect(document.activeElement).not.toBe(titleInput);
 
-    fireEvent.click(screen.getByRole("button", { name: /Search MusicBrainz|Buscar dados no MusicBrainz/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Search data|Buscar dados/i }));
     await screen.findByTestId("musicbrainz-no-proposal");
     expect(suggestMock).toHaveBeenNthCalledWith(
       1,
@@ -929,7 +929,7 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
       expect.objectContaining({ forceRefresh: false }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Search again|Buscar de novo/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Try again|Tentar novamente/i }));
     await screen.findByTestId("musicbrainz-proposal-headline");
     expect(suggestMock).toHaveBeenCalledTimes(2);
     expect(suggestMock).toHaveBeenNthCalledWith(
@@ -995,15 +995,15 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     const tuner = screen.getByTestId("musicbrainz-search-tuner");
     expect(tuner).toBeInTheDocument();
 
-    const tuneTitle = screen.getByLabelText(/^(Title for MusicBrainz search|Título na busca MusicBrainz)$/);
-    const tuneArtist = screen.getByLabelText(/^(Artist for MusicBrainz search|Artista na busca MusicBrainz)$/);
-    const tuneAlbum = screen.getByLabelText(/^(Album for MusicBrainz search|Álbum na busca MusicBrainz)$/);
+    const tuneTitle = screen.getByLabelText(/^(Title for MusicBrainz search|Título na busca MusicBrainz)$/, { selector: "input" });
+    const tuneArtist = screen.getByLabelText(/^(Artist for MusicBrainz search|Artista na busca MusicBrainz)$/, { selector: "input" });
+    const tuneAlbum = screen.getByLabelText(/^(Album for MusicBrainz search|Álbum na busca MusicBrainz)$/, { selector: "input" });
 
     fireEvent.change(tuneTitle, { target: { value: "Clean Title" } });
     fireEvent.change(tuneArtist, { target: { value: "Tuned Artist" } });
     fireEvent.change(tuneAlbum, { target: { value: "Tuned Album" } });
 
-    fireEvent.click(screen.getByRole("button", { name: /Search MusicBrainz|Buscar dados no MusicBrainz/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Search data|Buscar dados/i }));
 
     await screen.findByTestId("musicbrainz-no-proposal");
     expect(suggestMock).toHaveBeenCalledWith(

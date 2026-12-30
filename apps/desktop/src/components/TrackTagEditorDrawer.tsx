@@ -291,13 +291,23 @@ export function TrackTagEditorDrawer({
   const [mbQueryArtist, setMbQueryArtist] = useState<string>(initialArtist);
   const [mbQueryAlbum, setMbQueryAlbum] = useState<string>(initialAlbum);
   const [mbQueryCustom, setMbQueryCustom] = useState(false);
+  const [mbAttempt, setMbAttempt] = useState(1);
   const mbRequestSeqRef = useRef(0);
   const lastMbParamsKeyRef = useRef<string | null>(null);
+  const mbAttemptTimersRef = useRef<number[]>([]);
+
+  const clearMbTimers = () => {
+    for (const timerId of mbAttemptTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    mbAttemptTimersRef.current = [];
+  };
 
   const tracksKey = useMemo(() => tracks.map((t) => t.id).join("\0"), [tracks]);
 
   useEffect(() => {
     mbRequestSeqRef.current += 1;
+    clearMbTimers();
     lastMbParamsKeyRef.current = null;
     setTitle(initialTitle);
     setArtist(initialArtist);
@@ -325,6 +335,7 @@ export function TrackTagEditorDrawer({
     setMbQueryArtist(initialArtist);
     setMbQueryAlbum(initialAlbum);
     setMbQueryCustom(false);
+    setMbAttempt(1);
     setMusicBrainzBusy(false);
     setSelectedMbReleaseId(null);
     // Reset form and MusicBrainz state only when the selected track(s) change.
@@ -341,6 +352,7 @@ export function TrackTagEditorDrawer({
   useEffect(() => {
     return () => {
       mbRequestSeqRef.current += 1;
+      clearMbTimers();
     };
   }, []);
   const effectiveMusicBrainzSuggestion = useMemo(
@@ -633,11 +645,20 @@ export function TrackTagEditorDrawer({
         >
           <div className="flex-1 space-y-5 overflow-y-auto p-4">
         {!isBulk && suggestMusicBrainzMetadata && (
-          <section className="rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
+          <section className="mb-panel-transition rounded-[12px] border border-border bg-surface p-3" aria-label="Sugestão do MusicBrainz">
             {(() => {
+              const cancelMusicBrainzSearch = () => {
+                mbRequestSeqRef.current += 1;
+                clearMbTimers();
+                setMusicBrainzBusy(false);
+                setMbAttempt(1);
+                setSubmitError(null);
+              };
+
               const runMusicBrainzSearch = async (forceRefresh = false) => {
                 if (!single || !suggestMusicBrainzMetadata) return;
                 const reqId = ++mbRequestSeqRef.current;
+                clearMbTimers();
                 const searchTitle = (mbQueryCustom ? mbQueryTitle : title).trim();
                 const searchArtist = (mbQueryCustom ? mbQueryArtist : artist).trim();
                 const searchAlbum = (mbQueryCustom ? mbQueryAlbum : album).trim();
@@ -646,14 +667,21 @@ export function TrackTagEditorDrawer({
                 lastMbParamsKeyRef.current = paramsKey;
                 const effectiveForce = forceRefresh || paramsChanged;
 
+                setMbAttempt(1);
                 setMusicBrainzBusy(true);
                 setMusicBrainzSuggestion(null);
                 setAppliedActivityId(null);
                 setNewCoverDimensions(null);
                 setSubmitError(null);
+                mbAttemptTimersRef.current = [
+                  window.setTimeout(() => { if (mbRequestSeqRef.current === reqId) setMbAttempt(2); }, 1200),
+                  window.setTimeout(() => { if (mbRequestSeqRef.current === reqId) setMbAttempt(3); }, 3400),
+                  window.setTimeout(() => { if (mbRequestSeqRef.current === reqId) setMbAttempt(4); }, 7600),
+                ];
                 try {
                   const timeoutPromise = new Promise<never>((_, reject) => {
-                    window.setTimeout(() => reject(new Error("Tempo esgotado ao consultar o MusicBrainz.")), 20_000);
+                    const tid = window.setTimeout(() => reject(new Error("Tempo esgotado ao consultar o MusicBrainz.")), 20_000);
+                    mbAttemptTimersRef.current.push(tid);
                   });
                   const result = await Promise.race([
                     suggestMusicBrainzMetadata(single.id, {
@@ -684,17 +712,42 @@ export function TrackTagEditorDrawer({
                   setSubmitError(err instanceof Error ? err.message : "Não foi possível consultar o MusicBrainz.");
                 } finally {
                   if (mbRequestSeqRef.current === reqId) {
+                    clearMbTimers();
                     setMusicBrainzBusy(false);
+                    setMbAttempt(1);
                   }
                 }
               };
-              const showTuner = mbTuneOpen || Boolean(musicBrainzSuggestion && !musicBrainzSuggestion.matched);
+              const showTuner = mbTuneOpen;
+              const compactErrorText = musicBrainzSuggestion && !musicBrainzSuggestion.matched
+                ? (musicBrainzSuggestion.failure?.reason === "duration_mismatch"
+                    ? (isEnglish
+                        ? `Duration mismatch: ${formatMusicBrainzValue((musicBrainzSuggestion.failure.local_duration_ms ?? 0) / 1000)} s vs ${musicBrainzSuggestion.failure.catalog_durations_ms?.map((n) => `${(n / 1000).toFixed(1)} s`).join(", ") || "—"} (30 s limit).`
+                        : `Duração fora do limite: ${((musicBrainzSuggestion.failure.local_duration_ms ?? 0) / 1000).toFixed(1)} s vs ${musicBrainzSuggestion.failure.catalog_durations_ms?.map((n) => `${(n / 1000).toFixed(1)} s`).join(", ") || "—"} (limite 30 s).`)
+                    : musicBrainzSuggestion.failure?.reason === "ambiguous_track"
+                      ? (isEnglish ? "More than one track could match." : "Mais de uma faixa pode corresponder.")
+                      : musicBrainzSuggestion.failure?.reason === "catalog_unavailable"
+                        ? (musicBrainzSuggestion.failure.catalog_status === 503 || musicBrainzSuggestion.failure.catalog_status === 429
+                            ? (isEnglish
+                                ? `MusicBrainz busy (HTTP ${musicBrainzSuggestion.failure.catalog_status}).`
+                                : `MusicBrainz ocupado (HTTP ${musicBrainzSuggestion.failure.catalog_status}).`)
+                            : (isEnglish
+                                ? `MusicBrainz unavailable${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`
+                                : `MusicBrainz indisponível${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`))
+                        : musicBrainzSuggestion.failure?.reason === "no_track_match"
+                          ? (isEnglish ? "No matching track found." : "Nenhuma faixa correspondente encontrada.")
+                          : musicBrainzSuggestion.failure?.reason === "ambiguous_album"
+                            ? (isEnglish ? "More than one album could match." : "Mais de um álbum parecido pode corresponder.")
+                            : musicBrainzSuggestion.failure?.reason === "incomplete_metadata"
+                              ? (isEnglish ? "Missing fields for a safe search." : "Faltam dados para fazer uma busca segura.")
+                              : (isEnglish ? "No matching album found." : "Nenhum álbum correspondente encontrado."))
+                : "";
               return (
                 <>
                   <div className="flex items-center gap-2">
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="primary"
                       className="min-h-[44px] flex-1"
                       disabled={musicBrainzBusy || saving}
                       onClick={(event) => {
@@ -702,12 +755,12 @@ export function TrackTagEditorDrawer({
                         void runMusicBrainzSearch(false);
                       }}
                     >
-                      {musicBrainzBusy ? (isEnglish ? "Searching MusicBrainz…" : "Consultando MusicBrainz…") : (isEnglish ? "Search MusicBrainz" : "Buscar dados no MusicBrainz")}
+                      {isEnglish ? "Search data" : "Buscar dados"}
                     </Button>
                     <Button
                       type="button"
-                      variant={showTuner ? "primary" : "secondary"}
-                      className="min-h-[44px] shrink-0 gap-1.5 px-3 text-xs"
+                      variant="secondary"
+                      className={`min-h-[44px] shrink-0 gap-1.5 px-3 text-xs${showTuner ? " border-accent text-accent" : ""}`}
                       aria-expanded={showTuner}
                       aria-label={isEnglish ? "Tune search" : "Ajustar busca"}
                       disabled={musicBrainzBusy || saving}
@@ -718,88 +771,88 @@ export function TrackTagEditorDrawer({
                     </Button>
                   </div>
                   {showTuner && (
-                    <div className="mt-2.5 grid gap-2 rounded-[10px] border border-border bg-bg p-2.5" data-testid="musicbrainz-search-tuner">
-                      <ClearableInput
-                        value={mbQueryTitle}
-                        onChange={(val) => {
-                          setMbQueryTitle(val);
-                          setMbQueryCustom(true);
-                        }}
-                        placeholder={isEnglish ? "Song title" : "Título da faixa"}
-                        ariaLabel={isEnglish ? "Title for MusicBrainz search" : "Título na busca MusicBrainz"}
-                      />
+                    <div className="mb-panel-transition mt-2.5 grid gap-2 rounded-[10px] border border-border bg-bg p-2.5" data-testid="musicbrainz-search-tuner">
+                      <label className="grid gap-1 text-[11px] font-medium text-text-muted">
+                        <span>{isEnglish ? "Title for MusicBrainz search" : "Título na busca MusicBrainz"}</span>
+                        <ClearableInput
+                          value={mbQueryTitle}
+                          onChange={(val) => {
+                            setMbQueryTitle(val);
+                            setMbQueryCustom(true);
+                          }}
+                          placeholder={isEnglish ? "Song title" : "Título da faixa"}
+                          ariaLabel={isEnglish ? "Title for MusicBrainz search" : "Título na busca MusicBrainz"}
+                        />
+                      </label>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <ClearableInput
-                          value={mbQueryArtist}
-                          onChange={(val) => {
-                            setMbQueryArtist(val);
-                            setMbQueryCustom(true);
-                          }}
-                          placeholder={isEnglish ? "Artist (optional)" : "Artista (opcional)"}
-                          ariaLabel={isEnglish ? "Artist for MusicBrainz search" : "Artista na busca MusicBrainz"}
-                        />
-                        <ClearableInput
-                          value={mbQueryAlbum}
-                          onChange={(val) => {
-                            setMbQueryAlbum(val);
-                            setMbQueryCustom(true);
-                          }}
-                          placeholder={isEnglish ? "Album (optional)" : "Álbum (opcional)"}
-                          ariaLabel={isEnglish ? "Album for MusicBrainz search" : "Álbum na busca MusicBrainz"}
-                        />
+                        <label className="grid gap-1 text-[11px] font-medium text-text-muted">
+                          <span>{isEnglish ? "Artist for MusicBrainz search" : "Artista na busca MusicBrainz"}</span>
+                          <ClearableInput
+                            value={mbQueryArtist}
+                            onChange={(val) => {
+                              setMbQueryArtist(val);
+                              setMbQueryCustom(true);
+                            }}
+                            placeholder={isEnglish ? "Artist (optional)" : "Artista (opcional)"}
+                            ariaLabel={isEnglish ? "Artist for MusicBrainz search" : "Artista na busca MusicBrainz"}
+                          />
+                        </label>
+                        <label className="grid gap-1 text-[11px] font-medium text-text-muted">
+                          <span>{isEnglish ? "Album for MusicBrainz search" : "Álbum na busca MusicBrainz"}</span>
+                          <ClearableInput
+                            value={mbQueryAlbum}
+                            onChange={(val) => {
+                              setMbQueryAlbum(val);
+                              setMbQueryCustom(true);
+                            }}
+                            placeholder={isEnglish ? "Album (optional)" : "Álbum (opcional)"}
+                            ariaLabel={isEnglish ? "Album for MusicBrainz search" : "Álbum na busca MusicBrainz"}
+                          />
+                        </label>
                       </div>
                     </div>
                   )}
+                  {musicBrainzBusy && (
+                    <div
+                      className="mb-panel-transition mt-2.5 flex items-center justify-between gap-2 rounded-[10px] border border-border bg-bg px-3 py-2"
+                      data-testid="musicbrainz-searching"
+                      aria-live="polite"
+                    >
+                      <span className="truncate text-xs font-medium text-text-muted">
+                        {isEnglish
+                          ? `Searching MusicBrainz · Attempt ${mbAttempt} of 4`
+                          : `Consultando MusicBrainz · Tentativa ${mbAttempt} de 4`}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="min-h-[36px] shrink-0 px-2.5 text-xs"
+                        onClick={cancelMusicBrainzSearch}
+                      >
+                        {isEnglish ? "Cancel" : "Cancelar"}
+                      </Button>
+                    </div>
+                  )}
                   {musicBrainzSuggestion && !musicBrainzSuggestion.matched && (
-                    <div className="mt-3 grid gap-3" data-testid="musicbrainz-no-proposal">
-                      <div className="rounded-[10px] border border-warning/40 bg-warning/10 p-3">
-                        <p className="m-0 text-sm font-semibold text-text">{isEnglish ? "No changes applied" : "Não apliquei nenhuma alteração"}</p>
-                        <p className="mt-1 mb-0 text-xs text-text-muted">
-                          {musicBrainzSuggestion.failure?.reason === "duration_mismatch"
-                            ? (isEnglish ? `Duration is outside the limit: ${formatMusicBrainzValue((musicBrainzSuggestion.failure.local_duration_ms ?? 0) / 1000)} s vs ${musicBrainzSuggestion.failure.catalog_durations_ms?.map((n) => `${(n / 1000).toFixed(1)} s`).join(", ") || "—"} (limit 30 s).` : `Duração fora do limite: ${((musicBrainzSuggestion.failure.local_duration_ms ?? 0) / 1000).toFixed(1)} s no arquivo e ${musicBrainzSuggestion.failure.catalog_durations_ms?.map((n) => `${(n / 1000).toFixed(1)} s`).join(", ") || "—"} no catálogo (limite 30 s).`)
-                            : musicBrainzSuggestion.failure?.reason === "ambiguous_track"
-                              ? (isEnglish ? "More than one track could match." : "Mais de uma faixa pode corresponder.")
-                              : musicBrainzSuggestion.failure?.reason === "catalog_unavailable"
-                                ? (musicBrainzSuggestion.failure.catalog_status === 503 ||
-                                   musicBrainzSuggestion.failure.catalog_status === 429
-                                    ? (isEnglish
-                                        ? `MusicBrainz is busy (HTTP ${musicBrainzSuggestion.failure.catalog_status}). Please try again in a moment.`
-                                        : `MusicBrainz ocupado (HTTP ${musicBrainzSuggestion.failure.catalog_status}). Tente de novo em instantes.`)
-                                    : (isEnglish
-                                        ? `MusicBrainz is temporarily unavailable${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`
-                                        : `O catálogo MusicBrainz está indisponível no momento${musicBrainzSuggestion.failure.catalog_status ? ` (HTTP ${musicBrainzSuggestion.failure.catalog_status})` : ""}.`))
-                                : musicBrainzSuggestion.failure?.reason === "no_track_match"
-                                  ? (isEnglish ? "No track with a matching title and artist was found." : "Não encontrei faixa com título e artista correspondentes.")
-                                  : musicBrainzSuggestion.failure?.reason === "ambiguous_album"
-                                    ? (isEnglish ? "More than one album could match." : "Mais de um álbum parecido pode corresponder.")
-                                    : musicBrainzSuggestion.failure?.reason === "incomplete_metadata"
-                                      ? (isEnglish ? "The file is missing fields required for a safe search." : "Faltam dados no arquivo para fazer uma busca segura.")
-                                  : (isEnglish ? "No album with a sufficiently similar title was found." : "Não encontrei álbum com título suficientemente parecido.")}
-                        </p>
-                      </div>
-                      <div className="rounded-[10px] border border-border bg-bg p-3 text-xs text-text-muted">
-                        <p className="m-0 font-semibold text-text">{isEnglish ? "What was searched" : "O que foi tentado"}</p>
-                        <p className="mt-1 mb-0">{isEnglish ? "Album" : "Álbum"}: {musicBrainzSuggestion.attempted?.album_searched || single?.album || "—"}</p>
-                        <p className="mt-1 mb-0">{isEnglish ? "Similar tracks found" : "Faixas parecidas encontradas"}: {musicBrainzSuggestion.attempted?.similar_tracks_found ?? musicBrainzSuggestion.failure?.similar_tracks_found ?? 0}</p>
-                      </div>
-                      <p className="m-0 text-xs text-text-muted">{isEnglish ? "Nothing was saved. You can still edit fields manually." : "Nada foi gravado. Você ainda pode editar os campos à mão."}</p>
-                      <div className="grid grid-cols-2 gap-2">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          className="min-h-[44px]"
-                          disabled={musicBrainzBusy || saving}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void runMusicBrainzSearch(true);
-                          }}
-                        >
-                          {isEnglish ? "Search again" : "Buscar de novo"}
-                        </Button>
-                        <Button type="button" variant="primary" className="min-h-[44px]" onClick={() => { setMusicBrainzSuggestion(null); titleInputRef.current?.focus(); }}>
-                          {isEnglish ? "Edit manually" : "Editar à mão"}
-                        </Button>
-                      </div>
+                    <div
+                      className="mb-panel-transition mt-2.5 flex items-center justify-between gap-2 rounded-[10px] border border-warning/40 bg-warning/10 px-3 py-2"
+                      data-testid="musicbrainz-no-proposal"
+                    >
+                      <p className="m-0 min-w-0 flex-1 truncate text-xs font-medium text-text" title={compactErrorText}>
+                        {compactErrorText}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="min-h-[36px] shrink-0 px-2.5 text-xs"
+                        disabled={musicBrainzBusy || saving}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void runMusicBrainzSearch(true);
+                        }}
+                      >
+                        {isEnglish ? "Try again" : "Tentar novamente"}
+                      </Button>
                     </div>
                   )}
                 </>
