@@ -843,8 +843,8 @@ describe("Phase 19 Mobile UI & Quick mode", () => {
     );
     expect(screen.getByText(/Toque na capa para ouvir a prévia/)).toBeInTheDocument();
     const titleEl = screen.getByText(/Tame Impala - The Less I Know The Better/);
-    expect(titleEl.className).toContain("overflow-x-auto");
-    expect(titleEl.className).toContain("whitespace-nowrap");
+    expect(titleEl.className).toContain("truncate");
+    expect(titleEl.className).toContain("min-w-0");
   });
 
   it("TrackTagEditorDrawer does not auto-focus title on open, supports Buscar de novo, single button pair, and Aplicar with null activityId", async () => {
