@@ -208,9 +208,18 @@ export function OrganizeNormalizeView({
                   {entry.track.title}
                 </p>
                 {willChange ? (
-                  <p className="truncate text-[14px] font-medium text-text">
-                    {previewTitle}
-                  </p>
+                  <>
+                    <p className="truncate text-[14px] font-medium text-text">
+                      {previewTitle}
+                    </p>
+                    <p
+                      data-testid={`normalize-preview-${entry.track.id}`}
+                      aria-label={`antes → depois: ${entry.track.title} → ${previewTitle}`}
+                      className="truncate text-[11.5px] text-text-muted"
+                    >
+                      {`antes → depois: ${entry.track.title} → ${previewTitle}`}
+                    </p>
+                  </>
                 ) : (
                   <p className="truncate text-[13px] italic text-text-muted">
                     Selecione um item para remover

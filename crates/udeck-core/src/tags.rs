@@ -231,10 +231,37 @@ pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioM
     read_audio_metadata(path)
 }
 
-/// Strips a duplicated `"Artist - "` prefix (with `-`, `–`, or `—` separator) from a track title
-/// when it matches `artist` (case-insensitively, ignoring a trailing `" - Topic"` suffix on `artist`).
-/// Returns the trimmed title unchanged if the prefix does not match or if stripping would leave it empty.
+/// Strips a duplicated artist segment from the start or end of a track title
+/// when separated by `-`, `–`, `—`, `|`, `:`, or `//` and matching `artist`
+/// (case-, accent-, space-, and punctuation-insensitive, ignoring a trailing `" - Topic"`
+/// suffix on `artist`, and allowing Damerau-Levenshtein distance <= 1 when the normalized
+/// artist key has length >= 5). Returns the trimmed title unchanged if no match is found
+/// or if stripping would leave it empty.
 pub fn strip_duplicated_artist_prefix(title: &str, artist: &str) -> String {
+    const SEPARATORS: &[&str] = &["//", "—", "–", "-", "|", ":"];
+
+    fn normalize_artist_key(text: &str) -> String {
+        crate::rules::normalize_text(text)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    fn segment_matches_artist(segment: &str, artist_keys: &[String]) -> bool {
+        let seg_key = normalize_artist_key(segment);
+        if seg_key.is_empty() {
+            return false;
+        }
+        artist_keys.iter().any(|artist_key| {
+            let artist_len = artist_key.chars().count();
+            if artist_len == 0 {
+                return false;
+            }
+            seg_key == *artist_key
+                || (artist_len >= 5 && strsim::damerau_levenshtein(&seg_key, artist_key) <= 1)
+        })
+    }
+
     let trimmed_title = title.trim();
     if trimmed_title.is_empty() {
         return String::new();
@@ -249,18 +276,36 @@ pub fn strip_duplicated_artist_prefix(title: &str, artist: &str) -> String {
         return trimmed_title.to_string();
     }
 
-    for sep in [" - ", " – ", " — "] {
-        if let Some((prefix, rest)) = trimmed_title.split_once(sep) {
-            let clean_prefix = prefix.trim();
-            let clean_rest = rest.trim();
-            if !clean_rest.is_empty()
-                && (clean_prefix.eq_ignore_ascii_case(base_artist)
-                    || clean_prefix.eq_ignore_ascii_case(trimmed_artist))
-            {
-                return clean_rest.to_string();
+    let mut artist_keys = vec![normalize_artist_key(base_artist)];
+    let full_artist_key = normalize_artist_key(trimmed_artist);
+    if !full_artist_key.is_empty() && !artist_keys.contains(&full_artist_key) {
+        artist_keys.push(full_artist_key);
+    }
+
+    for (idx, _) in trimmed_title.char_indices() {
+        for sep in SEPARATORS {
+            if trimmed_title[idx..].starts_with(sep) {
+                let prefix = trimmed_title[..idx].trim();
+                let rest = trimmed_title[idx + sep.len()..].trim();
+                if !rest.is_empty() && segment_matches_artist(prefix, &artist_keys) {
+                    return rest.to_string();
+                }
             }
         }
     }
+
+    for (idx, _) in trimmed_title.char_indices().rev() {
+        for sep in SEPARATORS {
+            if trimmed_title[idx..].starts_with(sep) {
+                let prefix = trimmed_title[..idx].trim();
+                let suffix = trimmed_title[idx + sep.len()..].trim();
+                if !prefix.is_empty() && segment_matches_artist(suffix, &artist_keys) {
+                    return prefix.to_string();
+                }
+            }
+        }
+    }
+
     trimmed_title.to_string()
 }
 
@@ -294,6 +339,75 @@ mod tests {
         assert_eq!(
             strip_duplicated_artist_prefix("Do I Wanna Know?", "Arctic Monkeys"),
             "Do I Wanna Know?"
+        );
+    }
+
+    #[test]
+    fn strip_duplicated_artist_prefix_supports_fuzzy_and_separator_variants() {
+        // Case, accent, space, and punctuation-insensitive comparison
+        assert_eq!(
+            strip_duplicated_artist_prefix("Árctic-Mönkeys! - Do I Wanna Know?", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("ArcticMonkeys - Do I Wanna Know?", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+
+        // Separators: -, –, —, |, :, // at start or end of title
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys | R U Mine?", "Arctic Monkeys"),
+            "R U Mine?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys: Arabella", "Arctic Monkeys"),
+            "Arabella"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arctic Monkeys // Snap Out of It", "Arctic Monkeys"),
+            "Snap Out of It"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Do I Wanna Know? - Arctic Monkeys", "Arctic Monkeys"),
+            "Do I Wanna Know?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("R U Mine? | Arctic Monkeys", "Arctic Monkeys"),
+            "R U Mine?"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Arabella // Arctic Monkeys", "Arctic Monkeys"),
+            "Arabella"
+        );
+
+        // Damerau-Levenshtein distance <= 1 when normalized artist length >= 5
+        assert_eq!(
+            strip_duplicated_artist_prefix("Shaman - Mudar (Demon Slayer)", "oShaman"),
+            "Mudar (Demon Slayer)"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("Mudar (Demon Slayer) - Sahman", "Shaman"),
+            "Mudar (Demon Slayer)"
+        );
+
+        // Exact match required when normalized artist length < 5
+        assert_eq!(
+            strip_duplicated_artist_prefix("Aba - Dancing Queen", "Abba"),
+            "Aba - Dancing Queen"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix("ABBA - Dancing Queen", "Abba"),
+            "Dancing Queen"
+        );
+
+        // Preserves parentheticals, never returns empty, leaves titles without artist unchanged
+        assert_eq!(
+            strip_duplicated_artist_prefix("Bem ou Mal", "Shaman"),
+            "Bem ou Mal"
+        );
+        assert_eq!(
+            strip_duplicated_artist_prefix(" - Shaman", "Shaman"),
+            "- Shaman"
         );
     }
 }
