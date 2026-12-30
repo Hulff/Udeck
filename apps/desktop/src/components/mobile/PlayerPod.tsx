@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { ChevronDown, Disc3, ListMusic, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { resolveEffectiveDuration, usePlaybackClock } from "../../lib/playbackClock";
-import { useHasOpenOverlay } from "../../lib/overlayState";
+import { useHasMobileToast, useHasOpenOverlay } from "../../lib/overlayState";
 import { CoverImage } from "../CoverImage";
 
 const BUBBLE_SIZE = 52;
@@ -54,6 +54,15 @@ function getBottomClearance(h: number): number {
     const rect = composer.getBoundingClientRect();
     if (rect.height > 0 && rect.top > 0 && rect.top < h) {
       clearance = Math.max(clearance, Math.round(h - rect.top) + 12);
+    }
+  }
+  if (document.documentElement.classList.contains("has-mobile-toast")) {
+    const toastRegion = document.querySelector(".toast-region.is-mobile") as HTMLElement | null;
+    const toastRect = toastRegion?.getBoundingClientRect();
+    if (toastRect && toastRect.height > 0 && toastRect.top > 0 && toastRect.top < h) {
+      clearance = Math.max(clearance, Math.round(h - toastRect.top) + 12);
+    } else {
+      clearance += 56;
     }
   }
   return clearance;
@@ -168,6 +177,7 @@ export const PlayerPod = memo(function PlayerPod({
   onOpenQueue,
 }: PlayerPodProps) {
   const hasOpenOverlay = useHasOpenOverlay();
+  const hasMobileToast = useHasMobileToast();
   const [expanded, setExpanded] = useState(false);
   const initialPrefRef = useRef<SavedPodPref>(loadSavedPodPref() ?? { side: "right", yRatio: 1 });
   const prefRef = useRef<SavedPodPref>(initialPrefRef.current);
@@ -230,7 +240,7 @@ export const PlayerPod = memo(function PlayerPod({
     const next = resolvePosFromPref(prefRef.current);
     posRef.current = next;
     setPos(next);
-  }, [layoutKey]);
+  }, [layoutKey, hasMobileToast]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
