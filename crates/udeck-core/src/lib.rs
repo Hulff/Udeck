@@ -20,6 +20,7 @@ pub mod ports;
 pub mod rules;
 pub mod scanner;
 pub mod security;
+pub mod spectrum;
 pub mod tags;
 pub mod trash;
 
