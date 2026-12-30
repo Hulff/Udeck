@@ -1439,4 +1439,163 @@ mod tests {
             assert_eq!(guard.state.elapsed_sec, 0.0);
         }
     }
+
+    #[tokio::test]
+    async fn shuffle_reorders_only_remaining_tracks_and_restores_original_order() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let ids: Vec<String> = (1..=10).map(|i| format!("t{i}")).collect();
+        for id in &ids {
+            seed_track(&db, id, &format!("Track {id}"));
+        }
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(ids.clone(), 3).await.expect("play at index 3 (t4)");
+        player.seek(25.0).await.expect("seek");
+
+        // Enable shuffle: only items after current (indices 4..10) may change; 0..=3 stay put
+        let st = player
+            .set_options(PlayerOptions {
+                random: true,
+                repeat: false,
+                single: false,
+                consume: false,
+            })
+            .await
+            .expect("enable random");
+        assert_eq!(st.status, "playing");
+        assert_eq!(st.current_track_id.as_deref(), Some("t4"));
+        assert_eq!(st.queue_position, Some(3));
+        assert!(st.elapsed_sec >= 25.0, "playback must not be interrupted");
+
+        let shuffled_queue: Vec<String> = player
+            .queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|q| q.track_id)
+            .collect();
+        assert_eq!(&shuffled_queue[..=3], &ids[..=3]);
+        let mut after_sorted = shuffled_queue[4..].to_vec();
+        let mut expected_after = ids[4..].to_vec();
+        after_sorted.sort();
+        expected_after.sort();
+        assert_eq!(after_sorted, expected_after);
+        assert_ne!(&shuffled_queue[4..], &ids[4..], "remaining tracks should be shuffled");
+
+        // Restore original order while keeping current item playing
+        let restored_st = player.restore_queue_order().await.expect("restore order");
+        assert_eq!(restored_st.status, "playing");
+        assert_eq!(restored_st.current_track_id.as_deref(), Some("t4"));
+        assert_eq!(restored_st.queue_position, Some(3));
+        let restored_queue: Vec<String> = player
+            .queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|q| q.track_id)
+            .collect();
+        assert_eq!(restored_queue, ids);
+    }
+
+    #[tokio::test]
+    async fn shuffle_at_last_item_places_shuffled_others_after_current() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let ids: Vec<String> = (1..=8).map(|i| format!("t{i}")).collect();
+        for id in &ids {
+            seed_track(&db, id, &format!("Track {id}"));
+        }
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(ids.clone(), 7).await.expect("play at last item (t8)");
+
+        let st = player
+            .set_options(PlayerOptions {
+                random: true,
+                repeat: false,
+                single: false,
+                consume: false,
+            })
+            .await
+            .expect("shuffle at last");
+        assert_eq!(st.current_track_id.as_deref(), Some("t8"));
+        assert_eq!(st.queue_position, Some(0));
+
+        let q: Vec<String> = player
+            .queue()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.track_id)
+            .collect();
+        assert_eq!(q[0], "t8");
+        let mut rest = q[1..].to_vec();
+        let mut expected_rest = ids[..7].to_vec();
+        rest.sort();
+        expected_rest.sort();
+        assert_eq!(rest, expected_rest);
+    }
+
+    #[tokio::test]
+    async fn twenty_tracks_multiple_shuffles_and_next_plays_all_without_skip_or_repeat() {
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let ids: Vec<String> = (1..=20).map(|i| format!("t{i:02}")).collect();
+        for id in &ids {
+            seed_track(&db, id, &format!("Track {id}"));
+        }
+
+        let player = DesktopAudioPlayer::new(db, false);
+        player.play(ids.clone(), 0).await.expect("play 20 tracks");
+
+        // Shuffle multiple times while advancing
+        let mut played = vec![player.state().await.unwrap().current_track_id.unwrap()];
+        for step in 0..19 {
+            if step == 0 || step == 5 || step == 12 {
+                player
+                    .set_options(PlayerOptions {
+                        random: true,
+                        repeat: false,
+                        single: false,
+                        consume: false,
+                    })
+                    .await
+                    .expect("reshuffle");
+            }
+            let st = player.next().await.expect("next");
+            assert_eq!(st.status, "playing", "must not stop early at step {step}");
+            played.push(st.current_track_id.expect("track id"));
+        }
+
+        // All 20 tracks played exactly once
+        assert_eq!(played.len(), 20);
+        let unique: std::collections::HashSet<&String> = played.iter().collect();
+        assert_eq!(unique.len(), 20);
+
+        // Next at the end without repeat stops cleanly
+        let end_st = player.next().await.expect("next past end");
+        assert_eq!(end_st.status, "stopped");
+        assert_eq!(end_st.current_track_id, None);
+
+        // With repeat active, next at the end wraps to index 0
+        player.play(ids.clone(), 19).await.expect("play at end");
+        player
+            .set_options(PlayerOptions {
+                random: true,
+                repeat: true,
+                single: false,
+                consume: false,
+            })
+            .await
+            .expect("repeat + random");
+        let q = player.queue().await.unwrap();
+        let last_pos = q.len() - 1;
+        // Advance to end then wrap
+        let mut cur = player.state().await.unwrap();
+        while cur.queue_position != Some(last_pos) {
+            cur = player.next().await.unwrap();
+        }
+        let wrapped = player.next().await.unwrap();
+        assert_eq!(wrapped.status, "playing");
+        assert_eq!(wrapped.queue_position, Some(0));
+        assert_eq!(wrapped.current_track_id.as_deref(), Some(q[0].track_id.as_str()));
+    }
 }
