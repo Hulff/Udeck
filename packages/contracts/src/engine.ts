@@ -155,3 +155,32 @@ export interface YtdlpCookiesStatus {
   sessionCheckStatus?: YtdlpCookiesSessionCheckStatus | null;
   sessionCheckMessage?: string | null;
 }
+
+export type CoverSource = "coverartarchive" | "itunes" | "deezer" | "youtube_topic";
+
+export interface CoverCandidate {
+  id: string;
+  source: CoverSource;
+  preview_url: string;
+  full_url: string;
+  width: number;
+  height: number;
+  album_title: string;
+  artist_name: string;
+  score: number;
+  year?: number | null;
+  release_type?: string | null;
+  is_compilation?: boolean;
+  is_topic?: boolean;
+  needs_square_crop?: boolean;
+}
+
+export function isTopicChannel(channel: string): boolean {
+  const lower = channel.trim().toLowerCase();
+  return lower.endsWith("- topic") || lower.endsWith("- tema");
+}
+
+export function isTopicTrack(channel: string, description?: string | null): boolean {
+  if (isTopicChannel(channel)) return true;
+  return Boolean(description?.toLowerCase().includes("provided to youtube by"));
+}

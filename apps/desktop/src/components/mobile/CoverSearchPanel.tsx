@@ -5,7 +5,7 @@ import { resolveSafeCoverUrl } from "../../lib/media";
 import { tauriInvoke } from "../../lib/tauriBridge";
 import { ClearableInput } from "../ui/ClearableInput";
 
-export type CoverSourceId = "coverartarchive" | "itunes" | "deezer";
+export type CoverSourceId = "coverartarchive" | "itunes" | "deezer" | "youtube_topic";
 
 export interface CoverCandidate {
   id: string;
@@ -20,6 +20,8 @@ export interface CoverCandidate {
   year?: number | null;
   release_type?: string | null;
   is_compilation?: boolean;
+  is_topic?: boolean;
+  needs_square_crop?: boolean;
 }
 
 export interface CoverSearchPanelProps {
@@ -38,11 +40,13 @@ const SOURCE_CHIPS: Array<{ id: "all" | CoverSourceId; label: string }> = [
   { id: "coverartarchive", label: "CAA" },
   { id: "itunes", label: "iTunes" },
   { id: "deezer", label: "Deezer" },
+  { id: "youtube_topic", label: "Tema" },
 ];
 
 function sourceLabel(src: CoverSourceId): string {
   if (src === "coverartarchive") return "CAA";
   if (src === "itunes") return "iTunes";
+  if (src === "youtube_topic") return "Tema";
   return "Deezer";
 }
 
@@ -253,7 +257,22 @@ export function CoverSearchPanel({
           }
         });
 
-      await Promise.all([fastPromise, caaPromise]);
+      const ytTopicPromise = tauriInvoke<CoverCandidate[]>("search_cover_candidates", {
+        album: cleanAlbum,
+        artist: cleanArtist,
+        track: cleanTrack || null,
+        sources: ["youtube_topic"],
+      })
+        .then((res) => {
+          if (searchSeqRef.current !== seq) return;
+          const items = Array.isArray(res) ? res : [];
+          accumulated = sortAndDedupeCandidates([...accumulated, ...items]);
+          setCandidates(accumulated);
+          if (accumulated.length > 0) setFormCollapsed(true);
+        })
+        .catch(() => undefined);
+
+      await Promise.all([fastPromise, caaPromise, ytTopicPromise]);
       if (searchSeqRef.current !== seq) return;
       if (accumulated.length === 0 && fastErr && caaErr) {
         setError(fastErr instanceof Error ? fastErr.message : "Erro ao buscar capas.");
@@ -421,6 +440,12 @@ export function CoverSearchPanel({
               const selected = cand.id === selectedId;
               const typeLabel = formatReleaseTypeLabel(cand);
               const sourcesText = cand.sources.map(sourceLabel).join(" + ");
+              const hasSquareCropPreview = Boolean(
+                cand.needs_square_crop ||
+                  cand.source === "youtube_topic" ||
+                  cand.sources.includes("youtube_topic") ||
+                  cand.is_topic,
+              );
               const metaParts = [
                 cand.year ? String(cand.year) : null,
                 typeLabel,
@@ -432,6 +457,7 @@ export function CoverSearchPanel({
                   key={cand.id}
                   type="button"
                   data-testid="cover-candidate-card"
+                  data-crop-preview={hasSquareCropPreview ? "center-square" : undefined}
                   aria-pressed={selected}
                   onClick={() => setSelectedId(cand.id)}
                   className={cn(
@@ -455,7 +481,7 @@ export function CoverSearchPanel({
                         <img
                           src={safeThumbUrl}
                           alt={cand.album_title}
-                          className="h-full w-full object-cover"
+                          className="h-full w-full object-cover object-center"
                           loading="lazy"
                           onError={() =>
                             setFailedCandidateIds((prev) => ({ ...prev, [cand.id]: true }))
@@ -463,6 +489,11 @@ export function CoverSearchPanel({
                         />
                       );
                     })()}
+                    {hasSquareCropPreview && (
+                      <span className="absolute bottom-1.5 left-1.5 inline-flex items-center rounded-full bg-bg/85 px-1.5 py-0.5 text-[10px] font-medium text-text">
+                        Recorte 1:1
+                      </span>
+                    )}
                     {selected && (
                       <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-on-accent">
                         <Check size={12} aria-hidden="true" />
@@ -488,6 +519,16 @@ export function CoverSearchPanel({
             })}
           </div>
         )}
+
+        {selectedCand &&
+          (selectedCand.needs_square_crop ||
+            selectedCand.source === "youtube_topic" ||
+            selectedCand.sources.includes("youtube_topic") ||
+            selectedCand.is_topic) && (
+            <p className="m-0 rounded-[8px] border border-border bg-bg px-2.5 py-1.5 text-[11.5px] text-text-muted">
+              Prévia com recorte central 1:1 (aplicado ao salvar).
+            </p>
+          )}
 
         {!onSelectCover && (
           <label className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-[10px] border border-border bg-bg px-2.5 py-1.5 text-[12px] text-text">

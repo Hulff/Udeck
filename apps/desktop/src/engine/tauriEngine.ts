@@ -596,16 +596,21 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       });
       return items.map((c) => {
         const cid = String(c.candidateId ?? c.candidate_id ?? "");
+        const channel = String(c.artist ?? "");
+        const isTopic = Boolean(
+          c.isTopic ?? c.is_topic ?? (channel.toLowerCase().endsWith("- topic") || channel.toLowerCase().endsWith("- tema")),
+        );
         return {
           id: cid,
           candidate_id: cid,
           title: String(c.title ?? ""),
-          channel: String(c.artist ?? ""),
+          channel,
           duration_sec: (c.durationSec ?? c.duration_sec ?? null) as number | null,
           coverRef: cid ? `https://i.ytimg.com/vi/${encodeURIComponent(cid)}/mqdefault.jpg` : null,
           url: "",
           similar_in_library: false,
           similar_track_title: null,
+          is_topic: isTopic,
         };
       }) as SearchResult[];
     },

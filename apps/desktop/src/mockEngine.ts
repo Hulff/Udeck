@@ -1779,10 +1779,16 @@ export const mockEngine: PrototypePlaybackEngine = {
 
     const filtered = filterRejectedCandidates(rawItems, rejectedIds)
       .slice(0, limit)
-      .map((item) => ({
-        ...item,
-        candidate_id: item.candidate_id ?? `mock-cand-${item.id}`,
-      }));
+      .map((item) => {
+        const lowerChannel = (item.channel ?? "").trim().toLowerCase();
+        return {
+          ...item,
+          candidate_id: item.candidate_id ?? `mock-cand-${item.id}`,
+          is_topic: Boolean(
+            item.is_topic || lowerChannel.endsWith("- topic") || lowerChannel.endsWith("- tema"),
+          ),
+        };
+      });
     if (chatId) {
       appendDemoChatEvent({
         chatId,

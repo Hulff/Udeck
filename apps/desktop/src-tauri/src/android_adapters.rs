@@ -184,11 +184,15 @@ impl Downloader for AndroidYtdlpDownloader {
         Ok(res
             .candidates
             .into_iter()
-            .map(|c| SearchCandidate {
-                candidate_id: c.candidate_id,
-                title: c.title,
-                artist: c.artist,
-                duration_sec: c.duration_sec,
+            .map(|c| {
+                let is_topic = c.is_topic || udeck_core::ports::is_topic_channel(&c.artist);
+                SearchCandidate {
+                    candidate_id: c.candidate_id,
+                    title: c.title,
+                    artist: c.artist,
+                    duration_sec: c.duration_sec,
+                    is_topic,
+                }
             })
             .collect())
     }

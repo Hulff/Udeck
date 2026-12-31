@@ -18,10 +18,12 @@ use crate::cookies::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::platform::validate_native_binary;
+use crate::albums::{strip_channel_suffixes, strip_video_suffixes, title_similarity};
 use crate::ports::{
-    DownloadFormat, DownloadProgress, DownloadProgressEvent, DownloadRequest, Downloader,
-    SearchCandidate,
+    is_topic_channel, is_topic_track, DownloadFormat, DownloadProgress, DownloadProgressEvent,
+    DownloadRequest, Downloader, SearchCandidate,
 };
+use crate::rules::normalize_text;
 
 const MIN_NATIVE_BINARY_BYTES: u64 = 100 * 1024;
 pub const COOKIE_EXTRACT_TIMEOUT_SECS: u64 = 25;
@@ -936,12 +938,112 @@ impl DesktopYtdlpDownloader {
     }
 }
 
-#[async_trait]
-impl Downloader for DesktopYtdlpDownloader {
-    async fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchCandidate>> {
-        self.validate_runtime_binaries()?;
+/// Parse a single yt-dlp JSON entry into a `SearchCandidate`, detecting Topic/Tema tracks
+/// from `channel` / `uploader` / `artist` or `"Provided to YouTube by"` in `description`.
+pub fn parse_ytdlp_search_entry(entry: &Value, candidate_id: String) -> Option<SearchCandidate> {
+    let _webpage_url = entry.get("webpage_url").and_then(Value::as_str)?;
+    let title = entry
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Unknown")
+        .to_string();
+    let channel = entry
+        .get("channel")
+        .or_else(|| entry.get("uploader"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let artist = entry
+        .get("artist")
+        .or_else(|| entry.get("channel"))
+        .or_else(|| entry.get("uploader"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let description = entry.get("description").and_then(Value::as_str);
+    let is_topic = is_topic_track(channel, description) || is_topic_channel(&artist);
+    let duration_sec = entry
+        .get("duration")
+        .and_then(Value::as_f64)
+        .map(|d| d.round() as u32);
+    Some(SearchCandidate {
+        candidate_id,
+        title,
+        artist,
+        duration_sec,
+        is_topic,
+    })
+}
+
+fn topic_matches_query_and_duration(
+    query: &str,
+    topic: &SearchCandidate,
+    reference_duration: Option<u32>,
+) -> bool {
+    if let (Some(ref_d), Some(topic_d)) = (reference_duration, topic.duration_sec) {
+        if ref_d.abs_diff(topic_d) > 10 {
+            return false;
+        }
+    }
+    let clean_artist = strip_channel_suffixes(&topic.artist);
+    let clean_title = strip_video_suffixes(&topic.title);
+    let combined = format!("{clean_artist} {clean_title}");
+    let sim = title_similarity(query, &combined).max(title_similarity(query, &clean_title));
+    if sim >= 60.0 {
+        return true;
+    }
+    let norm_query = normalize_text(query);
+    let norm_combined = normalize_text(&combined);
+    let q_tokens: Vec<&str> = norm_query.split_whitespace().collect();
+    if q_tokens.is_empty() {
+        return false;
+    }
+    let matched = q_tokens
+        .iter()
+        .filter(|tok| norm_combined.split_whitespace().any(|c| c == **tok))
+        .count();
+    (matched as f64 / q_tokens.len() as f64) >= 0.65
+}
+
+/// Ensure any Topic/Tema candidate is included among options (even if outside top N),
+/// and prioritize it at index 0 ONLY when artist, title, and duration match.
+/// Without a Topic candidate, returns `primary` unchanged.
+pub fn merge_and_prioritize_topic_candidates(
+    query: &str,
+    mut primary: Vec<SearchCandidate>,
+    extra: Vec<SearchCandidate>,
+) -> Vec<SearchCandidate> {
+    if !primary.iter().any(|c| c.is_topic) {
+        if let Some(topic_cand) = extra.into_iter().find(|c| {
+            c.is_topic
+                && !primary
+                    .iter()
+                    .any(|p| p.candidate_id == c.candidate_id)
+        }) {
+            primary.push(topic_cand);
+        }
+    }
+
+    let Some(topic_idx) = primary.iter().position(|c| c.is_topic) else {
+        return primary;
+    };
+
+    let ref_duration = primary
+        .iter()
+        .find(|c| !c.is_topic && c.duration_sec.is_some())
+        .and_then(|c| c.duration_sec);
+
+    if topic_idx > 0 && topic_matches_query_and_duration(query, &primary[topic_idx], ref_duration) {
+        let topic = primary.remove(topic_idx);
+        primary.insert(0, topic);
+    }
+
+    primary
+}
+
+impl DesktopYtdlpDownloader {
+    async fn run_ytsearch(&self, search_term: &str, limit: usize) -> CoreResult<Vec<SearchCandidate>> {
         let bounded = limit.clamp(1, 10);
-        let search_expr = format!("ytsearch{bounded}:{query}");
+        let search_expr = format!("ytsearch{bounded}:{search_term}");
         let mut cmd = self.base_command();
         cmd.args(["--dump-single-json", "--skip-download", &search_expr]);
         let output = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
@@ -978,30 +1080,31 @@ impl Downloader for DesktopYtdlpDownloader {
             let Some(webpage_url) = entry.get("webpage_url").and_then(Value::as_str) else {
                 continue;
             };
-            let title = entry
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown")
-                .to_string();
-            let artist = entry
-                .get("artist")
-                .or_else(|| entry.get("uploader"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let duration_sec = entry
-                .get("duration")
-                .and_then(Value::as_f64)
-                .map(|d| d.round() as u32);
             let candidate_id = self.register_ephemeral_candidate(webpage_url.to_string());
-            candidates.push(SearchCandidate {
-                candidate_id,
-                title,
-                artist,
-                duration_sec,
-            });
+            if let Some(cand) = parse_ytdlp_search_entry(&entry, candidate_id) {
+                candidates.push(cand);
+            }
         }
         Ok(candidates)
+    }
+}
+
+#[async_trait]
+impl Downloader for DesktopYtdlpDownloader {
+    async fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchCandidate>> {
+        self.validate_runtime_binaries()?;
+        let primary = self.run_ytsearch(query, limit).await?;
+        let query_lower = query.to_ascii_lowercase();
+        let extra = if !primary.iter().any(|c| c.is_topic)
+            && !query_lower.contains("topic")
+            && !query_lower.contains("tema")
+        {
+            let topic_query = format!("{query} Topic");
+            self.run_ytsearch(&topic_query, 3).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(merge_and_prioritize_topic_candidates(query, primary, extra))
     }
 
     async fn download(&self, request: DownloadRequest) -> CoreResult<DownloadProgress> {

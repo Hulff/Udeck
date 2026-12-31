@@ -1412,6 +1412,14 @@ export function ChatMessageList({
                                   </h3>
                                   <div className="result-meta tabular-nums">
                                     <span>{result.channel}</span>
+                                    {result.is_topic && (
+                                      <span
+                                        data-testid="topic-badge"
+                                        className="inline-flex items-center rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-accent"
+                                      >
+                                        Tema
+                                      </span>
+                                    )}
                                     <span>·</span>
                                     <span>{formatDuration(result.duration_sec)}</span>
                                     {isPreviewOpen && (

@@ -11,6 +11,22 @@ pub enum DownloadFormat {
     Mp3,
 }
 
+/// Returns `true` if a YouTube channel name represents an auto-generated Topic/Tema channel
+/// (ending in `"- Topic"` or `"- Tema"`, case-insensitive).
+pub fn is_topic_channel(channel: &str) -> bool {
+    let lower = channel.trim().to_ascii_lowercase();
+    lower.ends_with("- topic") || lower.ends_with("- tema")
+}
+
+/// Returns `true` if a track is a YouTube Topic/Tema auto-generated track based on its
+/// channel name or description (`"Provided to YouTube by"`, case-insensitive).
+pub fn is_topic_track(channel: &str, description: Option<&str>) -> bool {
+    if is_topic_channel(channel) {
+        return true;
+    }
+    description.is_some_and(|desc| desc.to_ascii_lowercase().contains("provided to youtube by"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchCandidate {
@@ -18,6 +34,8 @@ pub struct SearchCandidate {
     pub title: String,
     pub artist: String,
     pub duration_sec: Option<u32>,
+    #[serde(default)]
+    pub is_topic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

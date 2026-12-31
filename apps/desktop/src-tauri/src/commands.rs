@@ -4463,6 +4463,7 @@ mod tests {
                 title: query.to_string(),
                 artist: "Arctic Monkeys".to_string(),
                 duration_sec: Some(200),
+                is_topic: false,
             }])
         }
         async fn download(&self, _req: DownloadRequest) -> udeck_core::error::CoreResult<udeck_core::ports::DownloadProgress> {
