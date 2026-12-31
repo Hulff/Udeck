@@ -2322,29 +2322,47 @@ export function App({
       } else if (plan.type === "bulk_edit") {
         const res = await engine.bulkUpdateTags(plan.bulkPlan);
         syncTracksEverywhere(res.updated);
-        summary = `Tags atualizadas em ${res.updated.length} faixas`;
-        notify.success({
-          title: "Tags atualizadas em lote",
-          description: `${res.updated.length} faixas editadas.`,
-          retryLabel: "Desfazer",
-          onRetry: async () => {
-            const ids = res.updated.map((t) => t.id);
-            await engine.undoActivity(res.activityId);
-            bumpCoverVersion(ids);
-            if (engine.getTracksByIds && ids.length > 0) {
-              const restored = await engine.getTracksByIds(ids).catch(() => []);
-              if (restored.length > 0) {
-                syncTracksEverywhere(restored);
+        const failedFiles: Array<{ trackId: string; title?: string; path?: string; error: string }> =
+          "failed_files" in res && Array.isArray(res.failed_files) ? res.failed_files : [];
+        summary =
+          failedFiles.length > 0
+            ? `Tags atualizadas em ${res.updated.length} faixas (${failedFiles.length} falharam)`
+            : `Tags atualizadas em ${res.updated.length} faixas`;
+        if (res.updated.length > 0) {
+          notify.success({
+            title: "Tags atualizadas em lote",
+            description: `${res.updated.length} faixas editadas.`,
+            retryLabel: "Desfazer",
+            onRetry: async () => {
+              const ids = res.updated.map((t) => t.id);
+              await engine.undoActivity(res.activityId);
+              bumpCoverVersion(ids);
+              if (engine.getTracksByIds && ids.length > 0) {
+                const restored = await engine.getTracksByIds(ids).catch(() => []);
+                if (restored.length > 0) {
+                  syncTracksEverywhere(restored);
+                } else {
+                  setLibraryRefreshSignal((n) => n + 1);
+                }
               } else {
                 setLibraryRefreshSignal((n) => n + 1);
               }
-            } else {
-              setLibraryRefreshSignal((n) => n + 1);
-            }
-            playbackEngine?.getQueue().then(setQueue).catch(() => {});
-            notify.info({ title: "Edição em lote desfeita" });
-          },
-        });
+              playbackEngine?.getQueue().then(setQueue).catch(() => {});
+              notify.info({ title: "Edição em lote desfeita" });
+            },
+          });
+        }
+        if (failedFiles.length > 0) {
+          const failedSummary = failedFiles
+            .slice(0, 3)
+            .map((f) => (f.title ? `${f.title}: ${f.error}` : f.error))
+            .join(" · ");
+          const extraCount = failedFiles.length > 3 ? ` (+${failedFiles.length - 3})` : "";
+          notify.warning({
+            title: `${failedFiles.length} arquivo(s) falharam ao gravar tags`,
+            description: `${failedSummary}${extraCount}`,
+          });
+        }
       } else if (plan.type === "cancel_batch") {
         const updated = await engine.cancelBatch(plan.batchId);
         setDownloadJobs((current) => {

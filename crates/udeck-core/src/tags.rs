@@ -33,14 +33,40 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// Verify that `path` can be re-opened, its audio format detected, and its tags read cleanly.
+pub(crate) fn verify_audio_file_readable(path: &Path, error_context: &str) -> CoreResult<()> {
+    Probe::open(path)
+        .map_err(|e| CoreError::Storage(format!("{error_context} (verify open): {e}")))?
+        .guess_file_type()
+        .map_err(|e| CoreError::Storage(format!("{error_context} (verify type): {e}")))?
+        .read()
+        .map_err(|e| CoreError::Storage(format!("{error_context} (verify read): {e}")))?;
+    Ok(())
+}
+
 /// Atomically persist a `lofty` tag to `path`:
 /// 1. Copy `path` to a unique temporary file in the same directory (preserving extension & permissions).
 /// 2. Apply `tag.save_to_path` to the temporary copy.
 /// 3. `sync_all()` (`fsync`) the temporary file.
-/// 4. Atomically `rename` the temporary file over `path` (and best-effort sync parent directory on Unix).
+/// 4. Re-open and verify the temporary file via `Probe::open(&tmp_path)?.guess_file_type()?.read()`.
+/// 5. Atomically `rename` the temporary file over `path` (and best-effort sync parent directory on Unix).
 ///
 /// If any step fails, the temporary file is removed and `path` remains untouched.
 pub(crate) fn save_tag_atomically(path: &Path, tag: &Tag, error_context: &str) -> CoreResult<()> {
+    save_tag_atomically_with_verify(path, tag, error_context, |tmp_path| {
+        verify_audio_file_readable(tmp_path, error_context)
+    })
+}
+
+pub(crate) fn save_tag_atomically_with_verify<F>(
+    path: &Path,
+    tag: &Tag,
+    error_context: &str,
+    verify: F,
+) -> CoreResult<()>
+where
+    F: FnOnce(&Path) -> CoreResult<()>,
+{
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -76,6 +102,8 @@ pub(crate) fn save_tag_atomically(path: &Path, tag: &Tag, error_context: &str) -
         let tmp_file = OpenOptions::new().read(true).write(true).open(&tmp_path)?;
         tmp_file.sync_all()?;
     }
+
+    verify(&tmp_path)?;
 
     fs::rename(&tmp_path, path)?;
     guard.disarm();
@@ -468,5 +496,133 @@ mod tests {
         assert_eq!(cleared.album_artist, "Album Artist One");
         assert_eq!(cleared.year, Some(2022));
         assert_eq!(cleared.genre, "Rock");
+    }
+
+    #[test]
+    fn save_tag_atomically_verifies_temp_file_before_rename_and_deletes_temp_on_verify_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio_path = dir.path().join("verify_fail.m4a");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+                audio_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run ffmpeg");
+        assert!(status.status.success(), "ffmpeg failed");
+
+        let original_bytes = fs::read(&audio_path).expect("read original");
+        let mut tagged_file = Probe::open(&audio_path)
+            .expect("open")
+            .guess_file_type()
+            .expect("guess")
+            .read()
+            .expect("read");
+        let tag_type = tagged_file.primary_tag_type();
+        if tagged_file.primary_tag().is_none() {
+            tagged_file.insert_tag(Tag::new(tag_type));
+        }
+        let tag = tagged_file.primary_tag_mut().expect("tag");
+        tag.set_title("Should Not Overwrite".to_string());
+
+        let err = save_tag_atomically_with_verify(
+            &audio_path,
+            tag,
+            "Failed to save audio tags",
+            |tmp_path| {
+                assert!(tmp_path.exists(), "temp file must exist during verification");
+                Err(CoreError::Storage("simulated verification failure".into()))
+            },
+        )
+        .expect_err("verification failure must abort atomic replace");
+        assert!(err.to_string().contains("simulated verification failure"));
+
+        // Temp file must be deleted
+        let remaining_tmps: Vec<_> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".udeck-tmp-"))
+            .collect();
+        assert!(remaining_tmps.is_empty(), "temp files must be cleaned up");
+
+        // Original file must remain intact byte-for-byte
+        assert_eq!(fs::read(&audio_path).expect("read after"), original_bytes);
+    }
+
+    #[test]
+    fn verify_audio_file_readable_accepts_valid_and_rejects_corrupt_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let valid_path = dir.path().join("valid.m4a");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+                valid_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run ffmpeg");
+        assert!(status.status.success(), "ffmpeg failed");
+
+        verify_audio_file_readable(&valid_path, "verify").expect("valid file should pass");
+
+        let corrupt_path = dir.path().join("corrupt.m4a");
+        fs::write(&corrupt_path, b"not a valid audio file").expect("write corrupt");
+        verify_audio_file_readable(&corrupt_path, "verify")
+            .expect_err("corrupt file must fail verification");
+    }
+
+    #[test]
+    fn write_audio_tags_persists_title_artist_album_and_track_number_on_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio_path = dir.path().join("persist.m4a");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+                audio_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run ffmpeg");
+        assert!(status.status.success(), "ffmpeg failed");
+
+        write_audio_tags(
+            &audio_path,
+            &AudioTagPatch {
+                title: Some("Persisted Title".into()),
+                artist: Some("Persisted Artist".into()),
+                album: Some("Persisted Album".into()),
+                track_number: Some(Some(7)),
+                ..Default::default()
+            },
+        )
+        .expect("write_audio_tags");
+
+        let reopened = Probe::open(&audio_path)
+            .expect("reopen")
+            .guess_file_type()
+            .expect("guess")
+            .read()
+            .expect("read");
+        let tag = reopened.primary_tag().expect("primary tag");
+        assert_eq!(tag.title().as_deref(), Some("Persisted Title"));
+        assert_eq!(tag.artist().as_deref(), Some("Persisted Artist"));
+        assert_eq!(tag.album().as_deref(), Some("Persisted Album"));
+        assert_eq!(tag.track(), Some(7));
     }
 }

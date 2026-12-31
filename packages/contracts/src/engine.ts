@@ -114,7 +114,11 @@ export interface UdeckEngine {
     id: string,
     overrides?: { title?: string; artist?: string; album?: string; forceRefresh?: boolean },
   ): Promise<MusicBrainzMetadataSuggestion>;
-  bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }>;
+  bulkUpdateTags(plan: BulkEditPlan): Promise<{
+    updated: Track[];
+    activityId: string;
+    failed_files?: Array<{ trackId: string; title?: string; path?: string; error: string }>;
+  }>;
   listLabels(): Promise<string[]>;
   suggestMetadata(field: MetadataSuggestField, query: string): Promise<string[]>;
   planTrackBatch(input: {
