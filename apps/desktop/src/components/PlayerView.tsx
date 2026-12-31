@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
+import { SpectrumVisualizer } from "./SpectrumVisualizer";
 import { WakeVolumeSlider } from "./WakeVolumeSlider";
 import { AmbientBackdrop } from "./AmbientBackdrop";
 import { useCoverPalette } from "../hooks/useCoverPalette";
@@ -328,6 +329,7 @@ export function PlayerView({
           </div>
 
           <div className="relative z-10 flex w-full flex-col gap-4">
+            <SpectrumVisualizer trackId={resolvedTrackId} isPlaying={isPlaying} variant="desktop" />
             {/* Seek waveform */}
             <div className="grid w-full gap-1.5">
               <WakeVolumeSlider

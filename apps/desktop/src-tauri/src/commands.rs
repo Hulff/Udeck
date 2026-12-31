@@ -4168,6 +4168,32 @@ pub async fn batch_fetch_missing_covers(
     })
 }
 
+#[tauri::command]
+pub async fn get_track_spectrum(
+    state: State<'_, CoreState>,
+    track_id: String,
+) -> Result<udeck_core::spectrum::TrackSpectrum, String> {
+    let tr = state
+        .db
+        .get_track(&track_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Track not found: {track_id}"))?;
+
+    if tr.path.starts_with("content://") {
+        return Err("Spectrum extraction is not available for Android SAF content URIs".to_string());
+    }
+
+    let cache_dir = state.config.data_dir.join("spectrum_cache");
+    let audio_path = std::path::PathBuf::from(tr.path);
+
+    tokio::task::spawn_blocking(move || {
+        udeck_core::spectrum::extract_or_load_spectrum(&track_id, &audio_path, &cache_dir)
+    })
+    .await
+    .map_err(|e| format!("Spectrum task failed: {e}"))?
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
