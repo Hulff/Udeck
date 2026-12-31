@@ -123,10 +123,16 @@ pub fn move_staged_file_to_dir(staged: &Path, out_dir: &Path) -> CoreResult<Path
 pub const YTDLP_OUTPUT_PREFIX: &str = "UDECK_OUTPUT_PATH:";
 
 pub fn build_download_args(fmt_str: &str, template: &Path, source_url: &str) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "--newline".to_string(),
         "--progress".to_string(),
         "--no-quiet".to_string(),
+    ];
+    if fmt_str.eq_ignore_ascii_case("m4a") {
+        args.push("-f".to_string());
+        args.push("ba[ext=m4a]/ba".to_string());
+    }
+    args.extend([
         "-x".to_string(),
         "--audio-format".to_string(),
         fmt_str.to_string(),
@@ -139,7 +145,8 @@ pub fn build_download_args(fmt_str: &str, template: &Path, source_url: &str) -> 
         "-o".to_string(),
         template.to_str().unwrap_or("%(title)s.%(ext)s").to_string(),
         source_url.to_string(),
-    ]
+    ]);
+    args
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1522,6 +1529,27 @@ mod tests {
             args.iter().any(|a| a == "--windows-filenames"),
             "download args must include --windows-filenames"
         );
+    }
+
+    #[test]
+    fn build_download_args_uses_native_m4a_format_selector_only_for_m4a() {
+        let template = Path::new("/tmp/out/%(title)s.%(ext)s");
+        let url = "https://www.youtube.com/watch?v=Mtd24QIBJ5Y";
+
+        let m4a_args = build_download_args("m4a", template, url);
+        let f_pos = m4a_args
+            .iter()
+            .position(|a| a == "-f")
+            .expect("m4a args must include -f");
+        assert_eq!(m4a_args.get(f_pos + 1).map(String::as_str), Some("ba[ext=m4a]/ba"));
+
+        for other in ["opus", "mp3"] {
+            let args = build_download_args(other, template, url);
+            assert!(
+                !args.iter().any(|a| a == "-f"),
+                "{other} args should not force m4a -f selector"
+            );
+        }
     }
 
     #[test]

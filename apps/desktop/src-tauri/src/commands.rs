@@ -2576,6 +2576,7 @@ fn normalize_album_match_key(raw: &str) -> String {
 }
 
 const ALBUM_SEARCH_CONCURRENCY: usize = 5;
+const ALBUM_DOWNLOAD_CONCURRENCY: usize = 3;
 
 async fn plan_album_core(
     db: &udeck_core::db::Database,
@@ -3332,164 +3333,187 @@ pub async fn confirm_album(
             } else {
                 None
             };
-            let cover_jpeg_ref = cover_tiers.as_ref().map(|t| t.full_jpeg.as_slice());
+            let cover_tiers = Arc::new(cover_tiers);
+            let sem = Arc::new(tokio::sync::Semaphore::new(ALBUM_DOWNLOAD_CONCURRENCY));
+            let mut join_set = tokio::task::JoinSet::new();
 
             for (job_id, query, candidate_id, title, track_artist, pos) in pending_downloads {
-                let _ = jobs_mgr.update_status(&job_id, "resolving", 0.0, None, None);
-                emit_download_stage(
-                    &app_bg,
-                    &job_id,
-                    &query,
-                    format_name,
-                    "resolving",
-                    "extracting",
-                    None,
-                    None,
-                    None,
-                    None,
-                );
-                let app_track = app_bg.clone();
-                let job_id_track = job_id.clone();
-                let query_track = query.clone();
-                let fmt_track = format_name.to_string();
-                let progress_cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> =
-                    Arc::new(move |ev| {
-                        emit_download_stage(
-                            &app_track,
-                            &job_id_track,
-                            &query_track,
-                            &fmt_track,
-                            &ev.status,
-                            &ev.stage,
-                            ev.stage_detail.as_deref(),
-                            ev.percent,
-                            ev.speed_bytes_per_sec,
-                            ev.eta_sec,
-                        );
-                    });
-                let result = downloader
-                    .download_with_progress(
-                        DownloadRequest {
-                            job_id: Some(job_id.clone()),
-                            query: query.clone(),
-                            candidate_id,
-                            format,
-                            output_dir: output_dir.clone(),
-                            title: Some(title.clone()),
-                            artist: Some(track_artist.clone()),
-                        },
-                        progress_cb,
-                    )
-                    .await;
-                match result {
-                    Ok(progress) => {
-                        if let Some(out_path) = progress.output_path.as_deref() {
-                            let _ = jobs_mgr.update_status(&job_id, "tagging", 85.0, Some(out_path), None);
+                let sem = Arc::clone(&sem);
+                let app_bg = app_bg.clone();
+                let downloader = Arc::clone(&downloader);
+                let jobs_mgr = Arc::clone(&jobs_mgr);
+                let db = Arc::clone(&db);
+                let storage = Arc::clone(&storage);
+                let output_dir = output_dir.clone();
+                let staging_dir = staging_dir.clone();
+                let album_title_bg = album_title_bg.clone();
+                let album_artist_bg = album_artist_bg.clone();
+                let cover_tiers = Arc::clone(&cover_tiers);
+
+                join_set.spawn(async move {
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return;
+                    };
+                    let cover_jpeg_ref = cover_tiers.as_ref().as_ref().map(|t| t.full_jpeg.as_slice());
+
+                    let _ = jobs_mgr.update_status(&job_id, "resolving", 0.0, None, None);
+                    emit_download_stage(
+                        &app_bg,
+                        &job_id,
+                        &query,
+                        format_name,
+                        "resolving",
+                        "extracting",
+                        None,
+                        None,
+                        None,
+                        None,
+                    );
+                    let app_track = app_bg.clone();
+                    let job_id_track = job_id.clone();
+                    let query_track = query.clone();
+                    let fmt_track = format_name.to_string();
+                    let progress_cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> =
+                        Arc::new(move |ev| {
                             emit_download_stage(
-                                &app_bg,
-                                &job_id,
-                                &query,
-                                format_name,
-                                "tagging",
-                                "tagging",
-                                None,
-                                None,
-                                None,
-                                None,
+                                &app_track,
+                                &job_id_track,
+                                &query_track,
+                                &fmt_track,
+                                &ev.status,
+                                &ev.stage,
+                                ev.stage_detail.as_deref(),
+                                ev.percent,
+                                ev.speed_bytes_per_sec,
+                                ev.eta_sec,
                             );
-                            let tag_patch = AudioTagPatch {
+                        });
+                    let result = downloader
+                        .download_with_progress(
+                            DownloadRequest {
+                                job_id: Some(job_id.clone()),
+                                query: query.clone(),
+                                candidate_id,
+                                format,
+                                output_dir,
                                 title: Some(title.clone()),
                                 artist: Some(track_artist.clone()),
-                                album: (!album_title_bg.is_empty()).then(|| album_title_bg.clone()),
-                                album_artist: (!album_artist_bg.is_empty()).then(|| album_artist_bg.clone()),
-                                track_number: Some(u32::try_from(pos).ok()),
-                                disc_number: Some(Some(1)),
-                                year: album_year.map(Some),
-                                genre: None,
-                            };
-                            let (file_size_bytes, has_cover, actual_duration_sec, bitrate_kbps) =
-                                match apply_album_track_tags_and_cover(
-                                    storage.as_ref(),
-                                    out_path,
-                                    &staging_dir,
+                            },
+                            progress_cb,
+                        )
+                        .await;
+                    match result {
+                        Ok(progress) => {
+                            if let Some(out_path) = progress.output_path.as_deref() {
+                                let _ = jobs_mgr.update_status(&job_id, "tagging", 85.0, Some(out_path), None);
+                                emit_download_stage(
+                                    &app_bg,
+                                    &job_id,
+                                    &query,
                                     format_name,
-                                    &tag_patch,
-                                    cover_jpeg_ref,
-                                )
-                                .await
-                                {
-                                    Ok(tuple) => tuple,
-                                    Err(err) => {
-                                        let _ = jobs_mgr.update_status(
-                                            &job_id,
-                                            "failed",
-                                            0.0,
-                                            Some(out_path),
-                                            Some(&format!("Falha ao gravar tags/capa: {err}")),
-                                        );
-                                        continue;
-                                    }
+                                    "tagging",
+                                    "tagging",
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                );
+                                let tag_patch = AudioTagPatch {
+                                    title: Some(title.clone()),
+                                    artist: Some(track_artist.clone()),
+                                    album: (!album_title_bg.is_empty()).then(|| album_title_bg.clone()),
+                                    album_artist: (!album_artist_bg.is_empty()).then(|| album_artist_bg.clone()),
+                                    track_number: Some(u32::try_from(pos).ok()),
+                                    disc_number: Some(Some(1)),
+                                    year: album_year.map(Some),
+                                    genre: None,
                                 };
+                                let (file_size_bytes, has_cover, actual_duration_sec, bitrate_kbps) =
+                                    match apply_album_track_tags_and_cover(
+                                        storage.as_ref(),
+                                        out_path,
+                                        &staging_dir,
+                                        format_name,
+                                        &tag_patch,
+                                        cover_jpeg_ref,
+                                    )
+                                    .await
+                                    {
+                                        Ok(tuple) => tuple,
+                                        Err(err) => {
+                                            let _ = jobs_mgr.update_status(
+                                                &job_id,
+                                                "failed",
+                                                0.0,
+                                                Some(out_path),
+                                                Some(&format!("Falha ao gravar tags/capa: {err}")),
+                                            );
+                                            return;
+                                        }
+                                    };
 
-                            emit_download_stage(
-                                &app_bg,
-                                &job_id,
-                                &query,
-                                format_name,
-                                "indexing",
-                                "indexing",
-                                None,
-                                None,
-                                None,
-                                None,
-                            );
+                                emit_download_stage(
+                                    &app_bg,
+                                    &job_id,
+                                    &query,
+                                    format_name,
+                                    "indexing",
+                                    "indexing",
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                );
 
-                            let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
-                            let record = TrackRecord {
-                                id: track_id.clone(),
-                                path: out_path.to_string(),
-                                title,
-                                artist: track_artist,
-                                album: album_title_bg.clone(),
-                                album_artist: album_artist_bg.clone(),
-                                track_number: Some(pos as i64),
-                                disc_number: Some(1),
-                                year: album_year.map(|y| y as i64),
-                                genre: String::new(),
-                                labels: Vec::new(),
-                                duration_sec: actual_duration_sec,
-                                bitrate_kbps,
-                                codec: format_name.to_string(),
-                                file_size_bytes,
-                                has_cover,
-                                fingerprint: None,
-                                is_live: false,
-                                status: "present".to_string(),
-                                created_at: chrono::Utc::now().timestamp(),
-                            };
-                            let _ = db.upsert_track(&record);
-                            if let Ok(Some(mut saved_job)) = db.get_job(&job_id) {
-                                saved_job.track_id = Some(track_id);
-                                if actual_duration_sec > 0 {
-                                    saved_job.musicbrainz_duration_sec = Some(actual_duration_sec);
-                                    saved_job.musicbrainz_duration_match =
-                                        udeck_core::jobs::evaluate_musicbrainz_duration_match(
-                                            saved_job.musicbrainz_duration_ms,
-                                            Some(actual_duration_sec),
-                                        );
+                                let track_id = format!("trk_{}", uuid::Uuid::new_v4().simple());
+                                let record = TrackRecord {
+                                    id: track_id.clone(),
+                                    path: out_path.to_string(),
+                                    title,
+                                    artist: track_artist,
+                                    album: album_title_bg,
+                                    album_artist: album_artist_bg,
+                                    track_number: Some(pos as i64),
+                                    disc_number: Some(1),
+                                    year: album_year.map(|y| y as i64),
+                                    genre: String::new(),
+                                    labels: Vec::new(),
+                                    duration_sec: actual_duration_sec,
+                                    bitrate_kbps,
+                                    codec: format_name.to_string(),
+                                    file_size_bytes,
+                                    has_cover,
+                                    fingerprint: None,
+                                    is_live: false,
+                                    status: "present".to_string(),
+                                    created_at: chrono::Utc::now().timestamp(),
+                                };
+                                let _ = db.upsert_track(&record);
+                                if let Ok(Some(mut saved_job)) = db.get_job(&job_id) {
+                                    saved_job.track_id = Some(track_id);
+                                    if actual_duration_sec > 0 {
+                                        saved_job.musicbrainz_duration_sec = Some(actual_duration_sec);
+                                        saved_job.musicbrainz_duration_match =
+                                            udeck_core::jobs::evaluate_musicbrainz_duration_match(
+                                                saved_job.musicbrainz_duration_ms,
+                                                Some(actual_duration_sec),
+                                            );
+                                    }
+                                    let _ = db.save_job(&saved_job);
                                 }
-                                let _ = db.save_job(&saved_job);
+                                let _ = jobs_mgr.update_status(&job_id, "done", 100.0, Some(out_path), None);
+                            } else {
+                                let _ = jobs_mgr.update_status(&job_id, "failed", 0.0, None, Some("Download sem arquivo de saída"));
                             }
-                            let _ = jobs_mgr.update_status(&job_id, "done", 100.0, Some(out_path), None);
-                        } else {
-                            let _ = jobs_mgr.update_status(&job_id, "failed", 0.0, None, Some("Download sem arquivo de saída"));
+                        }
+                        Err(err) => {
+                            let _ = jobs_mgr.update_status(&job_id, "failed", 0.0, None, Some(&err.to_string()));
                         }
                     }
-                    Err(err) => {
-                        let _ = jobs_mgr.update_status(&job_id, "failed", 0.0, None, Some(&err.to_string()));
-                    }
-                }
+                });
             }
+
+            while join_set.join_next().await.is_some() {}
         });
     }
 

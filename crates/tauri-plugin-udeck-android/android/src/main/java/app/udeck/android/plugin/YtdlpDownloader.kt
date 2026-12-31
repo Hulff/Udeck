@@ -42,6 +42,13 @@ data class YtdlpCookiesStatus(
     val sessionCheckMessage: String? = null,
 )
 
+internal fun selectAudioFormatSpec(format: String): String =
+    if (format.equals("m4a", ignoreCase = true)) {
+        "ba[ext=m4a][protocol^=m3u8]/ba[ext=m4a]/ba"
+    } else {
+        "bestaudio[protocol^=m3u8]/bestaudio/best"
+    }
+
 class YtdlpDownloader(private val context: Context) {
     companion object {
         private const val MAX_COOKIES_BYTES = 512 * 1024
@@ -935,8 +942,9 @@ class YtdlpDownloader(private val context: Context) {
             val extractorClient = "default"
             val cookies = stageCookiesForJob(stagingDir)
             val outputTemplate = File(stagingDir, "%(title)s.%(ext)s").absolutePath
+            val formatSpec = selectAudioFormatSpec(format)
             val cliArgs = mutableListOf(
-                "-f", "bestaudio[protocol^=m3u8]/bestaudio/best",
+                "-f", formatSpec,
                 "--hls-prefer-native",
                 "-x",
                 "--audio-format", format,
@@ -949,7 +957,7 @@ class YtdlpDownloader(private val context: Context) {
                 cliArgs.add(cookies.absolutePath)
             }
             val request = YoutubeDLRequest(source).apply {
-                addOption("-f", "bestaudio[protocol^=m3u8]/bestaudio/best")
+                addOption("-f", formatSpec)
                 addOption("--hls-prefer-native")
                 addOption("-x")
                 addOption("--audio-format", format)

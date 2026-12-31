@@ -75,4 +75,20 @@ class YtdlpProgressTrackerTest {
         assertEquals(YtdlpStage.SAVING, saving.stage)
         assertNull(saving.percent)
     }
+
+    @Test
+    fun `selectAudioFormatSpec uses native m4a HLS-first selector only for m4a`() {
+        assertEquals(
+            "ba[ext=m4a][protocol^=m3u8]/ba[ext=m4a]/ba",
+            selectAudioFormatSpec("m4a"),
+        )
+        assertEquals(
+            "ba[ext=m4a][protocol^=m3u8]/ba[ext=m4a]/ba",
+            selectAudioFormatSpec("M4A"),
+        )
+        assertEquals(
+            "bestaudio[protocol^=m3u8]/bestaudio/best",
+            selectAudioFormatSpec("opus"),
+        )
+    }
 }
