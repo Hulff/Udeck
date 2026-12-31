@@ -12,6 +12,7 @@ export const TrackTagsPatchSchema = z.object({
   genre: z.string().optional(),
   coverRef: z.string().nullable().optional(),
   labels: z.array(z.string()).optional(),
+  writeToFile: z.boolean().optional(),
 });
 export type TrackTagsPatch = z.infer<typeof TrackTagsPatchSchema>;
 
@@ -119,6 +120,7 @@ export const TrackTagsPatchJsonSchema = {
     genre: { type: "string" },
     coverRef: { type: ["string", "null"] },
     labels: { type: "array", items: { type: "string" } },
+    writeToFile: { type: "boolean" },
   },
 } as const;
 

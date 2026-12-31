@@ -307,6 +307,7 @@ export function TrackTagEditorDrawer({
   const [errors, setErrors] = useState<Partial<Record<keyof TrackTagsPatch, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [writeToFile, setWriteToFile] = useState(true);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [musicBrainzSuggestion, setMusicBrainzSuggestion] = useState<MusicBrainzMetadataSuggestion | null>(null);
   const [selectedMbReleaseId, setSelectedMbReleaseId] = useState<string | null>(null);
@@ -360,6 +361,7 @@ export function TrackTagEditorDrawer({
     setErrors({});
     setSubmitError(null);
     setSaving(false);
+    setWriteToFile(true);
     setConfirmDiscardOpen(false);
     setMusicBrainzSuggestion(null);
     setMusicBrainzSelected({});
@@ -636,7 +638,9 @@ export function TrackTagEditorDrawer({
       ? normalizeLabelsList([...addLabels, pendingLabel])
       : addLabels;
 
-    const patch: TrackTagsPatch = {};
+    const patch: TrackTagsPatch = {
+      writeToFile,
+    };
     if (!isBulk) {
       patch.title = title;
       patch.artist = artist;
@@ -1205,7 +1209,15 @@ export function TrackTagEditorDrawer({
                     setSubmitError(null);
                     try {
                       const selectedChanges = musicBrainzChanges.filter(({ key }) => musicBrainzSelected[key]);
-                      const partialPatch = Object.fromEntries(selectedChanges.map(({ key }) => [key, effectiveMusicBrainzSuggestion.patch![key as keyof TrackTagsPatch]])) as TrackTagsPatch;
+                      const partialPatch = {
+                        ...(Object.fromEntries(
+                          selectedChanges.map(({ key }) => [
+                            key,
+                            effectiveMusicBrainzSuggestion.patch![key as keyof TrackTagsPatch],
+                          ]),
+                        ) as TrackTagsPatch),
+                        writeToFile,
+                      };
                       const activityId = await onSaveSingle(single.id, partialPatch);
                       if (partialPatch.title !== undefined) setTitle(partialPatch.title);
                       if (partialPatch.artist !== undefined) setArtist(partialPatch.artist);
@@ -1604,6 +1616,26 @@ export function TrackTagEditorDrawer({
             </section>
               </>
             )}
+
+            <section className="rounded-[12px] border border-border bg-surface px-3.5 py-2.5">
+              <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-text">Gravar no arquivo</div>
+                  <div className="text-[11.5px] text-text-muted">
+                    {writeToFile
+                      ? "Grava as alterações nos metadados do arquivo de áudio"
+                      : "Salva somente na biblioteca do Udeck, sem alterar o arquivo"}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="tag-editor-write-to-file"
+                  checked={writeToFile}
+                  onChange={(e) => setWriteToFile(e.target.checked)}
+                  className="h-4 w-4 shrink-0 cursor-pointer accent-accent"
+                />
+              </label>
+            </section>
 
             {submitError && (
               <p

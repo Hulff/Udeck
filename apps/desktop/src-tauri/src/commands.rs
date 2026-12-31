@@ -1027,6 +1027,11 @@ async fn update_single_track_tags(
         || audio_patch.year.is_some()
         || audio_patch.genre.is_some();
 
+    let write_to_file = ["writeToFile", "write_to_file"]
+        .iter()
+        .find_map(|k| patch.get(*k).and_then(|v| v.as_bool()))
+        .unwrap_or(true);
+
     let mut updated_file_size_bytes: Option<i64> = None;
     let staging_dir = state
         .config
@@ -1041,7 +1046,7 @@ async fn update_single_track_tags(
         other => other,
     };
 
-    if has_audio_changes {
+    if write_to_file && has_audio_changes {
         if track.path.starts_with("content://") {
             let patch_ref = &audio_patch;
             let new_size = modify_saf_file_via_staging(
@@ -1090,27 +1095,29 @@ async fn update_single_track_tags(
                 let _ = std::fs::write(covers_dir.join(format!("track_{}_256.jpg", track.id)), &tiers.thumb_jpeg);
                 let _ = std::fs::write(covers_dir.join(format!("track_{}_1000.jpg", track.id)), &tiers.full_jpeg);
 
-                if track.path.starts_with("content://") {
-                    let full_jpeg = &tiers.full_jpeg;
-                    let new_size = modify_saf_file_via_staging(
-                        state.storage.as_ref(),
-                        &track.path,
-                        &staging_dir,
-                        "udeck_mbcover",
-                        audio_ext,
-                        |temp_path| {
-                            udeck_core::covers::embed_cover_jpeg(temp_path, full_jpeg)
-                                .map_err(|e| e.to_string())
-                        },
-                    )
-                    .await?;
-                    updated_file_size_bytes = Some(new_size);
-                } else {
-                    udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg)
-                        .map_err(|e| e.to_string())?;
-                    updated_file_size_bytes = std::fs::metadata(&track.path)
-                        .ok()
-                        .and_then(|m| i64::try_from(m.len()).ok());
+                if write_to_file {
+                    if track.path.starts_with("content://") {
+                        let full_jpeg = &tiers.full_jpeg;
+                        let new_size = modify_saf_file_via_staging(
+                            state.storage.as_ref(),
+                            &track.path,
+                            &staging_dir,
+                            "udeck_mbcover",
+                            audio_ext,
+                            |temp_path| {
+                                udeck_core::covers::embed_cover_jpeg(temp_path, full_jpeg)
+                                    .map_err(|e| e.to_string())
+                            },
+                        )
+                        .await?;
+                        updated_file_size_bytes = Some(new_size);
+                    } else {
+                        udeck_core::covers::embed_cover_jpeg(Path::new(&track.path), &tiers.full_jpeg)
+                            .map_err(|e| e.to_string())?;
+                        updated_file_size_bytes = std::fs::metadata(&track.path)
+                            .ok()
+                            .and_then(|m| i64::try_from(m.len()).ok());
+                    }
                 }
                 next_has_cover = true;
             }

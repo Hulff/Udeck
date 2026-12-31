@@ -107,4 +107,48 @@ describe("Phase 5: 3 isolated track edit screens", () => {
       );
     });
   });
+
+  it("TrackTagEditorDrawer includes 'Gravar no arquivo' checked by default and passes writeToFile: false when unchecked", async () => {
+    const onSaveSingle = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <TrackTagEditorDrawer
+        tracks={[makeTrack()]}
+        suggestMetadata={vi.fn().mockResolvedValue([])}
+        onClose={vi.fn()}
+        onSaveSingle={onSaveSingle}
+        onRequestBulkConfirm={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByTestId("tag-editor-write-to-file") as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Título"), { target: { value: "Do I Wanna Know? (Edit)" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Salvar$/i }));
+
+    await waitFor(() => expect(onSaveSingle).toHaveBeenCalledTimes(1));
+    expect(onSaveSingle.mock.calls[0][1].writeToFile).toBe(true);
+
+    const onRequestBulkConfirm = vi.fn();
+    rerender(
+      <TrackTagEditorDrawer
+        tracks={[makeTrack(), { ...makeTrack(), id: "t-2", title: "R U Mine?" }]}
+        suggestMetadata={vi.fn().mockResolvedValue([])}
+        onClose={vi.fn()}
+        onSaveSingle={onSaveSingle}
+        onRequestBulkConfirm={onRequestBulkConfirm}
+      />,
+    );
+
+    const bulkToggle = screen.getByTestId("tag-editor-write-to-file") as HTMLInputElement;
+    expect(bulkToggle.checked).toBe(true);
+    fireEvent.click(bulkToggle);
+    expect(bulkToggle.checked).toBe(false);
+
+    fireEvent.change(screen.getByLabelText("Álbum"), { target: { value: "AM Deluxe" } });
+    fireEvent.click(screen.getByRole("button", { name: /Salvar em 2 faixas/i }));
+
+    expect(onRequestBulkConfirm).toHaveBeenCalledTimes(1);
+    expect(onRequestBulkConfirm.mock.calls[0][0].patch.writeToFile).toBe(false);
+  });
 });
