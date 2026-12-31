@@ -1319,27 +1319,40 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async bulkUpdateTags(plan: BulkEditPlan) {
-      const updated: Track[] = [];
-      let lastError: unknown = null;
       const patchPayload =
         plan.addLabels && plan.addLabels.length > 0
           ? { ...plan.patch, addLabels: plan.addLabels }
           : plan.patch;
-      for (const trackId of plan.trackIds) {
-        try {
-          const res = await tauriInvoke<Record<string, unknown>>("track_update_tags", {
-            trackId,
-            patch: patchPayload,
-          });
-          updated.push(mapTrackWithCover(res));
-        } catch (err) {
-          lastError = err;
-        }
+      const res = await tauriInvoke<{
+        updated: Record<string, unknown>[];
+        failed_files?: Array<{
+          track_id?: string;
+          trackId?: string;
+          title?: string;
+          path?: string;
+          error: string;
+        }>;
+        activity_id?: string;
+        activityId?: string;
+      }>("track_bulk_update_tags", {
+        trackIds: plan.trackIds,
+        patch: patchPayload,
+      });
+      const updated = (res.updated ?? []).map(mapTrackWithCover);
+      const failedFiles = (res.failed_files ?? []).map((f) => ({
+        trackId: f.trackId ?? f.track_id ?? "",
+        ...(f.title ? { title: f.title } : {}),
+        ...(f.path ? { path: f.path } : {}),
+        error: f.error,
+      }));
+      if (updated.length === 0 && plan.trackIds.length > 0 && failedFiles.length > 0) {
+        throw new Error(failedFiles[0].error);
       }
-      if (updated.length === 0 && plan.trackIds.length > 0 && lastError) {
-        throw lastError instanceof Error ? lastError : new Error(String(lastError));
-      }
-      return { updated, activityId: `bulk-${Date.now()}` };
+      return {
+        updated,
+        activityId: res.activityId ?? res.activity_id ?? `bulk-${Date.now()}`,
+        ...(failedFiles.length > 0 ? { failed_files: failedFiles } : {}),
+      };
     },
 
     listLabels() {

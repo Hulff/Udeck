@@ -917,15 +917,29 @@ pub fn library_suggest_metadata(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn track_update_tags(
-    state: State<'_, CoreState>,
-    track_id: String,
-    patch: Value,
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BulkTagFailedFile {
+    pub track_id: String,
+    pub title: String,
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BulkTagUpdateResult {
+    pub updated: Vec<TrackRecord>,
+    pub failed_files: Vec<BulkTagFailedFile>,
+    pub activity_id: String,
+}
+
+async fn update_single_track_tags(
+    state: &CoreState,
+    track_id: &str,
+    patch: &Value,
 ) -> Result<TrackRecord, String> {
     let track = state
         .db
-        .get_track(&track_id)
+        .get_track(track_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Faixa não encontrada.".to_string())?;
 
@@ -1117,7 +1131,7 @@ pub async fn track_update_tags(
     };
     let mut updated = state
         .db
-        .update_track_metadata(&track_id, &db_patch)
+        .update_track_metadata(track_id, &db_patch)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Faixa não encontrada após atualização.".to_string())?;
     let next_file_size = compute_post_tag_write_file_size(updated.file_size_bytes, updated_file_size_bytes);
@@ -1136,6 +1150,49 @@ pub async fn track_update_tags(
         undone: false,
     });
     Ok(updated)
+}
+
+#[tauri::command]
+pub async fn track_update_tags(
+    state: State<'_, CoreState>,
+    track_id: String,
+    patch: Value,
+) -> Result<TrackRecord, String> {
+    update_single_track_tags(&state, &track_id, &patch).await
+}
+
+#[tauri::command]
+pub async fn track_bulk_update_tags(
+    state: State<'_, CoreState>,
+    track_ids: Vec<String>,
+    patch: Value,
+) -> Result<BulkTagUpdateResult, String> {
+    let mut updated = Vec::new();
+    let mut failed_files = Vec::new();
+
+    for track_id in track_ids {
+        let track_meta = state.db.get_track(&track_id).ok().flatten();
+        match update_single_track_tags(&state, &track_id, &patch).await {
+            Ok(record) => updated.push(record),
+            Err(error) => {
+                failed_files.push(BulkTagFailedFile {
+                    track_id: track_id.clone(),
+                    title: track_meta
+                        .as_ref()
+                        .map(|t| t.title.clone())
+                        .unwrap_or_else(|| track_id.clone()),
+                    path: track_meta.map(|t| t.path).unwrap_or_default(),
+                    error,
+                });
+            }
+        }
+    }
+
+    Ok(BulkTagUpdateResult {
+        updated,
+        failed_files,
+        activity_id: format!("bulk-{}", chrono::Utc::now().timestamp_millis()),
+    })
 }
 
 #[tauri::command]

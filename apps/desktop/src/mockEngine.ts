@@ -3328,7 +3328,11 @@ export const mockEngine: PrototypePlaybackEngine = {
   ): Promise<MusicBrainzMetadataSuggestion> {
     return { matched: false };
   },
-  async bulkUpdateTags(plan: BulkEditPlan): Promise<{ updated: Track[]; activityId: string }> {
+  async bulkUpdateTags(plan: BulkEditPlan): Promise<{
+    updated: Track[];
+    activityId: string;
+    failed_files?: Array<{ trackId: string; title?: string; path?: string; error: string }>;
+  }> {
     const validation = validateTrackTagsPatch(plan.patch);
     if (!validation.valid) {
       const firstErr = Object.values(validation.errors)[0] ?? "Dados inválidos.";

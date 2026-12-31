@@ -176,6 +176,7 @@ pub fn run() {
             commands::library_labels,
             commands::library_suggest_metadata,
             commands::track_update_tags,
+            commands::track_bulk_update_tags,
             commands::search_tracks,
             commands::download_start,
             commands::download_cancel,

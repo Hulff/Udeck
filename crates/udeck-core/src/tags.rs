@@ -33,14 +33,40 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// Verify that `path` can be re-opened, its audio format detected, and its tags read cleanly.
+pub(crate) fn verify_audio_file_readable(path: &Path, error_context: &str) -> CoreResult<()> {
+    Probe::open(path)
+        .map_err(|e| CoreError::Storage(format!("{error_context} (verify open): {e}")))?
+        .guess_file_type()
+        .map_err(|e| CoreError::Storage(format!("{error_context} (verify type): {e}")))?
+        .read()
+        .map_err(|e| CoreError::Storage(format!("{error_context} (verify read): {e}")))?;
+    Ok(())
+}
+
 /// Atomically persist a `lofty` tag to `path`:
 /// 1. Copy `path` to a unique temporary file in the same directory (preserving extension & permissions).
 /// 2. Apply `tag.save_to_path` to the temporary copy.
 /// 3. `sync_all()` (`fsync`) the temporary file.
-/// 4. Atomically `rename` the temporary file over `path` (and best-effort sync parent directory on Unix).
+/// 4. Re-open and verify the temporary file via `Probe::open(&tmp_path)?.guess_file_type()?.read()`.
+/// 5. Atomically `rename` the temporary file over `path` (and best-effort sync parent directory on Unix).
 ///
 /// If any step fails, the temporary file is removed and `path` remains untouched.
 pub(crate) fn save_tag_atomically(path: &Path, tag: &Tag, error_context: &str) -> CoreResult<()> {
+    save_tag_atomically_with_verify(path, tag, error_context, |tmp_path| {
+        verify_audio_file_readable(tmp_path, error_context)
+    })
+}
+
+pub(crate) fn save_tag_atomically_with_verify<F>(
+    path: &Path,
+    tag: &Tag,
+    error_context: &str,
+    verify: F,
+) -> CoreResult<()>
+where
+    F: FnOnce(&Path) -> CoreResult<()>,
+{
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -76,6 +102,8 @@ pub(crate) fn save_tag_atomically(path: &Path, tag: &Tag, error_context: &str) -
         let tmp_file = OpenOptions::new().read(true).write(true).open(&tmp_path)?;
         tmp_file.sync_all()?;
     }
+
+    verify(&tmp_path)?;
 
     fs::rename(&tmp_path, path)?;
     guard.disarm();

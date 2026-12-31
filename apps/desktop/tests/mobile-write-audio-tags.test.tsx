@@ -154,7 +154,7 @@ describe("Mobile-11: batch audio tag write failure reporting", () => {
     });
 
     // Warning toast must list failed track title and reason
-    expect(await screen.findByText(/Faixa B/)).toBeInTheDocument();
-    expect(screen.getByText(/Arquivo somente leitura/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 arquivo\(s\) falharam ao gravar tags/)).toBeInTheDocument();
+    expect(screen.getByText(/Faixa B: Arquivo somente leitura/)).toBeInTheDocument();
   });
 });
