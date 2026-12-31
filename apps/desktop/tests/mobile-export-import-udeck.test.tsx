@@ -359,10 +359,11 @@ describe("Proposal #12 — Export & Import UI", () => {
 
     fireEvent.change(fileInput, { target: { files: [file] } });
 
-    await screen.findByText("Already Here");
-    expect(screen.getByText(/já na biblioteca/i)).toBeInTheDocument();
+    const sheet = screen.getByTestId("import-selection-sheet");
+    await within(sheet).findByText("Already Here");
+    expect(within(sheet).getAllByText(/já na biblioteca/i).length).toBeGreaterThanOrEqual(1);
 
-    const checkboxes = screen.getAllByRole("checkbox");
+    const checkboxes = within(sheet).getAllByRole("checkbox");
     expect(checkboxes[0]).not.toBeChecked(); // duplicate skipped
     expect(checkboxes[1]).toBeChecked();
     expect(checkboxes[2]).toBeChecked();
