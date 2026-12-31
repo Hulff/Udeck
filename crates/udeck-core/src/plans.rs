@@ -206,6 +206,7 @@ mod tests {
             title: "Song official".into(),
             artist: "Artist".into(),
             duration_sec: Some(200),
+            is_topic: false,
         };
         let plan = AlbumSourcePlan {
             source: source.clone(),
@@ -214,6 +215,7 @@ mod tests {
                 title: "Song Topic".into(),
                 artist: "Artist".into(),
                 duration_sec: Some(201),
+                is_topic: true,
             }],
         };
         let card = create_album_source_plan(&db, "Choose source", &plan, Some(1000)).unwrap();
@@ -233,6 +235,7 @@ mod tests {
             title: "Track source".into(),
             artist: "Album Artist".into(),
             duration_sec: Some(210),
+            is_topic: false,
         };
         let payload = AlbumPlanPayload {
             release_group_id: Some("rg-1".into()),

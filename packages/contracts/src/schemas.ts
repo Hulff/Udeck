@@ -78,6 +78,7 @@ export const SearchResultSchema = z.object({
   coverRef: z.string().nullable().optional(),
   similar_in_library: z.boolean(),
   similar_track_title: z.string().nullable(),
+  is_topic: z.boolean().optional(),
 });
 export type SearchResult = z.infer<typeof SearchResultSchema>;
 

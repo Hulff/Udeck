@@ -112,6 +112,8 @@ pub struct YtdlpSearchCandidate {
     pub title: String,
     pub artist: String,
     pub duration_sec: Option<u32>,
+    #[serde(default)]
+    pub is_topic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

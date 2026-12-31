@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::db::Database;
 use crate::error::{CoreError, CoreResult};
-use crate::ports::SearchCandidate;
+use crate::ports::{is_topic_channel, SearchCandidate};
 use crate::rules::normalize_text;
 
 const MB_BASE_URL: &str = "https://musicbrainz.org/ws/2";
@@ -98,10 +98,10 @@ pub fn strip_video_suffixes(text: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn strip_channel_suffixes(text: &str) -> String {
+pub fn strip_channel_suffixes(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)\s*(?:-\s*)?(?:official artist channel|topic)\s*$")
+        Regex::new(r"(?i)\s*(?:-\s*)?(?:official artist channel|topic|tema)\s*$")
             .expect("valid channel suffix regex")
     });
     re.replace(text, "").trim().to_string()
@@ -381,16 +381,20 @@ pub fn match_track_sources(
 
             let cand_artist_lower = cand.artist.to_ascii_lowercase();
             let cand_title_lower = cand.title.to_ascii_lowercase();
-            if cand_artist_lower.ends_with("- topic")
+            let is_topic = cand.is_topic || is_topic_channel(&cand.artist);
+            let duration_delta_sec = expected_duration_sec
+                .zip(cand.duration_sec)
+                .map(|(a, b)| a.abs_diff(b));
+
+            // Prioritize Topic/official audio only when title, artist, and duration match.
+            let metadata_matches = title_sim >= 60.0 && artist_sim >= 60.0;
+            let duration_matches = duration_delta_sec.is_none_or(|d| d <= 15);
+            if (is_topic && metadata_matches && duration_matches)
                 || cand_title_lower.contains("official audio")
                 || cand_artist_lower.contains("vevo")
             {
                 score += 15.0;
             }
-
-            let duration_delta_sec = expected_duration_sec
-                .zip(cand.duration_sec)
-                .map(|(a, b)| a.abs_diff(b));
             if let Some(delta) = duration_delta_sec {
                 if delta <= 5 {
                     score += 20.0;
@@ -507,7 +511,11 @@ pub fn score_search_candidates(
             let artist_score = normalized_levenshtein(&normalize_text(expected_artist), &artist);
             let mut score = (title_score * 70.0 + artist_score * 30.0) * 0.01;
             let hay = normalize_text(&candidate.title);
-            if hay.contains("official") || hay.contains("topic") {
+            let is_topic = candidate.is_topic || is_topic_channel(&candidate.artist);
+            if hay.contains("official")
+                || hay.contains("topic")
+                || (is_topic && title_score >= 60.0 && artist_score >= 50.0)
+            {
                 score += 0.08;
             }
             for bad in ["live", "cover", "remix", "lyrics", "karaoke"] {
@@ -2688,6 +2696,7 @@ mod tests {
             title: title.into(),
             artist: artist.into(),
             duration_sec: duration,
+            is_topic: is_topic_channel(artist),
         }
     }
 
@@ -3354,6 +3363,7 @@ mod tests {
             title: title.into(),
             artist: artist.into(),
             duration_sec: dur,
+            is_topic: is_topic_channel(artist),
         };
 
         // 1. Duration delta 8s (previously killed by 3s cliff) + "- Topic" + accents/punctuation

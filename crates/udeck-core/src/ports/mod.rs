@@ -4,8 +4,8 @@ pub mod player;
 pub mod storage;
 
 pub use downloader::{
-    DownloadFormat, DownloadProgress, DownloadProgressEvent, DownloadRequest, Downloader,
-    SearchCandidate,
+    is_topic_channel, is_topic_track, DownloadFormat, DownloadProgress, DownloadProgressEvent,
+    DownloadRequest, Downloader, SearchCandidate,
 };
 pub use llm::{LlmEngine, LlmStatus, NoopLlmEngine};
 pub use player::{Player, PlayerOptions, PlayerState, QueueItem};

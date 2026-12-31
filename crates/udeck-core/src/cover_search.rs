@@ -8,8 +8,10 @@ use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::albums::strip_channel_suffixes;
 use crate::covers::MAX_COVER_BYTES;
 use crate::error::{CoreError, CoreResult};
+use crate::ports::is_topic_track;
 use crate::rules::normalize_text;
 
 pub const BATCH_AUTO_APPLY_THRESHOLD: u8 = 65;
@@ -110,6 +112,8 @@ pub enum CoverSource {
     CoverArtArchive,
     Itunes,
     Deezer,
+    #[serde(rename = "youtube_topic")]
+    YoutubeTopic,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +133,10 @@ pub struct CoverCandidate {
     pub release_type: Option<String>,
     #[serde(default)]
     pub is_compilation: bool,
+    #[serde(default)]
+    pub is_topic: bool,
+    #[serde(default)]
+    pub needs_square_crop: bool,
 }
 
 fn leading_track_num_re() -> &'static Regex {
@@ -311,6 +319,8 @@ pub fn parse_itunes_search_json(
             year,
             release_type,
             is_compilation,
+            is_topic: false,
+            needs_square_crop: false,
         });
     }
     Ok(out)
@@ -472,6 +482,8 @@ pub fn parse_deezer_track_search_json(
                 year,
                 release_type,
                 is_compilation,
+                is_topic: false,
+                needs_square_crop: false,
             },
         ));
     }
@@ -533,6 +545,8 @@ pub fn parse_deezer_search_json(
             year,
             release_type,
             is_compilation,
+            is_topic: false,
+            needs_square_crop: false,
         });
     }
     Ok(out)
@@ -612,8 +626,160 @@ pub fn parse_caa_release_json(
             year: None,
             release_type: None,
             is_compilation: false,
+            is_topic: false,
+            needs_square_crop: false,
         });
         break;
+    }
+    Ok(out)
+}
+
+fn extract_yt_initial_data_json(html: &str) -> Option<&str> {
+    let marker_idx = html
+        .find("var ytInitialData = ")
+        .map(|i| i + "var ytInitialData = ".len())
+        .or_else(|| {
+            html.find("window[\"ytInitialData\"] = ")
+                .map(|i| i + "window[\"ytInitialData\"] = ".len())
+        })?;
+    let rest = html[marker_idx..].trim_start();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in rest.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&rest[..=idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_video_renderers<'a>(val: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                out.push(vr);
+            }
+            for v in map.values() {
+                collect_video_renderers(v, out);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                collect_video_renderers(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_runs_text(val: Option<&serde_json::Value>) -> String {
+    let Some(v) = val else {
+        return String::new();
+    };
+    if let Some(s) = v.get("simpleText").and_then(serde_json::Value::as_str) {
+        return s.to_string();
+    }
+    if let Some(runs) = v.get("runs").and_then(serde_json::Value::as_array) {
+        return runs
+            .iter()
+            .filter_map(|r| r.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("");
+    }
+    String::new()
+}
+
+/// Parse YouTube search HTML (`ytInitialData`) for Topic/Tema cover candidates.
+/// YouTube Topic thumbnails are 16:9 with the square album art centered, so candidates are
+/// marked with `is_topic: true` and `needs_square_crop: true`.
+pub fn parse_youtube_topic_search_html(
+    html: &str,
+    query_artist: &str,
+    query_album: &str,
+) -> CoreResult<Vec<CoverCandidate>> {
+    let Some(json_str) = extract_yt_initial_data_json(html) else {
+        return Ok(Vec::new());
+    };
+    let root: serde_json::Value = serde_json::from_str(json_str)
+        .map_err(|e| CoreError::Download(format!("Invalid YouTube initial data JSON: {e}")))?;
+    let mut renderers = Vec::new();
+    collect_video_renderers(&root, &mut renderers);
+
+    let mut out = Vec::new();
+    for vr in renderers {
+        let Some(video_id) = vr.get("videoId").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if video_id.trim().is_empty() {
+            continue;
+        }
+        let title = extract_runs_text(vr.get("title"));
+        let channel = extract_runs_text(
+            vr.get("ownerText")
+                .or_else(|| vr.get("longBylineText"))
+                .or_else(|| vr.get("shortBylineText")),
+        );
+        let snippet = vr
+            .pointer("/detailedMetadataSnippets/0/snippetText")
+            .map(|v| extract_runs_text(Some(v)))
+            .unwrap_or_default();
+        let desc_opt = (!snippet.is_empty()).then_some(snippet.as_str());
+
+        if !is_topic_track(&channel, desc_opt) {
+            continue;
+        }
+
+        let artist_name = strip_channel_suffixes(&channel);
+        let album_title = if title.trim().is_empty() {
+            query_album.to_string()
+        } else {
+            title
+        };
+        let preview_url = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+        let full_url = format!("https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg");
+        let score = score_cover_match(query_artist, query_album, &artist_name, &album_title);
+
+        out.push(CoverCandidate {
+            id: candidate_id("youtube_topic", &full_url),
+            source: CoverSource::YoutubeTopic,
+            preview_url,
+            full_url,
+            width: 1280,
+            height: 720,
+            album_title,
+            artist_name,
+            score,
+            year: None,
+            release_type: Some("single".to_string()),
+            is_compilation: false,
+            is_topic: true,
+            needs_square_crop: true,
+        });
+        if out.len() >= 6 {
+            break;
+        }
     }
     Ok(out)
 }
@@ -912,11 +1078,51 @@ impl CoverSearchClient {
             out
         };
 
-        let (caa_res, itunes_res, deezer_res) = tokio::join!(caa_fut, itunes_fut, deezer_fut);
-        let mut results = Vec::with_capacity(caa_res.len() + itunes_res.len() + deezer_res.len());
+        let yt_topic_fut = async {
+            let mut out = Vec::new();
+            if !use_source(CoverSource::YoutubeTopic) {
+                return out;
+            }
+            let base = if !track_query_term.is_empty() {
+                track_query_term.as_str()
+            } else {
+                album_query_term.as_str()
+            };
+            if base.is_empty() {
+                return out;
+            }
+            let q = format!("{base} Topic");
+            if let Ok(Ok(resp)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                self.http
+                    .get("https://www.youtube.com/results")
+                    .query(&[("search_query", q.as_str())])
+                    .send(),
+            )
+            .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(body) = resp.text().await {
+                        if let Ok(mut cands) =
+                            parse_youtube_topic_search_html(&body, &clean_artist, &clean_album)
+                        {
+                            out.append(&mut cands);
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let (caa_res, itunes_res, deezer_res, yt_topic_res) =
+            tokio::join!(caa_fut, itunes_fut, deezer_fut, yt_topic_fut);
+        let mut results = Vec::with_capacity(
+            caa_res.len() + itunes_res.len() + deezer_res.len() + yt_topic_res.len(),
+        );
         results.extend(caa_res);
         results.extend(itunes_res);
         results.extend(deezer_res);
+        results.extend(yt_topic_res);
 
         let mut seen = HashSet::<(String, String)>::new();
         results.retain(|c| seen.insert((c.id.clone(), c.full_url.clone())));
