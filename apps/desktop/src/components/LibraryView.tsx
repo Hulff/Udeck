@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   DEFAULT_LIBRARY_FILTERS,
@@ -180,6 +180,7 @@ function shuffleIds(ids: string[]): string[] {
 export interface LibraryViewProps {
   engineMode: "demo" | "local";
   refreshSignal: number;
+  entranceActive?: boolean;
   trackPatches?: { version: number; tracks: Track[] };
   viewMode?: LibraryViewMode;
   onViewModeChange?: (mode: LibraryViewMode) => void;
@@ -223,6 +224,7 @@ export interface LibraryViewProps {
 export function LibraryViewImpl({
   engineMode,
   refreshSignal,
+  entranceActive = false,
   trackPatches,
   viewMode = "list",
   onViewModeChange,
@@ -1092,7 +1094,14 @@ export function LibraryViewImpl({
     <div className="library-view">
       {!isMobile ? (
         <>
-          <div className="library-toolbar-wrap">
+          <div
+            className={`library-toolbar-wrap${entranceActive ? " enter-el" : ""}`}
+            style={
+              entranceActive
+                ? ({ "--ex": "0px", "--ey": "10px", "--ed": "45ms" } as CSSProperties)
+                : undefined
+            }
+          >
             <div className="library-filter-bar">
               <div className="library-search-field">
                 <input
@@ -1386,6 +1395,14 @@ export function LibraryViewImpl({
           </div>
         </>
       ) : (
+        <div
+          className={entranceActive ? "enter-el" : undefined}
+          style={
+            entranceActive
+              ? ({ "--ex": "0px", "--ey": "10px", "--ed": "45ms" } as CSSProperties)
+              : undefined
+          }
+        >
         <MobileLibraryControls
           searchDraft={searchDraft}
           onSearchChange={setSearchDraft}
@@ -1494,6 +1511,7 @@ export function LibraryViewImpl({
             setMobileSelectionMode(false);
           }}
         />
+        </div>
       )}
 
       <div
@@ -1555,7 +1573,7 @@ export function LibraryViewImpl({
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
                     onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
-                    entranceIndex={idx < 6 ? idx : undefined}
+                    entranceIndex={entranceActive && idx < 8 ? idx : undefined}
                   />
                 ));
               }
@@ -1577,7 +1595,7 @@ export function LibraryViewImpl({
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
                     onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
-                    entranceIndex={vRow.index < 6 ? vRow.index : undefined}
+                    entranceIndex={entranceActive && vRow.index < 8 ? vRow.index : undefined}
                   />
                 );
               });
@@ -1614,7 +1632,7 @@ export function LibraryViewImpl({
               }
             >
               {(() => {
-                const renderDesktopRow = (track: Track, offsetY?: number) => {
+                const renderDesktopRow = (track: Track, offsetY?: number, rowIndex?: number) => {
                   const isMissing = track.status === "missing";
                   const isSelected = selectedIdSet.has(track.id);
                   const isCurrentTrack = Boolean(activeTrackId) && activeTrackId === track.id;
@@ -1623,6 +1641,12 @@ export function LibraryViewImpl({
                   const missingTooltip = formatMissingTagsTooltip(missingFields);
                   const fmt = (normalizeTrackFormat(track) ?? track.codec ?? "").toLowerCase();
                   const showFormatChip = !isMissing && !allSameFormat && Boolean(fmt) && fmt !== majorityFormat;
+                  const hasRowEntrance = Boolean(
+                    entranceActive && rowIndex !== undefined && rowIndex >= 0 && rowIndex < 8,
+                  );
+                  const entranceStyle = hasRowEntrance
+                    ? ({ "--ex": "0px", "--ey": "12px", "--ed": `${90 + rowIndex! * 38}ms` } as CSSProperties)
+                    : undefined;
                   const mobileMeta = [
                     track.artist || "Artista desconhecido",
                     track.album || "",
@@ -1632,23 +1656,12 @@ export function LibraryViewImpl({
                     .filter(Boolean)
                     .join(" · ");
 
-                  return (
+                  const article = (
                     <article
-                      key={track.id}
+                      key={typeof offsetY === "number" ? undefined : track.id}
                       tabIndex={0}
-                      className={`library-dense-row group ${isMissing ? "missing" : ""} ${isSelected ? "selected" : ""} ${isCurrentTrack ? "playing" : ""}`}
-                      style={
-                        typeof offsetY === "number"
-                          ? {
-                              position: "absolute",
-                              top: 0,
-                              left: 0,
-                              width: "100%",
-                              height: 56,
-                              transform: `translateY(${offsetY}px)`,
-                            }
-                          : undefined
-                      }
+                      className={`library-dense-row group ${isMissing ? "missing" : ""} ${isSelected ? "selected" : ""} ${isCurrentTrack ? "playing" : ""}${hasRowEntrance ? " enter-el" : ""}`}
+                      style={entranceStyle}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" && !isMissing) {
@@ -1852,14 +1865,33 @@ export function LibraryViewImpl({
                       </div>
                     </article>
                   );
+
+                  if (typeof offsetY === "number") {
+                    return (
+                      <div
+                        key={track.id}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          height: 56,
+                          transform: `translateY(${offsetY}px)`,
+                        }}
+                      >
+                        {article}
+                      </div>
+                    );
+                  }
+                  return article;
                 };
 
                 if (virtualListItems.length === 0) {
-                  return result.items.slice(0, 15).map((track) => renderDesktopRow(track));
+                  return result.items.slice(0, 15).map((track, idx) => renderDesktopRow(track, undefined, idx));
                 }
                 return virtualListItems.map((vRow) => {
                   const track = result.items[vRow.index];
-                  return track ? renderDesktopRow(track, vRow.start) : null;
+                  return track ? renderDesktopRow(track, vRow.start, vRow.index) : null;
                 });
               })()}
             </div>

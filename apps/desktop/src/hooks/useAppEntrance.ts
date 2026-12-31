@@ -6,11 +6,13 @@ export interface UseAppEntranceResult {
   phase: EntrancePhase;
   isReadyClass: boolean;
   statusLabel: string;
+  staggerActive: boolean;
 }
 
-const MIN_BOOT_MS = 540;
-const WAIT_THRESHOLD_MS = 520;
-const HANDOFF_DURATION_MS = 380;
+const MIN_BOOT_MS = 1450;
+const WAIT_THRESHOLD_MS = 1480;
+const HANDOFF_DURATION_MS = 420;
+const STAGGER_SETTLE_MS = 850;
 const REDUCED_HANDOFF_MS = 140;
 const BOOTED_KEY = "udeck:booted";
 
@@ -49,7 +51,7 @@ function isTestEnv(): boolean {
 
 /**
  * State machine driving the U-Wave Pulse -> Handoff entrance choreography:
- * booting (0..540ms) -> waiting (if !isAppReady after 520ms) -> handoff (380ms) -> done (unmounted).
+ * booting (0..1450ms) -> waiting (if !isAppReady after 1480ms) -> handoff (420ms) -> done (unmounted).
  */
 export function useAppEntrance(
   isAppReady: boolean,
@@ -63,6 +65,7 @@ export function useAppEntrance(
     skipInTest ? "done" : warm ? "handoff" : "booting",
   );
   const [minBootDone, setMinBootDone] = useState<boolean>(() => skipInTest || warm || reduced);
+  const [staggerActive, setStaggerActive] = useState<boolean>(() => !skipInTest && !warm);
   const handoffStartedRef = useRef<boolean>(skipInTest || warm);
 
   useEffect(() => {
@@ -102,7 +105,14 @@ export function useAppEntrance(
       () => setPhase("done"),
       reduced ? REDUCED_HANDOFF_MS : HANDOFF_DURATION_MS,
     );
-    return () => window.clearTimeout(doneTimer);
+    const staggerTimer = window.setTimeout(
+      () => setStaggerActive(false),
+      reduced ? REDUCED_HANDOFF_MS : STAGGER_SETTLE_MS,
+    );
+    return () => {
+      window.clearTimeout(doneTimer);
+      window.clearTimeout(staggerTimer);
+    };
   }, [minBootDone, isAppReady, reduced]);
 
   const isReadyClass = phase === "handoff" || phase === "done";
@@ -113,5 +123,5 @@ export function useAppEntrance(
         ? "API local conectada"
         : "Inicializando biblioteca…";
 
-  return { phase, isReadyClass, statusLabel };
+  return { phase, isReadyClass, statusLabel, staggerActive };
 }

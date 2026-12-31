@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@udeck/contracts";
 import { TrackCoverSheet } from "../src/features/covers/TrackCoverSheet";
 import { PictureDiscStage } from "../src/components/mobile/player/PictureDiscStage";
+import { PlayerPod } from "../src/components/mobile/PlayerPod";
 import { MobileTrackRow } from "../src/components/mobile/MobileTrackRow";
 import {
   clampDiscCoverAdjustment,
@@ -173,5 +174,41 @@ describe("Proposal #8: Per-track disc cover crop & zoom adjustment", () => {
 
     expect(getDiscCoverAdjustment(track.id)).toEqual({ x: 0, y: 0, zoom: 1 });
     expect(screen.getByTestId("mp-disc-cover-transform").style.transform).toBe("");
+  });
+
+  it("applies and live-updates stored disc cover adjustment on the overlay PlayerPod disc", () => {
+    setDiscCoverAdjustment("track-1", { x: 0.25, y: -0.15, zoom: 1.8 });
+
+    render(
+      <PlayerPod
+        trackId="track-1"
+        title="Midnight Groove"
+        artist="The Testers"
+        coverRef="https://example.com/cover.jpg"
+        durationSec={210}
+        isPlaying={false}
+        queueCount={1}
+        onTogglePlayPause={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        onExpand={vi.fn()}
+        onOpenQueue={vi.fn()}
+      />,
+    );
+
+    const podTransform = screen.getByTestId("pod-disc-cover-transform");
+    expect(podTransform.style.transform).toBe("translate(25%, -15%) scale(1.8)");
+
+    act(() => {
+      setDiscCoverAdjustment("track-1", { x: -0.1, y: 0.2, zoom: 1.5 });
+    });
+    expect(screen.getByTestId("pod-disc-cover-transform").style.transform).toBe(
+      "translate(-10%, 20%) scale(1.5)",
+    );
+
+    act(() => {
+      resetDiscCoverAdjustment("track-1");
+    });
+    expect(screen.getByTestId("pod-disc-cover-transform").style.transform).toBe("");
   });
 });

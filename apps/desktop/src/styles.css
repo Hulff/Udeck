@@ -4254,7 +4254,7 @@ html {
 .app-entrance-splash {
   opacity: 1;
   transform: scale(1);
-  transition: opacity 360ms var(--ease-enter), transform 360ms var(--ease-enter);
+  transition: opacity 400ms var(--ease-enter), transform 400ms var(--ease-enter);
 }
 
 .app-entrance-splash--handoff {
@@ -4283,24 +4283,28 @@ html {
   transform-origin: center bottom;
   opacity: 0;
   transform: scaleY(0.15);
-  animation: uwave-boot-rise 420ms var(--ease-uwave) forwards;
+  animation: uwave-boot-rise 520ms var(--ease-uwave) forwards;
 }
 
 .splash-uwave-bar:nth-of-type(1) { animation-delay: 0ms; }
-.splash-uwave-bar:nth-of-type(2) { animation-delay: 50ms; }
-.splash-uwave-bar:nth-of-type(3) { animation-delay: 100ms; }
-.splash-uwave-bar:nth-of-type(4) { animation-delay: 150ms; }
-.splash-uwave-bar:nth-of-type(5) { animation-delay: 200ms; }
+.splash-uwave-bar:nth-of-type(2) { animation-delay: 70ms; }
+.splash-uwave-bar:nth-of-type(3) { animation-delay: 140ms; }
+.splash-uwave-bar:nth-of-type(4) { animation-delay: 210ms; }
+.splash-uwave-bar:nth-of-type(5) { animation-delay: 280ms; }
 
 .splash-waiting .splash-uwave-bar {
   opacity: 1;
   animation: uwave-boot-wait 900ms ease-in-out infinite alternate;
 }
 
-.splash-wordmark,
+.splash-wordmark {
+  opacity: 0;
+  animation: splash-wordmark-in 420ms var(--ease-enter) 320ms forwards;
+}
+
 .splash-status {
   opacity: 0;
-  animation: splash-wordmark-in 360ms var(--ease-enter) 220ms forwards;
+  animation: splash-wordmark-in 420ms var(--ease-enter) 480ms forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

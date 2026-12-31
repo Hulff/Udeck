@@ -3,6 +3,7 @@ import { ChevronDown, Disc3, ListMusic, Pause, Play, SkipBack, SkipForward } fro
 import { cn } from "../../lib/cn";
 import { resolveEffectiveDuration, usePlaybackClock } from "../../lib/playbackClock";
 import { useHasMobileToast, useHasOpenOverlay } from "../../lib/overlayState";
+import { useDiscCoverTransform } from "../../hooks/useDiscCoverTransform";
 import { CoverImage } from "../CoverImage";
 
 const BUBBLE_SIZE = 52;
@@ -144,6 +145,7 @@ const PodCardProgressBar = memo(function PodCardProgressBar({
 });
 
 export interface PlayerPodProps {
+  trackId?: string | null;
   title: string;
   artist: string;
   coverRef?: string | null;
@@ -161,6 +163,7 @@ export interface PlayerPodProps {
 }
 
 export const PlayerPod = memo(function PlayerPod({
+  trackId,
   title,
   artist,
   coverRef,
@@ -178,6 +181,7 @@ export const PlayerPod = memo(function PlayerPod({
 }: PlayerPodProps) {
   const hasOpenOverlay = useHasOpenOverlay();
   const hasMobileToast = useHasMobileToast();
+  const discCoverTransform = useDiscCoverTransform(trackId);
   const [expanded, setExpanded] = useState(false);
   const initialPrefRef = useRef<SavedPodPref>(loadSavedPodPref() ?? { side: "right", yRatio: 1 });
   const prefRef = useRef<SavedPodPref>(initialPrefRef.current);
@@ -477,15 +481,30 @@ export const PlayerPod = memo(function PlayerPod({
         >
           <PodProgressRing fallbackDurationSec={durationSec} />
           <span
-            className="mobile-vinyl-spin relative grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full bg-surface-raised"
-            style={{ animationPlayState: isPlaying ? "running" : "paused" }}
+            className="relative h-[42px] w-[42px] overflow-hidden rounded-full bg-surface-raised"
+            style={{ clipPath: "circle(50% at 50% 50%)" }}
           >
-            <CoverImage
-              src={coverRef}
-              alt=""
-              className="absolute inset-0 h-full w-full object-cover"
-              fallback={<Disc3 size={20} className="text-text-muted" aria-hidden="true" />}
-            />
+            <span
+              className="mobile-vinyl-spin relative grid h-full w-full place-items-center"
+              style={{ animationPlayState: isPlaying ? "running" : "paused" }}
+            >
+              <span
+                data-testid="pod-disc-cover-transform"
+                className="absolute inset-0 h-full w-full"
+                style={
+                  discCoverTransform
+                    ? { transform: discCoverTransform, transformOrigin: "center center" }
+                    : undefined
+                }
+              >
+                <CoverImage
+                  src={coverRef}
+                  alt=""
+                  className="absolute inset-0 h-full w-full object-cover"
+                  fallback={<Disc3 size={20} className="text-text-muted" aria-hidden="true" />}
+                />
+              </span>
+            </span>
           </span>
         </button>
       )}

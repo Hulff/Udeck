@@ -1,6 +1,7 @@
 import { memo, useRef, type CSSProperties, type WheelEvent } from "react";
 import type { Track } from "@udeck/contracts";
 import { Disc3 } from "lucide-react";
+import { useDiscCoverTransform } from "../../../hooks/useDiscCoverTransform";
 import { useProgressiveCover } from "../../../hooks/useProgressiveCover";
 import { toCoverSizeUrl } from "../../../lib/media";
 import { getQueueItemSongId, type QueueItemInput } from "../../../lib/playbackClock";
@@ -23,6 +24,7 @@ const WHEEL_THROTTLE_MS = 110;
 const WINDOW_RADIUS = 5;
 
 const CenterSleeveAndVinyl = memo(function CenterSleeveAndVinyl({
+  trackId,
   coverRef,
   title,
   phase,
@@ -30,6 +32,7 @@ const CenterSleeveAndVinyl = memo(function CenterSleeveAndVinyl({
   entranceActive,
   onTogglePlayPause,
 }: {
+  trackId?: string | null;
   coverRef?: string | null;
   title: string;
   phase: DeckAnimPhase;
@@ -37,6 +40,7 @@ const CenterSleeveAndVinyl = memo(function CenterSleeveAndVinyl({
   entranceActive?: boolean;
   onTogglePlayPause: () => void;
 }) {
+  const discCoverTransform = useDiscCoverTransform(trackId);
   const progressiveCover = useProgressiveCover(
     toCoverSizeUrl(coverRef, "thumb"),
     toCoverSizeUrl(coverRef, "full"),
@@ -77,17 +81,27 @@ const CenterSleeveAndVinyl = memo(function CenterSleeveAndVinyl({
         >
           <span className="desktop-vinyl-grooves" aria-hidden="true" />
           <div className="desktop-vinyl-label">
-            <CoverImage
-              src={progressiveCover}
-              alt=""
-              highQuality
-              className="h-full w-full object-cover"
-              fallback={
-                <div className="grid h-full w-full place-items-center bg-surface-raised">
-                  <Disc3 size={28} className="text-text-muted" aria-hidden="true" />
-                </div>
+            <div
+              data-testid="desktop-vinyl-cover-transform"
+              className="h-full w-full"
+              style={
+                discCoverTransform
+                  ? { transform: discCoverTransform, transformOrigin: "center center" }
+                  : undefined
               }
-            />
+            >
+              <CoverImage
+                src={progressiveCover}
+                alt=""
+                highQuality
+                className="h-full w-full object-cover"
+                fallback={
+                  <div className="grid h-full w-full place-items-center bg-surface-raised">
+                    <Disc3 size={28} className="text-text-muted" aria-hidden="true" />
+                  </div>
+                }
+              />
+            </div>
           </div>
           <span className="desktop-vinyl-spindle" aria-hidden="true" />
         </div>
@@ -214,6 +228,7 @@ export const DesktopDiscCarousel = memo(function DesktopDiscCarousel({
                 }}
               >
                 <CenterSleeveAndVinyl
+                  trackId={track?.id ?? item.trackId ?? null}
                   coverRef={coverRef}
                   title={title}
                   phase={phase}

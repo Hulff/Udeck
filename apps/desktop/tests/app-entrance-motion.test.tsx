@@ -22,15 +22,24 @@ describe("App Entrance Motion (U-Wave Pulse -> Handoff)", () => {
 
     expect(result.current.phase).toBe("booting");
     expect(result.current.isReadyClass).toBe(false);
+    expect(result.current.staggerActive).toBe(true);
 
     const { rerender } = render(
       <AppEntranceSplash phase={result.current.phase} statusLabel={result.current.statusLabel} />,
     );
     expect(screen.getByTestId("app-entrance-splash")).toHaveAttribute("data-phase", "booting");
 
-    // Advance past MIN_BOOT_MS (540ms) -> enters handoff
+    // Advance 800ms -> still booting (artificial delay keeps animation visible)
     act(() => {
-      vi.advanceTimersByTime(550);
+      vi.advanceTimersByTime(800);
+    });
+    expect(result.current.phase).toBe("booting");
+    expect(result.current.isReadyClass).toBe(false);
+    expect(result.current.staggerActive).toBe(true);
+
+    // Advance past MIN_BOOT_MS (1450ms total) -> enters handoff
+    act(() => {
+      vi.advanceTimersByTime(700);
     });
     expect(result.current.phase).toBe("handoff");
     expect(result.current.isReadyClass).toBe(true);
@@ -40,11 +49,18 @@ describe("App Entrance Motion (U-Wave Pulse -> Handoff)", () => {
     );
     expect(screen.getByTestId("app-entrance-splash")).toHaveAttribute("data-phase", "handoff");
 
-    // Advance past HANDOFF_DURATION_MS (380ms) -> done and unmounted
+    // Advance past HANDOFF_DURATION_MS (420ms) -> done and unmounted, but staggerActive stays true until STAGGER_SETTLE_MS (850ms)
     act(() => {
-      vi.advanceTimersByTime(400);
+      vi.advanceTimersByTime(440);
     });
     expect(result.current.phase).toBe("done");
+    expect(result.current.staggerActive).toBe(true);
+
+    // Advance past STAGGER_SETTLE_MS (850ms) -> staggerActive clears
+    act(() => {
+      vi.advanceTimersByTime(450);
+    });
+    expect(result.current.staggerActive).toBe(false);
 
     rerender(
       <AppEntranceSplash phase={result.current.phase} statusLabel={result.current.statusLabel} />,
@@ -52,7 +68,7 @@ describe("App Entrance Motion (U-Wave Pulse -> Handoff)", () => {
     expect(screen.queryByTestId("app-entrance-splash")).not.toBeInTheDocument();
   });
 
-  it("enters waiting pulse when app is not ready after 520ms and hands off as soon as ready", () => {
+  it("enters waiting pulse when app is not ready after 1480ms and hands off as soon as ready", () => {
     const { result, rerender: rerenderHook } = renderHook(
       ({ ready }) => useAppEntrance(ready, { forceAnimate: true }),
       { initialProps: { ready: false } },
@@ -61,7 +77,7 @@ describe("App Entrance Motion (U-Wave Pulse -> Handoff)", () => {
     expect(result.current.phase).toBe("booting");
 
     act(() => {
-      vi.advanceTimersByTime(550);
+      vi.advanceTimersByTime(1500);
     });
     expect(result.current.phase).toBe("waiting");
     expect(result.current.statusLabel).toContain("Sincronizando");
@@ -71,22 +87,24 @@ describe("App Entrance Motion (U-Wave Pulse -> Handoff)", () => {
     expect(result.current.isReadyClass).toBe(true);
 
     act(() => {
-      vi.advanceTimersByTime(400);
+      vi.advanceTimersByTime(440);
     });
     expect(result.current.phase).toBe("done");
   });
 
-  it("skips booting/waiting on warm start via sessionStorage", () => {
+  it("skips booting/waiting and list stagger on warm start via sessionStorage", () => {
     window.sessionStorage.setItem("udeck:booted", "1");
     const { result } = renderHook(() => useAppEntrance(true, { forceAnimate: true }));
 
     expect(result.current.phase).toBe("handoff");
     expect(result.current.isReadyClass).toBe(true);
+    expect(result.current.staggerActive).toBe(false);
 
     act(() => {
-      vi.advanceTimersByTime(400);
+      vi.advanceTimersByTime(440);
     });
     expect(result.current.phase).toBe("done");
+    expect(result.current.staggerActive).toBe(false);
   });
 
   it("uses short reduced-motion handoff when prefers-reduced-motion is active", () => {

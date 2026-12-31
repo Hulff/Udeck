@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type CSSProperties } from "react";
 import { Download, History, Layers, Library, MessageSquare } from "lucide-react";
 import { cn } from "../../lib/cn";
 
@@ -9,6 +9,7 @@ export interface MobileBottomNavProps {
   onSelect: (tab: MobileNavTab) => void;
   activeDownloadCount?: number;
   organizeCount?: number;
+  entranceActive?: boolean;
 }
 
 const TABS: Array<{ id: MobileNavTab; label: string; icon: typeof MessageSquare }> = [
@@ -24,10 +25,19 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   onSelect,
   activeDownloadCount = 0,
   organizeCount = 0,
+  entranceActive = false,
 }: MobileBottomNavProps) {
   return (
     <nav
-      className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-surface text-text"
+      className={cn(
+        "mobile-bottom-nav fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-surface text-text",
+        entranceActive && "enter-el",
+      )}
+      style={
+        entranceActive
+          ? ({ "--ex": "0px", "--ey": "16px", "--ed": "140ms" } as CSSProperties)
+          : undefined
+      }
       aria-label="Navegação principal"
       data-testid="mobile-bottom-nav"
     >

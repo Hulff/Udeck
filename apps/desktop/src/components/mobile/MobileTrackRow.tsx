@@ -193,7 +193,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
     onOpenActions(track);
   };
 
-  const hasEntrance = entranceIndex !== undefined && entranceIndex >= 0 && entranceIndex < 6;
+  const hasEntrance = entranceIndex !== undefined && entranceIndex >= 0 && entranceIndex < 8;
 
   return (
     <div
@@ -204,12 +204,17 @@ export const MobileTrackRow = memo(function MobileTrackRow({
         width: "100%",
         height: 68,
         transform: `translateY(${offsetY}px)`,
-        ...(hasEntrance
-          ? ({ "--ex": "0px", "--ey": "12px", "--ed": `${90 + entranceIndex * 35}ms` } as CSSProperties)
-          : {}),
       }}
-      className={cn("overflow-hidden border-b border-border", hasEntrance && "enter-el")}
+      className="overflow-hidden border-b border-border"
     >
+      <div
+        className={cn("relative h-full w-full", hasEntrance && "enter-el")}
+        style={
+          hasEntrance
+            ? ({ "--ex": "0px", "--ey": "12px", "--ed": `${90 + entranceIndex * 38}ms` } as CSSProperties)
+            : undefined
+        }
+      >
       {swipeOffset !== 0 && (
         <div
           aria-hidden="true"
@@ -315,6 +320,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
           <MoreVertical size={18} aria-hidden="true" />
         </button>
       </article>
+      </div>
     </div>
   );
 });

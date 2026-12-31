@@ -5524,7 +5524,7 @@ export function App({
 
   const isAppReady = !(engineMode === "api" && !engineOverride && connection === "connecting");
   const entrance = useAppEntrance(isAppReady);
-  const entranceActive = entrance.phase !== "done";
+  const entranceActive = entrance.staggerActive;
 
   if (engineMode === "api" && !engineOverride && connection === "connecting" && entrance.phase === "done") {
     return <BootLoadingScreen label="Conectando ao motor…" />;
@@ -6450,6 +6450,7 @@ export function App({
                     <LibraryView
                       engineMode={engineMode === "demo" ? "demo" : "local"}
                       refreshSignal={libraryRefreshSignal}
+                      entranceActive={entranceActive}
                       trackPatches={libraryTrackPatches}
                       viewMode={libraryViewMode}
                       onViewModeChange={handleLibraryViewModeChangeMobile}
@@ -7953,6 +7954,7 @@ export function App({
 
       {showMobileMiniPlayer && !mobileFullPlayerOpen && !mobileQueueSheetOpen && (
         <PlayerPod
+          trackId={matchedLibraryTrack?.id ?? activeTrackId ?? null}
           title={currentPlayingTrack?.title || "Nenhuma faixa em reprodução"}
           artist={currentPlayingTrack?.artist || "Artista desconhecido"}
           coverRef={currentPlayingTrack?.coverRef}
@@ -7991,6 +7993,7 @@ export function App({
           onSelect={handleMobileNavigate}
           activeDownloadCount={activeDownloadCount}
           organizeCount={dupes.length}
+          entranceActive={entranceActive}
         />
       )}
 
