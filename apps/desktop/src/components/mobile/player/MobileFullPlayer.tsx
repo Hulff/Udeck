@@ -9,6 +9,7 @@ import { cn } from "../../../lib/cn";
 import { toCoverSizeUrl } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { WakeShield } from "../WakeShield";
+import { SpectrumVisualizer } from "../../SpectrumVisualizer";
 import { PictureDiscStage } from "./PictureDiscStage";
 import { PlayerMetadata } from "./PlayerMetadata";
 import { PlayerTransport } from "./PlayerTransport";
@@ -252,13 +253,16 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
           />
 
           {open && (
-            <PlayerWaveform
-              trackId={effectiveTrackId}
-              title={title}
-              fallbackDurationSec={durationSec}
-              disabled={status === "offline"}
-              onSeek={onSeek}
-            />
+            <>
+              <SpectrumVisualizer trackId={effectiveTrackId} isPlaying={isPlaying} variant="mobile" />
+              <PlayerWaveform
+                trackId={effectiveTrackId}
+                title={title}
+                fallbackDurationSec={durationSec}
+                disabled={status === "offline"}
+                onSeek={onSeek}
+              />
+            </>
           )}
 
           <PlayerTransport

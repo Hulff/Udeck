@@ -252,6 +252,7 @@ pub fn run() {
             commands::trim_track_cover,
             commands::batch_fetch_missing_covers,
             commands::cancel_batch_fetch_covers,
+            commands::get_track_spectrum,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")
