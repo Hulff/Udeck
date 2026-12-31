@@ -18,6 +18,7 @@ import {
   type LibraryStatusFilter,
   type MetadataSuggestField,
   type MusicBrainzMetadataSuggestion,
+  type SearchResult,
   type Track,
   type TrackTagsPatch,
 } from "@udeck/contracts";
@@ -25,12 +26,14 @@ import {
   ArrowUpDown,
   Check,
   Disc3,
+  FileUp,
   Library,
   ListPlus,
   Music2,
   Pencil,
   Play,
   RefreshCw,
+  Share2,
   Shuffle,
   SlidersHorizontal,
   Trash2,
@@ -57,11 +60,17 @@ import { TrackClassificationSheet } from "./mobile/TrackClassificationSheet";
 import { TrackCoverSheet } from "../features/covers/TrackCoverSheet";
 import { MobileArtistsView } from "./mobile/MobileArtistsView";
 import { MobileLibraryControls, type MobileLibraryViewMode } from "./mobile/MobileLibraryControls";
+import { ImportSelectionSheet, type ImportDownloadPayload } from "./mobile/ImportSelectionSheet";
 import { MobileSheet } from "./mobile/MobileSheet";
 import { MobileTrackRow } from "./mobile/MobileTrackRow";
 import { TrackNormalizeSheet } from "../features/normalization";
 import { TrackTagEditorDrawer } from "./TrackTagEditorDrawer";
 import { ClearableInput } from "./ui/ClearableInput";
+import {
+  serializeUdeckSelection,
+  shareOrDownloadUdeckSelection,
+  type UdeckTrackEntry,
+} from "../utils/udeckSelection";
 
 const STORAGE_KEY = "udeck.library.filters.v1";
 
@@ -205,6 +214,8 @@ export interface LibraryViewProps {
   onOpenFullPlayer?: () => void;
   onScrollActivity?: (scrolling: boolean) => void;
   onDownloadMissingTracks?: (candidate: AlbumCandidate, releaseId: string | null, missingPositions: number[]) => void;
+  onImportSearchTrack?: (entry: UdeckTrackEntry) => Promise<SearchResult[]>;
+  onImportStartDownload?: (payload: ImportDownloadPayload) => Promise<unknown>;
 }
 
 export function LibraryViewImpl({
@@ -237,6 +248,8 @@ export function LibraryViewImpl({
   onOpenFullPlayer: _onOpenFullPlayer,
   onScrollActivity,
   onDownloadMissingTracks,
+  onImportSearchTrack,
+  onImportStartDownload,
 }: LibraryViewProps) {
   const [filters, setFilters] = useState<LibraryFilters>(() => loadPersistedLibraryFilters());
   const [searchDraft, setSearchDraft] = useState<string>(() => loadPersistedLibraryFilters().q);
@@ -288,6 +301,7 @@ export function LibraryViewImpl({
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(false);
   const [mobileSelectionMode, setMobileSelectionMode] = useState<boolean>(false);
+  const [importSheetOpen, setImportSheetOpen] = useState<boolean>(false);
   const isMobile = useIsMobile();
   const { isFavorite, toggleFavorite } = useFavorites();
   const lastScrollTopRef = useRef(0);
@@ -461,6 +475,15 @@ export function LibraryViewImpl({
   }, []);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const handleExportSelected = useCallback(async () => {
+    const chosen = result.items.filter((t) => selectedIdSet.has(t.id));
+    if (chosen.length === 0) return;
+    const albums = new Set(chosen.map((t) => t.album.trim()).filter(Boolean));
+    const name = albums.size === 1 ? Array.from(albums)[0] : undefined;
+    const selection = serializeUdeckSelection(chosen, name ? { name } : undefined);
+    await shareOrDownloadUdeckSelection(selection);
+  }, [result.items, selectedIdSet]);
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -1133,6 +1156,15 @@ export function LibraryViewImpl({
                   <span>Atualizar capas</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[13px] shrink-0 whitespace-nowrap"
+                onClick={() => setImportSheetOpen(true)}
+              >
+                <FileUp size={16} aria-hidden="true" />
+                <span>Importar .udeck</span>
+              </button>
             </div>
 
             {popoverOpen && (
@@ -1311,6 +1343,15 @@ export function LibraryViewImpl({
                 >
                   Editar tags
                 </button>
+                <span className="text-text-muted hidden sm:inline">·</span>
+                <button
+                  type="button"
+                  className="secondary-button min-h-[44px] inline-flex items-center gap-1.5 px-3 text-[12px]"
+                  onClick={() => void handleExportSelected()}
+                >
+                  <Share2 size={14} aria-hidden="true" />
+                  <span>Exportar .udeck</span>
+                </button>
                 {onRequestTrashTracks && (() => {
                   const selectedTrashable = result.items.filter(
                     (t) => selectedIds.includes(t.id) && t.status !== "missing"
@@ -1434,6 +1475,8 @@ export function LibraryViewImpl({
             const chosen = result.items.filter((t) => selectedIdSet.has(t.id));
             if (chosen.length > 0) setEditingTracks(chosen);
           }}
+          onExportSelected={() => void handleExportSelected()}
+          onOpenImportSelection={() => setImportSheetOpen(true)}
           onTrashSelected={
             onRequestTrashTracks
               ? () => {
@@ -2053,6 +2096,14 @@ export function LibraryViewImpl({
           />
         </>
       )}
+
+      <ImportSelectionSheet
+        open={importSheetOpen}
+        onClose={() => setImportSheetOpen(false)}
+        existingTracks={result.items}
+        onSearchTrack={onImportSearchTrack}
+        onStartDownload={onImportStartDownload}
+      />
     </div>
   );
 }

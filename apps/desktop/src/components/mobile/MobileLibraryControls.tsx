@@ -4,12 +4,14 @@ import {
   Album,
   ArrowUpDown,
   CheckSquare,
+  FileUp,
   LayoutGrid,
   List,
   ListPlus,
   Pencil,
   Play,
   Search,
+  Share2,
   Shuffle,
   SlidersHorizontal,
   Tag,
@@ -50,8 +52,10 @@ export interface MobileLibraryControlsProps {
   onPlaySelected?: () => void;
   onEnqueueSelected?: () => void;
   onEditSelected: () => void;
+  onExportSelected?: () => void;
   onTrashSelected?: () => void;
   onClearSelected: () => void;
+  onOpenImportSelection?: () => void;
 }
 
 export const MobileLibraryControls = memo(function MobileLibraryControls({
@@ -83,8 +87,10 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
   onPlaySelected,
   onEnqueueSelected,
   onEditSelected,
+  onExportSelected,
   onTrashSelected,
   onClearSelected,
+  onOpenImportSelection,
 }: MobileLibraryControlsProps) {
   const artistSuggestions = useMemo(() => {
     const norm = normalizeLibraryText(searchDraft.trim());
@@ -277,6 +283,17 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
             <span className="tabular-nums">{incompleteCount} tags</span>
           </button>
         )}
+
+        {onOpenImportSelection && (
+          <button
+            type="button"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted hover:text-text"
+            onClick={onOpenImportSelection}
+          >
+            <FileUp size={15} aria-hidden="true" />
+            <span>Importar .udeck</span>
+          </button>
+        )}
       </div>
 
       <div
@@ -366,6 +383,17 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
                 >
                   <Pencil size={18} aria-hidden="true" />
                 </button>
+                {onExportSelected && (
+                  <button
+                    type="button"
+                    className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text hover:bg-surface-raised"
+                    aria-label="Exportar .udeck"
+                    title="Exportar .udeck"
+                    onClick={onExportSelected}
+                  >
+                    <Share2 size={18} aria-hidden="true" />
+                  </button>
+                )}
                 {onTrashSelected && (
                   <button
                     type="button"
