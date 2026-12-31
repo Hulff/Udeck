@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "@udeck/contracts";
-import { ArrowRight, Crop, Disc3, FolderOpen, Search } from "lucide-react";
+import { ArrowRight, Crop, Disc3, FolderOpen, Move, RotateCcw, Search } from "lucide-react";
 import { CoverImage } from "../../components/CoverImage";
 import { clearDecodedCoverCache } from "../../components/DeferredCover";
 import { CoverSearchPanel, type CoverCandidate } from "../../components/mobile/CoverSearchPanel";
 import { MobileSheet } from "../../components/mobile/MobileSheet";
+import {
+  clampDiscCoverAdjustment,
+  DEFAULT_DISC_COVER_ADJUSTMENT,
+  getDiscCoverAdjustment,
+  getDiscCoverTransform,
+  MAX_DISC_COVER_ZOOM,
+  MIN_DISC_COVER_ZOOM,
+  resetDiscCoverAdjustment,
+  setDiscCoverAdjustment,
+  type DiscCoverAdjustment,
+} from "../../components/mobile/player/discCoverAdjustment";
 import { bumpCoverVersion, resolveSafeCoverUrl, toCoverSizeUrl } from "../../lib/media";
 import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
 import { buildTrackNormalizationPlan } from "../normalization/trackNormalization";
@@ -17,7 +28,7 @@ export interface TrackCoverSheetProps {
   onApplied?: () => void;
 }
 
-type SheetStep = "main" | "search" | "preview";
+type SheetStep = "main" | "search" | "preview" | "disc-crop";
 
 export function TrackCoverSheet({
   track,
@@ -38,7 +49,13 @@ export function TrackCoverSheet({
   const [previewStatus, setPreviewStatus] = useState<"loading" | "loaded" | "error">("loading");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [discAdjustment, setDiscAdjustment] = useState<DiscCoverAdjustment>(
+    DEFAULT_DISC_COVER_ADJUSTMENT,
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchDistRef = useRef<number | null>(null);
+  const discPreviewRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (track && suggestedCoverUrl) {
@@ -58,6 +75,9 @@ export function TrackCoverSheet({
     }
     setSaving(false);
     setError(null);
+    setDiscAdjustment(getDiscCoverAdjustment(track?.id));
+    pointersRef.current.clear();
+    pinchDistRef.current = null;
   }, [track?.id, suggestedCoverUrl, suggestedCoverLabel]);
 
   const cleanedTrackTitle = useMemo(() => {
@@ -93,6 +113,7 @@ export function TrackCoverSheet({
       }
       clearDecodedCoverCache();
       bumpCoverVersion([track.id]);
+      resetDiscCoverAdjustment(track.id);
       window.dispatchEvent(
         new CustomEvent("udeck:covers-updated", { detail: { trackIds: [track.id] } }),
       );
@@ -168,26 +189,43 @@ export function TrackCoverSheet({
               <span>Escolher do aparelho</span>
             </button>
             {(track.has_cover || track.coverRef) && (
-              <button
-                type="button"
-                data-testid="cover-sheet-crop-borders-btn"
-                onClick={() => {
-                  setError(null);
-                  const cropPreviewUrl = toCoverSizeUrl(track.coverRef, "full") || "";
-                  setPendingCover({
-                    previewUrl: cropPreviewUrl,
-                    cropExisting: true,
-                    label: "Recorte de bordas",
-                  });
-                  setPreviewStatus(resolveSafeCoverUrl(cropPreviewUrl) ? "loading" : "error");
-                  setPreviousStep("main");
-                  setStep("preview");
-                }}
-                className="secondary-button inline-flex min-h-[46px] items-center justify-center gap-2 text-[13.5px] sm:col-span-2"
-              >
-                <Crop size={16} aria-hidden="true" />
-                <span>Recortar bordas</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="cover-sheet-adjust-disc-btn"
+                  onClick={() => {
+                    setError(null);
+                    setDiscAdjustment(getDiscCoverAdjustment(track.id));
+                    pointersRef.current.clear();
+                    pinchDistRef.current = null;
+                    setStep("disc-crop");
+                  }}
+                  className="secondary-button inline-flex min-h-[46px] items-center justify-center gap-2 text-[13.5px] sm:col-span-2"
+                >
+                  <Move size={16} aria-hidden="true" />
+                  <span>Ajustar no disco</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="cover-sheet-crop-borders-btn"
+                  onClick={() => {
+                    setError(null);
+                    const cropPreviewUrl = toCoverSizeUrl(track.coverRef, "full") || "";
+                    setPendingCover({
+                      previewUrl: cropPreviewUrl,
+                      cropExisting: true,
+                      label: "Recorte de bordas",
+                    });
+                    setPreviewStatus(resolveSafeCoverUrl(cropPreviewUrl) ? "loading" : "error");
+                    setPreviousStep("main");
+                    setStep("preview");
+                  }}
+                  className="secondary-button inline-flex min-h-[46px] items-center justify-center gap-2 text-[13.5px] sm:col-span-2"
+                >
+                  <Crop size={16} aria-hidden="true" />
+                  <span>Recortar bordas</span>
+                </button>
+              </>
             )}
           </div>
 
@@ -239,6 +277,178 @@ export function TrackCoverSheet({
           }}
         />
       )}
+
+      {track && step === "disc-crop" && (() => {
+        const discTransform = getDiscCoverTransform(discAdjustment);
+        const getPointerDistance = () => {
+          const pts = Array.from(pointersRef.current.values());
+          if (pts.length < 2) return null;
+          return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        };
+        return (
+          <div className="flex flex-col items-center gap-4 px-4 py-4" data-testid="disc-crop-step">
+            <p className="m-0 text-center text-[12px] text-text-muted">
+              Arraste para posicionar e use o zoom para ajustar a capa no disco do player.
+            </p>
+
+            <div
+              ref={discPreviewRef}
+              data-testid="disc-crop-preview"
+              className="relative aspect-square w-56 touch-none select-none overflow-hidden rounded-full border border-border-strong bg-surface"
+              style={{ clipPath: "circle(50% at 50% 50%)" }}
+              onPointerDown={(e) => {
+                pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                if (pointersRef.current.size === 2) {
+                  pinchDistRef.current = getPointerDistance();
+                }
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                const prev = pointersRef.current.get(e.pointerId);
+                if (!prev) return;
+                const dx = e.clientX - prev.x;
+                const dy = e.clientY - prev.y;
+                pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+                if (pointersRef.current.size >= 2) {
+                  const nextDist = getPointerDistance();
+                  if (nextDist && pinchDistRef.current && pinchDistRef.current > 0) {
+                    const ratio = nextDist / pinchDistRef.current;
+                    setDiscAdjustment((curr) =>
+                      clampDiscCoverAdjustment({ ...curr, zoom: curr.zoom * ratio }),
+                    );
+                  }
+                  pinchDistRef.current = nextDist;
+                  return;
+                }
+
+                const rect = discPreviewRef.current?.getBoundingClientRect();
+                const size = rect && rect.width > 0 ? rect.width : 224;
+                setDiscAdjustment((curr) =>
+                  clampDiscCoverAdjustment({
+                    ...curr,
+                    x: curr.x + dx / size,
+                    y: curr.y + dy / size,
+                  }),
+                );
+              }}
+              onPointerUp={(e) => {
+                pointersRef.current.delete(e.pointerId);
+                if (pointersRef.current.size < 2) {
+                  pinchDistRef.current = null;
+                }
+              }}
+              onPointerCancel={(e) => {
+                pointersRef.current.delete(e.pointerId);
+                if (pointersRef.current.size < 2) {
+                  pinchDistRef.current = null;
+                }
+              }}
+              onWheel={(e) => {
+                e.preventDefault();
+                const delta = -e.deltaY * 0.002;
+                setDiscAdjustment((curr) =>
+                  clampDiscCoverAdjustment({ ...curr, zoom: curr.zoom + delta }),
+                );
+              }}
+            >
+              <div
+                data-testid="disc-crop-transform"
+                className="absolute inset-0 h-full w-full"
+                style={
+                  discTransform
+                    ? { transform: discTransform, transformOrigin: "center center" }
+                    : undefined
+                }
+              >
+                <CoverImage
+                  src={toCoverSizeUrl(track.coverRef, "full")}
+                  alt="Prévia no disco"
+                  highQuality
+                  className="pointer-events-none h-full w-full object-cover"
+                  fallback={
+                    <div className="grid h-full w-full place-items-center text-text-muted">
+                      <Disc3 size={40} aria-hidden="true" />
+                    </div>
+                  }
+                />
+              </div>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full"
+                style={{
+                  background:
+                    "repeating-radial-gradient(circle at center, rgba(0,0,0,0.16) 0px, rgba(0,0,0,0.16) 1.5px, transparent 2.5px, transparent 5.5px)",
+                }}
+              />
+              <span
+                aria-hidden="true"
+                data-testid="disc-crop-spindle"
+                className="pointer-events-none absolute top-1/2 left-1/2 z-10 h-[24px] w-[24px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-black"
+              />
+            </div>
+
+            <div className="flex w-full items-center gap-3">
+              <label
+                htmlFor="disc-crop-zoom-range"
+                className="shrink-0 text-[12px] font-medium text-text-muted"
+              >
+                Zoom
+              </label>
+              <input
+                id="disc-crop-zoom-range"
+                type="range"
+                data-testid="disc-crop-zoom-slider"
+                min={MIN_DISC_COVER_ZOOM}
+                max={MAX_DISC_COVER_ZOOM}
+                step={0.05}
+                value={discAdjustment.zoom}
+                onChange={(e) => {
+                  const nextZoom = Number(e.target.value);
+                  setDiscAdjustment((curr) =>
+                    clampDiscCoverAdjustment({ ...curr, zoom: nextZoom }),
+                  );
+                }}
+                className="h-2 flex-1 accent-accent"
+              />
+              <span className="w-11 text-right font-mono text-[12px] text-text-muted tabular-nums">
+                {discAdjustment.zoom.toFixed(2)}x
+              </span>
+            </div>
+
+            <div className="flex w-full items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setStep("main")}
+                className="secondary-button min-h-[44px] flex-1 text-[13px]"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                data-testid="disc-crop-reset-btn"
+                onClick={() => setDiscAdjustment(DEFAULT_DISC_COVER_ADJUSTMENT)}
+                className="secondary-button inline-flex min-h-[44px] items-center justify-center gap-1.5 px-3 text-[13px]"
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Redefinir</span>
+              </button>
+              <button
+                type="button"
+                data-testid="disc-crop-save-btn"
+                onClick={() => {
+                  setDiscCoverAdjustment(track.id, discAdjustment);
+                  onApplied?.();
+                  onClose();
+                }}
+                className="primary-button min-h-[44px] flex-1 text-[13px]"
+              >
+                Salvar ajuste
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {track && step === "preview" && pendingCover && (() => {
         const safePreviewUrl = resolveSafeCoverUrl(pendingCover.previewUrl);

@@ -1,16 +1,62 @@
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { Disc3 } from "lucide-react";
 import { CoverImage } from "../../CoverImage";
+import {
+  DEFAULT_DISC_COVER_ADJUSTMENT,
+  DISC_COVER_ADJUSTED_EVENT,
+  getDiscCoverAdjustment,
+  getDiscCoverTransform,
+  resetDiscCoverAdjustment,
+  type DiscCoverAdjustment,
+} from "./discCoverAdjustment";
 
 export interface PictureDiscStageProps {
+  trackId?: string | null;
   coverRef?: string | null;
   isPlaying: boolean;
+  adjustment?: DiscCoverAdjustment;
 }
 
 export const PictureDiscStage = memo(function PictureDiscStage({
+  trackId,
   coverRef,
   isPlaying,
+  adjustment,
 }: PictureDiscStageProps) {
+  const [storedAdjustment, setStoredAdjustment] = useState<DiscCoverAdjustment>(() =>
+    getDiscCoverAdjustment(trackId),
+  );
+
+  useEffect(() => {
+    setStoredAdjustment(getDiscCoverAdjustment(trackId));
+    if (!trackId || typeof window === "undefined") return;
+
+    const onAdjusted = (event: Event) => {
+      const detail = (event as CustomEvent<{ trackId?: string }>).detail;
+      if (!detail?.trackId || detail.trackId === trackId) {
+        setStoredAdjustment(getDiscCoverAdjustment(trackId));
+      }
+    };
+
+    const onCoversUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ trackIds?: string[] }>).detail;
+      const trackIds = detail?.trackIds;
+      if (!trackIds || trackIds.length === 0 || trackIds.includes(trackId)) {
+        resetDiscCoverAdjustment(trackId);
+        setStoredAdjustment(DEFAULT_DISC_COVER_ADJUSTMENT);
+      }
+    };
+
+    window.addEventListener(DISC_COVER_ADJUSTED_EVENT, onAdjusted);
+    window.addEventListener("udeck:covers-updated", onCoversUpdated);
+    return () => {
+      window.removeEventListener(DISC_COVER_ADJUSTED_EVENT, onAdjusted);
+      window.removeEventListener("udeck:covers-updated", onCoversUpdated);
+    };
+  }, [trackId]);
+
+  const coverTransform = getDiscCoverTransform(adjustment ?? storedAdjustment);
+
   return (
     <div className="mp-disc-stage relative flex min-h-[120px] w-full flex-1 items-center justify-center py-0.5">
       <div
@@ -27,17 +73,27 @@ export const PictureDiscStage = memo(function PictureDiscStage({
             className="mp-disc-spin absolute inset-0"
             style={{ animationPlayState: isPlaying ? "running" : "paused" }}
           >
-            <CoverImage
-              src={coverRef}
-              alt=""
-              highQuality
-              className="absolute inset-0 h-full w-full object-cover"
-              fallback={
-                <div className="grid h-full w-full place-items-center">
-                  <Disc3 size={52} className="text-text-muted" aria-hidden="true" />
-                </div>
+            <div
+              data-testid="mp-disc-cover-transform"
+              className="absolute inset-0 h-full w-full"
+              style={
+                coverTransform
+                  ? { transform: coverTransform, transformOrigin: "center center" }
+                  : undefined
               }
-            />
+            >
+              <CoverImage
+                src={coverRef}
+                alt=""
+                highQuality
+                className="absolute inset-0 h-full w-full object-cover"
+                fallback={
+                  <div className="grid h-full w-full place-items-center">
+                    <Disc3 size={52} className="text-text-muted" aria-hidden="true" />
+                  </div>
+                }
+              />
+            </div>
             <span
               aria-hidden="true"
               data-testid="mp-disc-grooves"

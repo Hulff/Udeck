@@ -237,7 +237,11 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
             infoOpen ? "overflow-y-auto" : "overflow-y-hidden",
           )}
         >
-          <PictureDiscStage coverRef={progressiveCover} isPlaying={isPlaying} />
+          <PictureDiscStage
+            trackId={effectiveTrackId}
+            coverRef={progressiveCover}
+            isPlaying={isPlaying}
+          />
 
           <PlayerMetadata
             track={track}

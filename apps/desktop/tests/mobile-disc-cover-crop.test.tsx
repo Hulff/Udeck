@@ -139,8 +139,8 @@ describe("Proposal #8: Per-track disc cover crop & zoom adjustment", () => {
     );
 
     const discTransform = screen.getByTestId("mp-disc-cover-transform");
-    expect(discTransform.style.transform).toContain("scale(1.800)");
-    expect(discTransform.style.transform).toContain("translate(20.000%, -15.000%)");
+    expect(discTransform.style.transform).toContain("scale(1.8)");
+    expect(discTransform.style.transform).toContain("translate(20%, -15%)");
 
     unmount();
 
@@ -163,7 +163,7 @@ describe("Proposal #8: Per-track disc cover crop & zoom adjustment", () => {
     setDiscCoverAdjustment(track.id, { x: 0.25, y: 0.1, zoom: 2 });
 
     render(<PictureDiscStage trackId={track.id} coverRef={track.coverRef} isPlaying={false} />);
-    expect(screen.getByTestId("mp-disc-cover-transform").style.transform).toContain("scale(2.000)");
+    expect(screen.getByTestId("mp-disc-cover-transform").style.transform).toContain("scale(2)");
 
     act(() => {
       window.dispatchEvent(
