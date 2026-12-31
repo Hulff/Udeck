@@ -239,6 +239,13 @@ describe("Bug #14: preserve library scroll position, search, filters and view mo
     scrollRegion.scrollTop = 420;
     fireEvent.scroll(scrollRegion);
 
+    await waitFor(() => {
+      expect(queryLibrarySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ q: "Alpha", sort: "title" }),
+        expect.anything(),
+      );
+    });
+
     const callsBeforeSave = queryLibrarySpy.mock.calls.length;
 
     // Open actions sheet for Alpha 05 and edit tags
