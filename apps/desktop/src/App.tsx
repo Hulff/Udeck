@@ -6453,6 +6453,27 @@ export function App({
                       coverBackfillBusy={busy}
                       onTracksLoaded={mergeTracksIntoCache}
                       onPlayTracks={playbackEngine ? libraryPlayTracksFn : undefined}
+                      onImportSearchTrack={async (entry) => {
+                        const q = `${entry.artist} ${entry.title}`.trim();
+                        return engine.search(q, 5, undefined, false, activeChatIdRef.current);
+                      }}
+                      onImportStartDownload={async (payload) => {
+                        const job = await engine.startDownload({
+                          query: `${payload.artist} - ${payload.title}`.trim(),
+                          source_url: `https://www.youtube.com/watch?v=${payload.videoId}`,
+                          title: payload.title,
+                          artist: payload.artist,
+                          format: preferredFormat,
+                          chatId: activeChatIdRef.current,
+                        });
+                        setDownloadJobs((current) =>
+                          [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
+                        );
+                        if (job.status === "done" || String(job.status) === "completed") {
+                          setLibraryRefreshSignal((n) => n + 1);
+                        }
+                        return job;
+                      }}
                       onDownloadMissingTracks={(candidate, releaseId, missingPositions) => {
                         const rawCand = candidate as AlbumCandidate & { release_group_id?: string };
                         const rgId = (rawCand.id || rawCand.release_group_id || "").trim();
