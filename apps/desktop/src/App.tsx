@@ -114,6 +114,8 @@ import { TagSuggestionInput } from "./components/TagSuggestionInput";
 import { BatchProgressToast, Toaster } from "./components/Toaster";
 import { TrackTagEditorDrawer } from "./components/TrackTagEditorDrawer";
 import { TrackCoverSheet } from "./features/covers/TrackCoverSheet";
+import { AppEntranceSplash } from "./components/AppEntranceSplash";
+import { useAppEntrance } from "./hooks/useAppEntrance";
 import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
 import { MobileFullPlayer } from "./components/mobile/MobileFullPlayer";
@@ -750,6 +752,7 @@ export function App({
   const [shuffleAnimSeq, setShuffleAnimSeq] = useState(0);
   const [playerEditingTrack, setPlayerEditingTrack] = useState<Track | null>(null);
   const [playerCoverTrack, setPlayerCoverTrack] = useState<Track | null>(null);
+  const [playerFocusMode, setPlayerFocusMode] = useState(false);
   const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
   const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
   const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags" | "albums" | "normalize">("duplicates");
@@ -5519,13 +5522,19 @@ export function App({
     }
   }, [draft, isMobileViewport, page, resizeMobileTextarea]);
 
-  if (engineMode === "api" && !engineOverride && connection === "connecting") {
+  const isAppReady = !(engineMode === "api" && !engineOverride && connection === "connecting");
+  const entrance = useAppEntrance(isAppReady);
+  const entranceActive = entrance.phase !== "done";
+
+  if (engineMode === "api" && !engineOverride && connection === "connecting" && entrance.phase === "done") {
     return <BootLoadingScreen label="Conectando ao motor…" />;
   }
 
   return (
+    <>
+    <AppEntranceSplash phase={entrance.phase} statusLabel={entrance.statusLabel} />
     <div
-      className={`app-shell${isSidebarCollapsed ? " sidebar-collapsed" : ""}${isMobileViewport ? " is-mobile" : ""}${showMobileMiniPlayer ? " has-mobile-miniplayer" : ""}`}
+      className={`app-shell${entrance.isReadyClass ? " app-ready" : ""}${isSidebarCollapsed ? " sidebar-collapsed" : ""}${isMobileViewport ? " is-mobile" : ""}${showMobileMiniPlayer ? " has-mobile-miniplayer" : ""}${playerFocusMode && page === "player" && !isMobileViewport ? " player-focus-mode" : ""}`}
     >
       {!isMobileViewport && (
         <>
@@ -5533,7 +5542,8 @@ export function App({
           <aside
         ref={sidebarRef}
         id="primary-sidebar"
-        className={`sidebar${menuOpen ? " mobile-open" : ""}${isSidebarCollapsed ? " collapsed" : ""}`}
+        className={`sidebar${entranceActive ? " enter-el" : ""}${menuOpen ? " mobile-open" : ""}${isSidebarCollapsed ? " collapsed" : ""}`}
+        style={entranceActive ? ({ "--ex": "-16px", "--ey": "0px", "--ed": "0ms" } as Record<string, string>) : undefined}
         role={menuOpen ? "dialog" : undefined}
         aria-modal={menuOpen || undefined}
         aria-label={menuOpen ? "Menu principal" : undefined}
@@ -6367,12 +6377,15 @@ export function App({
             )}
 
             {page !== "chat" && (
-              <div className={`content-scroll ${page === "library" ? "library-content-host" : ""}`}>
+              <div className={`content-scroll ${page === "library" ? "library-content-host" : ""}${page === "player" && !isMobileViewport ? " player-content-host" : ""}`}>
                 {page === "player" && (
                   <PlayerView
                     state={playerState}
                     queue={displayQueue}
                     tracksById={tracksById}
+                    entranceActive={entranceActive}
+                    focusMode={playerFocusMode}
+                    onToggleFocusMode={(next) => setPlayerFocusMode((cur) => (next !== undefined ? next : !cur))}
                     onPlayIndex={(idx) => void handlePlayQueueIndex(idx)}
                     onTogglePlayPause={() => void handleTogglePlayPause()}
                     onNext={() => void handleNextTrack()}
@@ -8774,6 +8787,7 @@ export function App({
         </div>
       )}
     </div>
+    </>
   );
 }
 

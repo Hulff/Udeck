@@ -7,6 +7,8 @@ import {
   Headphones,
   Image as ImageIcon,
   Library,
+  Maximize2,
+  Minimize2,
   Music2,
   Pause,
   Pencil,
@@ -22,8 +24,13 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
+import { DesktopCrateQueue } from "./desktop/player/DesktopCrateQueue";
+import { DesktopDiscCarousel } from "./desktop/player/DesktopDiscCarousel";
+import { DesktopStudioBar } from "./desktop/player/DesktopStudioBar";
+import { useDeckChoreography } from "./desktop/player/useDeckChoreography";
 import { PictureDiscStage } from "./mobile/player/PictureDiscStage";
 import { WakeVolumeSlider } from "./WakeVolumeSlider";
 import { AmbientBackdrop } from "./AmbientBackdrop";
@@ -62,6 +69,9 @@ export interface PlayerViewProps {
   onNavigateSettings: () => void;
   onEditCurrentTrack?: (track: Track) => void;
   onChangeCurrentCover?: (track: Track) => void;
+  entranceActive?: boolean;
+  focusMode?: boolean;
+  onToggleFocusMode?: (next?: boolean) => void;
 }
 
 export function PlayerView({
@@ -85,7 +95,11 @@ export function PlayerView({
   onNavigateSettings,
   onEditCurrentTrack,
   onChangeCurrentCover,
+  entranceActive = false,
+  focusMode = false,
+  onToggleFocusMode,
 }: PlayerViewProps) {
+  const isMobile = useIsMobile();
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const dragIndexRef = useRef<number | null>(null);
@@ -117,6 +131,50 @@ export function PlayerView({
   const status = state.state ?? state.status;
   const activeSongId = clock.songId ?? getPlayerSongId(state);
   const activeTrackId = clock.trackId ?? state.trackId ?? null;
+
+  const activeBySongIdForDeck = activeSongId
+    ? queue.findIndex((item) => getQueueItemSongId(item) === activeSongId)
+    : -1;
+  const activeIndexForDeck =
+    activeBySongIdForDeck >= 0
+      ? activeBySongIdForDeck
+      : activeTrackId
+        ? queue.findIndex((item) => item.trackId === activeTrackId)
+        : -1;
+  const deckChoreo = useDeckChoreography(activeIndexForDeck, clock.isPlaying);
+
+  useEffect(() => {
+    if (isMobile || queue.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "Escape" && focusMode) {
+        e.preventDefault();
+        onToggleFocusMode?.(false);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        deckChoreo.triggerTrackChange(Math.min(queue.length - 1, Math.max(0, activeIndexForDeck) + 1));
+        onNext();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        deckChoreo.triggerTrackChange(Math.max(0, Math.max(0, activeIndexForDeck) - 1));
+        onPrev();
+      } else if (e.code === "Space") {
+        e.preventDefault();
+        onTogglePlayPause();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobile, queue.length, focusMode, onToggleFocusMode, deckChoreo, activeIndexForDeck, onNext, onPrev, onTogglePlayPause]);
 
   const volume = state.volume ?? 0;
   if (volume > 0) {
@@ -284,6 +342,103 @@ export function PlayerView({
       : `Fila · ${queueCountLabel}`;
 
   const controlsDisabled = queue.length === 0;
+
+  if (!isMobile) {
+    return (
+      <section
+        data-testid="player-view"
+        aria-label="Player"
+        className={`player-view player-view--desktop-discs${focusMode ? " is-focus-mode" : ""}`}
+      >
+        <AmbientBackdrop />
+
+        {onToggleFocusMode && (
+          <button
+            type="button"
+            data-testid="desktop-focus-toggle"
+            aria-label={focusMode ? "Sair do Modo Foco" : "Modo Foco"}
+            title={focusMode ? "Sair do Modo Foco (Esc)" : "Modo Foco"}
+            aria-pressed={focusMode}
+            onClick={() => onToggleFocusMode()}
+            className="player-chip-btn fixed right-6 top-4 z-40 inline-flex min-h-[34px] items-center gap-1.5 px-2.5 text-[12px] font-medium"
+          >
+            {focusMode ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+            <span>{focusMode ? "Sair do Foco" : "Modo Foco"}</span>
+          </button>
+        )}
+
+        <div data-testid="player-now-playing" className="flex min-h-0 flex-1 flex-col justify-between gap-3">
+          <DesktopDiscCarousel
+            queue={queue}
+            activeIndex={activeIndex}
+            tracksById={tracksById}
+            phase={deckChoreo.phase}
+            isFastFlip={deckChoreo.isFastFlip}
+            isPlaying={isPlaying}
+            entranceActive={entranceActive}
+            onTogglePlayPause={onTogglePlayPause}
+            onSelectIndex={(idx) => {
+              deckChoreo.triggerTrackChange(idx);
+              onPlayIndex(idx);
+            }}
+          />
+
+          <DesktopStudioBar
+            trackId={resolvedTrackId}
+            track={currentTrackMeta}
+            title={title}
+            artist={artist}
+            albumYear={albumYear}
+            codec={currentTrackMeta?.codec}
+            activeIndex={activeIndex}
+            queueLength={queue.length}
+            fallbackDurationSec={fallbackDurationSec}
+            isPlaying={isPlaying}
+            controlsDisabled={controlsDisabled}
+            random={Boolean(state.random)}
+            repeat={Boolean(state.repeat)}
+            single={Boolean(state.single)}
+            volume={volume}
+            lastNonZeroVolume={lastNonZeroVolumeRef.current}
+            entranceActive={entranceActive}
+            onTogglePlayPause={onTogglePlayPause}
+            onPrev={() => {
+              deckChoreo.triggerTrackChange(Math.max(0, activeIndex - 1));
+              onPrev();
+            }}
+            onNext={() => {
+              deckChoreo.triggerTrackChange(Math.min(queue.length - 1, activeIndex + 1));
+              onNext();
+            }}
+            onSeek={onSeek}
+            onVolumeChange={onVolumeChange}
+            onToggleRandom={onToggleRandom}
+            onToggleRepeat={onToggleRepeat}
+            onEditCurrentTrack={onEditCurrentTrack}
+            onChangeCurrentCover={onChangeCurrentCover}
+          />
+        </div>
+
+        <DesktopCrateQueue
+          queue={queue}
+          activeIndex={activeIndex}
+          tracksById={tracksById}
+          consume={Boolean(state.consume)}
+          confirmingClear={confirmingClear}
+          entranceActive={entranceActive}
+          onSetConfirmingClear={setConfirmingClear}
+          onToggleConsume={onToggleConsume}
+          onClearQueue={onClearQueue}
+          onPlayIndex={(idx) => {
+            deckChoreo.triggerTrackChange(idx);
+            onPlayIndex(idx);
+          }}
+          onMoveItem={onMoveItem}
+          onRemoveItem={onRemoveItem}
+        />
+      </section>
+    );
+  }
 
   return (
     <section

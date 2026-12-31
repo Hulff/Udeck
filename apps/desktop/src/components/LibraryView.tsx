@@ -1555,6 +1555,7 @@ export function LibraryViewImpl({
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
                     onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
+                    entranceIndex={idx < 6 ? idx : undefined}
                   />
                 ));
               }
@@ -1576,6 +1577,7 @@ export function LibraryViewImpl({
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
                     onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
+                    entranceIndex={vRow.index < 6 ? vRow.index : undefined}
                   />
                 );
               });

@@ -192,3 +192,297 @@
   .player-cover-art,
   .player-play-btn { transition: none; }
 }
+
+/* ============================================================================
+   Desktop Player — 3D Disc Carousel + Studio Bar + Full-Bleed Crate Queue
+   ============================================================================ */
+:root {
+  --ease-vinyl-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-vinyl-in: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-stow: 160ms;
+  --dur-slide: 350ms;
+  --dur-fast-flip: 170ms;
+  --dur-deploy: 290ms;
+  --dur-arm: 230ms;
+  --dur-ambient: 780ms;
+}
+
+.content-scroll.player-content-host {
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.player-view.player-view--desktop-discs {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+}
+
+/* Carousel stage */
+.desktop-carousel-stage {
+  perspective: 1200px;
+}
+
+.desktop-carousel-node {
+  position: absolute;
+  will-change: transform, opacity;
+  transition:
+    transform var(--dur-slide) var(--ease-vinyl-out),
+    opacity var(--dur-slide) var(--ease-vinyl-out);
+}
+
+.desktop-disc-carousel.is-fast-flip .desktop-carousel-node {
+  transition-duration: var(--dur-fast-flip);
+}
+
+.desktop-carousel-node.is-side {
+  width: 184px;
+  height: 184px;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 12%);
+  background: var(--color-surface);
+  box-shadow: 0 20px 44px rgb(0 0 0 / 50%);
+  cursor: pointer;
+  padding: 0;
+}
+
+.desktop-side-pill {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgb(11 15 18 / 76%);
+  border: 1px solid rgb(255 255 255 / 10%);
+  color: rgb(255 255 255 / 88%);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.desktop-center-deck {
+  width: 390px;
+  height: 260px;
+}
+
+.desktop-center-sleeve {
+  position: relative;
+  z-index: 3;
+  width: 248px;
+  height: 248px;
+  border-radius: 16px;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 14%);
+  background: var(--color-surface-raised);
+  box-shadow: 0 26px 56px rgb(0 0 0 / 60%);
+  cursor: pointer;
+  transition: transform var(--dur-deploy) var(--ease-vinyl-out);
+}
+
+.desktop-vinyl-disc {
+  position: absolute;
+  z-index: 2;
+  width: 238px;
+  height: 238px;
+  border-radius: 50%;
+  background: #0a0c0e;
+  box-shadow: 0 18px 40px rgb(0 0 0 / 65%), inset 0 0 0 1px rgb(255 255 255 / 8%);
+  transition:
+    transform var(--dur-deploy) var(--ease-vinyl-out),
+    opacity var(--dur-stow) var(--ease-vinyl-in);
+  pointer-events: none;
+}
+
+.desktop-vinyl-spin {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  animation: desktop-vinyl-rotate 14s linear infinite;
+}
+
+@keyframes desktop-vinyl-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.desktop-vinyl-grooves {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-radial-gradient(
+    circle at 50% 50%,
+    rgb(255 255 255 / 5%) 0px,
+    rgb(255 255 255 / 5%) 1px,
+    transparent 1.5px,
+    transparent 4px
+  );
+  opacity: 0.75;
+}
+
+.desktop-vinyl-specular {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 25deg,
+    transparent 0deg 45deg,
+    rgb(255 255 255 / 12%) 75deg,
+    transparent 110deg 225deg,
+    rgb(255 255 255 / 9%) 255deg,
+    transparent 290deg 360deg
+  );
+  pointer-events: none;
+}
+
+.desktop-vinyl-label {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 82px;
+  height: 82px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid rgb(255 255 255 / 18%);
+}
+
+.desktop-vinyl-spindle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--color-bg);
+  border: 2px solid rgb(255 255 255 / 32%);
+}
+
+.desktop-tonearm {
+  position: absolute;
+  right: 26px;
+  top: 8px;
+  z-index: 4;
+  width: 72px;
+  height: 162px;
+  transform-origin: 50px 20px;
+  transition:
+    transform var(--dur-arm) var(--ease-vinyl-out),
+    opacity var(--dur-stow) ease;
+  pointer-events: none;
+}
+
+/* Studio Bar (3-column) */
+.desktop-studio-bar {
+  display: grid;
+  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr) 252px;
+  align-items: center;
+  gap: 26px;
+  margin-inline: 28px;
+  padding: 14px 20px;
+  border-radius: 20px;
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(var(--ambient-1), 0.16) 0%, color-mix(in srgb, var(--color-surface) 76%, transparent) 100%),
+    color-mix(in srgb, var(--color-surface) 68%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-text) 9%, transparent);
+  box-shadow: 0 20px 48px rgb(0 0 0 / 38%), inset 0 1px 0 rgb(255 255 255 / 7%);
+}
+
+.desktop-studio-meta {
+  animation: desktop-meta-fade 150ms var(--ease-vinyl-out);
+}
+
+@keyframes desktop-meta-fade {
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.desktop-track-spectrum {
+  background: rgb(0 0 0 / 26%);
+  border: 1px solid rgb(255 255 255 / 7%);
+  min-height: 44px;
+}
+
+/* Crate Queue */
+.desktop-crate-card.is-played { opacity: 0.44; }
+.desktop-crate-card.is-played:hover,
+.desktop-crate-card.is-selected { opacity: 1; }
+.desktop-crate-card.is-selected { transform: translateY(-10px) scale(1.05); }
+.desktop-crate-card.is-current .desktop-crate-cover {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent), 0 14px 28px rgb(0 0 0 / 45%);
+}
+.desktop-crate-card:hover .desktop-crate-quick-actions,
+.desktop-crate-card:focus-within .desktop-crate-quick-actions { opacity: 1; }
+
+.desktop-crate-minivinyl {
+  position: absolute;
+  left: 50%;
+  top: -12px;
+  width: 68px;
+  height: 68px;
+  transform: translateX(-50%) translateY(10px) scale(0.9);
+  border-radius: 50%;
+  background: radial-gradient(circle, #1f2428 0%, #090b0d 68%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  opacity: 0;
+  transition: transform 200ms var(--ease-vinyl-out), opacity 180ms ease;
+  pointer-events: none;
+}
+.desktop-crate-card.is-selected .desktop-crate-minivinyl {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
+/* Focus Mode */
+.app-shell.player-focus-mode .sidebar {
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+.app-shell.player-focus-mode .topbar {
+  transform: translateY(-100%);
+  pointer-events: none;
+  position: absolute;
+  inset: 0 0 auto 0;
+}
+.app-shell.player-focus-mode .main-area {
+  margin-left: 0;
+}
+.player-view--desktop-discs.is-focus-mode .desktop-disc-carousel {
+  transform: scale(1.12);
+  transition: transform 360ms var(--ease-vinyl-out);
+}
+.player-view--desktop-discs.is-focus-mode .desktop-crate-queue {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-carousel-node,
+  .desktop-center-sleeve,
+  .desktop-vinyl-disc,
+  .desktop-tonearm,
+  .desktop-crate-card,
+  .desktop-crate-minivinyl,
+  .player-view--desktop-discs.is-focus-mode .desktop-disc-carousel {
+    transition: opacity 140ms ease;
+  }
+  .desktop-vinyl-spin,
+  .desktop-studio-meta {
+    animation: none;
+  }
+}

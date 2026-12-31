@@ -180,8 +180,8 @@ describe("Dedicated Player page (/player)", () => {
       expect(within(screen.getByTestId("player-now-playing")).getByText("Under Pressure")).toBeInTheDocument();
     });
 
-    // Jump back to row 0 by clicking the row
-    fireEvent.click(within(queuePane).getByTestId("player-queue-row-0"));
+    // Jump back to row 0 by double-clicking the disc card
+    fireEvent.doubleClick(within(queuePane).getByTestId("player-queue-row-0"));
     await waitFor(() => {
       expect(within(screen.getByTestId("player-now-playing")).getByText("Dreams")).toBeInTheDocument();
     });
@@ -227,7 +227,7 @@ describe("Dedicated Player page (/player)", () => {
     fireEvent.click(within(queuePane).getByRole("button", { name: "Limpar fila" }));
     expect(within(queuePane).getByRole("button", { name: "Confirmar" })).toBeInTheDocument();
     fireEvent.click(within(queuePane).getByRole("button", { name: "Cancelar" }));
-    expect(within(queuePane).getByText("Dreams")).toBeInTheDocument();
+    expect(within(queuePane).getAllByText("Dreams").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(within(queuePane).getByRole("button", { name: "Limpar fila" }));
     fireEvent.click(within(queuePane).getByRole("button", { name: "Confirmar" }));

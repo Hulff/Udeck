@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import type { Track } from "@udeck/contracts";
 import { Check, Disc3, ListPlus, MoreVertical, TriangleAlert } from "lucide-react";
 import { cn } from "../../lib/cn";
@@ -24,6 +24,7 @@ export interface MobileTrackRowProps {
   onLongPressSelect: (trackId: string) => void;
   onOpenActions: (track: Track) => void;
   onSwipeEnqueue?: (track: Track) => void;
+  entranceIndex?: number;
 }
 
 export const MobileTrackRow = memo(function MobileTrackRow({
@@ -39,6 +40,7 @@ export const MobileTrackRow = memo(function MobileTrackRow({
   onLongPressSelect,
   onOpenActions,
   onSwipeEnqueue,
+  entranceIndex,
 }: MobileTrackRowProps) {
   const timerRef = useRef<number | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
@@ -191,6 +193,8 @@ export const MobileTrackRow = memo(function MobileTrackRow({
     onOpenActions(track);
   };
 
+  const hasEntrance = entranceIndex !== undefined && entranceIndex >= 0 && entranceIndex < 6;
+
   return (
     <div
       style={{
@@ -200,8 +204,11 @@ export const MobileTrackRow = memo(function MobileTrackRow({
         width: "100%",
         height: 68,
         transform: `translateY(${offsetY}px)`,
+        ...(hasEntrance
+          ? ({ "--ex": "0px", "--ey": "12px", "--ed": `${90 + entranceIndex * 35}ms` } as CSSProperties)
+          : {}),
       }}
-      className="overflow-hidden border-b border-border"
+      className={cn("overflow-hidden border-b border-border", hasEntrance && "enter-el")}
     >
       {swipeOffset !== 0 && (
         <div
