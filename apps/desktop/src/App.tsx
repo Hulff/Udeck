@@ -116,6 +116,7 @@ import { TrackTagEditorDrawer } from "./components/TrackTagEditorDrawer";
 import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
 import { MobileFullPlayer } from "./components/mobile/MobileFullPlayer";
+import { resetDiscCoverAdjustments } from "./components/mobile/player/discCoverAdjustment";
 import { MobileHeader, type MobileHeaderAction } from "./components/mobile/MobileHeader";
 import { MobileQueueSheet } from "./components/mobile/MobileQueueSheet";
 import { partitionDuplicateEnqueueIds } from "./lib/queueHelpers";
@@ -468,6 +469,9 @@ export function App({
       const detail = (event as CustomEvent<{ trackIds?: string[] }>).detail;
       const trackIds = Array.isArray(detail?.trackIds) ? detail.trackIds : undefined;
       bumpCoverVersion(trackIds);
+      if (trackIds && trackIds.length > 0) {
+        resetDiscCoverAdjustments(trackIds);
+      }
       if (!trackIds || trackIds.length === 0) {
         setLibraryRefreshSignal((n) => n + 1);
         return;
