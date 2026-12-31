@@ -5,11 +5,11 @@ import { ChevronDown, Maximize2, Pencil } from "lucide-react";
 import { useFavorites } from "../../../hooks/useFavorites";
 import { useIdleFocus } from "../../../hooks/useIdleFocus";
 import { useProgressiveCover } from "../../../hooks/useProgressiveCover";
+import { useTrackAudioProfile } from "../../../hooks/useTrackAudioProfile";
 import { cn } from "../../../lib/cn";
 import { toCoverSizeUrl } from "../../../lib/media";
 import type { QueueItemInput } from "../../../lib/playbackClock";
 import { WakeShield } from "../WakeShield";
-import { SpectrumVisualizer } from "../../SpectrumVisualizer";
 import { PictureDiscStage } from "./PictureDiscStage";
 import { PlayerMetadata } from "./PlayerMetadata";
 import { PlayerTransport } from "./PlayerTransport";
@@ -92,6 +92,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
   const containerRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const { isFavorite, toggleFavorite } = useFavorites();
+  const audioProfile = useTrackAudioProfile(track?.id ?? activeTrackId);
   const progressiveCover = useProgressiveCover(
     toCoverSizeUrl(coverRef, "thumb"),
     toCoverSizeUrl(coverRef, "full"),
@@ -257,16 +258,14 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
           />
 
           {open && (
-            <>
-              <SpectrumVisualizer trackId={effectiveTrackId} isPlaying={isPlaying} variant="mobile" />
-              <PlayerWaveform
-                trackId={effectiveTrackId}
-                title={title}
-                fallbackDurationSec={durationSec}
-                disabled={status === "offline"}
-                onSeek={onSeek}
-              />
-            </>
+            <PlayerWaveform
+              trackId={effectiveTrackId}
+              title={title}
+              peaks={audioProfile.waveformPeaks}
+              fallbackDurationSec={durationSec}
+              disabled={status === "offline"}
+              onSeek={onSeek}
+            />
           )}
 
           <PlayerTransport

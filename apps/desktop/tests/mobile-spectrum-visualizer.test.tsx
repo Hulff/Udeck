@@ -1,9 +1,15 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@udeck/contracts";
-import { SpectrumVisualizer, type TrackSpectrumData } from "../src/components/SpectrumVisualizer";
 import { PlayerView } from "../src/components/PlayerView";
 import { MobileFullPlayer } from "../src/components/mobile/player/MobileFullPlayer";
+import { PlayerWaveform } from "../src/components/mobile/player/PlayerWaveform";
+import { UdeckLogo } from "../src/components/UdeckLogo";
+import { WakeVolumeSlider } from "../src/components/WakeVolumeSlider";
+import {
+  clearTrackAudioProfileCache,
+  setTrackAudioProfileCacheForTests,
+} from "../src/hooks/useTrackAudioProfile";
 import {
   applySnapshot,
   commitSeekDrag,
@@ -12,22 +18,15 @@ import {
   type QueueItemInput,
 } from "../src/lib/playbackClock";
 
-function makeFrame(fill: number, highlightBand: number, highlightVal: number): number[] {
-  const arr = new Array<number>(24).fill(fill);
-  arr[highlightBand] = highlightVal;
-  return arr;
-}
+const SAMPLE_FRAMES_5BAND: number[][] = Array.from({ length: 90 }, (_, idx) => {
+  if (idx < 30) return [240, 120, 60, 30, 15];
+  if (idx < 60) return [30, 60, 220, 90, 40];
+  return [10, 40, 80, 140, 255];
+});
 
-const SAMPLE_SPECTRUM: TrackSpectrumData = {
-  trackId: "t-spec-1",
-  fps: 30,
-  bands: 24,
-  frames: Array.from({ length: 90 }, (_, idx) => {
-    if (idx < 30) return makeFrame(20, 2, 180);
-    if (idx < 60) return makeFrame(40, 10, 220);
-    return makeFrame(60, 20, 250);
-  }),
-};
+const SAMPLE_PEAKS: number[] = Array.from({ length: 128 }, (_, idx) =>
+  idx < 64 ? 0.2 : 0.95,
+);
 
 const SAMPLE_TRACK: Track = {
   id: "t-spec-1",
@@ -46,18 +45,57 @@ const SAMPLE_QUEUE: QueueItemInput[] = [
   { trackId: "t-spec-1", title: "Spectrum Song", artist: "Synth Artist", durationSec: 3 },
 ];
 
-describe("Cross-platform SpectrumVisualizer", () => {
+describe("Static Track Waveform & Reactive CAVA UdeckLogo", () => {
   beforeEach(() => {
     resetPlaybackClockStore();
+    clearTrackAudioProfileCache();
   });
 
   afterEach(() => {
     resetPlaybackClockStore();
+    clearTrackAudioProfileCache();
     vi.restoreAllMocks();
   });
 
-  it("renders 24 bars and synchronizes bar heights to Math.floor(elapsedSec * fps) on play, pause, and seek", () => {
+  it("renders static real waveform peaks in WakeVolumeSlider (desktop) and PlayerWaveform (mobile)", () => {
+    const { container: desktopContainer, unmount } = render(
+      <WakeVolumeSlider
+        value={1}
+        min={0}
+        max={3}
+        kind="seek"
+        ariaLabel="Progresso da faixa"
+        peaks={SAMPLE_PEAKS}
+        onRangeChange={vi.fn()}
+      />,
+    );
+    const desktopBars = desktopContainer.querySelectorAll<HTMLElement>(".wake-volume__bar");
+    expect(desktopBars.length).toBeGreaterThanOrEqual(8);
+    const firstBarHeight = Number.parseFloat(desktopBars[0]!.style.height);
+    const lastBarHeight = Number.parseFloat(desktopBars[desktopBars.length - 1]!.style.height);
+    expect(lastBarHeight).toBeGreaterThan(firstBarHeight);
+    unmount();
+
+    const { container: mobileContainer } = render(
+      <PlayerWaveform
+        trackId="t-spec-1"
+        title="Spectrum Song"
+        peaks={SAMPLE_PEAKS}
+        fallbackDurationSec={3}
+        disabled={false}
+        onSeek={vi.fn()}
+      />,
+    );
+    const mobileBars = mobileContainer.querySelectorAll<HTMLElement>(".mp-waveform [aria-hidden='true']");
+    expect(mobileBars).toHaveLength(54);
+    expect(Number.parseInt(mobileBars[50]!.style.height, 10)).toBeGreaterThan(
+      Number.parseInt(mobileBars[5]!.style.height, 10),
+    );
+  });
+
+  it("drives UdeckLogo 5 bars (CAVA style) at 30fps from audio frames and falls back to CSS when unloaded", () => {
     const baseTime = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseTime);
     const playingState: PlaybackStateInput = {
       status: "play",
       state: "play",
@@ -75,74 +113,44 @@ describe("Cross-platform SpectrumVisualizer", () => {
       applySnapshot(playingState, baseTime);
     });
 
-    render(<SpectrumVisualizer trackId="t-spec-1" spectrum={SAMPLE_SPECTRUM} isPlaying={true} />);
+    // Without cached frames -> CSS fallback
+    const { unmount } = render(<UdeckLogo playing={true} />);
+    const fallbackLogo = screen.getByTestId("udeck-logo");
+    expect(fallbackLogo).toHaveAttribute("data-cava-active", "false");
+    expect(fallbackLogo.className).toContain("udeck-wave-playing");
+    unmount();
 
-    const bars = screen.getAllByTestId("spectrum-bar");
-    expect(bars).toHaveLength(24);
-    // At elapsedSec = 0 -> frame 0 -> band 2 has 180, band 10 has 20
-    expect(bars[2]).toHaveAttribute("data-value", "180");
-    expect(bars[10]).toHaveAttribute("data-value", "20");
-
-    // Simulate seek to 1.2s -> frame Math.floor(1.2 * 30) = 36 -> band 10 has 220
-    act(() => {
-      commitSeekDrag(1.2, baseTime + 1200);
+    // With cached 5-band frames -> live CAVA bars
+    setTrackAudioProfileCacheForTests("t-spec-1", {
+      trackId: "t-spec-1",
+      fps: 30,
+      frames: SAMPLE_FRAMES_5BAND,
+      waveformPeaks: SAMPLE_PEAKS,
     });
-    const barsAfterSeek = screen.getAllByTestId("spectrum-bar");
-    expect(barsAfterSeek[10]).toHaveAttribute("data-value", "220");
-    expect(barsAfterSeek[10].style.height).not.toBe(barsAfterSeek[0].style.height);
 
-    // Pause at 2.1s -> frame Math.floor(2.1 * 30) = 63 -> band 20 has 250
+    render(<UdeckLogo playing={true} />);
+    const liveLogo = screen.getByTestId("udeck-logo");
+    expect(liveLogo).toHaveAttribute("data-cava-active", "true");
+
+    const barsAt0 = screen.getAllByTestId("udeck-logo-bar");
+    expect(barsAt0).toHaveLength(5);
+    // At t=0 (frame 0): band 0 (240) > band 4 (15)
+    expect(Number(barsAt0[0]!.getAttribute("height"))).toBeGreaterThan(
+      Number(barsAt0[4]!.getAttribute("height")),
+    );
+
+    // Seek to 2.1s -> frame 63: band 4 (255) > band 0 (10)
+    nowSpy.mockReturnValue(baseTime + 2100);
     act(() => {
-      applySnapshot({ ...playingState, status: "pause", state: "pause", elapsedSec: 2.1 }, baseTime + 2100);
+      commitSeekDrag(2.1, baseTime + 2100);
     });
-    const barsPaused = screen.getAllByTestId("spectrum-bar");
-    expect(barsPaused[20]).toHaveAttribute("data-value", "250");
+    const barsAt2s = screen.getAllByTestId("udeck-logo-bar");
+    expect(Number(barsAt2s[4]!.getAttribute("height"))).toBeGreaterThan(
+      Number(barsAt2s[0]!.getAttribute("height")),
+    );
   });
 
-  it("advances frames at ~30fps via requestAnimationFrame while playing", () => {
-    const rafCallbacks: FrameRequestCallback[] = [];
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      rafCallbacks.push(cb);
-      return rafCallbacks.length;
-    });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-
-    const baseTime = 1_700_000_000_000;
-    vi.spyOn(Date, "now").mockReturnValue(baseTime);
-
-    act(() => {
-      applySnapshot(
-        {
-          status: "play",
-          state: "play",
-          trackId: "t-spec-1",
-          elapsedSec: 0,
-          durationSec: 3,
-          volume: 80,
-          repeat: false,
-          single: false,
-          random: false,
-          consume: false,
-        },
-        baseTime,
-      );
-    });
-
-    render(<SpectrumVisualizer trackId="t-spec-1" spectrum={SAMPLE_SPECTRUM} isPlaying={true} />);
-    expect(screen.getAllByTestId("spectrum-bar")[2]).toHaveAttribute("data-value", "180");
-
-    // Advance wall clock by 1.2s without a new snapshot and trigger RAF tick (>= 33ms)
-    vi.spyOn(Date, "now").mockReturnValue(baseTime + 1200);
-    act(() => {
-      const cb = rafCallbacks.shift();
-      cb?.(40);
-    });
-
-    // At 1.2s -> frame 36 -> band 10 has 220
-    expect(screen.getAllByTestId("spectrum-bar")[10]).toHaveAttribute("data-value", "220");
-  });
-
-  it("renders SpectrumVisualizer in both PlayerView (desktop) and MobileFullPlayer (mobile)", () => {
+  it("does not render a separate spectrum-visualizer bar above the seek bar in PlayerView or MobileFullPlayer", () => {
     const tracksById = new Map<string, Track>([["t-spec-1", SAMPLE_TRACK]]);
     const state: PlaybackStateInput = {
       status: "play",
@@ -178,8 +186,7 @@ describe("Cross-platform SpectrumVisualizer", () => {
         onNavigateSettings={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("spectrum-visualizer")).toBeInTheDocument();
-    expect(screen.getAllByTestId("spectrum-bar")).toHaveLength(24);
+    expect(screen.queryByTestId("spectrum-visualizer")).not.toBeInTheDocument();
     unmount();
 
     render(
@@ -211,7 +218,6 @@ describe("Cross-platform SpectrumVisualizer", () => {
         onClearQueue={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("spectrum-visualizer")).toBeInTheDocument();
-    expect(screen.getAllByTestId("spectrum-bar")).toHaveLength(24);
+    expect(screen.queryByTestId("spectrum-visualizer")).not.toBeInTheDocument();
   });
 });

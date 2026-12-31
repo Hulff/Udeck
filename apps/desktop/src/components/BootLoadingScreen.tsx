@@ -22,7 +22,7 @@ export function BootLoadingScreen({
       aria-live="polite"
       data-testid="boot-loading-screen"
     >
-      <UdeckLogo size={56} showWordmark={false} playing />
+      <UdeckLogo size={56} showWordmark={false} playing reactive={false} />
       <span className="udeck-boot-wordmark">Udeck</span>
       <span className="udeck-boot-bar" aria-hidden="true" />
       {label ? <span className="udeck-boot-label">{label}</span> : null}

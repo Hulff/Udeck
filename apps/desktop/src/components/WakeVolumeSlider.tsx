@@ -12,6 +12,7 @@ interface WakeSliderProps {
   onRangeChange?: (event: ChangeEvent<HTMLInputElement>) => void;
   kind?: "volume" | "seek";
   density?: "compact" | "wide";
+  peaks?: number[] | null;
   className?: string;
   onPointerDown?: (event: PointerEvent<HTMLInputElement>) => void;
   onPointerUp?: (event: PointerEvent<HTMLInputElement>) => void;
@@ -29,7 +30,7 @@ interface WakeSliderProps {
  * Keeping the native input avoids a motion dependency and preserves keyboard
  * and assistive-technology behavior.
  */
-export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, dataDockControl, min = 0, max = 100, step = 1, disabled = false, kind = "volume", density = "wide", className = "", onPointerDown, onPointerUp, onMouseDown, onMouseUp, onTouchStart, onTouchEnd, onBlur, onKeyUp }: WakeSliderProps) {
+export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, dataDockControl, min = 0, max = 100, step = 1, disabled = false, kind = "volume", density = "wide", peaks = null, className = "", onPointerDown, onPointerUp, onMouseDown, onMouseUp, onTouchStart, onTouchEnd, onBlur, onKeyUp }: WakeSliderProps) {
   const [wake, setWake] = useState({ strength: 0, direction: 1 });
   const [reducedMotion, setReducedMotion] = useState(() =>
     typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
@@ -106,7 +107,14 @@ export function WakeSlider({ value, onChange, onRangeChange, ariaLabel, dataDock
         {Array.from({ length: barCount }, (_, index) => {
           const totalPeaks = 256;
           const peakIndex = kind === "seek" ? Math.floor(index * totalPeaks / barCount) : index;
-          const peak = Math.min(1, Math.abs(Math.sin((peakIndex + 3) * 0.127) * Math.cos((peakIndex + 13) * 0.037)) * 1.35);
+          const sampledRealPeak =
+            kind === "seek" && peaks && peaks.length > 0
+              ? peaks[Math.min(peaks.length - 1, Math.floor((index / barCount) * peaks.length))]
+              : null;
+          const peak =
+            sampledRealPeak !== null && Number.isFinite(sampledRealPeak)
+              ? Math.max(0.12, Math.min(1, sampledRealPeak))
+              : Math.min(1, Math.abs(Math.sin((peakIndex + 3) * 0.127) * Math.cos((peakIndex + 13) * 0.037)) * 1.35);
           const position = ((index + 0.5) / barCount) * 100;
           const distance = (normalizedPercent - position) * wake.direction;
           const wakeFactor = !reducedMotion && distance > 0

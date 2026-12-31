@@ -14,7 +14,8 @@ use symphonia::core::probe::Hint;
 use crate::error::{CoreError, CoreResult};
 
 pub const SPECTRUM_FPS: u32 = 30;
-pub const SPECTRUM_BANDS: usize = 24;
+pub const LOGO_BANDS: usize = 5;
+pub const WAVEFORM_PEAKS_COUNT: usize = 128;
 const FFT_SIZE: usize = 2048;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct TrackSpectrum {
     pub fps: u32,
     pub bands: usize,
     pub frames: Vec<Vec<u8>>,
+    #[serde(default)]
+    pub waveform_peaks: Vec<u8>,
 }
 
 /// Sanitize a track ID into a safe single filename component.
@@ -265,7 +268,47 @@ fn decode_mono_samples(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
     }
 }
 
-/// Compute 30fps x 24-band `u8` spectrum frames from mono PCM samples.
+/// Compute `WAVEFORM_PEAKS_COUNT` (128) static amplitude peaks (`0..255`) across the entire track.
+fn compute_waveform_peaks(samples: &[f32]) -> Vec<u8> {
+    if samples.is_empty() {
+        return vec![0; WAVEFORM_PEAKS_COUNT];
+    }
+    let mut raw = Vec::with_capacity(WAVEFORM_PEAKS_COUNT);
+    let mut global_max = 0.0f32;
+
+    for i in 0..WAVEFORM_PEAKS_COUNT {
+        let start = (i * samples.len()) / WAVEFORM_PEAKS_COUNT;
+        let end = (((i + 1) * samples.len()) / WAVEFORM_PEAKS_COUNT).max(start + 1).min(samples.len());
+        let slice = &samples[start..end];
+        let mut sum_sq = 0.0f32;
+        let mut peak = 0.0f32;
+        for &s in slice {
+            let abs = s.abs();
+            sum_sq += s * s;
+            if abs > peak {
+                peak = abs;
+            }
+        }
+        let rms = (sum_sq / (slice.len() as f32)).sqrt();
+        // Blend RMS and peak for a crisp, musical static waveform envelope
+        let val = rms * 0.65 + peak * 0.35;
+        if val > global_max {
+            global_max = val;
+        }
+        raw.push(val);
+    }
+
+    let norm = if global_max > 1e-6 {
+        255.0 / global_max
+    } else {
+        0.0
+    };
+    raw.into_iter()
+        .map(|v| (v * norm).round().clamp(0.0, 255.0) as u8)
+        .collect()
+}
+
+/// Compute 30fps x 5-band `u8` spectrum frames from mono PCM samples for reactive logo bars.
 fn compute_spectrum_frames(sample_rate: u32, samples: &[f32]) -> Vec<Vec<u8>> {
     let hop = ((sample_rate as f32) / (SPECTRUM_FPS as f32))
         .round()
@@ -280,20 +323,20 @@ fn compute_spectrum_frames(sample_rate: u32, samples: &[f32]) -> Vec<Vec<u8>> {
         .map(|i| 0.5 * (1.0 - (2.0 * PI * (i as f32) / ((FFT_SIZE - 1) as f32)).cos()))
         .collect();
 
-    // Precompute bin ranges for each of the 24 logarithmic bands
+    // Precompute bin ranges for each of the 5 logarithmic bands (bass -> treble)
     let bin_hz = (sample_rate as f32) / (FFT_SIZE as f32);
     let max_bin = FFT_SIZE / 2 - 1;
-    let band_bins: Vec<(usize, usize)> = (0..SPECTRUM_BANDS)
+    let band_bins: Vec<(usize, usize)> = (0..LOGO_BANDS)
         .map(|b| {
-            let low_hz = f_min * ((b as f32 / SPECTRUM_BANDS as f32) * log_ratio).exp();
-            let high_hz = f_min * (((b + 1) as f32 / SPECTRUM_BANDS as f32) * log_ratio).exp();
+            let low_hz = f_min * ((b as f32 / LOGO_BANDS as f32) * log_ratio).exp();
+            let high_hz = f_min * (((b + 1) as f32 / LOGO_BANDS as f32) * log_ratio).exp();
             let low_bin = ((low_hz / bin_hz).floor() as usize).clamp(1, max_bin);
             let high_bin = ((high_hz / bin_hz).ceil() as usize).clamp(low_bin, max_bin);
             (low_bin, high_bin)
         })
         .collect();
 
-    let mut raw_frames: Vec<[f32; SPECTRUM_BANDS]> = Vec::new();
+    let mut raw_frames: Vec<[f32; LOGO_BANDS]> = Vec::new();
     let mut fft_buf = vec![(0.0f32, 0.0f32); FFT_SIZE];
     let mut global_peak = 0.0f32;
 
@@ -306,7 +349,7 @@ fn compute_spectrum_frames(sample_rate: u32, samples: &[f32]) -> Vec<Vec<u8>> {
 
         fft_radix2(&mut fft_buf);
 
-        let mut bands = [0.0f32; SPECTRUM_BANDS];
+        let mut bands = [0.0f32; LOGO_BANDS];
         for (b, &(low_bin, high_bin)) in band_bins.iter().enumerate() {
             let mut peak = 0.0f32;
             for &(re, im) in &fft_buf[low_bin..=high_bin] {
@@ -343,8 +386,8 @@ fn compute_spectrum_frames(sample_rate: u32, samples: &[f32]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Load a cached 30fps x 24-band spectrum from `<cache_dir>/<track_id>.json` if present,
-/// valid, and containing at least one non-zero frame.
+/// Load a cached 30fps x 5-band spectrum + 128-point static waveform from `<cache_dir>/<track_id>.json`
+/// if present, valid, and containing non-zero data.
 pub fn load_cached_spectrum(track_id: &str, cache_dir: &Path) -> Option<TrackSpectrum> {
     let cache_path = safe_cache_path(cache_dir, track_id);
     if !cache_path.is_file() {
@@ -353,7 +396,8 @@ pub fn load_cached_spectrum(track_id: &str, cache_dir: &Path) -> Option<TrackSpe
     let raw = fs::read_to_string(&cache_path).ok()?;
     let cached = serde_json::from_str::<TrackSpectrum>(&raw).ok()?;
     if cached.fps == SPECTRUM_FPS
-        && cached.bands == SPECTRUM_BANDS
+        && cached.bands == LOGO_BANDS
+        && !cached.waveform_peaks.is_empty()
         && !cached.frames.is_empty()
         && cached.frames.iter().any(|f| f.iter().any(|&v| v > 0))
     {
@@ -362,8 +406,8 @@ pub fn load_cached_spectrum(track_id: &str, cache_dir: &Path) -> Option<TrackSpe
     None
 }
 
-/// Load a cached 30fps x 24-band spectrum from `<cache_dir>/<track_id>.json` or
-/// decode `audio_path` with `symphonia`, compute the FFT spectrum, and cache it.
+/// Load a cached audio profile from `<cache_dir>/<track_id>.json` or decode `audio_path`,
+/// compute the 128-point static waveform peaks + 30fps x 5-band FFT frames, and cache it.
 pub fn extract_or_load_spectrum(
     track_id: &str,
     audio_path: &Path,
@@ -375,13 +419,15 @@ pub fn extract_or_load_spectrum(
     let cache_path = safe_cache_path(cache_dir, track_id);
 
     let (sample_rate, mono_samples) = decode_mono_samples(audio_path)?;
+    let waveform_peaks = compute_waveform_peaks(&mono_samples);
     let frames = compute_spectrum_frames(sample_rate, &mono_samples);
 
     let spectrum = TrackSpectrum {
         track_id: track_id.to_string(),
         fps: SPECTRUM_FPS,
-        bands: SPECTRUM_BANDS,
+        bands: LOGO_BANDS,
         frames,
+        waveform_peaks,
     };
 
     fs::create_dir_all(cache_dir)?;
@@ -431,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn spectrum_extracts_30fps_24_bands_dominant_frequency_and_caches() {
+    fn spectrum_extracts_30fps_5_bands_waveform_peaks_and_caches() {
         let dir = tempdir().expect("tempdir");
         let wav_path = dir.path().join("sine_1khz.wav");
         let cache_dir = dir.path().join("cache");
@@ -442,32 +488,41 @@ mod tests {
 
         assert_eq!(spectrum.track_id, "track-sine-1k");
         assert_eq!(spectrum.fps, 30);
-        assert_eq!(spectrum.bands, 24);
+        assert_eq!(spectrum.bands, 5);
+        assert_eq!(spectrum.waveform_peaks.len(), WAVEFORM_PEAKS_COUNT);
+        assert!(spectrum.waveform_peaks.iter().any(|&v| v > 200));
         assert!(
             (25..=35).contains(&spectrum.frames.len()),
             "expected ~30 frames for 1s audio at 30fps, got {}",
             spectrum.frames.len()
         );
         for frame in &spectrum.frames {
-            assert_eq!(frame.len(), 24);
+            assert_eq!(frame.len(), 5);
         }
 
-        // Compare 1000 Hz sine against a 200 Hz sine: 1000 Hz should peak in a higher band than 200 Hz.
-        let wav_low = dir.path().join("sine_200hz.wav");
-        write_synthetic_sine_wav(&wav_low, 44100, 1.0, 200.0);
-        let spectrum_low = extract_or_load_spectrum("track-sine-200", &wav_low, &cache_dir)
-            .expect("extract spectrum from 200hz wav");
+        // Compare 3000 Hz sine against a 120 Hz sine: 3000 Hz should peak in a higher logo band than 120 Hz.
+        let wav_low = dir.path().join("sine_120hz.wav");
+        write_synthetic_sine_wav(&wav_low, 44100, 1.0, 120.0);
+        let spectrum_low = extract_or_load_spectrum("track-sine-120", &wav_low, &cache_dir)
+            .expect("extract spectrum from 120hz wav");
 
-        let mid_frame_1k = &spectrum.frames[spectrum.frames.len() / 2];
-        let mid_frame_200 = &spectrum_low.frames[spectrum_low.frames.len() / 2];
+        let mid_frame_3k = &spectrum.frames[spectrum.frames.len() / 2];
+        let mid_frame_120 = &spectrum_low.frames[spectrum_low.frames.len() / 2];
 
-        let peak_band_1k = mid_frame_1k
+        // Use a 3kHz wave for high band test
+        let wav_high = dir.path().join("sine_3khz.wav");
+        write_synthetic_sine_wav(&wav_high, 44100, 1.0, 3000.0);
+        let spectrum_high = extract_or_load_spectrum("track-sine-3k", &wav_high, &cache_dir)
+            .expect("extract spectrum from 3khz wav");
+        let mid_frame_high = &spectrum_high.frames[spectrum_high.frames.len() / 2];
+
+        let peak_band_3k = mid_frame_high
             .iter()
             .enumerate()
             .max_by_key(|&(_, v)| v)
             .map(|(idx, _)| idx)
             .unwrap();
-        let peak_band_200 = mid_frame_200
+        let peak_band_120 = mid_frame_120
             .iter()
             .enumerate()
             .max_by_key(|&(_, v)| v)
@@ -475,13 +530,12 @@ mod tests {
             .unwrap();
 
         assert!(
-            mid_frame_1k[peak_band_1k] > 100,
-            "expected strong dominant band energy, got {}",
-            mid_frame_1k[peak_band_1k]
+            mid_frame_3k.iter().copied().max().unwrap_or(0) > 100,
+            "expected strong dominant band energy"
         );
         assert!(
-            peak_band_1k > peak_band_200,
-            "expected 1kHz peak band ({peak_band_1k}) > 200Hz peak band ({peak_band_200})"
+            peak_band_3k > peak_band_120,
+            "expected 3kHz peak band ({peak_band_3k}) > 120Hz peak band ({peak_band_120})"
         );
 
         // Cache file must exist and be used on second call even if source file is removed.
@@ -521,8 +575,9 @@ mod tests {
         let zero_spec = TrackSpectrum {
             track_id: "track-zero".to_string(),
             fps: SPECTRUM_FPS,
-            bands: SPECTRUM_BANDS,
-            frames: vec![vec![0; SPECTRUM_BANDS]; 5],
+            bands: LOGO_BANDS,
+            frames: vec![vec![0; LOGO_BANDS]; 5],
+            waveform_peaks: vec![0; WAVEFORM_PEAKS_COUNT],
         };
         fs::write(
             safe_cache_path(&cache_dir, "track-zero"),
@@ -534,13 +589,14 @@ mod tests {
             "all-zero spectrum cache must be ignored so it self-heals"
         );
 
-        let mut non_zero_frame = vec![0; SPECTRUM_BANDS];
+        let mut non_zero_frame = vec![0; LOGO_BANDS];
         non_zero_frame[3] = 128;
         let valid_spec = TrackSpectrum {
             track_id: "track-valid".to_string(),
             fps: SPECTRUM_FPS,
-            bands: SPECTRUM_BANDS,
+            bands: LOGO_BANDS,
             frames: vec![non_zero_frame],
+            waveform_peaks: vec![120; WAVEFORM_PEAKS_COUNT],
         };
         fs::write(
             safe_cache_path(&cache_dir, "track-valid"),

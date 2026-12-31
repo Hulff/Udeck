@@ -25,10 +25,10 @@ import {
 import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
 import { PictureDiscStage } from "./mobile/player/PictureDiscStage";
-import { SpectrumVisualizer } from "./SpectrumVisualizer";
 import { WakeVolumeSlider } from "./WakeVolumeSlider";
 import { AmbientBackdrop } from "./AmbientBackdrop";
 import { useCoverPalette } from "../hooks/useCoverPalette";
+import { useTrackAudioProfile } from "../hooks/useTrackAudioProfile";
 import {
   computeDisplayedElapsed,
   getPlayerSongId,
@@ -102,6 +102,7 @@ export function PlayerView({
   const paletteTrackId =
     paletteQueueItem?.trackId ?? clock.trackId ?? state.trackId ?? queue[0]?.trackId ?? null;
   useCoverPalette(paletteTrackId ? tracksById.get(paletteTrackId)?.coverRef : null);
+  const audioProfile = useTrackAudioProfile(paletteTrackId);
 
   useEffect(() => {
     playbackClockStore.syncSnapshot(state);
@@ -358,7 +359,6 @@ export function PlayerView({
           </div>
 
           <div className="relative z-10 flex w-full flex-col gap-4">
-            <SpectrumVisualizer trackId={resolvedTrackId} isPlaying={isPlaying} variant="desktop" />
             {/* Seek waveform */}
             <div className="grid w-full gap-1.5">
               <WakeVolumeSlider
@@ -370,6 +370,7 @@ export function PlayerView({
                 ariaLabel="Progresso da faixa"
                 onRangeChange={onSeekChange}
                 kind="seek"
+                peaks={audioProfile.waveformPeaks}
                 {...seekPointerHandlers}
                 className="wake-seek w-full"
               />
