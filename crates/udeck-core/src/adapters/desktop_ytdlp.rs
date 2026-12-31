@@ -868,6 +868,14 @@ impl DesktopYtdlpDownloader {
             }
         };
 
+        if let Ok(content) = std::fs::read_to_string(tmp_path) {
+            if !content.trim().is_empty() {
+                if let Ok(status) = import_and_save_cookies(&self.cookies_path(), &content) {
+                    return Ok(status);
+                }
+            }
+        }
+
         if !output.status.success() {
             let stderr_text = String::from_utf8_lossy(&output.stderr);
             let lower = stderr_text.to_ascii_lowercase();
@@ -1741,5 +1749,43 @@ mod tests {
             extract_output_path(stdout).as_deref(),
             Some("/tmp/staging/track.m4a")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn extract_cookies_from_browser_succeeds_when_cookies_written_despite_robots_txt_nonzero_exit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp_dir = dir.path().join("yt-dlp");
+        std::fs::create_dir_all(&ytdlp_dir).unwrap();
+        let tmp_path = ytdlp_dir.join("cookies.robots.txt.extract");
+
+        // Stub yt-dlp writes valid YouTube Netscape cookies to tmp_path and exits 1 (simulating Unsupported URL: robots.txt)
+        let script = dir.path().join("fake-ytdlp.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '# Netscape HTTP Cookie File\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t2147483647\\tLOGIN_INFO\\tabc123\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t2147483647\\tSAPISID\\txyz789\\n' > \"{}\"\necho 'ERROR: Unsupported URL: https://www.youtube.com/robots.txt' >&2\nexit 1\n",
+                tmp_path.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dl = DesktopYtdlpDownloader::new(ytdlp_dir.clone(), None, None);
+        let cmd = Command::new(&script);
+        let status = dl
+            .run_extract_cookies_command(
+                "chrome",
+                &tmp_path,
+                cmd,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .expect("should succeed when cookies file was written even if robots.txt exited 1");
+
+        assert!(status.configured);
+        assert_eq!(status.has_auth_cookies, Some(true));
     }
 }
