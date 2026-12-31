@@ -638,9 +638,10 @@ export function TrackTagEditorDrawer({
       ? normalizeLabelsList([...addLabels, pendingLabel])
       : addLabels;
 
-    const patch: TrackTagsPatch = {
-      writeToFile,
-    };
+    const patch: TrackTagsPatch = {};
+    if (!writeToFile) {
+      patch.writeToFile = false;
+    }
     if (!isBulk) {
       patch.title = title;
       patch.artist = artist;
@@ -1216,7 +1217,7 @@ export function TrackTagEditorDrawer({
                             effectiveMusicBrainzSuggestion.patch![key as keyof TrackTagsPatch],
                           ]),
                         ) as TrackTagsPatch),
-                        writeToFile,
+                        ...(writeToFile ? {} : { writeToFile: false }),
                       };
                       const activityId = await onSaveSingle(single.id, partialPatch);
                       if (partialPatch.title !== undefined) setTitle(partialPatch.title);

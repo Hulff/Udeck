@@ -127,7 +127,7 @@ describe("Phase 5: 3 isolated track edit screens", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Salvar$/i }));
 
     await waitFor(() => expect(onSaveSingle).toHaveBeenCalledTimes(1));
-    expect(onSaveSingle.mock.calls[0][1].writeToFile).toBe(true);
+    expect(onSaveSingle.mock.calls[0][1].writeToFile).toBeUndefined();
 
     const onRequestBulkConfirm = vi.fn();
     rerender(
