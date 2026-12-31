@@ -505,6 +505,77 @@ impl DesktopYtdlpDownloader {
         Ok(self.resolve_ytdlp_bin())
     }
 
+    async fn download_standalone_ytdlp(&self) -> CoreResult<String> {
+        let (asset_name, exe_name) = if cfg!(windows) {
+            ("yt-dlp.exe", "yt-dlp.exe")
+        } else if cfg!(target_os = "macos") {
+            ("yt-dlp_macos", "yt-dlp")
+        } else {
+            ("yt-dlp_linux", "yt-dlp")
+        };
+        let url = format!(
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/{asset_name}"
+        );
+        std::fs::create_dir_all(&self.ytdlp_dir)?;
+
+        let client = reqwest::Client::builder()
+            .user_agent(format!("Udeck/{}", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|e| CoreError::Download(format!("yt-dlp update failed: {e}")))?;
+
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| CoreError::Download(format!("yt-dlp update failed: {e}")))?;
+        if !response.status().is_success() {
+            return Err(CoreError::Download(format!(
+                "yt-dlp update failed: HTTP {}",
+                response.status()
+            )));
+        }
+
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| CoreError::Download(format!("yt-dlp update failed: {e}")))?;
+        if (bytes.len() as u64) < MIN_NATIVE_BINARY_BYTES {
+            return Err(CoreError::Download(
+                "yt-dlp update failed: downloaded binary is unexpectedly small".into(),
+            ));
+        }
+
+        let tmp_path = self
+            .ytdlp_dir
+            .join(format!("{exe_name}.tmp.{}", Uuid::new_v4()));
+        std::fs::write(&tmp_path, &bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
+        }
+
+        let dest_path = self.ytdlp_dir.join(exe_name);
+        if dest_path.exists() {
+            let _ = std::fs::remove_file(&dest_path);
+        }
+        std::fs::rename(&tmp_path, &dest_path)?;
+
+        let mut ver_cmd = Command::new(&dest_path);
+        Self::apply_no_window(&mut ver_cmd);
+        ver_cmd.arg("--version");
+        if let Ok(out) = ver_cmd.output().await {
+            if out.status.success() {
+                let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !version.is_empty() {
+                    return Ok(format!("yt-dlp atualizado para {version}"));
+                }
+            }
+        }
+        Ok("yt-dlp atualizado com sucesso.".to_string())
+    }
+
     pub fn cookies_path(&self) -> PathBuf {
         self.ytdlp_dir.join("cookies.txt")
     }
@@ -1218,22 +1289,45 @@ impl Downloader for DesktopYtdlpDownloader {
 
     async fn update_runtime(&self) -> CoreResult<String> {
         let target = self.prepare_update_target()?;
+        let in_writable_dir = target.parent() == Some(self.ytdlp_dir.as_path()) && target.is_file();
+        if !in_writable_dir {
+            return self.download_standalone_ytdlp().await;
+        }
+
         let mut cmd = Command::new(&target);
         Self::apply_no_window(&mut cmd);
         cmd.arg("-U");
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| CoreError::Download(format!("yt-dlp update failed: {e}")))?;
+        let output = match cmd.output().await {
+            Ok(out) => out,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return self.download_standalone_ytdlp().await;
+            }
+            Err(e) => return Err(CoreError::Download(format!("yt-dlp update failed: {e}"))),
+        };
         if !output.status.success() {
-            let stderr_tail = String::from_utf8_lossy(&output.stderr)
+            let stderr_all = String::from_utf8_lossy(&output.stderr);
+            let stdout_all = String::from_utf8_lossy(&output.stdout);
+            let combined_lower = format!("{stderr_all}\n{stdout_all}").to_ascii_lowercase();
+            if combined_lower.contains("installed yt-dlp with pip")
+                || combined_lower.contains("package manager")
+                || combined_lower.contains("unable to self-update")
+            {
+                return self.download_standalone_ytdlp().await;
+            }
+
+            let stderr_tail = stderr_all
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
-            let stdout_tail = String::from_utf8_lossy(&output.stdout)
+            let stdout_tail = stdout_all
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())

@@ -113,6 +113,7 @@ import { QueueDrawer } from "./components/QueueDrawer";
 import { TagSuggestionInput } from "./components/TagSuggestionInput";
 import { BatchProgressToast, Toaster } from "./components/Toaster";
 import { TrackTagEditorDrawer } from "./components/TrackTagEditorDrawer";
+import { TrackCoverSheet } from "./features/covers/TrackCoverSheet";
 import { YouTubeEmbedPreview } from "./components/YouTubeEmbedPreview";
 import { MobileBottomNav, type MobileNavTab } from "./components/mobile/MobileBottomNav";
 import { MobileFullPlayer } from "./components/mobile/MobileFullPlayer";
@@ -748,6 +749,7 @@ export function App({
   const [mobileFullPlayerOpen, setMobileFullPlayerOpen] = useState(false);
   const [shuffleAnimSeq, setShuffleAnimSeq] = useState(0);
   const [playerEditingTrack, setPlayerEditingTrack] = useState<Track | null>(null);
+  const [playerCoverTrack, setPlayerCoverTrack] = useState<Track | null>(null);
   const [mobileQueueSheetOpen, setMobileQueueSheetOpen] = useState(false);
   const [mobileLibraryScrolling, setMobileLibraryScrolling] = useState(false);
   const [organizeSubTab, setOrganizeSubTab] = useState<"duplicates" | "tags" | "albums" | "normalize">("duplicates");
@@ -5327,7 +5329,6 @@ export function App({
   useEffect(() => {
     if (!isMobileViewport) {
       setMobileFullPlayerOpen(false);
-      setPlayerEditingTrack(null);
       setMobileQueueSheetOpen(false);
       if (page === "downloads") {
         setPage("chat");
@@ -6384,6 +6385,8 @@ export function App({
                     onMoveItem={(fromPos, toPos) => void handleMoveQueueItem(fromPos, toPos)}
                     onRemoveItem={(pos) => void handleRemoveQueueItem(pos)}
                     onClearQueue={() => void handleClearQueue()}
+                    onEditCurrentTrack={(t) => setPlayerEditingTrack(t)}
+                    onChangeCurrentCover={(t) => setPlayerCoverTrack(t)}
                     onNavigateLibrary={() => void navigate("library")}
                     onNavigateSettings={() => {
                       void navigate("settings");
@@ -8051,23 +8054,28 @@ export function App({
             onRemoveItem={(pos) => void handleRemoveQueueItem(pos)}
             onClearQueue={() => void handleClearQueue()}
           />
-
-          {playerEditingTrack && (
-            <TrackTagEditorDrawer
-              tracks={[playerEditingTrack]}
-              suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
-              suggestMusicBrainzMetadata={(trackId, overrides) => engine.suggestMusicBrainzMetadata(trackId, overrides)}
-              onClose={() => setPlayerEditingTrack(null)}
-              onSaveSingle={handleSaveTrackTags}
-              onUndoSingle={handleUndoTrackTags}
-              onRequestBulkConfirm={(bulkPlan, targetTracks) => {
-                setPlayerEditingTrack(null);
-                setPlan({ type: "bulk_edit", bulkPlan, tracks: targetTracks });
-              }}
-            />
-          )}
         </>
       )}
+
+      {playerEditingTrack && (
+        <TrackTagEditorDrawer
+          tracks={[playerEditingTrack]}
+          suggestMetadata={(field, q) => engine.suggestMetadata(field, q)}
+          suggestMusicBrainzMetadata={(trackId, overrides) => engine.suggestMusicBrainzMetadata(trackId, overrides)}
+          onClose={() => setPlayerEditingTrack(null)}
+          onSaveSingle={handleSaveTrackTags}
+          onUndoSingle={handleUndoTrackTags}
+          onRequestBulkConfirm={(bulkPlan, targetTracks) => {
+            setPlayerEditingTrack(null);
+            setPlan({ type: "bulk_edit", bulkPlan, tracks: targetTracks });
+          }}
+        />
+      )}
+
+      <TrackCoverSheet
+        track={playerCoverTrack}
+        onClose={() => setPlayerCoverTrack(null)}
+      />
 
       {!isMobileViewport && playbackEngine && page !== "player" && (
         <QueueDrawer

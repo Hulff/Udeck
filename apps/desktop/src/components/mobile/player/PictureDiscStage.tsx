@@ -15,6 +15,7 @@ export interface PictureDiscStageProps {
   coverRef?: string | null;
   isPlaying: boolean;
   adjustment?: DiscCoverAdjustment;
+  className?: string;
 }
 
 export const PictureDiscStage = memo(function PictureDiscStage({
@@ -22,6 +23,7 @@ export const PictureDiscStage = memo(function PictureDiscStage({
   coverRef,
   isPlaying,
   adjustment,
+  className,
 }: PictureDiscStageProps) {
   const [storedAdjustment, setStoredAdjustment] = useState<DiscCoverAdjustment>(() =>
     getDiscCoverAdjustment(trackId),
@@ -58,7 +60,9 @@ export const PictureDiscStage = memo(function PictureDiscStage({
   const coverTransform = getDiscCoverTransform(adjustment ?? storedAdjustment);
 
   return (
-    <div className="mp-disc-stage relative flex min-h-[120px] w-full flex-1 items-center justify-center py-0.5">
+    <div
+      className={`mp-disc-stage relative flex min-h-[120px] w-full flex-1 items-center justify-center py-0.5${className ? ` ${className}` : ""}`}
+    >
       <div
         data-testid="mp-disc-frame"
         className="mp-disc-frame relative aspect-square shrink-0"

@@ -99,6 +99,49 @@ describe("Cross-platform SpectrumVisualizer", () => {
     expect(barsPaused[20]).toHaveAttribute("data-value", "250");
   });
 
+  it("advances frames at ~30fps via requestAnimationFrame while playing", () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const baseTime = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(baseTime);
+
+    act(() => {
+      applySnapshot(
+        {
+          status: "play",
+          state: "play",
+          trackId: "t-spec-1",
+          elapsedSec: 0,
+          durationSec: 3,
+          volume: 80,
+          repeat: false,
+          single: false,
+          random: false,
+          consume: false,
+        },
+        baseTime,
+      );
+    });
+
+    render(<SpectrumVisualizer trackId="t-spec-1" spectrum={SAMPLE_SPECTRUM} isPlaying={true} />);
+    expect(screen.getAllByTestId("spectrum-bar")[2]).toHaveAttribute("data-value", "180");
+
+    // Advance wall clock by 1.2s without a new snapshot and trigger RAF tick (>= 33ms)
+    vi.spyOn(Date, "now").mockReturnValue(baseTime + 1200);
+    act(() => {
+      const cb = rafCallbacks.shift();
+      cb?.(40);
+    });
+
+    // At 1.2s -> frame 36 -> band 10 has 220
+    expect(screen.getAllByTestId("spectrum-bar")[10]).toHaveAttribute("data-value", "220");
+  });
+
   it("renders SpectrumVisualizer in both PlayerView (desktop) and MobileFullPlayer (mobile)", () => {
     const tracksById = new Map<string, Track>([["t-spec-1", SAMPLE_TRACK]]);
     const state: PlaybackStateInput = {

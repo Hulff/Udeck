@@ -89,7 +89,8 @@ describe("audio preview layout", () => {
     expect(css).toContain(".now-playing-dock.is-open .now-playing-dock-side");
     expect(css).toContain(".now-playing-dock:has(:focus-visible) .now-playing-dock-side");
     expect(css).toContain(".now-playing-core-progress");
-    expect(css).toContain("padding-bottom: var(--dock-h, 96px);");
+    expect(css).toMatch(/\.now-playing-dock-container--floating\s*\{[^}]*position:\s*fixed;/);
+    expect(css).not.toContain("padding-bottom: var(--dock-h, 96px);");
     expect(css).toContain("transition: width 280ms cubic-bezier(.2,.7,.2,1)");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
     expect(css).toContain(".now-playing-volume-slider::-webkit-slider-runnable-track");

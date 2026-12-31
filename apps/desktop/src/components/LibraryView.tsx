@@ -27,8 +27,10 @@ import {
   Check,
   Disc3,
   FileUp,
+  Image as ImageIcon,
   Library,
   ListPlus,
+  MoreVertical,
   Music2,
   Pencil,
   Play,
@@ -1800,6 +1802,27 @@ export function LibraryViewImpl({
                             >
                               <Pencil size={15} />
                             </button>
+                            <button
+                              type="button"
+                              className="library-edit-icon-btn"
+                              aria-label="Alterar capa"
+                              title="Alterar capa"
+                              onClick={() => {
+                                setSuggestedCover(null);
+                                setCoverTrack(track);
+                              }}
+                            >
+                              <ImageIcon size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="library-edit-icon-btn"
+                              aria-label="Mais ações"
+                              title="Mais ações"
+                              onClick={() => setActionTrack(track)}
+                            >
+                              <MoreVertical size={15} />
+                            </button>
                             {onReplaceTrack && (
                               <button
                                 type="button"
@@ -2016,86 +2039,86 @@ export function LibraryViewImpl({
               })}
             </div>
           </MobileSheet>
-
-          <TrackActionMenuSheet
-            track={actionTrack}
-            isFavorite={Boolean(actionTrack && isFavorite(actionTrack.id))}
-            onClose={() => setActionTrack(null)}
-            onEnqueueTracks={onEnqueueTracks}
-            onToggleFavorite={toggleFavorite}
-            onEditTags={(target) => setEditingTracks([target])}
-            onEditClassification={(target) => setClassificationTrack(target)}
-            onNormalize={(target) => setNormalizeTrack(target)}
-            onChangeCover={(target) => {
-              setSuggestedCover(null);
-              setCoverTrack(target);
-            }}
-            onReplaceTrack={onReplaceTrack}
-            onRequestRemoveMissing={onRequestRemoveMissing}
-            onRequestTrashTracks={onRequestTrashTracks}
-          />
-
-          <TrackNormalizeSheet
-            track={normalizeTrack}
-            onClose={() => setNormalizeTrack(null)}
-            onApply={async (trackId, patch) => {
-              await onSaveTrackTags(trackId, patch);
-            }}
-          />
-
-          <TrackClassificationSheet
-            track={classificationTrack}
-            existingGenres={(() => {
-              const counts = new Map<string, { label: string; count: number }>();
-              const bump = (raw: string | null | undefined, amount = 1) => {
-                const clean = (raw ?? "").trim();
-                if (!clean) return;
-                const key = clean.toLowerCase();
-                const cur = counts.get(key);
-                if (cur) cur.count += amount;
-                else counts.set(key, { label: clean, count: amount });
-              };
-              for (const opt of result.facets.genres ?? []) bump(opt.value, opt.count || 1);
-              for (const item of result.items) bump(item.genre, 1);
-              return Array.from(counts.values())
-                .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "pt-BR"))
-                .map((x) => x.label);
-            })()}
-            existingLabels={(() => {
-              const counts = new Map<string, { label: string; count: number }>();
-              const bump = (raw: string | null | undefined, amount = 1) => {
-                const clean = (raw ?? "").trim();
-                if (!clean) return;
-                const key = clean.toLowerCase();
-                const cur = counts.get(key);
-                if (cur) cur.count += amount;
-                else counts.set(key, { label: clean, count: amount });
-              };
-              for (const opt of result.facets.labels ?? []) bump(opt.value, opt.count || 1);
-              for (const item of result.items) {
-                for (const lbl of item.labels ?? []) bump(lbl, 1);
-              }
-              return Array.from(counts.values())
-                .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "pt-BR"))
-                .map((x) => x.label);
-            })()}
-            onClose={() => setClassificationTrack(null)}
-            onSave={async (trackId, patch) => {
-              await onSaveTrackTags(trackId, patch);
-            }}
-          />
-
-          <TrackCoverSheet
-            track={coverTrack}
-            suggestedCoverUrl={suggestedCover?.url ?? null}
-            suggestedCoverLabel={suggestedCover?.label ?? null}
-            onClose={() => {
-              setCoverTrack(null);
-              setSuggestedCover(null);
-            }}
-          />
         </>
       )}
+
+      <TrackActionMenuSheet
+        track={actionTrack}
+        isFavorite={Boolean(actionTrack && isFavorite(actionTrack.id))}
+        onClose={() => setActionTrack(null)}
+        onEnqueueTracks={onEnqueueTracks}
+        onToggleFavorite={toggleFavorite}
+        onEditTags={(target) => setEditingTracks([target])}
+        onEditClassification={(target) => setClassificationTrack(target)}
+        onNormalize={(target) => setNormalizeTrack(target)}
+        onChangeCover={(target) => {
+          setSuggestedCover(null);
+          setCoverTrack(target);
+        }}
+        onReplaceTrack={onReplaceTrack}
+        onRequestRemoveMissing={onRequestRemoveMissing}
+        onRequestTrashTracks={onRequestTrashTracks}
+      />
+
+      <TrackNormalizeSheet
+        track={normalizeTrack}
+        onClose={() => setNormalizeTrack(null)}
+        onApply={async (trackId, patch) => {
+          await onSaveTrackTags(trackId, patch);
+        }}
+      />
+
+      <TrackClassificationSheet
+        track={classificationTrack}
+        existingGenres={(() => {
+          const counts = new Map<string, { label: string; count: number }>();
+          const bump = (raw: string | null | undefined, amount = 1) => {
+            const clean = (raw ?? "").trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            const cur = counts.get(key);
+            if (cur) cur.count += amount;
+            else counts.set(key, { label: clean, count: amount });
+          };
+          for (const opt of result.facets.genres ?? []) bump(opt.value, opt.count || 1);
+          for (const item of result.items) bump(item.genre, 1);
+          return Array.from(counts.values())
+            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "pt-BR"))
+            .map((x) => x.label);
+        })()}
+        existingLabels={(() => {
+          const counts = new Map<string, { label: string; count: number }>();
+          const bump = (raw: string | null | undefined, amount = 1) => {
+            const clean = (raw ?? "").trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            const cur = counts.get(key);
+            if (cur) cur.count += amount;
+            else counts.set(key, { label: clean, count: amount });
+          };
+          for (const opt of result.facets.labels ?? []) bump(opt.value, opt.count || 1);
+          for (const item of result.items) {
+            for (const lbl of item.labels ?? []) bump(lbl, 1);
+          }
+          return Array.from(counts.values())
+            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "pt-BR"))
+            .map((x) => x.label);
+        })()}
+        onClose={() => setClassificationTrack(null)}
+        onSave={async (trackId, patch) => {
+          await onSaveTrackTags(trackId, patch);
+        }}
+      />
+
+      <TrackCoverSheet
+        track={coverTrack}
+        suggestedCoverUrl={suggestedCover?.url ?? null}
+        suggestedCoverLabel={suggestedCover?.label ?? null}
+        onClose={() => {
+          setCoverTrack(null);
+          setSuggestedCover(null);
+        }}
+      />
 
       <ImportSelectionSheet
         open={importSheetOpen}

@@ -109,7 +109,7 @@ export function MobileSheet({
 
   const sheetNode = (
     <div
-      className="mobile-sheet-backdrop fixed inset-0 z-[70] flex items-end justify-center bg-black/65"
+      className="mobile-sheet-backdrop fixed inset-0 z-[70] flex items-end justify-center bg-black/65 sm:items-center sm:p-4"
       role="presentation"
       style={keyboardOpen && keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}
       onClick={(e) => {
@@ -127,7 +127,7 @@ export function MobileSheet({
         data-testid={testId}
         data-keyboard-open={keyboardOpen ? "true" : undefined}
         onClick={(e) => e.stopPropagation()}
-        className={`mobile-sheet ${keyboardOpen ? "is-keyboard-open " : ""}flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text`}
+        className={`mobile-sheet ${keyboardOpen ? "is-keyboard-open " : ""}flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text sm:rounded-[18px] sm:border sm:shadow-2xl`}
         style={{
           height: targetHeight,
           maxHeight: keyboardOpen && viewportHeight !== null ? `${viewportHeight}px` : "90vh",

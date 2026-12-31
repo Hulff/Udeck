@@ -184,6 +184,23 @@
   }
 }
 
+.mp-disc-stage--desktop {
+  container-type: normal;
+  flex: 0 0 auto;
+}
+
+.mp-disc-stage--desktop .mp-disc-frame {
+  width: 200px;
+  height: 200px;
+}
+
+@media (min-width: 1024px) {
+  .mp-disc-stage--desktop .mp-disc-frame {
+    width: 248px;
+    height: 248px;
+  }
+}
+
 /* Inline expandable metadata drawer */
 .mp-meta-drawer {
   display: grid;

@@ -98,7 +98,7 @@ pub fn fft_radix2(buf: &mut [(f32, f32)]) {
 }
 
 /// Decode an audio file into mono `f32` samples and its sample rate using `symphonia`.
-fn decode_mono_samples(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
+fn decode_mono_samples_symphonia(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
     let file = File::open(audio_path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -120,14 +120,17 @@ fn decode_mono_samples(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
     let track = format
         .tracks()
         .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some())
+        .or_else(|| {
+            format
+                .tracks()
+                .iter()
+                .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        })
         .ok_or_else(|| CoreError::Unsupported("No supported audio track found".to_string()))?;
 
     let track_id = track.id;
-    let sample_rate = track
-        .codec_params
-        .sample_rate
-        .ok_or_else(|| CoreError::Unsupported("Missing sample rate in audio stream".to_string()))?;
+    let mut sample_rate = track.codec_params.sample_rate;
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
@@ -179,6 +182,9 @@ fn decode_mono_samples(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
         };
 
         let spec = *decoded.spec();
+        if sample_rate.is_none() && spec.rate > 0 {
+            sample_rate = Some(spec.rate);
+        }
         let channels = spec.channels.count().max(1);
         let capacity = decoded.capacity() as u64;
 
@@ -206,7 +212,57 @@ fn decode_mono_samples(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
         ));
     }
 
-    Ok((sample_rate, mono_samples))
+    let rate = sample_rate
+        .filter(|&r| r > 0)
+        .ok_or_else(|| CoreError::Unsupported("Missing sample rate in audio stream".to_string()))?;
+
+    Ok((rate, mono_samples))
+}
+
+#[cfg(not(target_os = "android"))]
+fn decode_mono_samples_ffmpeg(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
+    const FFMPEG_SAMPLE_RATE: u32 = 22_050;
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(audio_path)
+        .args(["-vn", "-ac", "1", "-ar", "22050", "-f", "f32le", "pipe:1"])
+        .output()
+        .map_err(|e| CoreError::Unsupported(format!("ffmpeg fallback failed to start: {e}")))?;
+
+    if !output.status.success() || output.stdout.len() < 4 {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(CoreError::Unsupported(format!(
+            "ffmpeg fallback failed: {}",
+            stderr.trim()
+        )));
+    }
+
+    let sample_count = output.stdout.len() / 4;
+    let mut samples = Vec::with_capacity(sample_count);
+    for chunk in output.stdout.chunks_exact(4) {
+        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    if samples.is_empty() {
+        return Err(CoreError::Unsupported(
+            "ffmpeg fallback produced no samples".to_string(),
+        ));
+    }
+    Ok((FFMPEG_SAMPLE_RATE, samples))
+}
+
+fn decode_mono_samples(audio_path: &Path) -> CoreResult<(u32, Vec<f32>)> {
+    match decode_mono_samples_symphonia(audio_path) {
+        Ok(res) => Ok(res),
+        Err(symphonia_err) => {
+            #[cfg(not(target_os = "android"))]
+            {
+                if let Ok(res) = decode_mono_samples_ffmpeg(audio_path) {
+                    return Ok(res);
+                }
+            }
+            Err(symphonia_err)
+        }
+    }
 }
 
 /// Compute 30fps x 24-band `u8` spectrum frames from mono PCM samples.
@@ -287,6 +343,25 @@ fn compute_spectrum_frames(sample_rate: u32, samples: &[f32]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Load a cached 30fps x 24-band spectrum from `<cache_dir>/<track_id>.json` if present,
+/// valid, and containing at least one non-zero frame.
+pub fn load_cached_spectrum(track_id: &str, cache_dir: &Path) -> Option<TrackSpectrum> {
+    let cache_path = safe_cache_path(cache_dir, track_id);
+    if !cache_path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&cache_path).ok()?;
+    let cached = serde_json::from_str::<TrackSpectrum>(&raw).ok()?;
+    if cached.fps == SPECTRUM_FPS
+        && cached.bands == SPECTRUM_BANDS
+        && !cached.frames.is_empty()
+        && cached.frames.iter().any(|f| f.iter().any(|&v| v > 0))
+    {
+        return Some(cached);
+    }
+    None
+}
+
 /// Load a cached 30fps x 24-band spectrum from `<cache_dir>/<track_id>.json` or
 /// decode `audio_path` with `symphonia`, compute the FFT spectrum, and cache it.
 pub fn extract_or_load_spectrum(
@@ -294,19 +369,10 @@ pub fn extract_or_load_spectrum(
     audio_path: &Path,
     cache_dir: &Path,
 ) -> CoreResult<TrackSpectrum> {
-    let cache_path = safe_cache_path(cache_dir, track_id);
-    if cache_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&cache_path) {
-            if let Ok(cached) = serde_json::from_str::<TrackSpectrum>(&raw) {
-                if cached.fps == SPECTRUM_FPS
-                    && cached.bands == SPECTRUM_BANDS
-                    && !cached.frames.is_empty()
-                {
-                    return Ok(cached);
-                }
-            }
-        }
+    if let Some(cached) = load_cached_spectrum(track_id, cache_dir) {
+        return Ok(cached);
     }
+    let cache_path = safe_cache_path(cache_dir, track_id);
 
     let (sample_rate, mono_samples) = decode_mono_samples(audio_path)?;
     let frames = compute_spectrum_frames(sample_rate, &mono_samples);
@@ -444,5 +510,46 @@ mod tests {
         let missing_err = extract_or_load_spectrum("track-missing", &missing_path, &cache_dir)
             .expect_err("missing file should return Err gracefully");
         assert!(!missing_err.to_string().is_empty());
+    }
+
+    #[test]
+    fn load_cached_spectrum_ignores_all_zero_frames_and_returns_valid_cache() {
+        let dir = tempdir().expect("tempdir");
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&cache_dir).expect("mkdir");
+
+        let zero_spec = TrackSpectrum {
+            track_id: "track-zero".to_string(),
+            fps: SPECTRUM_FPS,
+            bands: SPECTRUM_BANDS,
+            frames: vec![vec![0; SPECTRUM_BANDS]; 5],
+        };
+        fs::write(
+            safe_cache_path(&cache_dir, "track-zero"),
+            serde_json::to_string(&zero_spec).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            load_cached_spectrum("track-zero", &cache_dir).is_none(),
+            "all-zero spectrum cache must be ignored so it self-heals"
+        );
+
+        let mut non_zero_frame = vec![0; SPECTRUM_BANDS];
+        non_zero_frame[3] = 128;
+        let valid_spec = TrackSpectrum {
+            track_id: "track-valid".to_string(),
+            fps: SPECTRUM_FPS,
+            bands: SPECTRUM_BANDS,
+            frames: vec![non_zero_frame],
+        };
+        fs::write(
+            safe_cache_path(&cache_dir, "track-valid"),
+            serde_json::to_string(&valid_spec).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            load_cached_spectrum("track-valid", &cache_dir),
+            Some(valid_spec)
+        );
     }
 }

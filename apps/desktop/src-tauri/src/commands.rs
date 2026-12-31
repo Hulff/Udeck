@@ -4230,6 +4230,11 @@ pub async fn get_track_spectrum(
     state: State<'_, CoreState>,
     track_id: String,
 ) -> Result<udeck_core::spectrum::TrackSpectrum, String> {
+    let cache_dir = state.config.data_dir.join("spectrum_cache");
+    if let Some(cached) = udeck_core::spectrum::load_cached_spectrum(&track_id, &cache_dir) {
+        return Ok(cached);
+    }
+
     let tr = state
         .db
         .get_track(&track_id)
@@ -4237,10 +4242,34 @@ pub async fn get_track_spectrum(
         .ok_or_else(|| format!("Track not found: {track_id}"))?;
 
     if tr.path.starts_with("content://") {
-        return Err("Spectrum extraction is not available for Android SAF content URIs".to_string());
+        let staging_dir = state.config.data_dir.join("tmp");
+        std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
+        let codec_lower = tr.codec.trim().to_ascii_lowercase();
+        let ext = match codec_lower.as_str() {
+            "" | "aac" | "mp4" => "m4a",
+            "mpeg" => "mp3",
+            other => other,
+        };
+        let temp_path = staging_dir.join(format!("udeck_spec_{}.{ext}", uuid::Uuid::new_v4()));
+        state
+            .storage
+            .copy_to_local_file(&tr.path, &temp_path)
+            .await
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp_path);
+                e.to_string()
+            })?;
+
+        let temp_for_task = temp_path.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            udeck_core::spectrum::extract_or_load_spectrum(&track_id, &temp_for_task, &cache_dir)
+        })
+        .await
+        .map_err(|e| format!("Spectrum task failed: {e}"));
+        let _ = std::fs::remove_file(&temp_path);
+        return res?.map_err(|e| e.to_string());
     }
 
-    let cache_dir = state.config.data_dir.join("spectrum_cache");
     let audio_path = std::path::PathBuf::from(tr.path);
 
     tokio::task::spawn_blocking(move || {

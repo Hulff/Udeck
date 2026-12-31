@@ -3938,6 +3938,9 @@ html {
   background: transparent;
   pointer-events: none;
 }
+.app-shell.sidebar-collapsed .now-playing-dock-container--floating {
+  left: 0;
+}
 .now-playing-dock {
   position: relative;
   isolation: isolate;
@@ -4157,9 +4160,6 @@ html {
   font-weight: 600;
 }
 .now-playing-queue-count { font-variant-numeric: tabular-nums; }
-
-.main-area:has(.now-playing-dock-container--floating) .content-scroll,
-.main-area:has(.now-playing-dock-container--floating) .chat-page { padding-bottom: var(--dock-h, 96px); }
 
 @container now-playing-dock (min-width: 1120px) {
   .now-playing-dock.is-open .now-playing-dock-side--left,

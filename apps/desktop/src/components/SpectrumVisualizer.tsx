@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../lib/cn";
-import { usePlaybackClock } from "../lib/playbackClock";
+import { computeDisplayedElapsed, usePlaybackClock } from "../lib/playbackClock";
 import { isTauriRuntime, tauriInvoke } from "../lib/tauriBridge";
 
 export const SPECTRUM_BAR_COUNT = 24;
@@ -69,7 +69,8 @@ export const SpectrumVisualizer = memo(function SpectrumVisualizer({
           setLoadedSpectrum(null);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn("[SpectrumVisualizer] get_track_spectrum failed:", err);
         if (!cancelled) {
           setLoadedSpectrum(null);
         }
@@ -81,8 +82,38 @@ export const SpectrumVisualizer = memo(function SpectrumVisualizer({
   }, [trackId, spectrumProp]);
 
   const activeSpectrum = spectrumProp !== undefined ? spectrumProp : loadedSpectrum;
-  const effectiveElapsed = elapsedSecProp !== undefined ? elapsedSecProp : clock.displayedElapsed;
   const activePlaying = isPlaying !== undefined ? isPlaying : clock.isPlaying;
+  const [rafElapsed, setRafElapsed] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!activePlaying || !activeSpectrum || elapsedSecProp !== undefined) {
+      setRafElapsed(null);
+      return;
+    }
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+      return;
+    }
+    let rafId = 0;
+    let lastRenderMs = 0;
+    const tick = (now: number) => {
+      if (now - lastRenderMs >= 33) {
+        lastRenderMs = now;
+        setRafElapsed(computeDisplayedElapsed(clock.storeState, Date.now()));
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [activePlaying, activeSpectrum, elapsedSecProp, clock.storeState]);
+
+  const effectiveElapsed =
+    elapsedSecProp !== undefined
+      ? elapsedSecProp
+      : rafElapsed !== null && activePlaying
+        ? rafElapsed
+        : clock.displayedElapsed;
 
   const activeFrame = useMemo(() => {
     if (!activeSpectrum || activeSpectrum.frames.length === 0) {

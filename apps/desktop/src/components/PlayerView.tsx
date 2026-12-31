@@ -5,9 +5,11 @@ import {
   ChevronUp,
   Flame,
   Headphones,
+  Image as ImageIcon,
   Library,
   Music2,
   Pause,
+  Pencil,
   Play,
   Repeat,
   Repeat1,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
 import { CoverImage } from "./CoverImage";
+import { PictureDiscStage } from "./mobile/player/PictureDiscStage";
 import { SpectrumVisualizer } from "./SpectrumVisualizer";
 import { WakeVolumeSlider } from "./WakeVolumeSlider";
 import { AmbientBackdrop } from "./AmbientBackdrop";
@@ -57,6 +60,8 @@ export interface PlayerViewProps {
   onClearQueue: () => void;
   onNavigateLibrary: () => void;
   onNavigateSettings: () => void;
+  onEditCurrentTrack?: (track: Track) => void;
+  onChangeCurrentCover?: (track: Track) => void;
 }
 
 export function PlayerView({
@@ -78,6 +83,8 @@ export function PlayerView({
   onClearQueue,
   onNavigateLibrary,
   onNavigateSettings,
+  onEditCurrentTrack,
+  onChangeCurrentCover,
 }: PlayerViewProps) {
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -302,14 +309,12 @@ export function PlayerView({
           <div className="relative z-10 flex w-full flex-col items-center gap-4">
             <div className="player-cover-stage relative flex w-full justify-center">
               <span className="player-cover-glow" aria-hidden="true" />
-              <div className="player-cover-art relative grid h-36 w-36 shrink-0 place-items-center overflow-hidden rounded-[18px] bg-surface-raised text-text-muted sm:h-48 sm:w-48 lg:h-[280px] lg:w-[280px]">
-                <CoverImage
-                  src={currentTrackMeta?.coverRef}
-                  alt=""
-                  className="h-full w-full object-cover"
-                  fallback={<Music2 size={44} aria-hidden="true" />}
-                />
-              </div>
+              <PictureDiscStage
+                trackId={resolvedTrackId}
+                coverRef={currentTrackMeta?.coverRef}
+                isPlaying={isPlaying}
+                className="mp-disc-stage--desktop"
+              />
             </div>
 
             <div className="player-track-meta grid w-full min-w-0 gap-1 text-center">
@@ -322,6 +327,30 @@ export function PlayerView({
                   {albumYear && <span className="truncate">{albumYear}</span>}
                   {currentTrackMeta?.codec && (
                     <span className="player-codec-badge">{(currentTrackMeta.codec || "").toUpperCase()}</span>
+                  )}
+                </div>
+              )}
+              {currentTrackMeta && (onEditCurrentTrack || onChangeCurrentCover) && (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                  {onChangeCurrentCover && (
+                    <button
+                      type="button"
+                      className="secondary-button inline-flex min-h-[34px] items-center gap-1.5 px-2.5 text-[12px]"
+                      onClick={() => onChangeCurrentCover(currentTrackMeta)}
+                    >
+                      <ImageIcon size={14} aria-hidden="true" />
+                      <span>Alterar capa</span>
+                    </button>
+                  )}
+                  {onEditCurrentTrack && (
+                    <button
+                      type="button"
+                      className="secondary-button inline-flex min-h-[34px] items-center gap-1.5 px-2.5 text-[12px]"
+                      onClick={() => onEditCurrentTrack(currentTrackMeta)}
+                    >
+                      <Pencil size={14} aria-hidden="true" />
+                      <span>Editar tags</span>
+                    </button>
                   )}
                 </div>
               )}
