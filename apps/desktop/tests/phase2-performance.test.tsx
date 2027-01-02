@@ -1,8 +1,10 @@
-import { render } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@udeck/contracts";
+import { clearDecodedCoverCache } from "../src/components/DeferredCover";
 import { LibraryAlbumsView } from "../src/components/LibraryAlbumsView";
 import { LibraryGridView } from "../src/components/LibraryGridView";
+import { LibraryView } from "../src/components/LibraryView";
 import { MobileAlbumsView } from "../src/components/mobile/MobileAlbumsView";
 
 function makePerfTrack(overrides: Partial<Track> & { id: string; title: string }): Track {
@@ -36,6 +38,11 @@ function makePerfTrack(overrides: Partial<Track> & { id: string; title: string }
 }
 
 describe("Phase 2 — Performance optimizations", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    clearDecodedCoverCache();
+  });
+
   it("Priority 1: LibraryGridView, LibraryAlbumsView, and MobileAlbumsView request size=thumb cover URLs", () => {
     const trackA = makePerfTrack({ id: "t-grid", title: "Track Grid", album: "Album Grid" });
     const trackB = makePerfTrack({ id: "t-album", title: "Track Album", album: "Album Desktop" });
@@ -82,5 +89,46 @@ describe("Phase 2 — Performance optimizations", () => {
     expect(mobImgs).toHaveLength(1);
     expect(mobImgs[0].getAttribute("src")).toContain("size=thumb");
     expect(mobImgs[0].getAttribute("src")).not.toContain("size=full");
+  });
+
+  it("Priority 2: desktop list rows in LibraryView use DeferredCover to defer cold covers past dwell delay", async () => {
+    clearDecodedCoverCache();
+    window.localStorage.setItem("udeck.library.viewMode", "list");
+    const track = makePerfTrack({ id: "t-defer", title: "Deferred Desktop Track" });
+
+    render(
+      <LibraryView
+        engineMode="local"
+        refreshSignal={0}
+        viewMode="list"
+        queryLibrary={async () => ({
+          items: [track],
+          total_count: 1,
+          filtered_count: 1,
+          incomplete_count: 0,
+          missing_count: 0,
+          total_duration_sec: 190,
+          facets: { artists: [], albums: [], genres: [], labels: [], formats: [], statuses: [], years: [] },
+        })}
+        suggestMetadata={async () => []}
+        onSaveTrackTags={async () => null}
+        onRequestBulkEditPlan={vi.fn()}
+        onPlayTracks={vi.fn()}
+      />,
+    );
+
+    const row = (await screen.findByText("Deferred Desktop Track")).closest(".library-dense-row")!;
+    expect(row).toBeTruthy();
+
+    // Immediately after mount (before DeferredCover dwellMs=140ms), cold cover <img> is deferred.
+    expect(row.querySelector("img")).toBeNull();
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 180));
+    });
+
+    const img = row.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toContain("size=thumb");
   });
 });

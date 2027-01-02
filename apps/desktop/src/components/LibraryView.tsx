@@ -53,6 +53,7 @@ import { useFavorites } from "../hooks/useFavorites";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { LIBRARY_PAGE_SIZE, usePaginatedLibrary } from "../hooks/usePaginatedLibrary";
 import { CoverImage } from "./CoverImage";
+import { DeferredCover } from "./DeferredCover";
 import { toCoverSizeUrl } from "../lib/media";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
 import { LibraryGridView } from "./LibraryGridView";
@@ -1716,10 +1717,12 @@ export function LibraryViewImpl({
                           title={`Tocar ${track.title}`}
                           onClick={() => onPlayTracks([track.id], 0)}
                         >
-                          <CoverImage
+                          <DeferredCover
                             src={toCoverSizeUrl(track.coverRef, "thumb")}
                             alt=""
-                            className="h-full w-full rounded-[6px] object-cover"
+                            size={40}
+                            isScrolling={rowVirtualizer.isScrolling}
+                            className="h-full w-full rounded-[6px] border-0"
                             fallback={<Music2 size={16} className="text-text-muted" />}
                           />
                           <span className="library-cover-play-overlay" aria-hidden="true">
@@ -1728,10 +1731,12 @@ export function LibraryViewImpl({
                         </button>
                       ) : (
                         <div className="library-cover-40">
-                          <CoverImage
+                          <DeferredCover
                             src={toCoverSizeUrl(track.coverRef, "thumb")}
                             alt=""
-                            className="h-full w-full rounded-[6px] object-cover"
+                            size={40}
+                            isScrolling={rowVirtualizer.isScrolling}
+                            className="h-full w-full rounded-[6px] border-0"
                             fallback={
                               isMissing ? (
                                 <TriangleAlert size={16} className="text-warning" />
