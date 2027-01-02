@@ -222,6 +222,8 @@ pub fn run() {
             commands::llm_set_enabled,
             commands::llm_unload,
             commands::get_music_folder,
+            commands::get_music_folder_status,
+            commands::confirm_music_folder,
             commands::pick_music_folder,
             commands::downloads_list,
             commands::downloads_clear_logs,

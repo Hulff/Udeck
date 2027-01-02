@@ -88,19 +88,345 @@ pub fn library_tracks_by_ids(
         .collect())
 }
 
-fn active_music_dir(state: &CoreState) -> String {
+fn configured_music_dir(state: &CoreState) -> Option<String> {
     state
         .db
         .get_setting("music_dir")
         .ok()
         .flatten()
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn active_music_dir(state: &CoreState) -> String {
+    configured_music_dir(state)
         .unwrap_or_else(|| state.config.music_dir.to_string_lossy().to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicFolderStatus {
+    pub configured: bool,
+    pub valid: bool,
+    pub path: Option<String>,
+    pub suggested_path: Option<String>,
+    pub is_saf: bool,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+}
+
+fn music_folder_reason_message(reason: &str, is_saf: bool) -> String {
+    match reason {
+        "not_configured" => {
+            if is_saf {
+                "Escolha uma pasta no dispositivo onde suas músicas serão salvas.".to_string()
+            } else {
+                "Confirme a pasta padrão ou escolha onde suas músicas serão salvas.".to_string()
+            }
+        }
+        "not_saf_uri" => {
+            "Esta pasta não tem permissão autorizada pelo sistema Android. Escolha a pasta pelo seletor do sistema.".to_string()
+        }
+        "permission_revoked" => {
+            "A permissão para gravar na pasta de músicas foi revogada. Selecione a pasta novamente para continuar.".to_string()
+        }
+        "folder_missing" => {
+            "A pasta de músicas configurada não foi encontrada. Escolha outra pasta para continuar.".to_string()
+        }
+        "not_writable" | "write_probe_failed" => {
+            "Não foi possível gravar arquivos de teste na pasta selecionada. Escolha outra pasta com permissão de escrita.".to_string()
+        }
+        _ => "Configure uma pasta de músicas válida para continuar.".to_string(),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn validate_desktop_folder(path: &Path, create_if_missing: bool) -> Result<(), (&'static str, String)> {
+    if !path.exists() {
+        if create_if_missing {
+            std::fs::create_dir_all(path).map_err(|_| {
+                (
+                    "not_writable",
+                    music_folder_reason_message("not_writable", false),
+                )
+            })?;
+        } else {
+            return Err((
+                "folder_missing",
+                music_folder_reason_message("folder_missing", false),
+            ));
+        }
+    }
+    if !path.is_dir() {
+        return Err((
+            "folder_missing",
+            music_folder_reason_message("folder_missing", false),
+        ));
+    }
+    let probe_name = format!(".udeck_write_probe_{}.tmp", uuid::Uuid::new_v4());
+    let probe_path = path.join(probe_name);
+    let write_res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe_path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(b"udeck")?;
+            f.flush()?;
+            f.sync_all()
+        });
+    let _ = std::fs::remove_file(&probe_path);
+    write_res.map_err(|_| {
+        (
+            "write_probe_failed",
+            music_folder_reason_message("write_probe_failed", false),
+        )
+    })?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn check_desktop_music_folder_status(state: &CoreState, test_write: bool) -> MusicFolderStatus {
+    let suggested = state.config.music_dir.to_string_lossy().to_string();
+    match configured_music_dir(state) {
+        None => {
+            let has_tracks = state
+                .db
+                .list_tracks("", true)
+                .map(|t| !t.is_empty())
+                .unwrap_or(false);
+            if has_tracks
+                && state.config.music_dir.exists()
+                && validate_desktop_folder(&state.config.music_dir, false).is_ok()
+            {
+                let _ = state.db.set_setting("music_dir", &suggested);
+                return MusicFolderStatus {
+                    configured: true,
+                    valid: true,
+                    path: Some(suggested.clone()),
+                    suggested_path: Some(suggested),
+                    is_saf: false,
+                    reason: None,
+                    message: None,
+                };
+            }
+            MusicFolderStatus {
+                configured: false,
+                valid: false,
+                path: None,
+                suggested_path: Some(suggested),
+                is_saf: false,
+                reason: Some("not_configured".to_string()),
+                message: Some(music_folder_reason_message("not_configured", false)),
+            }
+        }
+        Some(dir) => {
+            let folder_path = Path::new(&dir);
+            let check_res = if test_write {
+                validate_desktop_folder(folder_path, false)
+            } else if !folder_path.exists() || !folder_path.is_dir() {
+                Err((
+                    "folder_missing",
+                    music_folder_reason_message("folder_missing", false),
+                ))
+            } else {
+                Ok(())
+            };
+            match check_res {
+                Ok(()) => MusicFolderStatus {
+                    configured: true,
+                    valid: true,
+                    path: Some(dir),
+                    suggested_path: Some(suggested),
+                    is_saf: false,
+                    reason: None,
+                    message: None,
+                },
+                Err((reason, message)) => MusicFolderStatus {
+                    configured: true,
+                    valid: false,
+                    path: Some(dir),
+                    suggested_path: Some(suggested),
+                    is_saf: false,
+                    reason: Some(reason.to_string()),
+                    message: Some(message),
+                },
+            }
+        }
+    }
+}
+
+async fn check_music_folder_status(
+    app: &tauri::AppHandle,
+    state: &CoreState,
+    test_write: bool,
+) -> MusicFolderStatus {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_udeck_android::{models::SafVerifyFolderRequest, UdeckAndroidExt};
+
+        let Some(uri) = configured_music_dir(state) else {
+            return MusicFolderStatus {
+                configured: false,
+                valid: false,
+                path: None,
+                suggested_path: None,
+                is_saf: true,
+                reason: Some("not_configured".to_string()),
+                message: Some(music_folder_reason_message("not_configured", true)),
+            };
+        };
+        if !uri.starts_with("content://") {
+            return MusicFolderStatus {
+                configured: true,
+                valid: false,
+                path: Some(uri),
+                suggested_path: None,
+                is_saf: true,
+                reason: Some("not_saf_uri".to_string()),
+                message: Some(music_folder_reason_message("not_saf_uri", true)),
+            };
+        }
+        match app
+            .udeck_android()
+            .saf_verify_folder(SafVerifyFolderRequest {
+                tree_uri: uri.clone(),
+                test_write,
+            })
+            .await
+        {
+            Ok(check) if check.valid => MusicFolderStatus {
+                configured: true,
+                valid: true,
+                path: Some(check.tree_uri.unwrap_or(uri)),
+                suggested_path: None,
+                is_saf: true,
+                reason: None,
+                message: None,
+            },
+            Ok(check) => {
+                let reason = check.reason.unwrap_or_else(|| "write_probe_failed".to_string());
+                let message = music_folder_reason_message(&reason, true);
+                MusicFolderStatus {
+                    configured: true,
+                    valid: false,
+                    path: Some(check.tree_uri.unwrap_or(uri)),
+                    suggested_path: None,
+                    is_saf: true,
+                    reason: Some(reason),
+                    message: Some(message),
+                }
+            }
+            Err(_) => MusicFolderStatus {
+                configured: true,
+                valid: false,
+                path: Some(uri),
+                suggested_path: None,
+                is_saf: true,
+                reason: Some("permission_revoked".to_string()),
+                message: Some(music_folder_reason_message("permission_revoked", true)),
+            },
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        check_desktop_music_folder_status(state, test_write)
+    }
+}
+
+async fn ensure_music_folder_ready(
+    app: &tauri::AppHandle,
+    state: &CoreState,
+) -> Result<String, String> {
+    let status = check_music_folder_status(app, state, true).await;
+    if status.valid {
+        if let Some(path) = status.path {
+            return Ok(path);
+        }
+    }
+    let reason = status.reason.unwrap_or_else(|| "not_configured".to_string());
+    let message = status
+        .message
+        .unwrap_or_else(|| music_folder_reason_message(&reason, status.is_saf));
+    Err(format!("MUSIC_FOLDER_REQUIRED:{reason}:{message}"))
 }
 
 #[tauri::command]
 pub fn get_music_folder(state: State<'_, CoreState>) -> String {
     active_music_dir(&state)
+}
+
+#[tauri::command]
+pub async fn get_music_folder_status(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<MusicFolderStatus, String> {
+    Ok(check_music_folder_status(&app, &state, false).await)
+}
+
+#[tauri::command]
+pub async fn confirm_music_folder(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    path: Option<String>,
+) -> Result<MusicFolderStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_udeck_android::{models::SafVerifyFolderRequest, UdeckAndroidExt};
+
+        let Some(uri) = path.map(|s| s.trim().to_string()).filter(|s| s.starts_with("content://")) else {
+            return Err(music_folder_reason_message("not_saf_uri", true));
+        };
+        let check = app
+            .udeck_android()
+            .saf_verify_folder(SafVerifyFolderRequest {
+                tree_uri: uri.clone(),
+                test_write: true,
+            })
+            .await?;
+        if !check.valid {
+            let reason = check.reason.unwrap_or_else(|| "write_probe_failed".to_string());
+            return Err(music_folder_reason_message(&reason, true));
+        }
+        let persisted = check.tree_uri.unwrap_or(uri);
+        state
+            .db
+            .set_setting("music_dir", &persisted)
+            .map_err(|e| e.to_string())?;
+        Ok(MusicFolderStatus {
+            configured: true,
+            valid: true,
+            path: Some(persisted),
+            suggested_path: None,
+            is_saf: true,
+            reason: None,
+            message: None,
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        let suggested = state.config.music_dir.to_string_lossy().to_string();
+        let target = path
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| suggested.clone());
+        validate_desktop_folder(Path::new(&target), true).map_err(|(_, msg)| msg)?;
+        state
+            .db
+            .set_setting("music_dir", &target)
+            .map_err(|e| e.to_string())?;
+        Ok(MusicFolderStatus {
+            configured: true,
+            valid: true,
+            path: Some(target),
+            suggested_path: Some(suggested),
+            is_saf: false,
+            reason: None,
+            message: None,
+        })
+    }
 }
 
 fn strip_topic_suffix(raw: &str) -> String {
@@ -1841,6 +2167,7 @@ pub async fn download_start(
     chat_id: Option<String>,
     replace_track_id: Option<String>,
 ) -> Result<DownloadJobRecord, String> {
+    ensure_music_folder_ready(&app, &state).await?;
     let fmt = format.unwrap_or(DownloadFormat::M4a);
     let fmt_str = match fmt {
         DownloadFormat::M4a => "m4a",
@@ -1873,6 +2200,7 @@ pub async fn download_retry(
     state: State<'_, CoreState>,
     job_id: String,
 ) -> Result<DownloadJobRecord, String> {
+    ensure_music_folder_ready(&app, &state).await?;
     let job = state.jobs.retry_job(&job_id).map_err(|e| e.to_string())?;
     let fmt = match job.format.to_ascii_lowercase().as_str() {
         "opus" => DownloadFormat::Opus,
@@ -1984,6 +2312,7 @@ pub async fn batch_retry_failed(
     state: State<'_, CoreState>,
     batch_id: String,
 ) -> Result<Vec<DownloadJobRecord>, String> {
+    ensure_music_folder_ready(&app, &state).await?;
     let jobs = state.db.list_jobs().map_err(|e| e.to_string())?;
     let mut queued = Vec::new();
     for job in jobs {
@@ -2006,6 +2335,7 @@ pub async fn downloads_retry_all_failed(
     app: tauri::AppHandle,
     state: State<'_, CoreState>,
 ) -> Result<Vec<DownloadJobRecord>, String> {
+    ensure_music_folder_ready(&app, &state).await?;
     let jobs = state.db.list_jobs().map_err(|e| e.to_string())?;
     let mut queued = Vec::new();
     for job in jobs {
@@ -2680,15 +3010,27 @@ pub async fn pick_music_folder(
         let _ = path;
         use tauri_plugin_udeck_android::UdeckAndroidExt;
         let res = app.udeck_android().saf_pick_folder().await?;
-        if let Some(ref uri) = res.tree_uri {
-            let _ = state.db.set_setting("music_dir", uri);
+        if res.cancelled {
+            return Ok(None);
         }
-        Ok(res.tree_uri)
+        let Some(uri) = res.tree_uri.filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        if !res.writable {
+            let reason = res.reason.as_deref().unwrap_or("write_probe_failed");
+            return Err(music_folder_reason_message(reason, true));
+        }
+        state
+            .db
+            .set_setting("music_dir", &uri)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(uri))
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         if let Some(custom) = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            validate_desktop_folder(Path::new(&custom), true).map_err(|(_, msg)| msg)?;
             state
                 .db
                 .set_setting("music_dir", &custom)
@@ -2701,6 +3043,7 @@ pub async fn pick_music_folder(
             .await;
         if let Some(handle) = picked {
             let dir = handle.path().to_string_lossy().to_string();
+            validate_desktop_folder(Path::new(&dir), true).map_err(|(_, msg)| msg)?;
             state
                 .db
                 .set_setting("music_dir", &dir)
@@ -3538,6 +3881,7 @@ pub async fn confirm_album(
         return Ok(saved.clone());
     }
     if plan.expires_at < now { return Err("PLAN_EXPIRED".into()); }
+    ensure_music_folder_ready(&app, &state).await?;
 
     let tracks = payload.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
     let default_positions: Vec<usize> = tracks.iter().filter(|t| t["selected"] == true)
@@ -5956,5 +6300,91 @@ mod tests {
         let json = serde_json::to_value(&parsed).expect("serialize");
         assert!(json.get("coreTitle").is_some());
         assert!(json.get("displayTitle").is_some());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn phase4_music_folder_status_onboarding_confirm_and_missing_recovery() {
+        let base = std::env::temp_dir().join(format!("udeck_phase4_folder_{}", uuid::Uuid::new_v4()));
+        let data_dir = base.join("data");
+        let default_music_dir = base.join("Music").join("Udeck");
+        let state = CoreState::bootstrap(data_dir.clone(), default_music_dir.clone(), None)
+            .expect("bootstrap");
+
+        // 1. Clean install: no setting persisted -> onboarding required with suggested default path
+        let initial = check_desktop_music_folder_status(&state, false);
+        assert!(!initial.configured);
+        assert!(!initial.valid);
+        assert_eq!(initial.reason.as_deref(), Some("not_configured"));
+        assert_eq!(
+            initial.suggested_path.as_deref(),
+            Some(default_music_dir.to_string_lossy().as_ref())
+        );
+
+        // 2. Confirming default folder runs write probe, leaves no probe files, persists setting
+        validate_desktop_folder(&default_music_dir, true).expect("write probe ok");
+        let leftover_probes: Vec<_> = std::fs::read_dir(&default_music_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".udeck_write_probe_"))
+            .collect();
+        assert!(leftover_probes.is_empty(), "write probe temporary file must be removed");
+        state
+            .db
+            .set_setting("music_dir", default_music_dir.to_string_lossy().as_ref())
+            .expect("persist music_dir");
+
+        let valid_status = check_desktop_music_folder_status(&state, true);
+        assert!(valid_status.configured);
+        assert!(valid_status.valid);
+        assert!(valid_status.reason.is_none());
+
+        // 3. Deleting configured folder makes check return folder_missing (does NOT recreate silently)
+        std::fs::remove_dir_all(&default_music_dir).expect("remove dir");
+        let missing_status = check_desktop_music_folder_status(&state, true);
+        assert!(!missing_status.valid);
+        assert_eq!(missing_status.reason.as_deref(), Some("folder_missing"));
+        assert!(!default_music_dir.exists(), "must not silently recreate missing folder");
+
+        // 4. Existing library with tracks + existing default folder auto-migrates without onboarding
+        let migrated_base = base.join("migrated");
+        let migrated_data = migrated_base.join("data");
+        let migrated_music = migrated_base.join("Music").join("Udeck");
+        let migrated_state =
+            CoreState::bootstrap(migrated_data, migrated_music.clone(), None).expect("bootstrap migrated");
+        migrated_state
+            .db
+            .upsert_track(&TrackRecord {
+                id: "trk-existing".into(),
+                path: migrated_music.join("song.m4a").to_string_lossy().to_string(),
+                title: "Song".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                album_artist: "".into(),
+                track_number: Some(1),
+                disc_number: None,
+                year: Some(2025),
+                genre: "".into(),
+                labels: vec![],
+                duration_sec: 120,
+                bitrate_kbps: 256,
+                codec: "m4a".into(),
+                file_size_bytes: 1024,
+                has_cover: false,
+                fingerprint: None,
+                is_live: false,
+                status: "present".into(),
+                created_at: 1000,
+            })
+            .expect("upsert existing track");
+        let migrated_status = check_desktop_music_folder_status(&migrated_state, false);
+        assert!(migrated_status.configured);
+        assert!(migrated_status.valid);
+        assert_eq!(
+            configured_music_dir(&migrated_state).as_deref(),
+            Some(migrated_music.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
