@@ -15,9 +15,9 @@ describe("wave1b: derive appVersion from workspace Cargo.toml single source of t
   });
 
   it("uses __UDECK_APP_VERSION__ when defined instead of hardcoded 3.0.0", () => {
-    (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__ = "4.6.0";
+    (globalThis as { __UDECK_APP_VERSION__?: string }).__UDECK_APP_VERSION__ = "4.7.0";
     const log = formatErrorLog("plan_album", new Error("Falhou"));
-    expect(log).toContain("appVersion: 4.6.0");
+    expect(log).toContain("appVersion: 4.7.0");
     expect(log).not.toContain("appVersion: 3.0.0");
   });
 
@@ -31,7 +31,7 @@ describe("wave1b: derive appVersion from workspace Cargo.toml single source of t
   it("keeps apps/desktop/package.json, tauri.conf.json pointer, vite.config.ts, and root Cargo.toml in sync", () => {
     const pkgJsonPath = path.resolve(import.meta.dirname, "../package.json");
     const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8")) as { version?: string };
-    expect(pkgJson.version).toBe("4.6.0");
+    expect(pkgJson.version).toBe("4.7.0");
 
     const tauriConfPath = path.resolve(import.meta.dirname, "../src-tauri/tauri.conf.json");
     const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf-8")) as { version?: string };
@@ -39,7 +39,7 @@ describe("wave1b: derive appVersion from workspace Cargo.toml single source of t
 
     const rootCargoPath = path.resolve(import.meta.dirname, "../../../Cargo.toml");
     const rootCargo = fs.readFileSync(rootCargoPath, "utf-8");
-    expect(rootCargo).toMatch(/\[workspace\.package\][\s\S]*version\s*=\s*"4\.6\.0"/);
+    expect(rootCargo).toMatch(/\[workspace\.package\][\s\S]*version\s*=\s*"4\.7\.0"/);
 
     const viteConfigPath = path.resolve(import.meta.dirname, "../vite.config.ts");
     const source = fs.readFileSync(viteConfigPath, "utf-8");

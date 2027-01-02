@@ -72,6 +72,7 @@ import {
   type YtdlpCookiesStatus,
 } from "@udeck/contracts";
 import {
+  getInstalledAppVersionFallback,
   mergeOfflineReleaseNotes,
   type AppUpdateCheckResult,
   type AppUpdateInstallResult,
@@ -3838,8 +3839,7 @@ export const mockEngine: PrototypePlaybackEngine = {
 
   async getAppUpdateSettings(): Promise<AppUpdateSettings> {
     return {
-      currentVersion:
-        typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0",
+      currentVersion: getInstalledAppVersionFallback(),
       includePrereleases: mockIncludePrereleases,
       lastCheckedAt: mockLastCheckedAt,
       shouldAutoCheck: false,
@@ -3851,8 +3851,7 @@ export const mockEngine: PrototypePlaybackEngine = {
   async setAppUpdateIncludePrereleases(include: boolean): Promise<AppUpdateSettings> {
     mockIncludePrereleases = Boolean(include);
     return {
-      currentVersion:
-        typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0",
+      currentVersion: getInstalledAppVersionFallback(),
       includePrereleases: mockIncludePrereleases,
       lastCheckedAt: mockLastCheckedAt,
       shouldAutoCheck: false,
@@ -3865,8 +3864,7 @@ export const mockEngine: PrototypePlaybackEngine = {
     const usePre = options?.includePrereleases ?? mockIncludePrereleases;
     mockLastCheckedAt = Math.floor(Date.now() / 1000);
     return {
-      currentVersion:
-        typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0",
+      currentVersion: getInstalledAppVersionFallback(),
       channel: usePre ? "prerelease" : "stable",
       update: null,
       checkedAt: mockLastCheckedAt,

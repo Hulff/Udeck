@@ -1,5 +1,14 @@
 import bundledChangelog from "../data/changelog.json";
 
+declare const __UDECK_APP_VERSION__: string | undefined;
+
+export function getInstalledAppVersionFallback(): string {
+  if (typeof __UDECK_APP_VERSION__ === "string" && __UDECK_APP_VERSION__.trim()) {
+    return __UDECK_APP_VERSION__.trim();
+  }
+  return "4.7.0";
+}
+
 export interface ReleaseNoteEntry {
   version: string;
   date: string | null;

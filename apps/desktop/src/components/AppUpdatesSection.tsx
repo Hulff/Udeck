@@ -3,6 +3,7 @@ import { Check, Download, ExternalLink, RefreshCw, Sparkles, X } from "lucide-re
 import type { PrototypePlaybackEngine } from "../mockEngine";
 import {
   formatUpdateDate,
+  getInstalledAppVersionFallback,
   mergeOfflineReleaseNotes,
   parseSafeReleaseNotes,
   type AppUpdateProgress,
@@ -81,8 +82,7 @@ export function AppUpdatesSection({
   const [checkedOnce, setCheckedOnce] = useState(false);
 
   const installedVersion =
-    settings?.currentVersion ??
-    (typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0");
+    settings?.currentVersion ?? getInstalledAppVersionFallback();
   const includePrereleases = Boolean(settings?.includePrereleases);
 
   const releaseHistory = useMemo(
