@@ -274,75 +274,7 @@ pub fn write_audio_tags(path: &Path, patch: &AudioTagPatch) -> CoreResult<AudioM
 /// artist key has length >= 5). Returns the trimmed title unchanged if no match is found
 /// or if stripping would leave it empty.
 pub fn strip_duplicated_artist_prefix(title: &str, artist: &str) -> String {
-    const SEPARATORS: &[&str] = &["//", "—", "–", "-", "|", ":"];
-
-    fn normalize_artist_key(text: &str) -> String {
-        crate::rules::normalize_text(text)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect()
-    }
-
-    fn segment_matches_artist(segment: &str, artist_keys: &[String]) -> bool {
-        let seg_key = normalize_artist_key(segment);
-        if seg_key.is_empty() {
-            return false;
-        }
-        artist_keys.iter().any(|artist_key| {
-            let artist_len = artist_key.chars().count();
-            if artist_len == 0 {
-                return false;
-            }
-            seg_key == *artist_key
-                || (artist_len >= 5 && strsim::damerau_levenshtein(&seg_key, artist_key) <= 1)
-        })
-    }
-
-    let trimmed_title = title.trim();
-    if trimmed_title.is_empty() {
-        return String::new();
-    }
-    let trimmed_artist = artist.trim();
-    let base_artist = trimmed_artist
-        .strip_suffix(" - Topic")
-        .or_else(|| trimmed_artist.strip_suffix(" - topic"))
-        .unwrap_or(trimmed_artist)
-        .trim();
-    if base_artist.is_empty() {
-        return trimmed_title.to_string();
-    }
-
-    let mut artist_keys = vec![normalize_artist_key(base_artist)];
-    let full_artist_key = normalize_artist_key(trimmed_artist);
-    if !full_artist_key.is_empty() && !artist_keys.contains(&full_artist_key) {
-        artist_keys.push(full_artist_key);
-    }
-
-    for (idx, _) in trimmed_title.char_indices() {
-        for sep in SEPARATORS {
-            if trimmed_title[idx..].starts_with(sep) {
-                let prefix = trimmed_title[..idx].trim();
-                let rest = trimmed_title[idx + sep.len()..].trim();
-                if !rest.is_empty() && segment_matches_artist(prefix, &artist_keys) {
-                    return rest.to_string();
-                }
-            }
-        }
-    }
-
-    for (idx, _) in trimmed_title.char_indices().rev() {
-        for sep in SEPARATORS {
-            if trimmed_title[idx..].starts_with(sep) {
-                let prefix = trimmed_title[..idx].trim();
-                let suffix = trimmed_title[idx + sep.len()..].trim();
-                if !prefix.is_empty() && segment_matches_artist(suffix, &artist_keys) {
-                    return prefix.to_string();
-                }
-            }
-        }
-    }
-
-    trimmed_title.to_string()
+    crate::title_parser::strip_duplicated_artist(title, artist)
 }
 
 #[cfg(test)]

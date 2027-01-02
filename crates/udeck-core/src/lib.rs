@@ -22,6 +22,7 @@ pub mod scanner;
 pub mod security;
 pub mod spectrum;
 pub mod tags;
+pub mod title_parser;
 pub mod trash;
 pub mod updater;
 
