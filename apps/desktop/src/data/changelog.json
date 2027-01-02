@@ -1,0 +1,12 @@
+[
+  {
+    "version": "4.7.0",
+    "date": "2027-01-02",
+    "notes": "### Novidades\n- Seção **Atualizações** nas Configurações para verificar e instalar novas versões direto pelo app, no desktop e no Android.\n- Opção **Receber versões de teste** para acompanhar versões preliminares (prereleases) antes do lançamento estável.\n- Painel **Novidades** com as notas da versão instalada e das anteriores disponíveis mesmo sem conexão.\n\n### Melhorias\n- Verificação silenciosa de atualizações ao abrir o app (no máximo uma vez por dia) com selo discreto em Configurações.\n- Canal de releases de teste com verificação de integridade SHA-256 no Android e artefatos assinados no desktop.\n\n### Correções\n- Falhas de rede ou limite da API do GitHub durante a verificação não travam o app nem impedem a leitura das notas em cache."
+  },
+  {
+    "version": "4.6.0",
+    "date": "2026-12-31",
+    "notes": "### Novidades\n- Carrossel 3D de discos e fila em caixa no player do desktop, além da abertura animada U-Wave.\n- Opção \"Gravar no arquivo\" no editor de tags para atualizar metadados diretamente nas faixas.\n\n### Melhorias\n- Downloads de álbuns com até 3 faixas simultâneas e seleção nativa M4A mais rápida.\n- Preservação da posição de rolagem ao salvar tags na biblioteca mobile.\n\n### Correções\n- Recorte circular ajustado para capas de disco no mobile e correção na extração de cookies do YouTube."
+  }
+]
