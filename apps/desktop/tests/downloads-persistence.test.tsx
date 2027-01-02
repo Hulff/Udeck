@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DownloadJob } from "@udeck/contracts";
 import { App } from "../src/App";
 import { DownloadQueuePanel } from "../src/components/DownloadQueuePanel";
+import { normalizeDownloadEvent } from "../src/engine/tauriEngine";
 import { mockEngine, type PrototypePlaybackEngine } from "../src/mockEngine";
 
 afterEach(() => {
@@ -136,5 +137,103 @@ describe("Item 2.2: Download persistence and interrupted recovery", () => {
     const clearBtn = screen.getByRole("button", { name: /^Limpar$/i });
     fireEvent.click(clearBtn);
     expect(onClearLogs).toHaveBeenCalledTimes(1);
+  });
+
+  it("normalizeDownloadEvent maps snake_case chat_id and track reference fields to camelCase", () => {
+    const normalized = normalizeDownloadEvent({
+      job_id: "job-snake-1",
+      query: "Artist - Song",
+      format: "m4a",
+      status: "done",
+      progress_pct: 100,
+      chat_id: "chat-xyz",
+      track_id: "track-123",
+      existing_track_id: "track-old",
+      replace_track_id: "track-rep",
+    });
+
+    expect(normalized).not.toBeNull();
+    expect(normalized?.chatId).toBe("chat-xyz");
+    expect(normalized?.trackId).toBe("track-123");
+    expect(normalized?.existingTrackId).toBe("track-old");
+    expect(normalized?.replaceTrackId).toBe("track-rep");
+  });
+
+  it("does not inject startup-hydrated failed or batch download outcomes into Chat on boot", async () => {
+    const persistedJobs: DownloadJob[] = [
+      {
+        job_id: "boot-batch-1",
+        query: "Track 1",
+        source_url: "yt_b1",
+        format: "m4a",
+        status: "done",
+        progress: 100,
+        progress_pct: 100,
+        output_path: "/music/Track 1.m4a",
+        error_message: null,
+        created_at: 1760000010,
+        album_batch_id: "batch-old",
+        album_title: "Old Album",
+        album_artist: "Old Band",
+        chatId: null,
+      },
+      {
+        job_id: "boot-batch-2",
+        query: "Track 2",
+        source_url: "yt_b2",
+        format: "m4a",
+        status: "failed",
+        progress: 0,
+        progress_pct: 0,
+        output_path: "",
+        error_message: "Erro de rede antigo",
+        created_at: 1760000020,
+        album_batch_id: "batch-old",
+        album_title: "Old Album",
+        album_artist: "Old Band",
+        chatId: null,
+      },
+      {
+        job_id: "boot-single-failed",
+        query: "Old Single Fail",
+        source_url: "yt_sf",
+        format: "m4a",
+        status: "failed",
+        progress: 0,
+        progress_pct: 0,
+        output_path: "",
+        error_message: "Falha antiga",
+        created_at: 1760000030,
+        chatId: null,
+      },
+    ];
+
+    const listDownloads = vi.fn(async () => persistedJobs);
+    const engine: PrototypePlaybackEngine = {
+      ...mockEngine,
+      listDownloads,
+    };
+
+    render(<App initialEngineMode="demo" engineOverride={engine} />);
+
+    await waitFor(() => {
+      expect(listDownloads).toHaveBeenCalledTimes(1);
+    });
+
+    // Give React effects a tick to flush
+    await waitFor(() => {
+      expect(screen.queryByText(/Falhou: Old Single Fail/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/1 de 2 baixadas/i)).not.toBeInTheDocument();
+    });
+
+    const chatArea = document.querySelector(".conversation") as HTMLElement | null;
+    expect(chatArea).toBeTruthy();
+    expect(document.querySelector(".messages")).toBeNull();
+    expect(within(chatArea!).queryByText(/Old Single Fail/i)).not.toBeInTheDocument();
+    expect(within(chatArea!).queryByText(/baixadas/i)).not.toBeInTheDocument();
+
+    const trigger = screen.queryByTestId("composer-downloads-trigger");
+    if (trigger) fireEvent.click(trigger);
+    expect(await screen.findByTestId("download-job-boot-single-failed")).toBeInTheDocument();
   });
 });

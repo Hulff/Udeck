@@ -514,6 +514,7 @@ export function App({
   const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([]);
   const downloadJobsRef = useRef<DownloadJob[]>(downloadJobs);
   downloadJobsRef.current = downloadJobs;
+  const hydratedJobSnapshotsRef = useRef<Map<string, string>>(new Map());
 
   const retryAuthFailedDownloads = async (
     next: YtdlpCookiesStatus,
@@ -1353,6 +1354,9 @@ export function App({
         .join(",");
 
       if (derived.status === "running") {
+        if (!existingBatchMsg && derived.jobs.every((j) => hydratedJobSnapshotsRef.current.get(j.job_id) === String(j.status ?? ""))) {
+          continue;
+        }
         if (needsReviewJobs.length > 0) {
           const runningSig = `running:${derived.completed}:${derived.failed}:${derived.needsReviewCount}:${derived.skipped}:${derived.active}:${reviewSigPart}`;
           if (reportedBatchSignaturesRef.current.get(batchId) !== runningSig || !existingBatchMsg?.batchOutcome) {
@@ -1451,6 +1455,14 @@ export function App({
 
       const sig = `${derived.status}:${derived.completed}:${derived.failed}:${derived.needsReviewCount}:${derived.skipped}:${reviewSigPart}`;
       if (reportedBatchSignaturesRef.current.get(batchId) === sig && existingBatchMsg?.batchOutcome) continue;
+      if (
+        !existingBatchMsg &&
+        derived.jobs.length > 0 &&
+        derived.jobs.every((j) => hydratedJobSnapshotsRef.current.get(j.job_id) === String(j.status ?? ""))
+      ) {
+        reportedBatchSignaturesRef.current.set(batchId, sig);
+        continue;
+      }
       reportedBatchSignaturesRef.current.set(batchId, sig);
 
       let outcomeText: string;
@@ -1536,6 +1548,9 @@ export function App({
       );
 
       if (job.status !== "needs_review" && job.status !== "error" && job.status !== "failed" && !existingSingle) continue;
+      if (!existingSingle && hydratedJobSnapshotsRef.current.get(job.job_id) === String(job.status ?? "")) {
+        continue;
+      }
 
       const nextText =
         job.status === "needs_review"
@@ -1693,6 +1708,7 @@ export function App({
       if (!job?.job_id || job.job_id === "null") {
         return;
       }
+      hydratedJobSnapshotsRef.current.delete(job.job_id);
       const hasValidTitle = Boolean(job.query && job.query.trim() && job.query !== "null");
       setDownloadJobs((current) => {
         const existing = current.find((item) => item.job_id === job.job_id);
@@ -1828,6 +1844,11 @@ export function App({
       .listDownloads()
       .then((persisted) => {
         if (cancelled || !Array.isArray(persisted) || persisted.length === 0) return;
+        for (const item of persisted) {
+          if (item?.job_id) {
+            hydratedJobSnapshotsRef.current.set(item.job_id, String(item.status ?? ""));
+          }
+        }
         setDownloadJobs((current) => {
           const byId = new Map<string, DownloadJob>();
           for (const item of persisted) {

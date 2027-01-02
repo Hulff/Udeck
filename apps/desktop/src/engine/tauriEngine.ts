@@ -228,6 +228,39 @@ export function normalizeDownloadEvent(raw: Record<string, unknown>): DownloadJo
         ? raw.title
         : "";
 
+  const chatId =
+    typeof raw.chatId === "string"
+      ? raw.chatId
+      : typeof raw.chat_id === "string"
+        ? raw.chat_id
+        : raw.chatId === null || raw.chat_id === null
+          ? null
+          : undefined;
+  const trackId =
+    typeof raw.trackId === "string"
+      ? raw.trackId
+      : typeof raw.track_id === "string"
+        ? raw.track_id
+        : raw.trackId === null || raw.track_id === null
+          ? null
+          : undefined;
+  const existingTrackId =
+    typeof raw.existingTrackId === "string"
+      ? raw.existingTrackId
+      : typeof raw.existing_track_id === "string"
+        ? raw.existing_track_id
+        : raw.existingTrackId === null || raw.existing_track_id === null
+          ? null
+          : undefined;
+  const replaceTrackId =
+    typeof raw.replaceTrackId === "string"
+      ? raw.replaceTrackId
+      : typeof raw.replace_track_id === "string"
+        ? raw.replace_track_id
+        : raw.replaceTrackId === null || raw.replace_track_id === null
+          ? null
+          : undefined;
+
   return {
     ...(raw as unknown as DownloadJob),
     job_id: jobId,
@@ -241,6 +274,10 @@ export function normalizeDownloadEvent(raw: Record<string, unknown>): DownloadJo
     stage_detail: stageDetail,
     speed,
     eta,
+    ...(chatId !== undefined ? { chatId } : {}),
+    ...(trackId !== undefined ? { trackId } : {}),
+    ...(existingTrackId !== undefined ? { existingTrackId } : {}),
+    ...(replaceTrackId !== undefined ? { replaceTrackId } : {}),
   };
 }
 
