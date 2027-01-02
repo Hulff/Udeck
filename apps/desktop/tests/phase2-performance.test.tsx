@@ -272,4 +272,49 @@ describe("Phase 2 — Performance optimizations", () => {
     expect(dockBackdropMatch?.[1]).not.toMatch(/(?:^|[\s;])filter:\s*blur\(/);
     expect(dockBackdropMatch?.[1]).toContain("radial-gradient(");
   });
+
+  it("Priority 6: LibraryAlbumsView virtualizes tracks inside large expanded albums", () => {
+    const bigTracks = Array.from({ length: 60 }, (_, idx) =>
+      makePerfTrack({
+        id: `big-${idx + 1}`,
+        title: `Faixa ${idx + 1}`,
+        album: "Box Completo",
+        trackNumber: idx + 1,
+        track_number: idx + 1,
+      }),
+    );
+    const onToggleSelect = vi.fn();
+    const onPlay = vi.fn();
+
+    const { container } = render(
+      <LibraryAlbumsView
+        tracks={bigTracks}
+        selectedIds={[]}
+        activeTrackId={null}
+        onToggleSelectTrack={onToggleSelect}
+        onEditTracks={vi.fn()}
+        onPlayTracks={onPlay}
+      />,
+    );
+
+    expect(container.querySelectorAll(".library-album-track-row")).toHaveLength(4);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mostrar mais 56 faixas" }));
+
+    const virtualList = screen.getByTestId("album-tracks-virtual-list");
+    expect(virtualList).toBeInTheDocument();
+
+    const renderedRows = container.querySelectorAll(".library-album-track-row");
+    expect(renderedRows.length).toBeGreaterThan(4);
+    expect(renderedRows.length).toBeLessThan(30);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Selecionar Faixa 1" }));
+    expect(onToggleSelect).toHaveBeenCalledWith("big-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Tocar Faixa 1" }));
+    expect(onPlay).toHaveBeenCalledWith(bigTracks.map((t) => t.id), 0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mostrar menos" }));
+    expect(container.querySelectorAll(".library-album-track-row")).toHaveLength(4);
+  });
 });
