@@ -24,6 +24,7 @@ import kotlin.concurrent.thread
 class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private val saf by lazy { SafStorage(activity.applicationContext) }
     private val downloader by lazy { YtdlpDownloader(activity.applicationContext) }
+    private val apkUpdater by lazy { ApkUpdater(activity.applicationContext) }
     private val player by lazy {
         Media3Player(activity.applicationContext) { state ->
             trigger("player:event", stateToJson(state))
@@ -716,6 +717,40 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
                 .onSuccess(invoke::resolve)
                 .onFailure { rejectError(invoke, it) }
         }
+    }
+
+    @Command
+    fun installApkUpdate(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val url = args.getString("url") ?: ""
+        val sha256 = args.getString("sha256") ?: ""
+        val version = args.getString("version") ?: ""
+        thread {
+            runCatching {
+                val status = apkUpdater.downloadAndInstall(url, sha256, version) { downloaded, total ->
+                    val percent = if (total > 0L) ((downloaded * 100.0) / total).coerceIn(0.0, 100.0) else null
+                    val ev = JSObject()
+                        .put("downloaded", downloaded)
+                        .put("total", if (total > 0L) total else null)
+                        .put("percent", percent)
+                        .put("status", "downloading")
+                    trigger("updater:progress", ev)
+                }
+                val doneEv = JSObject()
+                    .put("percent", 100.0)
+                    .put("status", status)
+                trigger("updater:progress", doneEv)
+                JSObject().put("status", status)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+        }
+    }
+
+    @Command
+    fun cancelApkUpdate(invoke: Invoke) {
+        runCatching {
+            apkUpdater.cancelDownload()
+            JSObject().put("cancelled", true)
+        }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
     }
 
     private fun parseQueueItems(arr: org.json.JSONArray): List<NativeQueueItem> {

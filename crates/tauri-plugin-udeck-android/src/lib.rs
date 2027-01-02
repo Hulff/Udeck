@@ -45,6 +45,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                         .udeck_android()
                         .bridge_event(handle.clone(), "downloads:event")
                         .await;
+                    handle
+                        .udeck_android()
+                        .bridge_event(handle.clone(), "updater:progress")
+                        .await;
                 });
             }
             Ok(())

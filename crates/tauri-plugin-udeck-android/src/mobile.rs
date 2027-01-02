@@ -344,6 +344,36 @@ impl<R: Runtime> UdeckAndroid<R> {
         Ok(res.opened)
     }
 
+    pub async fn install_apk_update(
+        &self,
+        url: String,
+        sha256: String,
+        version: String,
+    ) -> Result<String, String> {
+        let res: InstallApkUpdateResponse = self
+            .0
+            .run_mobile_plugin_async(
+                "installApkUpdate",
+                InstallApkUpdateRequest {
+                    url,
+                    sha256,
+                    version,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(res.status)
+    }
+
+    pub async fn cancel_apk_update(&self) -> Result<bool, String> {
+        let res: CancelApkUpdateResponse = self
+            .0
+            .run_mobile_plugin_async("cancelApkUpdate", serde_json::json!({}))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(res.cancelled)
+    }
+
     pub async fn bridge_event(&self, app: AppHandle<R>, event_name: &'static str) {
         let channel: Channel<InvokeResponseBody> = Channel::new(move |body| {
             if let InvokeResponseBody::Json(json) = body {

@@ -305,3 +305,23 @@ pub struct SafTrackMetadataResponse {
 pub struct SafExtractCoverResponse {
     pub base64: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallApkUpdateRequest {
+    pub url: String,
+    pub sha256: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallApkUpdateResponse {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelApkUpdateResponse {
+    pub cancelled: bool,
+}
