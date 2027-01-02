@@ -1537,10 +1537,36 @@ export function LibraryViewImpl({
         )}
 
         {!errorMsg && displayedItems.length === 0 && anyFilterActive && !loading && (
-          <div className="empty-panel">
+          <div
+            className="empty-panel flex flex-col items-center text-center gap-3"
+            data-testid="library-empty-filter-panel"
+          >
             <Library />
             <h2>Nenhuma faixa com esses filtros.</h2>
-            <button type="button" className="secondary-button" onClick={clearAllFilters}>
+            {activeChips.length > 0 && (
+              <div
+                className="flex flex-wrap items-center justify-center gap-2"
+                aria-label="Filtros ativos sem resultados"
+              >
+                {activeChips.map((chip) => (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    className="active-filter-chip min-h-[44px]"
+                    aria-label={chip.ariaLabel}
+                    onClick={chip.onRemove}
+                  >
+                    <span>{chip.label}</span>
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              className="secondary-button min-h-[44px]"
+              onClick={clearAllFilters}
+            >
               Limpar filtros
             </button>
           </div>

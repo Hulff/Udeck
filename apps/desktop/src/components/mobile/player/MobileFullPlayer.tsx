@@ -105,6 +105,12 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
     } else if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("udeck:close-sheets"));
     }
+    if (!open || typeof document === "undefined") return;
+    const prevOverscroll = document.documentElement.style.overscrollBehavior;
+    document.documentElement.style.overscrollBehavior = "none";
+    return () => {
+      document.documentElement.style.overscrollBehavior = prevOverscroll;
+    };
   }, [open]);
 
   const computeFocusGeometry = useCallback(() => {
@@ -170,7 +176,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
         ref={containerRef}
         style={focusStyle}
         className={cn(
-          "mobile-full-player fixed inset-0 z-[60] flex flex-col bg-bg text-text",
+          "mobile-full-player fixed inset-0 z-[60] flex w-full max-w-full flex-col overflow-hidden overscroll-none bg-bg text-text",
           open ? "is-open pointer-events-auto" : "pointer-events-none",
           isSingleTrack && "is-single-track",
           isFocused && "is-idle-focus",
@@ -234,7 +240,7 @@ export const MobileFullPlayer = memo(function MobileFullPlayer({
         <div
           ref={bodyRef}
           className={cn(
-            "mobile-full-player-body no-scrollbar relative z-10 flex min-h-0 flex-1 flex-col justify-between gap-1.5 px-5 pt-1",
+            "mobile-full-player-body no-scrollbar relative z-10 flex min-h-0 w-full max-w-full flex-1 flex-col justify-between gap-1.5 overflow-x-hidden overscroll-contain px-5 pt-1",
             infoOpen ? "overflow-y-auto" : "overflow-y-hidden",
           )}
         >

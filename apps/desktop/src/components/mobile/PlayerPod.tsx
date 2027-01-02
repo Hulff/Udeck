@@ -218,8 +218,9 @@ export const PlayerPod = memo(function PlayerPod({
 
   const clampPos = (x: number, y: number) => {
     const { w, minY, maxY } = getSafeBounds();
+    const maxX = Math.max(EDGE_MARGIN, w - BUBBLE_SIZE - EDGE_MARGIN);
     return {
-      x: Math.max(EDGE_MARGIN, Math.min(w - BUBBLE_SIZE - EDGE_MARGIN, x)),
+      x: Math.max(EDGE_MARGIN, Math.min(maxX, x)),
       y: Math.max(minY, Math.min(maxY, y)),
     };
   };
