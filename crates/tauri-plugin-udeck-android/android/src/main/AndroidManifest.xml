@@ -9,7 +9,7 @@
 
     <application>
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="app.udeck.android.plugin.UdeckUpdaterFileProvider"
             android:authorities="${applicationId}.udeck.updater.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
