@@ -5145,6 +5145,45 @@ pub async fn updater_cancel(
     Ok(())
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewNormalizeTitleInput {
+    pub raw_title: String,
+    pub known_artist: Option<String>,
+}
+
+#[tauri::command]
+pub fn preview_normalize_title(
+    raw_title: String,
+    known_artist: Option<String>,
+) -> udeck_core::title_parser::ParsedTrackTitle {
+    udeck_core::title_parser::parse_track_title(
+        &raw_title,
+        udeck_core::title_parser::ParseTitleOptions {
+            known_artist: known_artist.as_deref(),
+            ..Default::default()
+        },
+    )
+}
+
+#[tauri::command]
+pub fn preview_normalize_titles_batch(
+    items: Vec<PreviewNormalizeTitleInput>,
+) -> Vec<udeck_core::title_parser::ParsedTrackTitle> {
+    items
+        .into_iter()
+        .map(|item| {
+            udeck_core::title_parser::parse_track_title(
+                &item.raw_title,
+                udeck_core::title_parser::ParseTitleOptions {
+                    known_artist: item.known_artist.as_deref(),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5895,5 +5934,27 @@ mod tests {
             2,
             "transient [Errno 7] DNS failure must retry and succeed on attempt 2"
         );
+    }
+
+    #[test]
+    fn phase3_preview_normalize_title_exposes_camel_case_and_fixes() {
+        let parsed = preview_normalize_title(
+            "trey songz // foreign (feat. Justin Bieber) [Official Audio]".to_string(),
+            Some("Trey Songz".to_string()),
+        );
+        assert_eq!(parsed.core_title, "foreign");
+        assert_eq!(parsed.detected_artist.as_deref(), Some("trey songz"));
+        assert_eq!(parsed.featured_artists, vec!["Justin Bieber"]);
+
+        let batch = preview_normalize_titles_batch(vec![PreviewNormalizeTitleInput {
+            raw_title: "Coldplay - Live and Let Die".to_string(),
+            known_artist: Some("Coldplay".to_string()),
+        }]);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].core_title, "Live and Let Die");
+
+        let json = serde_json::to_value(&parsed).expect("serialize");
+        assert!(json.get("coreTitle").is_some());
+        assert!(json.get("displayTitle").is_some());
     }
 }

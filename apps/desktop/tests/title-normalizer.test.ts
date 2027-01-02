@@ -264,5 +264,61 @@ describe("titleNormalizer", () => {
       expect(entries[0].defaultPreviewTitle).toBe("Sampa (feat. Chico Buarque)");
       expect(entries[1].defaultPreviewTitle).toBe("Hotline Bling");
     });
+
+    it("supports Phase 3 fixes: // separator, fuzzy artist typo, Coldplay Live and Let Die, non-Latin CJK, no auto A - B without artist, and AC/DC", () => {
+      // 1. Coldplay - Live and Let Die preserves song title
+      const coldplay = analyzeTrackTitle({
+        id: "p3-coldplay",
+        title: "Coldplay - Live and Let Die",
+        artist: "Coldplay",
+      });
+      expect(
+        applySelectedRemovables("Coldplay - Live and Let Die", coldplay, selectedIdsFor(coldplay)),
+      ).toBe("Live and Let Die");
+
+      // 2. // separator for artist/title
+      const doubleSlash = analyzeTrackTitle({
+        id: "p3-slash",
+        title: "trey songz // foreign",
+        artist: "Trey Songz",
+      });
+      expect(doubleSlash.some((r) => r.kind === "artist")).toBe(true);
+      expect(
+        applySelectedRemovables("trey songz // foreign", doubleSlash, selectedIdsFor(doubleSlash)),
+      ).toBe("foreign");
+
+      // 3. Fuzzy artist match (Damerau-Levenshtein <= 1 for >= 5 chars)
+      const fuzzy = analyzeTrackTitle({
+        id: "p3-fuzzy",
+        title: "Shaman - Mudar (Demon Slayer)",
+        artist: "oShaman",
+      });
+      expect(fuzzy.some((r) => r.kind === "artist")).toBe(true);
+      expect(
+        applySelectedRemovables("Shaman - Mudar (Demon Slayer)", fuzzy, selectedIdsFor(fuzzy)),
+      ).toBe("Mudar (Demon Slayer)");
+
+      // 4. Non-Latin script preserved
+      const nonLatin = analyzeTrackTitle({
+        id: "p3-cjk",
+        title: "神山羊 - YELLOW (Official Video)",
+        artist: "神山羊",
+      });
+      expect(
+        applySelectedRemovables(
+          "神山羊 - YELLOW (Official Video)",
+          nonLatin,
+          selectedIdsFor(nonLatin),
+        ),
+      ).toBe("YELLOW");
+
+      // 5. Unknown artist: A - B is never stripped automatically
+      expect(analyzeTrackTitle({ id: "p3-no-artist", title: "A - B", artist: "" })).toEqual([]);
+
+      // 6. AC/DC stays intact
+      expect(
+        analyzeTrackTitle({ id: "p3-acdc", title: "Back in Black", artist: "AC/DC" }),
+      ).toEqual([]);
+    });
   });
 });

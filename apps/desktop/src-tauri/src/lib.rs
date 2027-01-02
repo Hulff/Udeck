@@ -226,6 +226,8 @@ pub fn run() {
             commands::downloads_list,
             commands::downloads_clear_logs,
             commands::download_delete_job,
+            commands::preview_normalize_title,
+            commands::preview_normalize_titles_batch,
             commands::activity_clear,
             commands::chat_get_state,
             commands::chat_state_get,

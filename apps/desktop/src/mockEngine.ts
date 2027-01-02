@@ -163,7 +163,37 @@ export type PrototypeEngine = Pick<UdeckEngine,
   installAppUpdate?(update: AvailableAppUpdate): Promise<AppUpdateInstallResult>;
   cancelAppUpdate?(): Promise<void>;
   subscribeAppUpdateProgress?(onProgress: (progress: AppUpdateProgress) => void): () => void;
+  previewNormalizeTitle?(rawTitle: string, knownArtist?: string | null): Promise<ParsedTrackTitle>;
 };
+
+export type VersionKind =
+  | "remaster"
+  | "live"
+  | "arrangement"
+  | "remix"
+  | "speed"
+  | "explicit"
+  | "media";
+
+export interface ExtractedVersion {
+  raw: string;
+  kind: VersionKind;
+}
+
+export interface ParsedTrackTitle {
+  raw: string;
+  coreTitle: string;
+  displayTitle: string;
+  detectedArtist: string | null;
+  suggestedArtist: string | null;
+  suggestedTitle: string | null;
+  featuredArtists: string[];
+  producers: string[];
+  versions: ExtractedVersion[];
+  noiseRemoved: string[];
+  trackNumber: number | null;
+  discNumber: number | null;
+}
 
 /** PrototypeEngine extended with the Stage 2.3 PlaybackEngine contract. */
 export type PrototypePlaybackEngine = PrototypeEngine &
@@ -3898,6 +3928,24 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
 
   async cancelAppUpdate(): Promise<void> {},
+
+  async previewNormalizeTitle(rawTitle: string, knownArtist?: string | null): Promise<ParsedTrackTitle> {
+    const trimmed = rawTitle.trim();
+    return {
+      raw: rawTitle,
+      coreTitle: trimmed,
+      displayTitle: trimmed,
+      detectedArtist: knownArtist?.trim() || null,
+      suggestedArtist: null,
+      suggestedTitle: null,
+      featuredArtists: [],
+      producers: [],
+      versions: [],
+      noiseRemoved: [],
+      trackNumber: null,
+      discNumber: null,
+    };
+  },
 
   subscribeAppUpdateProgress(): () => void {
     return () => {};

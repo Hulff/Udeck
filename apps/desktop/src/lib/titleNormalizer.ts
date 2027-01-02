@@ -79,26 +79,6 @@ function foldForMatch(text: string): string {
     .toLowerCase();
 }
 
-function foldWithMap(text: string): { folded: string; map: number[] } {
-  let folded = "";
-  const map: number[] = [];
-  for (let i = 0; i < text.length; ) {
-    const cp = text.codePointAt(i)!;
-    const charLen = cp > 0xffff ? 2 : 1;
-    const ch = text.slice(i, i + charLen);
-    const stripped = ch
-      .normalize("NFKD")
-      .replace(/\p{M}+/gu, "")
-      .toLowerCase();
-    for (let j = 0; j < stripped.length; j += 1) {
-      folded += stripped[j];
-      map.push(i);
-    }
-    i += charLen;
-  }
-  return { folded, map };
-}
-
 function overlapsAny(start: number, end: number, claimed: TextSpan[]): boolean {
   return claimed.some((span) => start < span.end && end > span.start);
 }
@@ -137,56 +117,96 @@ function classifyBracketInner(rawInner: string): RemovableKind | null {
   return null;
 }
 
+function compactArtistKey(text: string): string {
+  return foldForMatch(text)
+    .replace(/[^\p{L}\p{N}]/gu, "")
+    .trim();
+}
+
+function damerauLevenshtein(a: string, b: string): number {
+  const ac = Array.from(a);
+  const bc = Array.from(b);
+  const m = ac.length;
+  const n = bc.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = ac[i - 1] === bc[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && ac[i - 1] === bc[j - 2] && ac[i - 2] === bc[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+    }
+  }
+  return dp[m][n];
+}
+
+function segmentMatchesArtist(segment: string, artistRaw: string): boolean {
+  const segKey = compactArtistKey(segment);
+  if (!segKey) return false;
+  const trimmedArtist = artistRaw.trim();
+  const baseArtist = stripTopicSuffix(trimmedArtist);
+  const candidates = [compactArtistKey(baseArtist)];
+  const fullKey = compactArtistKey(trimmedArtist);
+  if (fullKey && !candidates.includes(fullKey)) {
+    candidates.push(fullKey);
+  }
+  return candidates.some((candKey) => {
+    const len = Array.from(candKey).length;
+    if (len === 0) return false;
+    return segKey === candKey || (len >= 5 && damerauLevenshtein(segKey, candKey) <= 1);
+  });
+}
+
+const ARTIST_SEPARATORS = ["//", "—", "–", "-", "|", ":"] as const;
+
 function findArtistSpan(
   title: string,
   artistRaw: string,
   claimed: TextSpan[],
 ): TextSpan | null {
-  const artistClean = stripTopicSuffix(artistRaw.trim());
-  if (!artistClean) return null;
+  if (!stripTopicSuffix(artistRaw.trim())) return null;
 
-  const foldedArtist = foldForMatch(artistClean).replace(/\s+/g, " ").trim();
-  if (!foldedArtist) return null;
-
-  const { folded, map } = foldWithMap(title);
-  const sepChars = new Set(["-", "–", "—", ":", "|"]);
-
-  // 1. Prefix: "<artist> <sep> ..."
-  if (folded.startsWith(foldedArtist)) {
-    let afterIdx = foldedArtist.length;
-    while (afterIdx < folded.length && /\s/.test(folded[afterIdx])) {
-      afterIdx += 1;
-    }
-    if (afterIdx < folded.length && sepChars.has(folded[afterIdx])) {
-      afterIdx += 1;
-      while (afterIdx < folded.length && /\s/.test(folded[afterIdx])) {
-        afterIdx += 1;
-      }
-      const endOrig = afterIdx < map.length ? map[afterIdx] : title.length;
-      const remainder = title.slice(endOrig);
-      if (hasAlnum(remainder) && !overlapsAny(0, endOrig, claimed)) {
-        return { start: 0, end: endOrig };
+  // 1. Prefix: "<artist> <sep> <remainder>"
+  for (let idx = 0; idx < title.length; idx += 1) {
+    for (const sep of ARTIST_SEPARATORS) {
+      if (!title.startsWith(sep, idx)) continue;
+      const prefix = title.slice(0, idx).trim();
+      const restOffset = idx + sep.length;
+      const rest = title.slice(restOffset);
+      if (!prefix || !hasAlnum(rest)) continue;
+      if (segmentMatchesArtist(prefix, artistRaw)) {
+        let endOrig = restOffset;
+        while (endOrig < title.length && /\s/.test(title[endOrig])) {
+          endOrig += 1;
+        }
+        if (hasAlnum(title.slice(endOrig)) && !overlapsAny(0, endOrig, claimed)) {
+          return { start: 0, end: endOrig };
+        }
       }
     }
   }
 
-  // 2. Suffix: "... <sep> <artist>"
-  if (folded.endsWith(foldedArtist)) {
-    const artistStartFold = folded.length - foldedArtist.length;
-    let beforeIdx = artistStartFold - 1;
-    while (beforeIdx >= 0 && /\s/.test(folded[beforeIdx])) {
-      beforeIdx -= 1;
-    }
-    if (beforeIdx >= 0 && sepChars.has(folded[beforeIdx])) {
-      beforeIdx -= 1;
-      while (beforeIdx >= 0 && /\s/.test(folded[beforeIdx])) {
-        beforeIdx -= 1;
-      }
-      const startOrig =
-        beforeIdx + 1 < map.length ? map[beforeIdx + 1] : map[artistStartFold];
-      const remainder = title.slice(0, startOrig);
-      if (hasAlnum(remainder) && !overlapsAny(startOrig, title.length, claimed)) {
-        return { start: startOrig, end: title.length };
+  // 2. Suffix: "<remainder> <sep> <artist>"
+  for (let idx = title.length - 1; idx >= 0; idx -= 1) {
+    for (const sep of ARTIST_SEPARATORS) {
+      if (!title.startsWith(sep, idx)) continue;
+      const prefix = title.slice(0, idx);
+      const suffix = title.slice(idx + sep.length).trim();
+      if (!suffix || !hasAlnum(prefix)) continue;
+      if (segmentMatchesArtist(suffix, artistRaw)) {
+        let startOrig = idx;
+        while (startOrig > 0 && /\s/.test(title[startOrig - 1])) {
+          startOrig -= 1;
+        }
+        if (hasAlnum(title.slice(0, startOrig)) && !overlapsAny(startOrig, title.length, claimed)) {
+          return { start: startOrig, end: title.length };
+        }
       }
     }
   }

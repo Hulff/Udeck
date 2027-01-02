@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { Track, TrackTagsPatch } from "@udeck/contracts";
 import { ArrowRight, Check, Sparkles } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
+import type { ParsedTrackTitle } from "../../mockEngine";
 import { MobileSheet } from "../../components/mobile/MobileSheet";
 import {
   buildTrackNormalizationPlan,
@@ -27,6 +29,30 @@ export function TrackNormalizeSheet({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rustPreview, setRustPreview] = useState<ParsedTrackTitle | null>(null);
+
+  useEffect(() => {
+    if (!track || !isTauriRuntime()) {
+      setRustPreview(null);
+      return;
+    }
+    let cancelled = false;
+    void tauriInvoke<ParsedTrackTitle>("preview_normalize_title", {
+      rawTitle: track.title,
+      knownArtist: track.artist || null,
+    })
+      .then((res) => {
+        if (!cancelled && res && typeof res.coreTitle === "string") {
+          setRustPreview(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRustPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [track]);
 
   useEffect(() => {
     if (!plan) {
@@ -170,6 +196,38 @@ export function TrackNormalizeSheet({
                   </div>
                 )}
               </div>
+
+              {rustPreview &&
+                (rustPreview.featuredArtists.length > 0 ||
+                  rustPreview.producers.length > 0 ||
+                  rustPreview.versions.length > 0 ||
+                  Boolean(rustPreview.suggestedArtist && rustPreview.suggestedTitle)) && (
+                  <div
+                    data-testid="rust-parser-preview"
+                    className="rounded-[10px] border border-border bg-bg p-2.5 text-[12px] text-text-muted space-y-1"
+                  >
+                    <div className="font-semibold text-text">Análise do título</div>
+                    {rustPreview.displayTitle && rustPreview.displayTitle !== track?.title && (
+                      <div className="truncate">
+                        Prévia: <strong className="text-text">{rustPreview.displayTitle}</strong>
+                      </div>
+                    )}
+                    {rustPreview.featuredArtists.length > 0 && (
+                      <div>Participações: {rustPreview.featuredArtists.join(", ")}</div>
+                    )}
+                    {rustPreview.producers.length > 0 && (
+                      <div>Produção: {rustPreview.producers.join(", ")}</div>
+                    )}
+                    {rustPreview.versions.length > 0 && (
+                      <div>Versões: {rustPreview.versions.map((v) => v.raw).join(", ")}</div>
+                    )}
+                    {rustPreview.suggestedArtist && rustPreview.suggestedTitle && (
+                      <div>
+                        Sugestão artista/título: {rustPreview.suggestedArtist} — {rustPreview.suggestedTitle}
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {error && (
                 <p className="field-error m-0 text-[12.5px]" role="alert">

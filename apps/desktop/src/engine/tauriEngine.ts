@@ -40,7 +40,7 @@ import type {
   TrackTagsPatch,
   YtdlpCookiesStatus,
 } from "@udeck/contracts";
-import type { PrototypePlaybackEngine } from "../mockEngine";
+import type { ParsedTrackTitle, PrototypePlaybackEngine } from "../mockEngine";
 import { getRuntimeCapabilities, isTauriRuntime, tauriInvoke, tauriListen } from "../lib/tauriBridge";
 import type {
   AppUpdateCheckResult,
@@ -1688,6 +1688,13 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     subscribeAppUpdateProgress(onProgress: (progress: AppUpdateProgress) => void) {
       return tauriListen<AppUpdateProgress>("updater:progress", onProgress);
+    },
+
+    previewNormalizeTitle(rawTitle: string, knownArtist?: string | null) {
+      return tauriInvoke<ParsedTrackTitle>("preview_normalize_title", {
+        rawTitle,
+        knownArtist: knownArtist ?? null,
+      });
     },
   };
 }
