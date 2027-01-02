@@ -649,17 +649,55 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async retryFailed(batchId: string) {
+      const retryTrackedJobs = async (targetBatchId?: string) => {
+        const targets = Array.from(knownJobs.values()).filter((job) => {
+          const jobBatch = (job as { batch_id?: string | null; album_batch_id?: string | null }).batch_id
+            ?? (job as { album_batch_id?: string | null }).album_batch_id;
+          const inScope = !targetBatchId || jobBatch === targetBatchId;
+          const status = String(job.status ?? "").toLowerCase();
+          return (
+            inScope &&
+            (status === "error" ||
+              status === "failed" ||
+              status === "cancelled" ||
+              status === "interrupted")
+          );
+        });
+        const updated: DownloadJob[] = [];
+        for (const job of targets) {
+          try {
+            const res = await tauriInvoke<DownloadJob>("download_retry", { jobId: job.job_id });
+            if (res && res.job_id) {
+              updated.push(trackJob(res));
+            }
+          } catch {
+            // Continue retrying remaining jobs.
+          }
+        }
+        return updated;
+      };
+
       if (batchId) {
-        const results = await tauriInvoke<DownloadJob[]>("batch_retry_failed", { batchId });
-        return Array.isArray(results) ? results.map(trackJob) : [];
+        try {
+          const results = await tauriInvoke<DownloadJob[]>("batch_retry_failed", { batchId });
+          if (Array.isArray(results)) return results.map(trackJob);
+        } catch {
+          // Fall back to retrying known failed/cancelled jobs individually.
+        }
+        return retryTrackedJobs(batchId);
       }
-      const results = await tauriInvoke<DownloadJob[]>("downloads_retry_all_failed");
-      return Array.isArray(results) ? results.map(trackJob) : [];
+
+      try {
+        const results = await tauriInvoke<DownloadJob[]>("downloads_retry_all_failed");
+        if (Array.isArray(results)) return results.map(trackJob);
+      } catch {
+        // Fall back to retrying known failed/cancelled jobs individually.
+      }
+      return retryTrackedJobs();
     },
 
     async retryAllFailedDownloads() {
-      const results = await tauriInvoke<DownloadJob[]>("downloads_retry_all_failed");
-      return Array.isArray(results) ? results.map(trackJob) : [];
+      return this.retryFailed("");
     },
 
     async skipJob(jobId) {

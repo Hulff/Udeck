@@ -332,7 +332,8 @@ describe("Desktop two-column layout, top-level counts, batch controls, and chat 
     const rail = screen.getByTestId("downloads-rail");
     expect(within(rail).getByTestId("downloads-count")).toHaveTextContent("2 itens");
     expect(within(rail).getByTestId("batch-counters-batch-a")).toHaveTextContent("Concluídas: 2/12");
-    expect(within(rail).getByTestId("batch-counters-batch-a")).toHaveTextContent("Em andamento: 10");
+    expect(within(rail).getByTestId("batch-counters-batch-a")).toHaveTextContent("Em andamento: 1");
+    expect(within(rail).getByTestId("batch-counters-batch-a")).toHaveTextContent("Na fila: 9");
     // Repetir falhas MUST NOT render when there are no failures
     expect(within(rail).queryByText(/Repetir falhas/)).not.toBeInTheDocument();
 
