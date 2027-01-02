@@ -515,6 +515,7 @@ export function App({
   const downloadJobsRef = useRef<DownloadJob[]>(downloadJobs);
   downloadJobsRef.current = downloadJobs;
   const hydratedJobSnapshotsRef = useRef<Map<string, string>>(new Map());
+  const liveSessionJobIdsRef = useRef<Set<string>>(new Set());
 
   const retryAuthFailedDownloads = async (
     next: YtdlpCookiesStatus,
@@ -1548,7 +1549,11 @@ export function App({
       );
 
       if (job.status !== "needs_review" && job.status !== "error" && job.status !== "failed" && !existingSingle) continue;
-      if (!existingSingle && hydratedJobSnapshotsRef.current.get(job.job_id) === String(job.status ?? "")) {
+      if (
+        !existingSingle &&
+        hydratedJobSnapshotsRef.current.get(job.job_id) === String(job.status ?? "") &&
+        (job.status !== "needs_review" || !targetChatId)
+      ) {
         continue;
       }
 
@@ -1708,6 +1713,7 @@ export function App({
       if (!job?.job_id || job.job_id === "null") {
         return;
       }
+      liveSessionJobIdsRef.current.add(job.job_id);
       hydratedJobSnapshotsRef.current.delete(job.job_id);
       const hasValidTitle = Boolean(job.query && job.query.trim() && job.query !== "null");
       setDownloadJobs((current) => {
@@ -1845,7 +1851,7 @@ export function App({
       .then((persisted) => {
         if (cancelled || !Array.isArray(persisted) || persisted.length === 0) return;
         for (const item of persisted) {
-          if (item?.job_id) {
+          if (item?.job_id && !liveSessionJobIdsRef.current.has(item.job_id)) {
             hydratedJobSnapshotsRef.current.set(item.job_id, String(item.status ?? ""));
           }
         }
