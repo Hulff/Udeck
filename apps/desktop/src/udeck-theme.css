@@ -1305,6 +1305,8 @@
 .tracks-scroll {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0 12px 10px;
 }
 
@@ -1318,6 +1320,7 @@
 }
 
 .plan-track {
+  position: relative;
   display: grid;
   grid-template-columns: 22px 24px 1fr auto;
   align-items: center;

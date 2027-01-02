@@ -466,7 +466,7 @@ export function AlbumPlanCard({
                   )}
                 </div>
                 {state.mode === "album" && (
-                  <label className="flex min-h-[46px] cursor-pointer items-center gap-2.5 rounded-[11px] border border-border px-3 text-[13px]">
+                  <label className="relative flex min-h-[46px] cursor-pointer items-center gap-2.5 rounded-[11px] border border-border px-3 text-[13px]">
                     <input
                       type="checkbox"
                       className="sr-only"
