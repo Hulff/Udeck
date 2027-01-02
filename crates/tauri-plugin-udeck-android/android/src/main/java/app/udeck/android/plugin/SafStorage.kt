@@ -253,6 +253,17 @@ data class SafMoveResult(
     val parentUri: String?,
 )
 
+data class SafFolderValidation(
+    val valid: Boolean,
+    val reason: String?,
+    val treeUri: String?,
+)
+
+internal fun isSafTreeUriFormat(uriString: String?): Boolean {
+    val trimmed = uriString?.trim() ?: return false
+    return trimmed.startsWith("content://")
+}
+
 class SafStorage(private val context: Context) {
     private val prefs by lazy {
         context.getSharedPreferences("udeck_saf", Context.MODE_PRIVATE)
@@ -265,6 +276,64 @@ class SafStorage(private val context: Context) {
     }
 
     fun persistedTreeUri(): String? = prefs.getString("music_tree_uri", null)
+
+    fun validateTreeUri(treeUriString: String, testWrite: Boolean = true): SafFolderValidation {
+        val trimmed = treeUriString.trim()
+        if (!isSafTreeUriFormat(trimmed)) {
+            return SafFolderValidation(valid = false, reason = "not_saf_uri", treeUri = null)
+        }
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
+            ?: return SafFolderValidation(valid = false, reason = "not_saf_uri", treeUri = null)
+
+        val hasPersistedGrant = runCatching {
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                (perm.uri == uri || perm.uri.toString() == trimmed) &&
+                    perm.isReadPermission &&
+                    perm.isWritePermission
+            }
+        }.getOrDefault(false)
+        if (!hasPersistedGrant) {
+            return SafFolderValidation(valid = false, reason = "permission_revoked", treeUri = trimmed)
+        }
+
+        val tree = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull()
+        if (tree == null || !tree.exists() || !tree.isDirectory) {
+            return SafFolderValidation(valid = false, reason = "folder_missing", treeUri = trimmed)
+        }
+        if (!tree.canRead() || !tree.canWrite()) {
+            return SafFolderValidation(valid = false, reason = "not_writable", treeUri = trimmed)
+        }
+
+        if (testWrite) {
+            val probeName = ".udeck_write_probe_${System.currentTimeMillis()}.tmp"
+            val probe = runCatching {
+                tree.createFile("application/octet-stream", probeName)
+            }.getOrNull()
+                ?: return SafFolderValidation(valid = false, reason = "write_probe_failed", treeUri = trimmed)
+
+            val wrote = try {
+                val stream = context.contentResolver.openOutputStream(probe.uri)
+                if (stream == null) {
+                    false
+                } else {
+                    stream.use { out ->
+                        out.write("udeck".toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    true
+                }
+            } catch (_: Throwable) {
+                false
+            } finally {
+                runCatching { probe.delete() }
+            }
+            if (!wrote) {
+                return SafFolderValidation(valid = false, reason = "write_probe_failed", treeUri = trimmed)
+            }
+        }
+
+        return SafFolderValidation(valid = true, reason = null, treeUri = trimmed)
+    }
 
     private fun resolveTreeRoot(rootTreeUri: String): DocumentFile? {
         val docIdx = rootTreeUri.indexOf("/document/")

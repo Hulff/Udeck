@@ -25,6 +25,13 @@ impl<R: Runtime> UdeckAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn saf_verify_folder(&self, req: SafVerifyFolderRequest) -> Result<SafVerifyFolderResponse, String> {
+        self.0
+            .run_mobile_plugin_async("safVerifyFolder", req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn saf_list_audio_files(&self, req: SafListRequest) -> Result<SafListResponse, String> {
         self.0
             .run_mobile_plugin_async("safListAudioFiles", req)

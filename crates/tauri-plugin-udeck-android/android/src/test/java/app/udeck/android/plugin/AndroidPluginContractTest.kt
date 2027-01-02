@@ -83,4 +83,18 @@ class AndroidPluginContractTest {
         assertTrue(cookies.configured)
         assertEquals(12, cookies.entryCount)
     }
+
+    @Test
+    fun safFolderValidationRejectsPathsAndAcceptsContentUris() {
+        assertTrue(isSafTreeUriFormat("content://com.android.externalstorage.documents/tree/primary%3AMusic"))
+        assertFalse(isSafTreeUriFormat(null))
+        assertFalse(isSafTreeUriFormat(""))
+        assertFalse(isSafTreeUriFormat("   "))
+        assertFalse(isSafTreeUriFormat("/storage/emulated/0/Music/Udeck"))
+
+        val failed = SafFolderValidation(valid = false, reason = "permission_revoked", treeUri = "content://tree/1")
+        assertFalse(failed.valid)
+        assertEquals("permission_revoked", failed.reason)
+        assertEquals("content://tree/1", failed.treeUri)
+    }
 }

@@ -1,8 +1,35 @@
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafPickFolderResponse {
+    pub tree_uri: Option<String>,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default = "default_true")]
+    pub writable: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafVerifyFolderRequest {
+    pub tree_uri: String,
+    pub test_write: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafVerifyFolderResponse {
+    pub valid: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
     pub tree_uri: Option<String>,
 }
 

@@ -79,10 +79,41 @@ class UdeckAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private fun onFolderPicked(invoke: Invoke, result: ActivityResult) {
         val uri = result.data?.data
         if (result.resultCode == Activity.RESULT_OK && uri != null) {
-            saf.savePersistedTreeUri(uri)
-            invoke.resolve(JSObject().put("treeUri", uri.toString()))
+            thread {
+                runCatching {
+                    saf.savePersistedTreeUri(uri)
+                    val uriStr = uri.toString()
+                    val check = saf.validateTreeUri(uriStr, testWrite = true)
+                    JSObject()
+                        .put("treeUri", uriStr)
+                        .put("cancelled", false)
+                        .put("writable", check.valid)
+                        .put("reason", check.reason)
+                }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
+            }
         } else {
-            invoke.resolve(JSObject().put("treeUri", saf.persistedTreeUri()))
+            invoke.resolve(
+                JSObject()
+                    .put("treeUri", org.json.JSONObject.NULL)
+                    .put("cancelled", true)
+                    .put("writable", false),
+            )
+        }
+    }
+
+    @Command
+    fun safVerifyFolder(invoke: Invoke) {
+        thread {
+            runCatching {
+                val args = invoke.getArgs()
+                val treeUri = args.optString("treeUri", "")
+                val testWrite = args.optBoolean("testWrite", true)
+                val check = saf.validateTreeUri(treeUri, testWrite = testWrite)
+                JSObject()
+                    .put("valid", check.valid)
+                    .put("reason", check.reason)
+                    .put("treeUri", check.treeUri)
+            }.onSuccess(invoke::resolve).onFailure { rejectError(invoke, it) }
         }
     }
 
