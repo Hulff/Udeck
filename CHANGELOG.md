@@ -2,6 +2,19 @@
 
 Todas as notas de versão do Udeck são mantidas neste arquivo em português.
 
+## [4.11.0] - 2027-01-02
+
+### Novidades
+- Tela obrigatória **Escolha sua pasta de músicas** no primeiro uso: no desktop sugere a pasta padrão para confirmação e no Android solicita permissão SAF antes de liberar o app.
+- Recuperação automática de permissão ou pasta ausente durante downloads (Chat, álbuns, novas tentativas e importação `.udeck`), retomando o pedido assim que uma pasta válida é escolhida.
+
+### Melhorias
+- Teste real de gravação e persistência de permissão antes de concluir a escolha ou troca da pasta de músicas, seguido de escaneamento imediato da biblioteca.
+- Ao cancelar o seletor de pastas do sistema, o app permanece na tela de configuração inicial explicando por que a pasta é necessária.
+
+### Correções
+- Evita usar a pasta padrão sem permissão SAF como destino de gravação no Android e substitui erros brutos de permissão por fluxo guiado de reautorização.
+
 ## [4.10.0] - 2027-01-02
 
 ### Novidades
