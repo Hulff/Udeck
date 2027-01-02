@@ -7,7 +7,34 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      notes: ${{ steps.changelog.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Extract CHANGELOG release notes
+        id: changelog
+        shell: bash
+        run: |
+          node scripts/changelog-notes.mjs --version "${{ github.ref_name }}" --out release-notes.md
+          {
+            echo "notes<<UDECK_RELEASE_NOTES_EOF"
+            cat release-notes.md
+            echo "UDECK_RELEASE_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udeck-release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
   release:
+    needs: [prepare-release]
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +68,7 @@ jobs:
       - name: Verify Core & Frontend
         shell: bash
         run: |
+          node --test scripts/test-changelog-notes.mjs
           cargo test -p udeck-core
           pnpm test:tokens
           pnpm test:contracts
@@ -73,12 +101,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
           releaseName: Udeck ${{ github.ref_name }}
+          releaseBody: ${{ needs.prepare-release.outputs.notes }}
           releaseDraft: false
-          prerelease: false
+          prerelease: true
           args: --config '{"bundle":{"resources":["resources/bin/${{ matrix.bin_dir }}/*"]}}'
       - name: Sign Windows NSIS installer (when secrets configured)
         if: matrix.platform == 'windows' && env.WINDOWS_SIGN_CONFIG == 'enabled'
@@ -98,6 +129,7 @@ jobs:
           }
 
   release-android:
+    needs: [prepare-release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -181,6 +213,17 @@ jobs:
                   if "jitpack.io" not in gtxt:
                       gtxt = gtxt.replace("mavenCentral()", 'mavenCentral()\n        maven { url = uri("https://jitpack.io") }')
                       gfile.write_text(gtxt)
+          import json
+          pkg_ver = json.loads(Path("package.json").read_text())["version"]
+          major, minor, patch = (int(part) for part in pkg_ver.split("-")[0].split("."))
+          expected_vc = major * 1_000_000 + minor * 1_000 + patch
+          props = gen / "app/tauri.properties"
+          assert props.exists(), f"Missing {props}"
+          ptxt = props.read_text()
+          m_vc = re.search(r"^tauri\.android\.versionCode=(\d+)\s*$", ptxt, re.M)
+          assert m_vc, f"Missing tauri.android.versionCode in {props}: {ptxt}"
+          actual_vc = int(m_vc.group(1))
+          assert actual_vc > 0 and actual_vc == expected_vc, f"Unexpected versionCode {actual_vc}, expected {expected_vc}"
           PY
       - name: Build Android arm64 APK
         working-directory: apps/desktop
@@ -225,14 +268,28 @@ jobs:
           if-no-files-found: ignore
 
   publish-android:
-    needs: [release-android]
+    needs: [prepare-release, release-android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Download signed Android APK
         uses: actions/download-artifact@v4
         with:
           name: udeck-android-release
           path: release-assets
+      - name: Generate Android updater manifest (latest-android.json)
+        run: |
+          APK_FILE="release-assets/udeck-${{ github.ref_name }}-arm64-v8a.apk"
+          APK_SHA=$(sha256sum "$APK_FILE" | awk '{print $1}')
+          node scripts/changelog-notes.mjs \
+            --version "${{ github.ref_name }}" \
+            --android-manifest \
+            --apk-url "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/udeck-${{ github.ref_name }}-arm64-v8a.apk" \
+            --sha256 "$APK_SHA" \
+            --out release-assets/latest-android.json
       - name: Wait for GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -245,7 +302,11 @@ jobs:
           done
           echo "Release ${{ github.ref_name }} was not created in time" >&2
           exit 1
-      - name: Upload Android APK to Release
+      - name: Upload Android APK and manifest to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload --repo "$GITHUB_REPOSITORY" "${{ github.ref_name }}" release-assets/udeck-${{ github.ref_name }}-arm64-v8a.apk --clobber
+        run: |
+          gh release upload --repo "$GITHUB_REPOSITORY" "${{ github.ref_name }}" \
+            "release-assets/udeck-${{ github.ref_name }}-arm64-v8a.apk" \
+            "release-assets/latest-android.json" \
+            --clobber
