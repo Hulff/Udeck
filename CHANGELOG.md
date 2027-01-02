@@ -2,6 +2,24 @@
 
 Todas as notas de versão do Udeck são mantidas neste arquivo em português.
 
+## [4.8.0] - 2027-01-02
+
+### Novidades
+- Persistência da fila e histórico de downloads ao reiniciar o app: itens em aberto voltam como **Interrompido** com botão **Retomar**.
+- Botão **Tentar todas as falhas** para reenviar faixas com erro respeitando o limite de 3 downloads simultâneos.
+
+### Melhorias
+- Busca de álbum com até 3 faixas simultâneas, nova tentativa automática com espera crescente para erros de rede e busca alternativa pela versão Tema.
+- Exibição real das falhas de rede/DNS e dos casos sem resultado, separando downloads em andamento dos itens **Na fila**.
+- Estado vazio de filtro na biblioteca mobile agora mantém margens laterais, conteúdo centralizado e chips removíveis do filtro ativo.
+- Transições suaves de entrada e saída nos drawers e troca animada de cores nos seletores de abas.
+
+### Correções
+- Limite global de 3 downloads simultâneos inclusive ao repetir lotes, evitando falhas de DNS e todos os itens presos em "Iniciando…".
+- Correção no cartão "Baixar álbum" para listas longas (19+ faixas) com rolagem contida e posicionamento correto das caixas de seleção.
+- Contenção do player mobile em tela cheia e da bolha flutuante para impedir arrasto lateral ou vazamento fora da tela em 360 px.
+- A ação **Limpar** remove apenas o registro dos downloads, sem apagar arquivos de áudio do aparelho.
+
 ## [4.7.0] - 2027-01-02
 
 ### Novidades
