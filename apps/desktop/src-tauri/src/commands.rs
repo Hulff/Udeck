@@ -4667,15 +4667,11 @@ pub async fn updater_install(
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| "Hash SHA-256 ausente para atualização.".to_string())?;
         let version = input.version.clone();
-        let app_handle = app.clone();
-        let status = tokio::task::spawn_blocking(move || {
-            use tauri_plugin_udeck_android::UdeckAndroidExt;
-            app_handle
-                .udeck_android()
-                .install_apk_update(url, sha256, version)
-        })
-        .await
-        .map_err(|e| format!("Falha ao preparar instalador Android: {e}"))??;
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        let status = app
+            .udeck_android()
+            .install_apk_update(url, sha256, version)
+            .await?;
 
         let message = if status == "permission_required" {
             "Autorize a instalação de fontes desconhecidas e tente novamente.".to_string()
@@ -4789,7 +4785,7 @@ pub async fn updater_cancel(
     #[cfg(target_os = "android")]
     {
         use tauri_plugin_udeck_android::UdeckAndroidExt;
-        let _ = app.udeck_android().cancel_apk_update();
+        let _ = app.udeck_android().cancel_apk_update().await;
     }
     #[cfg(not(target_os = "android"))]
     let _ = app;
