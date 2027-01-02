@@ -6714,10 +6714,10 @@ export function App({
                         role="tab"
                         aria-selected={organizeSubTab === "duplicates"}
                         onClick={() => setOrganizeSubTab("duplicates")}
-                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-200 ease-out ${
                           organizeSubTab === "duplicates"
                             ? "bg-surface-raised text-accent"
-                            : "text-text-muted"
+                            : "text-text-muted hover:text-text"
                         }`}
                       >
                         Duplicados ({dupes.length})
@@ -6728,10 +6728,10 @@ export function App({
                           role="tab"
                           aria-selected={organizeSubTab === "tags"}
                           onClick={() => setOrganizeSubTab("tags")}
-                          className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                          className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-200 ease-out ${
                             organizeSubTab === "tags"
                               ? "bg-surface-raised text-accent"
-                              : "text-text-muted"
+                              : "text-text-muted hover:text-text"
                           }`}
                         >
                           Tags ({incompleteTagsCount})
@@ -6742,10 +6742,10 @@ export function App({
                         role="tab"
                         aria-selected={organizeSubTab === "albums"}
                         onClick={() => setOrganizeSubTab("albums")}
-                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-200 ease-out ${
                           organizeSubTab === "albums"
                             ? "bg-surface-raised text-accent"
-                            : "text-text-muted"
+                            : "text-text-muted hover:text-text"
                         }`}
                       >
                         Álbuns ({invalidAlbumEntries.length})
@@ -6755,10 +6755,10 @@ export function App({
                         role="tab"
                         aria-selected={organizeSubTab === "normalize"}
                         onClick={() => setOrganizeSubTab("normalize")}
-                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium ${
+                        className={`min-h-[44px] rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-200 ease-out ${
                           organizeSubTab === "normalize"
                             ? "bg-surface-raised text-accent"
-                            : "text-text-muted"
+                            : "text-text-muted hover:text-text"
                         }`}
                       >
                         Normalizar ({normalizableEntries.length})
@@ -8951,7 +8951,7 @@ function IntentModeSegmentedControl({
             disabled={disabled}
             title={option.title}
             onClick={() => onSelect(mode)}
-            className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold transition-colors whitespace-nowrap ${
+            className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold transition-colors duration-200 ease-out whitespace-nowrap ${
               selected
                 ? "bg-surface-raised text-accent border border-accent"
                 : "border border-transparent text-text-muted hover:text-text"

@@ -390,13 +390,16 @@ html {
   color: var(--color-text-muted);
   text-align: left;
   transition:
-    background-color 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nav-item svg {
   width: 18px;
   height: 18px;
+  transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nav-item span {
@@ -409,6 +412,9 @@ html {
   background: var(--color-surface-raised);
   padding: 3px 7px;
   border-radius: 99px;
+  transition:
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nav-item:hover,
@@ -2462,15 +2468,17 @@ html {
   min-height: 44px;
   min-width: 44px;
   padding: 0 12px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
   color: var(--color-text-muted);
   font-size: 13px;
   font-weight: 500;
   transition:
-    background-color 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .library-view-segment:hover {
@@ -4341,4 +4349,211 @@ html {
   .now-playing-play-button,
   .now-playing-volume-slider::-webkit-slider-thumb,
   .now-playing-volume-slider::-moz-range-thumb { transition: none; }
+}
+
+/* =====================================================================
+   DRAWER & SHEET TRANSITIONS (160-200 ms, transform & opacity only)
+   ===================================================================== */
+
+@keyframes udeck-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes udeck-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes udeck-drawer-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes udeck-drawer-out-right {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
+@keyframes udeck-drawer-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes udeck-drawer-out-left {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes udeck-drawer-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes udeck-drawer-out-top {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+@keyframes udeck-sheet-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes udeck-sheet-out-down {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes udeck-sheet-in-scale {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.downloads-drawer-backdrop {
+  animation: udeck-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.downloads-drawer,
+.tag-editor-drawer {
+  animation: udeck-drawer-in-right 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mobile-sheet-backdrop {
+  animation: udeck-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mobile-sheet {
+  animation: udeck-sheet-in-up 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mobile-sheet.is-dragging {
+  animation: none;
+}
+
+@media (min-width: 640px) {
+  .mobile-sheet {
+    animation-name: udeck-sheet-in-scale;
+  }
+}
+
+[data-slot="drawer-overlay"][data-state="open"] {
+  animation: udeck-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+[data-slot="drawer-overlay"][data-state="closed"] {
+  animation: udeck-backdrop-out 160ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="bottom"][data-state="open"] {
+  animation: udeck-sheet-in-up 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="bottom"][data-state="closed"] {
+  animation: udeck-sheet-out-down 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="right"][data-state="open"] {
+  animation: udeck-drawer-in-right 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="right"][data-state="closed"] {
+  animation: udeck-drawer-out-right 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="left"][data-state="open"] {
+  animation: udeck-drawer-in-left 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="left"][data-state="closed"] {
+  animation: udeck-drawer-out-left 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="top"][data-state="open"] {
+  animation: udeck-drawer-in-top 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+[data-slot="drawer-content"][data-vaul-drawer-direction="top"][data-state="closed"] {
+  animation: udeck-drawer-out-top 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .downloads-drawer-backdrop,
+  .downloads-drawer,
+  .tag-editor-drawer,
+  .mobile-sheet-backdrop,
+  .mobile-sheet,
+  [data-vaul-overlay],
+  [data-slot="drawer-overlay"],
+  [data-vaul-drawer],
+  [data-slot="drawer-content"],
+  .nav-item,
+  .nav-item svg,
+  .nav-item small,
+  .library-view-segment {
+    animation: none !important;
+    transition: none !important;
+  }
 }

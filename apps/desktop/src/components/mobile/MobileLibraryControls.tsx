@@ -207,10 +207,10 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
         <button
           type="button"
           className={cn(
-            "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium",
+            "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium transition-colors duration-200 ease-out",
             activeGroupCount > 0
               ? "border-border-strong bg-surface-raised text-text"
-              : "border-border bg-surface text-text-muted",
+              : "border-border bg-surface text-text-muted hover:text-text",
           )}
           onClick={onOpenFilters}
         >
@@ -220,7 +220,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
 
         <button
           type="button"
-          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted"
+          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted transition-colors duration-200 ease-out hover:text-text"
           onClick={onOpenSort}
         >
           <ArrowUpDown size={15} aria-hidden="true" />
@@ -244,10 +244,10 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
               aria-pressed={active}
               onClick={() => onViewModeChange(opt.id)}
               className={cn(
-                "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium",
+                "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium transition-colors duration-200 ease-out",
                 active
                   ? "border-border-strong bg-surface-raised text-text"
-                  : "border-border bg-surface text-text-muted",
+                  : "border-border bg-surface text-text-muted hover:text-text",
               )}
             >
               <Icon size={15} aria-hidden="true" />
@@ -261,7 +261,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
             type="button"
             aria-pressed={selectionMode || selectedCount > 0}
             className={cn(
-              "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium",
+              "inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border px-3 text-[12.5px] font-medium transition-colors duration-200 ease-out",
               selectionMode || selectedCount > 0
                 ? "border-accent bg-surface-raised text-accent"
                 : "border-border bg-surface text-text-muted hover:text-text",
@@ -276,7 +276,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
         {incompleteCount > 0 && (
           <button
             type="button"
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted hover:text-text"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted transition-colors duration-200 ease-out hover:text-text"
             onClick={onClickIncompleteTags}
           >
             <Tag size={15} aria-hidden="true" />
@@ -287,7 +287,7 @@ export const MobileLibraryControls = memo(function MobileLibraryControls({
         {onOpenImportSelection && (
           <button
             type="button"
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted hover:text-text"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[12px] border border-border bg-surface px-3 text-[12.5px] font-medium text-text-muted transition-colors duration-200 ease-out hover:text-text"
             onClick={onOpenImportSelection}
           >
             <FileUp size={15} aria-hidden="true" />

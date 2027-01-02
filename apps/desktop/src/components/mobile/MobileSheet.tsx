@@ -28,6 +28,7 @@ export function MobileSheet({
   testId = "mobile-sheet",
 }: MobileSheetProps) {
   const [expanded, setExpanded] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [dragDeltaY, setDragDeltaY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
   const didDragRef = useRef(false);
@@ -45,6 +46,7 @@ export function MobileSheet({
   useEffect(() => {
     if (!open) {
       setExpanded(false);
+      setIsDragging(false);
       setDragDeltaY(0);
       dragStartYRef.current = null;
       didDragRef.current = false;
@@ -75,6 +77,7 @@ export function MobileSheet({
     e.currentTarget.setPointerCapture?.(e.pointerId);
     dragStartYRef.current = e.clientY;
     didDragRef.current = false;
+    setIsDragging(true);
   };
 
   const handleDragMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -91,6 +94,7 @@ export function MobileSheet({
     e.currentTarget.releasePointerCapture?.(e.pointerId);
     const dy = dragDeltaY;
     dragStartYRef.current = null;
+    setIsDragging(false);
     setDragDeltaY(0);
     if (dy < -48) {
       setExpanded(true);
@@ -127,13 +131,13 @@ export function MobileSheet({
         data-testid={testId}
         data-keyboard-open={keyboardOpen ? "true" : undefined}
         onClick={(e) => e.stopPropagation()}
-        className={`mobile-sheet ${keyboardOpen ? "is-keyboard-open " : ""}flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text sm:rounded-[18px] sm:border sm:shadow-2xl`}
+        className={`mobile-sheet ${keyboardOpen ? "is-keyboard-open " : ""}${isDragging ? "is-dragging " : ""}flex w-full max-w-[540px] flex-col overflow-hidden rounded-t-[16px] border-t border-border bg-surface text-text sm:rounded-[18px] sm:border sm:shadow-2xl`}
         style={{
           height: targetHeight,
           maxHeight: keyboardOpen && viewportHeight !== null ? `${viewportHeight}px` : "90vh",
           paddingBottom: keyboardOpen ? "0px" : "env(safe-area-inset-bottom)",
           transform: dragDeltaY > 0 ? `translateY(${Math.min(dragDeltaY, 240)}px)` : undefined,
-          transition: dragStartYRef.current === null ? "height 180ms ease-out, transform 160ms ease-out" : "none",
+          transition: isDragging ? "none" : "height 180ms ease-out, transform 160ms ease-out",
         }}
       >
         <div

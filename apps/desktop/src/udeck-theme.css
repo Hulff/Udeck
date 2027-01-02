@@ -196,7 +196,7 @@
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
 }
 
-.nav-item.active::before {
+.nav-item::before {
   content: "";
   position: absolute;
   left: 0;
@@ -205,6 +205,17 @@
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--color-accent);
+  opacity: 0;
+  transform: scaleY(0.4);
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.nav-item.active::before {
+  opacity: 1;
+  transform: scaleY(1);
   box-shadow: 0 0 10px color-mix(in srgb, var(--color-accent) 80%, transparent);
 }
 
@@ -765,7 +776,9 @@
   .btn-solid,
   .album-opt,
   .plan-track,
-  .plan-cb {
+  .plan-cb,
+  .nav-item::before,
+  .library-view-segment {
     animation: none;
     transition: none;
     transform: none;

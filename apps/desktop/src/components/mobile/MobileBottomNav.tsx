@@ -53,11 +53,19 @@ export const MobileBottomNav = memo(function MobileBottomNav({
             aria-current={active ? "page" : undefined}
             onClick={() => onSelect(tab.id)}
             className={cn(
-              "relative flex min-h-[48px] flex-col items-center justify-center gap-1 px-1 py-1.5 transition-colors",
+              "relative flex min-h-[48px] flex-col items-center justify-center gap-1 px-1 py-1.5 transition-colors duration-200 ease-out",
               active ? "text-text" : "text-text-muted hover:text-text",
             )}
           >
-            {active && <span aria-hidden="true" className="absolute inset-x-4 top-0 h-[2px] rounded-full bg-text" />}
+            <span
+              aria-hidden="true"
+              data-tab-indicator={tab.id}
+              data-active={active ? "true" : "false"}
+              className={cn(
+                "pointer-events-none absolute inset-x-4 top-0 h-[2px] rounded-full bg-text transition-[opacity,transform,background-color] duration-200 ease-out",
+                active ? "opacity-100 scale-x-100" : "opacity-0 scale-x-50",
+              )}
+            />
             <span className="relative inline-flex items-center justify-center">
               <Icon size={20} aria-hidden="true" />
               {showDownloadDot && (
