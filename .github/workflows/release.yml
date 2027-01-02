@@ -213,17 +213,6 @@ jobs:
                   if "jitpack.io" not in gtxt:
                       gtxt = gtxt.replace("mavenCentral()", 'mavenCentral()\n        maven { url = uri("https://jitpack.io") }')
                       gfile.write_text(gtxt)
-          import json
-          pkg_ver = json.loads(Path("package.json").read_text())["version"]
-          major, minor, patch = (int(part) for part in pkg_ver.split("-")[0].split("."))
-          expected_vc = major * 1_000_000 + minor * 1_000 + patch
-          props = gen / "app/tauri.properties"
-          assert props.exists(), f"Missing {props}"
-          ptxt = props.read_text()
-          m_vc = re.search(r"^tauri\.android\.versionCode=(\d+)\s*$", ptxt, re.M)
-          assert m_vc, f"Missing tauri.android.versionCode in {props}: {ptxt}"
-          actual_vc = int(m_vc.group(1))
-          assert actual_vc > 0 and actual_vc == expected_vc, f"Unexpected versionCode {actual_vc}, expected {expected_vc}"
           PY
       - name: Build Android arm64 APK
         working-directory: apps/desktop
@@ -252,7 +241,13 @@ jobs:
           OUT_APK="udeck-${{ github.ref_name }}-arm64-v8a.apk"
           "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$OUT_APK" /tmp/udeck-aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
-          "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging "$OUT_APK")
+          printf '%s\n' "$BADGING" | head -n 20
+          PKG_VER=$(node -p "require('./apps/desktop/package.json').version")
+          EXPECTED_VC=$(node -e "const [ma,mi,pa] = process.argv[1].split('-')[0].split('.').map(Number); console.log(ma*1000000 + mi*1000 + pa);" "$PKG_VER")
+          ACTUAL_VC=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+          test -n "$ACTUAL_VC"
+          test "$ACTUAL_VC" -eq "$EXPECTED_VC"
           sha256sum "$OUT_APK"
       - name: Upload signed Android APK artifact
         uses: actions/upload-artifact@v4
