@@ -277,9 +277,9 @@ describe("Cover backfill and square crop settings", () => {
     expect(ctx.getTracks()[0].tagsComplete).toBe(true);
     await waitFor(() => {
       expect(screen.queryByText("1 faltando")).not.toBeInTheDocument();
+      const imgs = document.querySelectorAll('img[src^="data:image/svg+xml"]');
+      expect(imgs.length).toBeGreaterThanOrEqual(2);
     });
-    const imgs = document.querySelectorAll('img[src^="data:image/svg+xml"]');
-    expect(imgs.length).toBeGreaterThanOrEqual(2);
 
     // Undo via toast inline Desfazer restores missing-cover state
     const undoBtn = await screen.findByRole("button", { name: "Desfazer" });
