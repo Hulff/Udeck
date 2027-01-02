@@ -40,7 +40,7 @@ import type {
   TrackTagsPatch,
   YtdlpCookiesStatus,
 } from "@udeck/contracts";
-import type { ParsedTrackTitle, PrototypePlaybackEngine } from "../mockEngine";
+import type { MusicFolderStatus, ParsedTrackTitle, PrototypePlaybackEngine } from "../mockEngine";
 import { getRuntimeCapabilities, isTauriRuntime, tauriInvoke, tauriListen } from "../lib/tauriBridge";
 import type {
   AppUpdateCheckResult,
@@ -620,6 +620,14 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     getMusicFolder(): Promise<string | null> {
       return tauriInvoke<string>("get_music_folder");
+    },
+
+    getMusicFolderStatus(): Promise<MusicFolderStatus> {
+      return tauriInvoke<MusicFolderStatus>("get_music_folder_status");
+    },
+
+    confirmMusicFolder(path?: string | null): Promise<MusicFolderStatus> {
+      return tauriInvoke<MusicFolderStatus>("confirm_music_folder", { path: path ?? null });
     },
 
     pickMusicFolder(path?: string): Promise<string | null> {

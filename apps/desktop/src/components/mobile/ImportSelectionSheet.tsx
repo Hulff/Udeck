@@ -3,6 +3,10 @@ import type { SearchResult, Track } from "@udeck/contracts";
 import { Check, Download, FileUp, Loader2, Search } from "lucide-react";
 import { MobileSheet } from "./MobileSheet";
 import {
+  isFolderRecoveryCancelledError,
+  isMusicFolderRequiredError,
+} from "../../lib/musicFolderError";
+import {
   matchUdeckTracksAgainstLibrary,
   parseUdeckSelection,
   type MatchedUdeckTrack,
@@ -142,7 +146,10 @@ export function ImportSelectionSheet({
               durationSec: item.entry.durationSec,
             });
             queued += 1;
-          } catch {
+          } catch (itemErr) {
+            if (isMusicFolderRequiredError(itemErr) || isFolderRecoveryCancelledError(itemErr)) {
+              throw itemErr;
+            }
             needSearch.push(item);
           }
         } else {
@@ -169,7 +176,9 @@ export function ImportSelectionSheet({
         onClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro ao iniciar downloads.");
+      if (!isFolderRecoveryCancelledError(err)) {
+        setError(err instanceof Error ? err.message : "Erro ao iniciar downloads.");
+      }
     } finally {
       setBusy(false);
     }
@@ -189,7 +198,9 @@ export function ImportSelectionSheet({
       setStartedCount((prev) => prev + 1);
       setPendingConfirmations((prev) => prev.filter((p) => p.index !== item.index));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Erro ao confirmar download.");
+      if (!isFolderRecoveryCancelledError(err)) {
+        setError(err instanceof Error ? err.message : "Erro ao confirmar download.");
+      }
     } finally {
       setBusy(false);
     }

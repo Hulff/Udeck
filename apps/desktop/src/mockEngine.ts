@@ -95,6 +95,16 @@ export interface CoverBackfillResult {
   total: number;
 }
 
+export interface MusicFolderStatus {
+  configured: boolean;
+  valid: boolean;
+  path: string | null;
+  suggestedPath: string | null;
+  isSaf: boolean;
+  reason: string | null;
+  message: string | null;
+}
+
 /** Contract-shaped mock implementation for the desktop prototype flows. */
 export type PrototypeEngine = Pick<UdeckEngine,
   "startDownload" | "cancelDownload" | "retryDownload" | "retryJob" | "retryFailed" | "skipJob" | "subscribeDownloads" | "listLibrary" | "queryLibrary" | "listDuplicates" | "listActivity" |
@@ -117,6 +127,8 @@ export type PrototypeEngine = Pick<UdeckEngine,
   testYtdlpCookies?: UdeckEngine["testYtdlpCookies"];
   getMusicFolder?(): Promise<string | null>;
   pickMusicFolder?(path?: string): Promise<string | null>;
+  getMusicFolderStatus?(): Promise<MusicFolderStatus>;
+  confirmMusicFolder?(path?: string | null): Promise<MusicFolderStatus>;
   resolveReview?: UdeckEngine["resolveReview"];
   getCandidateEmbed?: UdeckEngine["getCandidateEmbed"];
   getCandidateAudioPreview?: UdeckEngine["getCandidateAudioPreview"];

@@ -90,8 +90,15 @@ import {
   type UserChatMessage,
   type YtdlpCookiesStatus,
 } from "@udeck/contracts";
-import { mockEngine, type PrototypeEngine, type PrototypePlaybackEngine } from "./mockEngine";
+import { mockEngine, type MusicFolderStatus, type PrototypeEngine, type PrototypePlaybackEngine } from "./mockEngine";
 import { createTauriEngine } from "./engine/tauriEngine";
+import { MusicFolderSetupScreen } from "./components/MusicFolderSetupScreen";
+import {
+  FolderRecoveryCancelledError,
+  isFolderRecoveryCancelledError,
+  MusicFolderRequiredError,
+  parseMusicFolderRequiredError,
+} from "./lib/musicFolderError";
 import { AlbumPlanCard, type AlbumPlanState } from "./components/AlbumPlanCard";
 import { ChatMessageList } from "./components/ChatMessageList";
 import {
@@ -564,7 +571,9 @@ export function App({
       next,
       async (jobId) => {
         try {
-          const updated = await engine.retryJob(jobId);
+          const updated = await runWithMusicFolderGuard("a retomada do download", () =>
+            engine.retryJob(jobId),
+          );
           if (updated) {
             setDownloadJobs((current) =>
               current.map((item) => (item.job_id === updated.job_id ? updated : item)),
@@ -572,6 +581,9 @@ export function App({
           }
           return updated;
         } catch (err) {
+          if (isFolderRecoveryCancelledError(err)) {
+            return null;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           setDownloadJobs((current) =>
             current.map((item) =>
@@ -705,6 +717,21 @@ export function App({
   const [coverSettingsBusy, setCoverSettingsBusy] = useState(false);
   const [musicFolder, setMusicFolder] = useState("");
   const [musicFolderBusy, setMusicFolderBusy] = useState(false);
+  const [musicFolderStatus, setMusicFolderStatus] = useState<MusicFolderStatus | null>(null);
+  const [musicFolderChecked, setMusicFolderChecked] = useState<boolean>(
+    () =>
+      typeof (engineOverride ?? (initialEngineMode === "demo" ? mockEngine : defaultTauriEngine))
+        .getMusicFolderStatus !== "function",
+  );
+  const [folderRecovery, setFolderRecovery] = useState<{
+    status: MusicFolderStatus;
+    resumeLabel: string;
+  } | null>(null);
+  const folderRecoveryPromiseRef = useRef<{
+    promise: Promise<string>;
+    resolve: (folderPath: string) => void;
+    reject: (err: Error) => void;
+  } | null>(null);
   const [batteryOptimizationIgnoring, setBatteryOptimizationIgnoring] = useState<boolean | null>(null);
   const [appUpdateSettings, setAppUpdateSettings] = useState<AppUpdateSettings | null>(null);
   const [availableAppUpdate, setAvailableAppUpdate] = useState<AvailableAppUpdate | null>(null);
@@ -791,6 +818,73 @@ export function App({
 
   const engine: PrototypeEngine = engineOverride ?? (engineMode === "demo" ? mockEngine : defaultTauriEngine);
 
+  const completeMusicFolderSetup = async (folderPath: string) => {
+    setMusicFolder(folderPath);
+    setMusicFolderStatus((prev) => ({
+      configured: true,
+      valid: true,
+      path: folderPath,
+      suggestedPath: prev?.suggestedPath ?? null,
+      isSaf: prev?.isSaf ?? (capabilities.folderPicker === "saf"),
+      reason: null,
+      message: null,
+    }));
+    try {
+      await engine.refreshLibrary();
+      setLibraryRefreshSignal((n) => n + 1);
+    } catch {
+      // Pasta autorizada e validada; falha isolada no escaneamento não deve prender o usuário.
+    }
+  };
+
+  const requestMusicFolderRecovery = (
+    err: MusicFolderRequiredError,
+    resumeLabel: string,
+  ): Promise<string> => {
+    if (folderRecoveryPromiseRef.current) {
+      return folderRecoveryPromiseRef.current.promise;
+    }
+    let resolveFn!: (folderPath: string) => void;
+    let rejectFn!: (error: Error) => void;
+    const promise = new Promise<string>((resolve, reject) => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
+    folderRecoveryPromiseRef.current = { promise, resolve: resolveFn, reject: rejectFn };
+    setFolderRecovery({
+      status: {
+        configured: Boolean(musicFolder),
+        valid: false,
+        path: musicFolder || null,
+        suggestedPath: musicFolderStatus?.suggestedPath ?? null,
+        isSaf: musicFolderStatus?.isSaf ?? (capabilities.folderPicker === "saf"),
+        reason: err.reason,
+        message: err.message,
+      },
+      resumeLabel,
+    });
+    return promise;
+  };
+
+  const runWithMusicFolderGuard = async <T,>(
+    resumeLabel: string,
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      return await operation();
+    } catch (error) {
+      const folderErr = parseMusicFolderRequiredError(error);
+      if (!folderErr) {
+        throw error;
+      }
+      await requestMusicFolderRecovery(folderErr, resumeLabel);
+      return operation();
+    }
+  };
+
+  const runWithMusicFolderGuardRef = useRef(runWithMusicFolderGuard);
+  runWithMusicFolderGuardRef.current = runWithMusicFolderGuard;
+
   useEffect(() => {
     if (page !== "settings") return;
     let cancelled = false;
@@ -872,6 +966,26 @@ export function App({
           })
           .catch(() => {}),
       );
+    }
+    if (typeof engine.getMusicFolderStatus === "function") {
+      pending.push(
+        engine
+          .getMusicFolderStatus()
+          .then((status) => {
+            if (cancelled) return;
+            setMusicFolderStatus(status);
+            setMusicFolderChecked(true);
+            if (status.valid && status.path) {
+              setMusicFolder(status.path);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setMusicFolderChecked(true);
+          }),
+      );
+    } else {
+      setMusicFolderChecked(true);
+      setMusicFolderStatus(null);
     }
     if (pending.length === 0) {
       const raf = window.requestAnimationFrame(() => {
@@ -2473,7 +2587,9 @@ export function App({
         summary = `Lote cancelado · ${plan.title}`;
         notify.info({ title: "Lote cancelado", description: "Os downloads pendentes deste lote foram cancelados." });
       } else if (plan.type === "retry") {
-        const job = await engine.retryDownload(plan.job.job_id);
+        const job = await runWithMusicFolderGuard(`a repetição de ${plan.job.query}`, () =>
+          engine.retryDownload(plan.job.job_id),
+        );
         setDownloadJobs((current) =>
           [job, ...current.filter((item) => item.job_id !== job.job_id)]
             .sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a))
@@ -2486,17 +2602,21 @@ export function App({
         });
       } else {
         const targetReplace = plan.replaceTarget ?? replaceTarget ?? null;
-        const job = await engine.startDownload({
-          query: plan.result.title,
-          source_url: plan.result.url,
-          ...(plan.result.candidate_id || plan.result.id
-            ? { candidate_id: plan.result.candidate_id ?? plan.result.id }
-            : {}),
-          title: plan.result.title,
-          format: preferredFormat,
-          chatId: activeChatIdRef.current,
-          ...(targetReplace ? { replaceTrackId: targetReplace.trackId } : {}),
-        });
+        const job = await runWithMusicFolderGuard(
+          targetReplace ? `substituir ${targetReplace.title}` : `o download de ${plan.result.title}`,
+          () =>
+            engine.startDownload({
+              query: plan.result.title,
+              source_url: plan.result.url,
+              ...(plan.result.candidate_id || plan.result.id
+                ? { candidate_id: plan.result.candidate_id ?? plan.result.id }
+                : {}),
+              title: plan.result.title,
+              format: preferredFormat,
+              chatId: activeChatIdRef.current,
+              ...(targetReplace ? { replaceTrackId: targetReplace.trackId } : {}),
+            }),
+        );
         setDownloadJobs((current) =>
           [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
         );
@@ -2540,7 +2660,9 @@ export function App({
       }
       setPlan(null);
     } catch (error) {
-      reportFailure("Algo deu errado", error, () => void confirmPlan());
+      if (!isFolderRecoveryCancelledError(error)) {
+        reportFailure("Algo deu errado", error, () => void confirmPlan());
+      }
     } finally {
       setBusy(false);
     }
@@ -2640,7 +2762,9 @@ export function App({
       ),
     );
     try {
-      const updated = await engine.retryJob(job.job_id);
+      const updated = await runWithMusicFolderGuard(`a repetição de ${job.query}`, () =>
+        engine.retryJob(job.job_id),
+      );
       if (updated) {
         setDownloadJobs((current) =>
           [updated, ...current.filter((item) => item.job_id !== updated.job_id)]
@@ -2653,7 +2777,13 @@ export function App({
         description: `${job.query} · ${(job.format || "m4a").toUpperCase()}`,
       });
     } catch (error) {
-      reportFailure("Não foi possível tentar o download novamente", error, () => void retrySingleDownloadJob(job));
+      if (isFolderRecoveryCancelledError(error)) {
+        setDownloadJobs((current) =>
+          current.map((item) => (item.job_id === job.job_id ? job : item)),
+        );
+      } else {
+        reportFailure("Não foi possível tentar o download novamente", error, () => void retrySingleDownloadJob(job));
+      }
     } finally {
       setJobActionId((current) => (current === job.job_id ? null : current));
     }
@@ -2663,7 +2793,9 @@ export function App({
     return registerOnlineAutoRetry(
       () => downloadJobsRef.current,
       async (jobId) => {
-        const updated = await engine.retryJob(jobId);
+        const updated = await runWithMusicFolderGuardRef.current("a retomada automática do download", () =>
+          engine.retryJob(jobId),
+        );
         if (updated) {
           setDownloadJobs((current) =>
             [updated, ...current.filter((item) => item.job_id !== updated.job_id)]
@@ -2679,18 +2811,20 @@ export function App({
   async function retryAllFailedDownloads() {
     setBusy(true);
     try {
-      const updated = engine.retryAllFailedDownloads
-        ? await engine.retryAllFailedDownloads()
-        : await (async () => {
-            const targets = downloadJobsRef.current.filter((j) =>
-              ["failed", "error", "interrupted"].includes(j.status),
-            );
-            const results: DownloadJob[] = [];
-            for (const target of targets) {
-              results.push(await engine.retryJob(target.job_id));
-            }
-            return results;
-          })();
+      const updated = await runWithMusicFolderGuard("tentar novamente as falhas", () =>
+        engine.retryAllFailedDownloads
+          ? engine.retryAllFailedDownloads()
+          : (async () => {
+              const targets = downloadJobsRef.current.filter((j) =>
+                ["failed", "error", "interrupted"].includes(j.status),
+              );
+              const results: DownloadJob[] = [];
+              for (const target of targets) {
+                results.push(await engine.retryJob(target.job_id));
+              }
+              return results;
+            })(),
+      );
       if (updated.length > 0) {
         setDownloadJobs((current) => {
           const byId = new Map(updated.map((j) => [j.job_id, j]));
@@ -2705,11 +2839,13 @@ export function App({
         });
       }
     } catch (error) {
-      reportFailure(
-        "Não foi possível repetir as falhas",
-        error,
-        () => void retryAllFailedDownloads(),
-      );
+      if (!isFolderRecoveryCancelledError(error)) {
+        reportFailure(
+          "Não foi possível repetir as falhas",
+          error,
+          () => void retryAllFailedDownloads(),
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -2725,7 +2861,9 @@ export function App({
     }
     setBusy(true);
     try {
-      const updated = await engine.retryFailed(batchId);
+      const updated = await runWithMusicFolderGuard("a repetição das falhas", () =>
+        engine.retryFailed(batchId),
+      );
       setDownloadJobs((current) => {
         const updatedIds = new Set(updated.map((j) => j.job_id));
         return [...updated, ...current.filter((j) => !updatedIds.has(j.job_id))]
@@ -2737,7 +2875,9 @@ export function App({
         description: `${updated.length} ${updated.length === 1 ? "item" : "itens"} em fila.`,
       });
     } catch (error) {
-      reportFailure("Não foi possível repetir as falhas", error, () => void retryBatchJobs(batchId, messageId));
+      if (!isFolderRecoveryCancelledError(error)) {
+        reportFailure("Não foi possível repetir as falhas", error, () => void retryBatchJobs(batchId, messageId));
+      }
     } finally {
       setBusy(false);
     }
@@ -4341,12 +4481,17 @@ export function App({
 
     setBusy(true);
     try {
-      const res = await engine.confirmTrackBatch({
-        plan_id: trackBatchPlan.plan.plan_id,
-        selected_positions: trackBatchPlan.selectedPositions,
-        format: preferredFormat,
-        chat_id: activeChatIdRef.current,
-      });
+      const confirmTrackBatchFn = engine.confirmTrackBatch;
+      const res = await runWithMusicFolderGuard(
+        `o lote ${trackBatchPlan.plan.title}`,
+        () =>
+          confirmTrackBatchFn({
+            plan_id: trackBatchPlan.plan.plan_id,
+            selected_positions: trackBatchPlan.selectedPositions,
+            format: preferredFormat,
+            chat_id: activeChatIdRef.current,
+          }),
+      );
       setDownloadJobs((current) => {
         const ids = new Set(res.jobs.map((j) => j.job_id));
         return [...res.jobs, ...current.filter((j) => !ids.has(j.job_id))]
@@ -4373,7 +4518,9 @@ export function App({
         description: `${count} ${count === 1 ? "faixa" : "faixas"} · ${planTitle}`,
       });
     } catch (error) {
-      reportFailure("Não foi possível iniciar o lote", error, () => void confirmTrackBatchPlan());
+      if (!isFolderRecoveryCancelledError(error)) {
+        reportFailure("Não foi possível iniciar o lote", error, () => void confirmTrackBatchPlan());
+      }
     } finally {
       setBusy(false);
     }
@@ -4401,17 +4548,21 @@ export function App({
     void navigate("downloads");
     setBusy(true);
     try {
-      const res = await engine.confirmAlbum({
-        plan_id: currentPlan.plan.plan_id,
-        selected_positions: currentPlan.selectedPositions,
-        candidate_overrides:
-          currentPlan.candidateOverrides && Object.keys(currentPlan.candidateOverrides).length > 0
-            ? currentPlan.candidateOverrides
-            : undefined,
-        embed_cover: currentPlan.embedCover ?? true,
-        audio_format: preferredFormat,
-        chat_id: activeChatIdRef.current,
-      });
+      const res = await runWithMusicFolderGuard(
+        `o download do álbum ${currentPlan.plan.title}`,
+        () =>
+          engine.confirmAlbum({
+            plan_id: currentPlan.plan.plan_id,
+            selected_positions: currentPlan.selectedPositions,
+            candidate_overrides:
+              currentPlan.candidateOverrides && Object.keys(currentPlan.candidateOverrides).length > 0
+                ? currentPlan.candidateOverrides
+                : undefined,
+            embed_cover: currentPlan.embedCover ?? true,
+            audio_format: preferredFormat,
+            chat_id: activeChatIdRef.current,
+          }),
+      );
       setDownloadJobs((current) => {
         const ids = new Set(res.jobs.map((j) => j.job_id));
         return [...res.jobs, ...current.filter((j) => !ids.has(j.job_id))]
@@ -4437,13 +4588,17 @@ export function App({
         description: `${res.total_tracks} ${res.total_tracks === 1 ? "faixa" : "faixas"} · ${res.album_title}`,
       });
     } catch (error) {
-      const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "";
-      if (code === "PLAN_EXPIRED") {
-        notify.error({ title: "Plano expirado", description: "Refaça o plano do álbum para continuar." });
-      } else if (code === "YOUTUBE_AUTH_REQUIRED") {
-        notify.error({ title: "Autenticação do YouTube necessária", description: "Conclua a autenticação e tente confirmar novamente." });
+      if (isFolderRecoveryCancelledError(error)) {
+        setAlbumPlan(currentPlan);
       } else {
-        reportFailure("Não foi possível iniciar o lote", error, () => void confirmAlbumPlan());
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "";
+        if (code === "PLAN_EXPIRED") {
+          notify.error({ title: "Plano expirado", description: "Refaça o plano do álbum para continuar." });
+        } else if (code === "YOUTUBE_AUTH_REQUIRED") {
+          notify.error({ title: "Autenticação do YouTube necessária", description: "Conclua a autenticação e tente confirmar novamente." });
+        } else {
+          reportFailure("Não foi possível iniciar o lote", error, () => void confirmAlbumPlan());
+        }
       }
     } finally {
       setBusy(false);
@@ -5573,6 +5728,7 @@ export function App({
     prepareCoverBackfillPlan,
     handlePlayTracks,
     handleEnqueueTracks,
+    runWithMusicFolderGuard,
   });
   libraryActionsRef.current = {
     engine,
@@ -5589,6 +5745,7 @@ export function App({
     prepareCoverBackfillPlan,
     handlePlayTracks,
     handleEnqueueTracks,
+    runWithMusicFolderGuard,
   };
 
   const libraryQueryFn = useCallback(
@@ -5679,14 +5836,18 @@ export function App({
   const libraryImportStartDownloadFn = useCallback(
     async (payload: { artist: string; title: string; videoId: string }) => {
       const actions = libraryActionsRef.current;
-      const job = await actions.engine.startDownload({
-        query: `${payload.artist} - ${payload.title}`.trim(),
-        source_url: `https://www.youtube.com/watch?v=${payload.videoId}`,
-        title: payload.title,
-        artist: payload.artist,
-        format: actions.preferredFormat,
-        chatId: activeChatIdRef.current,
-      });
+      const job = await actions.runWithMusicFolderGuard(
+        `a importação de ${payload.title}`,
+        () =>
+          actions.engine.startDownload({
+            query: `${payload.artist} - ${payload.title}`.trim(),
+            source_url: `https://www.youtube.com/watch?v=${payload.videoId}`,
+            title: payload.title,
+            artist: payload.artist,
+            format: actions.preferredFormat,
+            chatId: activeChatIdRef.current,
+          }),
+      );
       setDownloadJobs((current) =>
         [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
       );
@@ -5773,12 +5934,42 @@ export function App({
     }
   }, [draft, isMobileViewport, page, resizeMobileTextarea]);
 
-  const isAppReady = !(engineMode === "api" && !engineOverride && connection === "connecting");
+  const isAppReady =
+    !(engineMode === "api" && !engineOverride && connection === "connecting") &&
+    musicFolderChecked &&
+    (!musicFolderStatus || musicFolderStatus.valid);
   const entrance = useAppEntrance(isAppReady);
   const entranceActive = entrance.staggerActive;
 
   if (engineMode === "api" && !engineOverride && connection === "connecting" && entrance.phase === "done") {
     return <BootLoadingScreen label="Conectando ao motor…" />;
+  }
+
+  if (!musicFolderChecked && typeof engine.getMusicFolderStatus === "function") {
+    return <BootLoadingScreen label="Verificando pasta de músicas…" />;
+  }
+
+  if (musicFolderStatus && !musicFolderStatus.valid) {
+    return (
+      <MusicFolderSetupScreen
+        mode="onboarding"
+        status={musicFolderStatus}
+        onPickFolder={async () => {
+          if (typeof engine.pickMusicFolder !== "function") {
+            return null;
+          }
+          return engine.pickMusicFolder();
+        }}
+        onConfirmDefault={
+          !musicFolderStatus.isSaf && typeof engine.confirmMusicFolder === "function"
+            ? async () => engine.confirmMusicFolder!(null)
+            : undefined
+        }
+        onCompleted={async (folderPath) => {
+          await completeMusicFolderSetup(folderPath);
+        }}
+      />
+    );
   }
 
   return (
@@ -7307,6 +7498,18 @@ export function App({
                               const picked = await engine.pickMusicFolder();
                               if (picked) {
                                 setMusicFolder(picked);
+                                setMusicFolderStatus((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        configured: true,
+                                        valid: true,
+                                        path: picked,
+                                        reason: null,
+                                        message: null,
+                                      }
+                                    : prev,
+                                );
                                 await engine.refreshLibrary();
                                 setLibraryRefreshSignal((n) => n + 1);
                                 notify.success({
@@ -8979,6 +9182,37 @@ export function App({
             </div>
           </section>
         </div>
+      )}
+      {folderRecovery && (
+        <MusicFolderSetupScreen
+          mode="recovery"
+          status={folderRecovery.status}
+          resumeLabel={folderRecovery.resumeLabel}
+          onPickFolder={async () => {
+            if (typeof engine.pickMusicFolder !== "function") {
+              return null;
+            }
+            return engine.pickMusicFolder();
+          }}
+          onConfirmDefault={
+            !folderRecovery.status.isSaf && typeof engine.confirmMusicFolder === "function"
+              ? async () => engine.confirmMusicFolder!(null)
+              : undefined
+          }
+          onCompleted={async (folderPath) => {
+            await completeMusicFolderSetup(folderPath);
+            setFolderRecovery(null);
+            const pending = folderRecoveryPromiseRef.current;
+            folderRecoveryPromiseRef.current = null;
+            pending?.resolve(folderPath);
+          }}
+          onCancelRecovery={() => {
+            setFolderRecovery(null);
+            const pending = folderRecoveryPromiseRef.current;
+            folderRecoveryPromiseRef.current = null;
+            pending?.reject(new FolderRecoveryCancelledError());
+          }}
+        />
       )}
     </div>
     </>

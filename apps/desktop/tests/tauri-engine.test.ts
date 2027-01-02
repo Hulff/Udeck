@@ -288,4 +288,55 @@ describe("TauriEngine & udeck:// cover protocol (UI-01..UI-03)", () => {
     expect(done!.progress).toBe(100);
     expect(done!.stage).toBeUndefined();
   });
+
+  it("exposes getMusicFolderStatus, confirmMusicFolder, and throws MusicFolderRequiredError cleanly", async () => {
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_music_folder_status") {
+        return {
+          configured: false,
+          valid: false,
+          path: null,
+          suggestedPath: "/home/hugo/Music/Udeck",
+          isSaf: false,
+          reason: "not_configured",
+          message: "Confirme a pasta padrão.",
+        };
+      }
+      if (cmd === "confirm_music_folder") {
+        return {
+          configured: true,
+          valid: true,
+          path: (args?.path as string | null) ?? "/home/hugo/Music/Udeck",
+          suggestedPath: "/home/hugo/Music/Udeck",
+          isSaf: false,
+          reason: null,
+          message: null,
+        };
+      }
+      if (cmd === "download_start") {
+        throw "MUSIC_FOLDER_REQUIRED:permission_revoked:Autorize a pasta novamente.";
+      }
+      return null;
+    });
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: invokeMock,
+    };
+
+    const engine = createTauriEngine();
+    const status = await engine.getMusicFolderStatus?.();
+    expect(status?.valid).toBe(false);
+    expect(status?.suggestedPath).toBe("/home/hugo/Music/Udeck");
+
+    const confirmed = await engine.confirmMusicFolder?.(null);
+    expect(confirmed?.valid).toBe(true);
+    expect(confirmed?.path).toBe("/home/hugo/Music/Udeck");
+
+    await expect(
+      engine.startDownload({ query: "Daft Punk", format: "m4a" }),
+    ).rejects.toMatchObject({
+      code: "MUSIC_FOLDER_REQUIRED",
+      reason: "permission_revoked",
+      message: "Autorize a pasta novamente.",
+    });
+  });
 });

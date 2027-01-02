@@ -3,6 +3,7 @@ import {
   RuntimeCapabilitiesSchema,
   type RuntimeCapabilities,
 } from "@udeck/contracts";
+import { parseMusicFolderRequiredError } from "./musicFolderError";
 
 export interface TauriApiConnection {
   baseUrl: string;
@@ -57,6 +58,8 @@ export async function tauriInvoke<T>(
   try {
     return (await invoke(cmd, args)) as T;
   } catch (err) {
+    const folderErr = parseMusicFolderRequiredError(err);
+    if (folderErr) throw folderErr;
     if (err instanceof Error) throw err;
     throw new Error(extractTauriErrorMessage(err, cmd));
   }
