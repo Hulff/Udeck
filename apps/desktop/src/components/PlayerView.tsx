@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import type { Track } from "@udeck/contracts";
 import {
   ChevronDown,
@@ -43,10 +43,78 @@ import {
   playbackClockStore,
   resolveEffectiveDuration,
   usePlaybackClock,
+  usePlaybackMeta,
   useSeekSlider,
   type PlaybackStateInput,
   type QueueItemInput,
 } from "../lib/playbackClock";
+
+/**
+ * Isolated progress/seek bar for the fallback PlayerView layout.
+ * Keeps 500 ms `usePlaybackClock` ticks scoped away from the full PlayerView tree.
+ */
+const PlayerSeekProgressBar = memo(function PlayerSeekProgressBar({
+  trackId,
+  fallbackDurationSec,
+  stateDurationSec,
+  onSeek,
+}: {
+  trackId: string | null;
+  fallbackDurationSec: number | null;
+  stateDurationSec?: number | null;
+  onSeek: (elapsedSec: number) => void;
+}) {
+  const clock = usePlaybackClock(fallbackDurationSec);
+  const seekHandlers = useSeekSlider(clock, onSeek);
+  const { onChange: onSeekChange, ...seekPointerHandlers } = seekHandlers;
+  const audioProfile = useTrackAudioProfile(trackId);
+
+  const duration = resolveEffectiveDuration(clock.durationSec ?? stateDurationSec, fallbackDurationSec) ?? 0;
+  const displayedElapsed = computeDisplayedElapsed(
+    clock.storeState,
+    clock.storeState.nowMs,
+    fallbackDurationSec,
+  );
+  const showTotal = duration > 0 && displayedElapsed <= duration;
+  const sliderValue =
+    duration > 0
+      ? Math.min(duration, clock.isDragging ? displayedElapsed : Math.floor(displayedElapsed))
+      : 0;
+
+  return (
+    <div className="grid w-full gap-1.5">
+      <WakeVolumeSlider
+        value={sliderValue}
+        min={0}
+        max={duration > 0 ? duration : 0}
+        step={1}
+        disabled={duration <= 0}
+        ariaLabel="Progresso da faixa"
+        onRangeChange={onSeekChange}
+        kind="seek"
+        peaks={audioProfile.waveformPeaks}
+        {...seekPointerHandlers}
+        className="wake-seek w-full"
+      />
+      <div className="flex items-center justify-between text-[11.5px] font-medium tabular-nums text-text-muted">
+        <span data-testid="player-elapsed">{formatClock(displayedElapsed)}</span>
+        {showTotal && (
+          <button
+            type="button"
+            aria-label="Alternar tempo total e restante"
+            aria-pressed={clock.showRemaining}
+            onClick={clock.toggleShowRemaining}
+            className="-my-2 min-h-[44px] cursor-pointer rounded-[6px] border-0 bg-transparent px-1.5 text-[11.5px] font-medium tabular-nums text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            {clock.showRemaining
+              ? formatRemainingClock(displayedElapsed, duration)
+              : formatClock(duration)}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export interface PlayerViewProps {
   state: PlaybackStateInput;
@@ -74,7 +142,7 @@ export interface PlayerViewProps {
   onToggleFocusMode?: (next?: boolean) => void;
 }
 
-export function PlayerView({
+export const PlayerView = memo(function PlayerView({
   state,
   queue,
   tracksById,
@@ -104,19 +172,16 @@ export function PlayerView({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const dragIndexRef = useRef<number | null>(null);
   const lastNonZeroVolumeRef = useRef<number>(78);
-  const clock = usePlaybackClock();
-  const seekHandlers = useSeekSlider(clock, onSeek);
-  const { onChange: onSeekChange, ...seekPointerHandlers } = seekHandlers;
-  const paletteSongId = clock.songId ?? getPlayerSongId(state);
+  const playbackMeta = usePlaybackMeta();
+  const paletteSongId = playbackMeta.songId ?? getPlayerSongId(state);
   const paletteQueueItem =
     (paletteSongId ? queue.find((item) => getQueueItemSongId(item) === paletteSongId) : undefined) ??
-    (clock.trackId
-      ? queue.find((item) => item.trackId === clock.trackId)
+    (playbackMeta.trackId
+      ? queue.find((item) => item.trackId === playbackMeta.trackId)
       : undefined);
   const paletteTrackId =
-    paletteQueueItem?.trackId ?? clock.trackId ?? state.trackId ?? queue[0]?.trackId ?? null;
+    paletteQueueItem?.trackId ?? playbackMeta.trackId ?? state.trackId ?? queue[0]?.trackId ?? null;
   useCoverPalette(paletteTrackId ? tracksById.get(paletteTrackId)?.coverRef : null);
-  const audioProfile = useTrackAudioProfile(paletteTrackId);
 
   useEffect(() => {
     playbackClockStore.syncSnapshot(state);
@@ -129,8 +194,8 @@ export function PlayerView({
   }, [queue.length]);
 
   const status = state.state ?? state.status;
-  const activeSongId = clock.songId ?? getPlayerSongId(state);
-  const activeTrackId = clock.trackId ?? state.trackId ?? null;
+  const activeSongId = playbackMeta.songId ?? getPlayerSongId(state);
+  const activeTrackId = playbackMeta.trackId ?? state.trackId ?? null;
 
   const activeBySongIdForDeck = activeSongId
     ? queue.findIndex((item) => getQueueItemSongId(item) === activeSongId)
@@ -141,7 +206,7 @@ export function PlayerView({
       : activeTrackId
         ? queue.findIndex((item) => item.trackId === activeTrackId)
         : -1;
-  const deckChoreo = useDeckChoreography(activeIndexForDeck, clock.isPlaying);
+  const deckChoreo = useDeckChoreography(activeIndexForDeck, playbackMeta.isPlaying);
 
   useEffect(() => {
     if (isMobile || queue.length === 0) return;
@@ -325,13 +390,8 @@ export function PlayerView({
   const yearPart = currentTrackMeta?.year ? String(currentTrackMeta.year) : "";
   const albumYear = [albumPart, yearPart].filter(Boolean).join(" · ");
 
-  const isPlaying = clock.isPlaying;
+  const isPlaying = playbackMeta.isPlaying;
   const fallbackDurationSec = currentTrackMeta?.duration_sec ?? matchedQueueItem?.durationSec ?? null;
-  const duration = resolveEffectiveDuration(clock.durationSec ?? state.durationSec, fallbackDurationSec) ?? 0;
-  const displayedElapsed = computeDisplayedElapsed(clock.storeState, clock.storeState.nowMs, fallbackDurationSec);
-  const showTotal = duration > 0 && displayedElapsed <= duration;
-  const sliderValue =
-    duration > 0 ? Math.min(duration, clock.isDragging ? displayedElapsed : Math.floor(displayedElapsed)) : 0;
   const isMuted = volume <= 0;
 
   const totalQueueSec = queue.reduce((sum, item) => sum + (item.durationSec ?? 0), 0);
@@ -515,37 +575,12 @@ export function PlayerView({
 
           <div className="relative z-10 flex w-full flex-col gap-4">
             {/* Seek waveform */}
-            <div className="grid w-full gap-1.5">
-              <WakeVolumeSlider
-                value={sliderValue}
-                min={0}
-                max={duration > 0 ? duration : 0}
-                step={1}
-                disabled={duration <= 0}
-                ariaLabel="Progresso da faixa"
-                onRangeChange={onSeekChange}
-                kind="seek"
-                peaks={audioProfile.waveformPeaks}
-                {...seekPointerHandlers}
-                className="wake-seek w-full"
-              />
-              <div className="flex items-center justify-between text-[11.5px] font-medium tabular-nums text-text-muted">
-                <span data-testid="player-elapsed">{formatClock(displayedElapsed)}</span>
-                {showTotal && (
-                  <button
-                    type="button"
-                    aria-label="Alternar tempo total e restante"
-                    aria-pressed={clock.showRemaining}
-                    onClick={clock.toggleShowRemaining}
-                    className="-my-2 min-h-[44px] cursor-pointer rounded-[6px] border-0 bg-transparent px-1.5 text-[11.5px] font-medium tabular-nums text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                  >
-                    {clock.showRemaining
-                      ? formatRemainingClock(displayedElapsed, duration)
-                      : formatClock(duration)}
-                  </button>
-                )}
-              </div>
-            </div>
+            <PlayerSeekProgressBar
+              trackId={resolvedTrackId}
+              fallbackDurationSec={fallbackDurationSec}
+              stateDurationSec={state.durationSec}
+              onSeek={onSeek}
+            />
 
             {/* Unified Transport Controls */}
             <div className="player-transport flex items-center justify-center gap-3">
@@ -874,4 +909,4 @@ export function PlayerView({
       </div>
     </section>
   );
-}
+});

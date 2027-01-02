@@ -9,6 +9,8 @@ import { LibraryAlbumsView } from "../src/components/LibraryAlbumsView";
 import { LibraryGridView } from "../src/components/LibraryGridView";
 import { LibraryView } from "../src/components/LibraryView";
 import { MobileAlbumsView } from "../src/components/mobile/MobileAlbumsView";
+import { PlayerView } from "../src/components/PlayerView";
+import { resetPlaybackClockStore } from "../src/lib/playbackClock";
 import { mockEngine } from "../src/mockEngine";
 
 function makePerfTrack(overrides: Partial<Track> & { id: string; title: string }): Track {
@@ -45,6 +47,7 @@ describe("Phase 2 — Performance optimizations", () => {
   afterEach(() => {
     vi.useRealTimers();
     clearDecodedCoverCache();
+    resetPlaybackClockStore();
   });
 
   it("Priority 1: LibraryGridView, LibraryAlbumsView, and MobileAlbumsView request size=thumb cover URLs", () => {
@@ -186,5 +189,68 @@ describe("Phase 2 — Performance optimizations", () => {
     });
 
     expect(querySpy.mock.calls.length).toBe(callsAfterMount);
+  });
+
+  it("Priority 4: PlayerView subscribes via usePlaybackMeta and isolates usePlaybackClock inside the progress bar", () => {
+    const playerSource = fs.readFileSync(
+      path.resolve(__dirname, "../src/components/PlayerView.tsx"),
+      "utf8",
+    );
+    expect(playerSource).toContain("usePlaybackMeta()");
+    expect(playerSource).toContain("PlayerSeekProgressBar");
+
+    const topLevelSection = playerSource.slice(
+      playerSource.indexOf("export const PlayerView"),
+      playerSource.indexOf("const isPlaying ="),
+    );
+    expect(topLevelSection).toContain("usePlaybackMeta()");
+    expect(topLevelSection).not.toContain("usePlaybackClock()");
+
+    vi.useFakeTimers();
+    vi.setSystemTime(1_760_000_000_000);
+    const track = makePerfTrack({ id: "t-pv", title: "Clock Track", duration_sec: 180 });
+    const tracksById = new Map([[track.id, track]]);
+
+    render(
+      <PlayerView
+        state={{
+          status: "play",
+          trackId: track.id,
+          songId: "song-pv",
+          elapsedSec: 10,
+          durationSec: 180,
+          volume: 80,
+          repeat: false,
+          single: false,
+          random: false,
+          consume: false,
+          queueVersion: 1,
+          errorCode: null,
+          errorMessage: null,
+        }}
+        queue={[{ position: 0, trackId: track.id, title: track.title, artist: track.artist, durationSec: 180 }]}
+        tracksById={tracksById}
+        onPlayIndex={vi.fn()}
+        onTogglePlayPause={vi.fn()}
+        onNext={vi.fn()}
+        onPrev={vi.fn()}
+        onSeek={vi.fn()}
+        onVolumeChange={vi.fn()}
+        onToggleRepeat={vi.fn()}
+        onToggleRandom={vi.fn()}
+        onToggleConsume={vi.fn()}
+        onMoveItem={vi.fn()}
+        onRemoveItem={vi.fn()}
+        onClearQueue={vi.fn()}
+        onNavigateLibrary={vi.fn()}
+        onNavigateSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("player-elapsed")).toHaveTextContent("0:10");
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(screen.getByTestId("player-elapsed")).toHaveTextContent("0:12");
   });
 });
