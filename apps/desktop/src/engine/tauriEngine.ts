@@ -42,6 +42,13 @@ import type {
 } from "@udeck/contracts";
 import type { PrototypePlaybackEngine } from "../mockEngine";
 import { getRuntimeCapabilities, isTauriRuntime, tauriInvoke, tauriListen } from "../lib/tauriBridge";
+import type {
+  AppUpdateCheckResult,
+  AppUpdateInstallResult,
+  AppUpdateProgress,
+  AppUpdateSettings,
+  AvailableAppUpdate,
+} from "../lib/updaterNotes";
 
 function formatTrackLabel(rec: Record<string, unknown>): string | null {
   const title = typeof rec.title === "string" ? rec.title.trim() : "";
@@ -1557,6 +1564,43 @@ export function createTauriEngine(): PrototypePlaybackEngine {
 
     openBatterySettings() {
       return tauriInvoke<boolean>("android_open_battery_settings");
+    },
+
+    getAppUpdateSettings() {
+      return tauriInvoke<AppUpdateSettings>("updater_get_settings");
+    },
+
+    setAppUpdateIncludePrereleases(includePrereleases: boolean) {
+      return tauriInvoke<AppUpdateSettings>("updater_set_include_prereleases", {
+        includePrereleases,
+      });
+    },
+
+    checkAppUpdates(options) {
+      return tauriInvoke<AppUpdateCheckResult>("updater_check", {
+        includePrereleases: options?.includePrereleases ?? null,
+        autoCheck: options?.autoCheck ?? false,
+      });
+    },
+
+    installAppUpdate(update: AvailableAppUpdate) {
+      return tauriInvoke<AppUpdateInstallResult>("updater_install", {
+        input: {
+          version: update.version,
+          installMode: update.installMode,
+          downloadUrl: update.downloadUrl,
+          sha256: update.sha256,
+          releasePageUrl: update.releasePageUrl,
+        },
+      });
+    },
+
+    cancelAppUpdate() {
+      return tauriInvoke<void>("updater_cancel");
+    },
+
+    subscribeAppUpdateProgress(onProgress: (progress: AppUpdateProgress) => void) {
+      return tauriListen<AppUpdateProgress>("updater:progress", onProgress);
     },
   };
 }

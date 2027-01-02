@@ -104,6 +104,8 @@ import { DownloadQueuePanel, countActiveJobs, groupDownloadEntries, isActiveJobS
 import { LibraryView } from "./components/LibraryView";
 import { LlmSettingsSection } from "./components/LlmSettingsSection";
 import { YouTubeCookiesSection } from "./components/YouTubeCookiesSection";
+import { AppUpdatesSection } from "./components/AppUpdatesSection";
+import type { AppUpdateSettings, AvailableAppUpdate } from "./lib/updaterNotes";
 import { isJobYoutubeAuthFailed, retryAllAuthFailedJobs } from "./lib/youtubeErrors";
 import { registerOnlineAutoRetry } from "./lib/downloadErrors";
 import { transferFavorite } from "./hooks/useFavorites";
@@ -702,6 +704,8 @@ export function App({
   const [musicFolder, setMusicFolder] = useState("");
   const [musicFolderBusy, setMusicFolderBusy] = useState(false);
   const [batteryOptimizationIgnoring, setBatteryOptimizationIgnoring] = useState<boolean | null>(null);
+  const [appUpdateSettings, setAppUpdateSettings] = useState<AppUpdateSettings | null>(null);
+  const [availableAppUpdate, setAvailableAppUpdate] = useState<AvailableAppUpdate | null>(null);
   const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
   const [copiedLogKey, setCopiedLogKey] = useState<string | null>(null);
   useEffect(() => notify.subscribeHistory(setNotifications), []);
@@ -888,6 +892,41 @@ export function App({
       window.clearTimeout(timer);
     };
   }, [engine, fireBootReady]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof engine.getAppUpdateSettings !== "function") return;
+    void engine
+      .getAppUpdateSettings()
+      .then((settings) => {
+        if (cancelled) return;
+        setAppUpdateSettings(settings);
+        if (settings.shouldAutoCheck && typeof engine.checkAppUpdates === "function") {
+          return engine
+            .checkAppUpdates({ autoCheck: true })
+            .then((result) => {
+              if (cancelled) return;
+              if (result.update) setAvailableAppUpdate(result.update);
+              setAppUpdateSettings((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      lastCheckedAt: result.checkedAt,
+                      shouldAutoCheck: false,
+                      cachedReleases: result.cachedReleases ?? prev.cachedReleases,
+                    }
+                  : prev,
+              );
+            })
+            .catch(() => {});
+        }
+        return undefined;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [engine]);
 
   useEffect(() => {
     if (plan?.type === "download") {
@@ -5653,6 +5692,13 @@ export function App({
           >
             <Settings />
             <span>Configurações</span>
+            {availableAppUpdate && (
+              <span
+                data-testid="settings-update-badge"
+                aria-label="Atualização disponível"
+                className="ml-auto inline-block h-2 w-2 shrink-0 rounded-full bg-accent"
+              />
+            )}
           </button>
           <div className="local-status">
             <div className="local-status-row">
@@ -5705,6 +5751,7 @@ export function App({
               void navigate("notifications");
             }}
             showSettings={page !== "settings"}
+            hasAppUpdate={Boolean(availableAppUpdate)}
             onOpenSettings={() => void navigate("settings")}
             action={mobileHeaderAction}
             playing={clock.isPlaying}
@@ -6980,6 +7027,13 @@ export function App({
                       kicker="Preferências"
                       title="Configurações"
                       description="Preferências do cliente desktop."
+                    />
+                    <AppUpdatesSection
+                      engine={engine}
+                      settings={appUpdateSettings}
+                      availableUpdate={availableAppUpdate}
+                      onSettingsChange={setAppUpdateSettings}
+                      onAvailableUpdateChange={setAvailableAppUpdate}
                     />
                     {capabilities.llm && (
                       <div className="settings-card">

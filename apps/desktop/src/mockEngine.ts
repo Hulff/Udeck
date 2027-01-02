@@ -71,6 +71,14 @@ import {
   type UdeckEngine,
   type YtdlpCookiesStatus,
 } from "@udeck/contracts";
+import {
+  mergeOfflineReleaseNotes,
+  type AppUpdateCheckResult,
+  type AppUpdateInstallResult,
+  type AppUpdateProgress,
+  type AppUpdateSettings,
+  type AvailableAppUpdate,
+} from "./lib/updaterNotes";
 
 export interface CoverBackfillIssue {
   track_id: string;
@@ -146,6 +154,12 @@ export type PrototypeEngine = Pick<UdeckEngine,
   archiveActiveThread(): Promise<ChatThread | null>;
   clearActiveThread(): Promise<void>;
   saveChatMessages?(chatId: string, messages: PersistedChatMessage[], title?: string): Promise<ChatSession | null>;
+  getAppUpdateSettings?(): Promise<AppUpdateSettings>;
+  setAppUpdateIncludePrereleases?(include: boolean): Promise<AppUpdateSettings>;
+  checkAppUpdates?(options?: { includePrereleases?: boolean; autoCheck?: boolean }): Promise<AppUpdateCheckResult>;
+  installAppUpdate?(update: AvailableAppUpdate): Promise<AppUpdateInstallResult>;
+  cancelAppUpdate?(): Promise<void>;
+  subscribeAppUpdateProgress?(onProgress: (progress: AppUpdateProgress) => void): () => void;
 };
 
 /** PrototypeEngine extended with the Stage 2.3 PlaybackEngine contract. */
@@ -189,6 +203,8 @@ const pendingMockAlbumPlans = new Map<string, AlbumPlanResponse>();
 const pendingMockTrackBatchPlans = new Map<string, TrackBatchPlanResponse>();
 let mockCoverSquareCrop = true;
 let mockMusicBrainzDebugEnabled = false;
+let mockIncludePrereleases = false;
+let mockLastCheckedAt: number | null = null;
 const MOCK_BACKFILL_COVER_URI =
   "data:image/svg+xml," +
   encodeURIComponent(
@@ -3818,6 +3834,59 @@ export const mockEngine: PrototypePlaybackEngine = {
       errorCode: null,
       errorMessage: null,
     };
+  },
+
+  async getAppUpdateSettings(): Promise<AppUpdateSettings> {
+    return {
+      currentVersion:
+        typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0",
+      includePrereleases: mockIncludePrereleases,
+      lastCheckedAt: mockLastCheckedAt,
+      shouldAutoCheck: false,
+      cachedReleases: mergeOfflineReleaseNotes([]),
+      platformInstallMode: "tauri_updater",
+    };
+  },
+
+  async setAppUpdateIncludePrereleases(include: boolean): Promise<AppUpdateSettings> {
+    mockIncludePrereleases = Boolean(include);
+    return {
+      currentVersion:
+        typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0",
+      includePrereleases: mockIncludePrereleases,
+      lastCheckedAt: mockLastCheckedAt,
+      shouldAutoCheck: false,
+      cachedReleases: mergeOfflineReleaseNotes([]),
+      platformInstallMode: "tauri_updater",
+    };
+  },
+
+  async checkAppUpdates(options): Promise<AppUpdateCheckResult> {
+    const usePre = options?.includePrereleases ?? mockIncludePrereleases;
+    mockLastCheckedAt = Math.floor(Date.now() / 1000);
+    return {
+      currentVersion:
+        typeof __UDECK_APP_VERSION__ === "string" ? __UDECK_APP_VERSION__ : "4.7.0",
+      channel: usePre ? "prerelease" : "stable",
+      update: null,
+      checkedAt: mockLastCheckedAt,
+      cachedReleases: mergeOfflineReleaseNotes([]),
+      error: null,
+    };
+  },
+
+  async installAppUpdate(update): Promise<AppUpdateInstallResult> {
+    return {
+      status: "installed",
+      message: "Atualização simulada concluída.",
+      releasePageUrl: update.releasePageUrl,
+    };
+  },
+
+  async cancelAppUpdate(): Promise<void> {},
+
+  subscribeAppUpdateProgress(): () => void {
+    return () => {};
   },
 };
 

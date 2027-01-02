@@ -17,6 +17,7 @@ export interface MobileHeaderProps {
   unreadNotifications?: number;
   onOpenNotifications?: () => void;
   showSettings?: boolean;
+  hasAppUpdate?: boolean;
   onOpenSettings?: () => void;
   action?: MobileHeaderAction | null;
   playing?: boolean;
@@ -33,6 +34,7 @@ export const MobileHeader = memo(function MobileHeader({
   unreadNotifications = 0,
   onOpenNotifications,
   showSettings = true,
+  hasAppUpdate = false,
   onOpenSettings,
   action = null,
   playing = false,
@@ -118,12 +120,19 @@ export const MobileHeader = memo(function MobileHeader({
         {showSettings && onOpenSettings && (
           <button
             type="button"
-            className="inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
+            className="relative inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-[10px] text-text-muted hover:bg-surface-raised hover:text-text"
             aria-label="Configurações"
             title="Configurações"
             onClick={onOpenSettings}
           >
             <Settings size={20} aria-hidden="true" />
+            {hasAppUpdate && (
+              <span
+                data-testid="mobile-header-settings-update-badge"
+                aria-hidden="true"
+                className="absolute right-2 top-2 h-2 w-2 rounded-full bg-accent"
+              />
+            )}
           </button>
         )}
       </div>
