@@ -57,7 +57,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_TAURI_SIGNER_PUBKEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJBOTJFODA4RTY3ODMzRkIKUldUN00zam1DT2lTdWxhN2hEeXBqQ2ZSZ1VYcG1KLzhzMlpkRzJWRmRTQjk5Ynk0TGw1R1ZGWlEK",
       "endpoints": [
         "https://github.com/Hulff/Udeck/releases/latest/download/latest.json"
       ]
