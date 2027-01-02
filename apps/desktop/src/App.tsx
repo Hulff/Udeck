@@ -5533,6 +5533,11 @@ export function App({
 
   const libraryActionsRef = useRef({
     engine,
+    preferredFormat,
+    navigate,
+    openAlbumPlan,
+    handleTogglePlayPause,
+    handleNavigateNewDownload,
     handleSaveTrackTags,
     handleUndoTrackTags,
     prepareTrashTracksPlan,
@@ -5544,6 +5549,11 @@ export function App({
   });
   libraryActionsRef.current = {
     engine,
+    preferredFormat,
+    navigate,
+    openAlbumPlan,
+    handleTogglePlayPause,
+    handleNavigateNewDownload,
     handleSaveTrackTags,
     handleUndoTrackTags,
     prepareTrashTracksPlan,
@@ -5617,6 +5627,110 @@ export function App({
   const libraryEnqueueTracksFn = useCallback((trackIds: string[], mode: EnqueueMode) => {
     void libraryActionsRef.current.handleEnqueueTracks(trackIds, mode);
   }, []);
+  const libraryNavigateNewDownloadFn = useCallback(() => {
+    libraryActionsRef.current.handleNavigateNewDownload();
+  }, []);
+  const libraryTogglePlayPauseFn = useCallback(() => {
+    void libraryActionsRef.current.handleTogglePlayPause();
+  }, []);
+  const libraryOpenFullPlayerFn = useCallback(() => {
+    setMobileFullPlayerOpen(true);
+  }, []);
+  const libraryImportSearchFn = useCallback(
+    async (entry: { artist: string; title: string }) => {
+      const q = `${entry.artist} ${entry.title}`.trim();
+      return libraryActionsRef.current.engine.search(
+        q,
+        5,
+        undefined,
+        false,
+        activeChatIdRef.current,
+      );
+    },
+    [],
+  );
+  const libraryImportStartDownloadFn = useCallback(
+    async (payload: { artist: string; title: string; videoId: string }) => {
+      const actions = libraryActionsRef.current;
+      const job = await actions.engine.startDownload({
+        query: `${payload.artist} - ${payload.title}`.trim(),
+        source_url: `https://www.youtube.com/watch?v=${payload.videoId}`,
+        title: payload.title,
+        artist: payload.artist,
+        format: actions.preferredFormat,
+        chatId: activeChatIdRef.current,
+      });
+      setDownloadJobs((current) =>
+        [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
+      );
+      if (job.status === "done" || String(job.status) === "completed") {
+        setLibraryRefreshSignal((n) => n + 1);
+      }
+      return job;
+    },
+    [],
+  );
+  const libraryDownloadMissingTracksFn = useCallback(
+    (candidate: AlbumCandidate, releaseId: string | null, missingPositions: number[]) => {
+      const actions = libraryActionsRef.current;
+      const rawCand = candidate as AlbumCandidate & { release_group_id?: string };
+      const rgId = (rawCand.id || rawCand.release_group_id || "").trim();
+      const normalizedCand: AlbumCandidate = {
+        ...rawCand,
+        id: rgId,
+      };
+      const userMsgId = makeId("user");
+      const appMsgId = makeId("app");
+      const reqId = makeId("req");
+      const albumLabel = normalizedCand.title || "álbum";
+      const artistSuffix = normalizedCand.artist ? ` — ${normalizedCand.artist}` : "";
+      activeTurnRequestIdRef.current = reqId;
+      shouldPersistChatRef.current = true;
+      const nowIso = new Date().toISOString();
+      setMessages((prev) => [
+        ...prev.map((m) => (m.role === "app" ? { ...m, collapsed: true } : m)),
+        {
+          id: userMsgId,
+          role: "user",
+          text: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+          mode: "album",
+          timestamp: nowIso,
+        },
+        {
+          id: appMsgId,
+          role: "app",
+          requestId: reqId,
+          userMessageId: userMsgId,
+          command: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+          text: "",
+          rawQuery: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
+          normalizedQuery: albumLabel,
+          mode: "album",
+          status: "pending",
+          collapsed: false,
+          intentSlotsHint: {
+            album: albumLabel,
+            artist: normalizedCand.artist || undefined,
+          },
+          loading: true,
+          planKind: "album",
+          planTitle: albumLabel,
+          summary: `Planejando ${missingPositions.length} ${missingPositions.length === 1 ? "faixa faltante" : "faixas faltantes"} de “${albumLabel}”`,
+          timestamp: nowIso,
+        },
+      ]);
+      void actions.navigate("chat");
+      void actions.openAlbumPlan(normalizedCand, {
+        messageId: appMsgId,
+        requestId: reqId,
+        releaseId: releaseId ?? undefined,
+        include: missingPositions,
+        albumOverride: normalizedCand.title,
+        artistOverride: normalizedCand.artist,
+      });
+    },
+    [],
+  );
 
   const resizeMobileTextarea = useCallback((el: HTMLTextAreaElement | null) => {
     if (!el) return;
@@ -6588,90 +6702,15 @@ export function App({
                       coverBackfillBusy={busy}
                       onTracksLoaded={mergeTracksIntoCache}
                       onPlayTracks={playbackEngine ? libraryPlayTracksFn : undefined}
-                      onImportSearchTrack={async (entry) => {
-                        const q = `${entry.artist} ${entry.title}`.trim();
-                        return engine.search(q, 5, undefined, false, activeChatIdRef.current);
-                      }}
-                      onImportStartDownload={async (payload) => {
-                        const job = await engine.startDownload({
-                          query: `${payload.artist} - ${payload.title}`.trim(),
-                          source_url: `https://www.youtube.com/watch?v=${payload.videoId}`,
-                          title: payload.title,
-                          artist: payload.artist,
-                          format: preferredFormat,
-                          chatId: activeChatIdRef.current,
-                        });
-                        setDownloadJobs((current) =>
-                          [job, ...current.filter((item) => item.job_id !== job.job_id)].slice(0, 40),
-                        );
-                        if (job.status === "done" || String(job.status) === "completed") {
-                          setLibraryRefreshSignal((n) => n + 1);
-                        }
-                        return job;
-                      }}
-                      onDownloadMissingTracks={(candidate, releaseId, missingPositions) => {
-                        const rawCand = candidate as AlbumCandidate & { release_group_id?: string };
-                        const rgId = (rawCand.id || rawCand.release_group_id || "").trim();
-                        const normalizedCand: AlbumCandidate = {
-                          ...rawCand,
-                          id: rgId,
-                        };
-                        const userMsgId = makeId("user");
-                        const appMsgId = makeId("app");
-                        const reqId = makeId("req");
-                        const albumLabel = normalizedCand.title || "álbum";
-                        const artistSuffix = normalizedCand.artist ? ` — ${normalizedCand.artist}` : "";
-                        activeTurnRequestIdRef.current = reqId;
-                        shouldPersistChatRef.current = true;
-                        const nowIso = new Date().toISOString();
-                        setMessages((prev) => [
-                          ...prev.map((m) => (m.role === "app" ? { ...m, collapsed: true } : m)),
-                          {
-                            id: userMsgId,
-                            role: "user",
-                            text: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
-                            mode: "album",
-                            timestamp: nowIso,
-                          },
-                          {
-                            id: appMsgId,
-                            role: "app",
-                            requestId: reqId,
-                            userMessageId: userMsgId,
-                            command: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
-                            text: "",
-                            rawQuery: `Baixar faltantes de “${albumLabel}”${artistSuffix}`,
-                            normalizedQuery: albumLabel,
-                            mode: "album",
-                            status: "pending",
-                            collapsed: false,
-                            intentSlotsHint: {
-                              album: albumLabel,
-                              artist: normalizedCand.artist || undefined,
-                            },
-                            loading: true,
-                            planKind: "album",
-                            planTitle: albumLabel,
-                            summary: `Planejando ${missingPositions.length} ${missingPositions.length === 1 ? "faixa faltante" : "faixas faltantes"} de “${albumLabel}”`,
-                            timestamp: nowIso,
-                          },
-                        ]);
-                        void navigate("chat");
-                        void openAlbumPlan(normalizedCand, {
-                          messageId: appMsgId,
-                          requestId: reqId,
-                          releaseId: releaseId ?? undefined,
-                          include: missingPositions,
-                          albumOverride: normalizedCand.title,
-                          artistOverride: normalizedCand.artist,
-                        });
-                      }}
+                      onImportSearchTrack={libraryImportSearchFn}
+                      onImportStartDownload={libraryImportStartDownloadFn}
+                      onDownloadMissingTracks={libraryDownloadMissingTracksFn}
                       onEnqueueTracks={playbackEngine ? libraryEnqueueTracksFn : undefined}
-                      onNavigateNewDownload={handleNavigateNewDownload}
+                      onNavigateNewDownload={libraryNavigateNewDownloadFn}
                       activeTrackId={activeTrackId}
                       isPlaying={clock.isPlaying}
-                      onTogglePlayPause={() => void handleTogglePlayPause()}
-                      onOpenFullPlayer={() => setMobileFullPlayerOpen(true)}
+                      onTogglePlayPause={libraryTogglePlayPauseFn}
+                      onOpenFullPlayer={libraryOpenFullPlayerFn}
                       onScrollActivity={setMobileLibraryScrolling}
                     />
                   </section>

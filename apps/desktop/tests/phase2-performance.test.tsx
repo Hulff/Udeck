@@ -1,11 +1,15 @@
-import { act, render, screen } from "@testing-library/react";
+import fs from "node:fs";
+import path from "node:path";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Track } from "@udeck/contracts";
+import type { DownloadJob, Track } from "@udeck/contracts";
+import { App } from "../src/App";
 import { clearDecodedCoverCache } from "../src/components/DeferredCover";
 import { LibraryAlbumsView } from "../src/components/LibraryAlbumsView";
 import { LibraryGridView } from "../src/components/LibraryGridView";
 import { LibraryView } from "../src/components/LibraryView";
 import { MobileAlbumsView } from "../src/components/mobile/MobileAlbumsView";
+import { mockEngine } from "../src/mockEngine";
 
 function makePerfTrack(overrides: Partial<Track> & { id: string; title: string }): Track {
   return {
@@ -130,5 +134,57 @@ describe("Phase 2 — Performance optimizations", () => {
     const img = row.querySelector("img");
     expect(img).not.toBeNull();
     expect(img?.getAttribute("src")).toContain("size=thumb");
+  });
+
+  it("Priority 3: App passes zero inline arrow callbacks to memoized LibraryView and ignores download progress churn", async () => {
+    const appSource = fs.readFileSync(path.resolve(__dirname, "../src/App.tsx"), "utf8");
+    const jsxMatch = appSource.match(/<LibraryView\b([\s\S]*?)\/>/);
+    expect(jsxMatch).not.toBeNull();
+    expect(jsxMatch?.[1]).not.toContain("=>");
+
+    let downloadListener: ((job: DownloadJob) => void) | null = null;
+    const querySpy = vi.fn(mockEngine.queryLibrary);
+    render(
+      <App
+        initialEngineMode="demo"
+        engineOverride={{
+          ...mockEngine,
+          queryLibrary: querySpy,
+          subscribeDownloads(cb) {
+            downloadListener = cb;
+            return () => {
+              downloadListener = null;
+            };
+          },
+        }}
+      />,
+    );
+
+    const sidebar = document.querySelector(".sidebar") as HTMLElement;
+    const libButton = sidebar
+      ? (sidebar.querySelector('button.nav-item') &&
+          Array.from(sidebar.querySelectorAll("button")).find((b) => /Biblioteca/i.test(b.textContent ?? "")))
+      : screen.getAllByRole("button", { name: /Biblioteca/i })[0];
+    expect(libButton).toBeTruthy();
+    fireEvent.click(libButton!);
+    await waitFor(() => expect(querySpy).toHaveBeenCalled());
+    const callsAfterMount = querySpy.mock.calls.length;
+
+    act(() => {
+      downloadListener?.({
+        job_id: "dl-churn-1",
+        query: "Test Song",
+        source_url: "https://yt/churn",
+        format: "m4a",
+        status: "downloading",
+        progress_pct: 42,
+        progress: 42,
+        output_path: "",
+        error_message: null,
+        created_at: 1_700_000_000,
+      });
+    });
+
+    expect(querySpy.mock.calls.length).toBe(callsAfterMount);
   });
 });

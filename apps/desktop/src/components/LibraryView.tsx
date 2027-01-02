@@ -479,6 +479,13 @@ export function LibraryViewImpl({
     setActionTrack(track);
   }, []);
 
+  const handleSwipeEnqueue = useCallback(
+    (track: Track) => {
+      onEnqueueTracks?.([track.id], "end");
+    },
+    [onEnqueueTracks],
+  );
+
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const handleExportSelected = useCallback(async () => {
@@ -1599,7 +1606,7 @@ export function LibraryViewImpl({
                     onToggleSelect={toggleSelectTrack}
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
-                    onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
+                    onSwipeEnqueue={handleSwipeEnqueue}
                     entranceIndex={entranceActive && idx < 8 ? idx : undefined}
                   />
                 ));
@@ -1621,7 +1628,7 @@ export function LibraryViewImpl({
                     onToggleSelect={toggleSelectTrack}
                     onLongPressSelect={handleLongPressSelectTrack}
                     onOpenActions={handleOpenTrackActions}
-                    onSwipeEnqueue={(t) => onEnqueueTracks?.([t.id], "end")}
+                    onSwipeEnqueue={handleSwipeEnqueue}
                     entranceIndex={entranceActive && vRow.index < 8 ? vRow.index : undefined}
                   />
                 );
