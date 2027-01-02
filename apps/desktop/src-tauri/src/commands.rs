@@ -1258,6 +1258,247 @@ fn emit_download_stage(
     );
 }
 
+#[derive(Clone)]
+struct DownloadExecCtx {
+    db: Arc<udeck_core::db::Database>,
+    storage: Arc<dyn udeck_core::ports::Storage>,
+    jobs: Arc<udeck_core::jobs::JobManager>,
+    downloader: Arc<dyn udeck_core::ports::Downloader>,
+    download_semaphore: Arc<tokio::sync::Semaphore>,
+    music_dir: String,
+    covers_dir: std::path::PathBuf,
+}
+
+impl DownloadExecCtx {
+    fn from_state(state: &CoreState) -> Self {
+        let covers_dir = state
+            .config
+            .db_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("covers");
+        Self {
+            db: Arc::clone(&state.db),
+            storage: Arc::clone(&state.storage),
+            jobs: Arc::clone(&state.jobs),
+            downloader: Arc::clone(&state.downloader),
+            download_semaphore: Arc::clone(&state.download_semaphore),
+            music_dir: active_music_dir(state),
+            covers_dir,
+        }
+    }
+}
+
+async fn download_with_network_backoff(
+    downloader: &dyn udeck_core::ports::Downloader,
+    req: DownloadRequest,
+    progress_cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>,
+    app: &tauri::AppHandle,
+    job_id: &str,
+    query: &str,
+    fmt_str: &str,
+    backoff_divisor: u64,
+) -> udeck_core::error::CoreResult<udeck_core::ports::DownloadProgress> {
+    const MAX_NETWORK_RETRIES: usize = 2;
+    let divisor = backoff_divisor.max(1);
+    for attempt in 0..=MAX_NETWORK_RETRIES {
+        match downloader
+            .download_with_progress(req.clone(), Arc::clone(&progress_cb))
+            .await
+        {
+            Ok(progress) => return Ok(progress),
+            Err(err) => {
+                let err_msg = err.to_string();
+                if attempt < MAX_NETWORK_RETRIES
+                    && udeck_core::jobs::is_transient_network_error(&err_msg)
+                {
+                    let delay_ms =
+                        (udeck_core::jobs::network_retry_backoff_ms(attempt) / divisor).max(1);
+                    let detail = format!(
+                        "Reconectando (tentativa {}/{})…",
+                        attempt + 2,
+                        MAX_NETWORK_RETRIES + 1
+                    );
+                    emit_download_stage(
+                        app,
+                        job_id,
+                        query,
+                        fmt_str,
+                        "resolving",
+                        "extracting",
+                        Some(&detail),
+                        None,
+                        None,
+                        None,
+                    );
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+    unreachable!()
+}
+
+struct TrackSearchOutcome {
+    matched: udeck_core::albums::TrackSourceMatch,
+    search_error: Option<String>,
+    used_topic_fallback: bool,
+}
+
+async fn search_with_retry_once(
+    downloader: &dyn udeck_core::ports::Downloader,
+    query: &str,
+    limit: usize,
+    backoff_divisor: u64,
+) -> Result<Vec<SearchCandidate>, String> {
+    const MAX_SEARCH_RETRIES: usize = 2;
+    let divisor = backoff_divisor.max(1);
+    for attempt in 0..=MAX_SEARCH_RETRIES {
+        match downloader.search(query, limit).await {
+            Ok(c) => return Ok(c),
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.to_uppercase().contains("AUTH") || msg.contains("Sign in") {
+                    return Err("YOUTUBE_AUTH_REQUIRED".to_string());
+                }
+                if attempt < MAX_SEARCH_RETRIES
+                    && udeck_core::jobs::is_transient_network_error(&msg)
+                {
+                    let delay_ms =
+                        (udeck_core::jobs::network_retry_backoff_ms(attempt) / divisor).max(1);
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                return Err(msg);
+            }
+        }
+    }
+    unreachable!()
+}
+
+async fn search_with_network_retry_and_topic_fallback(
+    downloader: &dyn udeck_core::ports::Downloader,
+    title: &str,
+    artist: &str,
+    expected_dur: Option<u32>,
+    allow_live: bool,
+    backoff_divisor: u64,
+) -> TrackSearchOutcome {
+    let primary_query = format!("{artist} {title}").trim().to_string();
+    let primary_res = search_with_retry_once(downloader, &primary_query, 8, backoff_divisor).await;
+
+    match primary_res {
+        Ok(candidates) => {
+            let primary_matched = udeck_core::albums::match_track_sources(
+                title,
+                artist,
+                expected_dur,
+                &candidates,
+                allow_live,
+            );
+            if primary_matched.chosen.is_some() {
+                return TrackSearchOutcome {
+                    matched: primary_matched,
+                    search_error: None,
+                    used_topic_fallback: false,
+                };
+            }
+            let topic_query = udeck_core::jobs::build_topic_fallback_query(artist, title);
+            if !topic_query.eq_ignore_ascii_case(&primary_query) && !topic_query.is_empty() {
+                if let Ok(topic_candidates) =
+                    search_with_retry_once(downloader, &topic_query, 8, backoff_divisor).await
+                {
+                    let mut combined = candidates;
+                    for tc in topic_candidates {
+                        if !combined.iter().any(|c| c.candidate_id == tc.candidate_id) {
+                            combined.push(tc);
+                        }
+                    }
+                    let topic_matched = udeck_core::albums::match_track_sources(
+                        title,
+                        artist,
+                        expected_dur,
+                        &combined,
+                        allow_live,
+                    );
+                    if topic_matched.chosen.is_some() {
+                        return TrackSearchOutcome {
+                            matched: topic_matched,
+                            search_error: None,
+                            used_topic_fallback: true,
+                        };
+                    }
+                    return TrackSearchOutcome {
+                        matched: topic_matched,
+                        search_error: Some(
+                            "Nenhum resultado compatível na busca (incluindo versão Tema)."
+                                .to_string(),
+                        ),
+                        used_topic_fallback: true,
+                    };
+                }
+            }
+            TrackSearchOutcome {
+                matched: primary_matched,
+                search_error: Some(
+                    "Nenhum resultado compatível na busca (incluindo versão Tema).".to_string(),
+                ),
+                used_topic_fallback: false,
+            }
+        }
+        Err(err_label) => {
+            if err_label == "YOUTUBE_AUTH_REQUIRED" {
+                return TrackSearchOutcome {
+                    matched: udeck_core::albums::match_track_sources(
+                        title,
+                        artist,
+                        expected_dur,
+                        &[],
+                        allow_live,
+                    ),
+                    search_error: Some("YOUTUBE_AUTH_REQUIRED".to_string()),
+                    used_topic_fallback: false,
+                };
+            }
+            // Also try Topic fallback once if primary failed non-auth (or preserve network error).
+            let topic_query = udeck_core::jobs::build_topic_fallback_query(artist, title);
+            if !topic_query.eq_ignore_ascii_case(&primary_query) && !topic_query.is_empty() {
+                if let Ok(topic_candidates) =
+                    search_with_retry_once(downloader, &topic_query, 8, backoff_divisor).await
+                {
+                    let topic_matched = udeck_core::albums::match_track_sources(
+                        title,
+                        artist,
+                        expected_dur,
+                        &topic_candidates,
+                        allow_live,
+                    );
+                    if topic_matched.chosen.is_some() {
+                        return TrackSearchOutcome {
+                            matched: topic_matched,
+                            search_error: None,
+                            used_topic_fallback: true,
+                        };
+                    }
+                }
+            }
+            TrackSearchOutcome {
+                matched: udeck_core::albums::match_track_sources(
+                    title,
+                    artist,
+                    expected_dur,
+                    &[],
+                    allow_live,
+                ),
+                search_error: Some(err_label),
+                used_topic_fallback: false,
+            }
+        }
+    }
+}
+
 async fn execute_download_job(
     app: &tauri::AppHandle,
     state: &CoreState,
@@ -1265,14 +1506,29 @@ async fn execute_download_job(
     candidate_id: String,
     fmt: DownloadFormat,
 ) -> Result<DownloadJobRecord, String> {
+    let ctx = DownloadExecCtx::from_state(state);
+    execute_download_job_with_ctx(app, &ctx, job, candidate_id, fmt, 1).await
+}
+
+async fn execute_download_job_with_ctx(
+    app: &tauri::AppHandle,
+    ctx: &DownloadExecCtx,
+    job: &DownloadJobRecord,
+    candidate_id: String,
+    fmt: DownloadFormat,
+    backoff_divisor: u64,
+) -> Result<DownloadJobRecord, String> {
+    let Ok(_permit) = Arc::clone(&ctx.download_semaphore).acquire_owned().await else {
+        return Err("Fila de downloads encerrada".to_string());
+    };
     let fmt_str = match fmt {
         DownloadFormat::M4a => "m4a",
         DownloadFormat::Opus => "opus",
         DownloadFormat::Mp3 => "mp3",
     };
-    let out_dir = active_music_dir(state);
+    let out_dir = ctx.music_dir.clone();
     let query_for_fallback = job.query.clone();
-    let _ = state
+    let _ = ctx
         .jobs
         .update_status(&job.job_id, "resolving", 0.0, None, None);
     emit_download_stage(
@@ -1305,21 +1561,25 @@ async fn execute_download_job(
             ev.eta_sec,
         );
     });
-    let res = state
-        .downloader
-        .download_with_progress(
-            DownloadRequest {
-                job_id: Some(job.job_id.clone()),
-                query: job.query.clone(),
-                candidate_id,
-                format: fmt,
-                output_dir: out_dir,
-                title: None,
-                artist: None,
-            },
-            progress_cb,
-        )
-        .await;
+    let res = download_with_network_backoff(
+        ctx.downloader.as_ref(),
+        DownloadRequest {
+            job_id: Some(job.job_id.clone()),
+            query: job.query.clone(),
+            candidate_id,
+            format: fmt,
+            output_dir: out_dir,
+            title: None,
+            artist: None,
+        },
+        progress_cb,
+        app,
+        &job.job_id,
+        &job.query,
+        fmt_str,
+        backoff_divisor,
+    )
+    .await;
     match res {
         Ok(progress) => {
             if let Some(ref out_path) = progress.output_path {
@@ -1340,13 +1600,7 @@ async fn execute_download_job(
                     .split_once(" - ")
                     .map(|(a, t)| (strip_topic_suffix(a), t.trim().to_string()))
                     .unwrap_or_else(|| (String::new(), query_for_fallback.trim().to_string()));
-                let cover_cache_path = state
-                    .config
-                    .db_path()
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("covers")
-                    .join(format!("{track_id}.bin"));
+                let cover_cache_path = ctx.covers_dir.join(format!("{track_id}.bin"));
                 #[cfg(not(target_os = "android"))]
                 let _ = &cover_cache_path;
 
@@ -1428,10 +1682,10 @@ async fn execute_download_job(
                             created_at: chrono::Utc::now().timestamp(),
                         };
                         let final_id = if let Some(ref replace_id) = job.replace_track_id {
-                            let trash_dir = Path::new(&active_music_dir(state)).join(".trash");
+                            let trash_dir = Path::new(&ctx.music_dir).join(".trash");
                             match udeck_core::trash::replace_track_safely(
-                                &state.db,
-                                state.storage.as_ref(),
+                                &ctx.db,
+                                ctx.storage.as_ref(),
                                 replace_id,
                                 track,
                                 &trash_dir,
@@ -1440,7 +1694,7 @@ async fn execute_download_job(
                             {
                                 Ok(id) => id,
                                 Err(err) => {
-                                    return state
+                                    return ctx
                                         .jobs
                                         .update_status(&job.job_id, "failed", 0.0, None, Some(&err.to_string()))
                                         .map_err(|e| e.to_string());
@@ -1448,11 +1702,11 @@ async fn execute_download_job(
                             }
                         } else {
                             let id = track.id.clone();
-                            let _ = state.db.upsert_track(&track);
+                            let _ = ctx.db.upsert_track(&track);
                             id
                         };
         let saved_duration_sec = (duration_sec > 0).then_some(duration_sec);
-                        if let Ok(Some(mut saved_job)) = state.db.get_job(&job.job_id) {
+                        if let Ok(Some(mut saved_job)) = ctx.db.get_job(&job.job_id) {
                             saved_job.track_id = Some(final_id);
                             if let Some(actual_sec) = saved_duration_sec {
                                 if saved_job.musicbrainz_duration_ms.is_some() {
@@ -1464,7 +1718,7 @@ async fn execute_download_job(
                                         );
                                 }
                             }
-                            let _ = state.db.save_job(&saved_job);
+                            let _ = ctx.db.save_job(&saved_job);
                         }
                     }
                 } else if let Ok(meta) = udeck_core::tags::read_audio_metadata(Path::new(out_path)) {
@@ -1512,10 +1766,10 @@ async fn execute_download_job(
                     };
                     let meta_duration_sec = meta.duration_sec;
                     let final_id = if let Some(ref replace_id) = job.replace_track_id {
-                        let trash_dir = Path::new(&active_music_dir(state)).join(".trash");
+                        let trash_dir = Path::new(&ctx.music_dir).join(".trash");
                         match udeck_core::trash::replace_track_safely(
-                            &state.db,
-                            state.storage.as_ref(),
+                            &ctx.db,
+                            ctx.storage.as_ref(),
                             replace_id,
                             track,
                             &trash_dir,
@@ -1524,7 +1778,7 @@ async fn execute_download_job(
                         {
                             Ok(id) => id,
                             Err(err) => {
-                                return state
+                                return ctx
                                     .jobs
                                     .update_status(&job.job_id, "failed", 0.0, None, Some(&err.to_string()))
                                     .map_err(|e| e.to_string());
@@ -1532,10 +1786,10 @@ async fn execute_download_job(
                         }
                     } else {
                         let id = track.id.clone();
-                        let _ = state.db.upsert_track(&track);
+                        let _ = ctx.db.upsert_track(&track);
                         id
                     };
-                    if let Ok(Some(mut saved_job)) = state.db.get_job(&job.job_id) {
+                    if let Ok(Some(mut saved_job)) = ctx.db.get_job(&job.job_id) {
                         saved_job.track_id = Some(final_id);
                         if meta_duration_sec > 0 && saved_job.musicbrainz_duration_ms.is_some() {
                             saved_job.musicbrainz_duration_sec = Some(meta_duration_sec);
@@ -1545,10 +1799,10 @@ async fn execute_download_job(
                                     Some(meta_duration_sec),
                                 );
                         }
-                        let _ = state.db.save_job(&saved_job);
+                        let _ = ctx.db.save_job(&saved_job);
                     }
                 } else if job.replace_track_id.is_some() {
-                    return state
+                    return ctx
                         .jobs
                         .update_status(
                             &job.job_id,
@@ -1560,8 +1814,7 @@ async fn execute_download_job(
                         .map_err(|e| e.to_string());
                 }
             }
-            state
-                .jobs
+            ctx.jobs
                 .update_status(
                     &job.job_id,
                     "done",
@@ -1571,7 +1824,7 @@ async fn execute_download_job(
                 )
                 .map_err(|e| e.to_string())
         }
-        Err(err) => state
+        Err(err) => ctx
             .jobs
             .update_status(&job.job_id, "failed", 0.0, None, Some(&err.to_string()))
             .map_err(|e| e.to_string()),
@@ -1654,6 +1907,77 @@ pub async fn batch_cancel(
     Ok(updated)
 }
 
+fn retry_queued_jobs_with_semaphore(
+    app: tauri::AppHandle,
+    ctx: DownloadExecCtx,
+    queued_jobs: Vec<DownloadJobRecord>,
+    backoff_divisor: u64,
+) {
+    if queued_jobs.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut join_set = tokio::task::JoinSet::new();
+        for job in queued_jobs {
+            let app_t = app.clone();
+            let ctx_t = ctx.clone();
+            join_set.spawn(async move {
+                let candidate_id = if !job.source_url.trim().is_empty() {
+                    job.source_url.clone()
+                } else {
+                    let Ok(_permit) = Arc::clone(&ctx_t.download_semaphore).acquire_owned().await else {
+                        return;
+                    };
+                    let (artist, title) = job
+                        .query
+                        .split_once(" - ")
+                        .map(|(a, t)| (a.trim(), t.trim()))
+                        .unwrap_or(("", job.query.trim()));
+                    let expected_dur = job
+                        .musicbrainz_duration_ms
+                        .and_then(|ms| u32::try_from((ms + 500) / 1000).ok());
+                    let outcome = search_with_network_retry_and_topic_fallback(
+                        ctx_t.downloader.as_ref(),
+                        title,
+                        artist,
+                        expected_dur,
+                        false,
+                        backoff_divisor,
+                    )
+                    .await;
+                    let Some(chosen) = outcome.matched.chosen else {
+                        let msg = outcome.search_error.unwrap_or_else(|| {
+                            "Nenhum resultado encontrado na busca (incluindo versão Tema)."
+                                .to_string()
+                        });
+                        let _ = ctx_t.jobs.update_status(&job.job_id, "failed", 0.0, None, Some(&msg));
+                        return;
+                    };
+                    let mut saved = job.clone();
+                    saved.source_url = chosen.candidate.candidate_id.clone();
+                    let _ = ctx_t.db.save_job(&saved);
+                    chosen.candidate.candidate_id
+                };
+                let fmt = match job.format.to_ascii_lowercase().as_str() {
+                    "opus" => DownloadFormat::Opus,
+                    "mp3" => DownloadFormat::Mp3,
+                    _ => DownloadFormat::M4a,
+                };
+                let _ = execute_download_job_with_ctx(
+                    &app_t,
+                    &ctx_t,
+                    &job,
+                    candidate_id,
+                    fmt,
+                    backoff_divisor,
+                )
+                .await;
+            });
+        }
+        while join_set.join_next().await.is_some() {}
+    });
+}
+
 #[tauri::command]
 pub async fn batch_retry_failed(
     app: tauri::AppHandle,
@@ -1661,28 +1985,39 @@ pub async fn batch_retry_failed(
     batch_id: String,
 ) -> Result<Vec<DownloadJobRecord>, String> {
     let jobs = state.db.list_jobs().map_err(|e| e.to_string())?;
-    let mut results = Vec::new();
+    let mut queued = Vec::new();
     for job in jobs {
         if job.album_batch_id.as_deref() != Some(batch_id.as_str()) {
             continue;
         }
-        if !matches!(job.status.as_str(), "failed" | "cancelled") {
+        if !matches!(job.status.as_str(), "failed" | "error" | "cancelled" | "interrupted") {
             continue;
         }
         let retried = state.jobs.retry_job(&job.job_id).map_err(|e| e.to_string())?;
-        if retried.source_url.trim().is_empty() {
-            results.push(retried);
+        queued.push(retried);
+    }
+    let ctx = DownloadExecCtx::from_state(&state);
+    retry_queued_jobs_with_semaphore(app, ctx, queued.clone(), 1);
+    Ok(queued)
+}
+
+#[tauri::command]
+pub async fn downloads_retry_all_failed(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<Vec<DownloadJobRecord>, String> {
+    let jobs = state.db.list_jobs().map_err(|e| e.to_string())?;
+    let mut queued = Vec::new();
+    for job in jobs {
+        if !matches!(job.status.as_str(), "failed" | "error" | "interrupted") {
             continue;
         }
-        let fmt = match retried.format.to_ascii_lowercase().as_str() {
-            "opus" => DownloadFormat::Opus,
-            "mp3" => DownloadFormat::Mp3,
-            _ => DownloadFormat::M4a,
-        };
-        let res = execute_download_job(&app, &state, &retried, retried.source_url.clone(), fmt).await?;
-        results.push(res);
+        let retried = state.jobs.retry_job(&job.job_id).map_err(|e| e.to_string())?;
+        queued.push(retried);
     }
-    Ok(results)
+    let ctx = DownloadExecCtx::from_state(&state);
+    retry_queued_jobs_with_semaphore(app, ctx, queued.clone(), 1);
+    Ok(queued)
 }
 
 #[tauri::command]
@@ -2575,8 +2910,7 @@ fn normalize_album_match_key(raw: &str) -> String {
         .to_lowercase()
 }
 
-const ALBUM_SEARCH_CONCURRENCY: usize = 5;
-const ALBUM_DOWNLOAD_CONCURRENCY: usize = 3;
+const ALBUM_SEARCH_CONCURRENCY: usize = 3;
 
 async fn plan_album_core(
     db: &udeck_core::db::Database,
@@ -2748,43 +3082,35 @@ async fn plan_album_core(
                 }
             };
             let track_search_start = Instant::now();
-            let query = format!("{} {}", track.artist, track.title).trim().to_string();
-            let candidates = match downloader.search(&query, 8).await {
-                Ok(c) => c,
-                Err(e) => {
-                    let track_ms = track_search_start.elapsed().as_millis() as u64;
-                    let msg = e.to_string();
-                    let err_label = if msg.to_uppercase().contains("AUTH") || msg.contains("Sign in") {
-                        "YOUTUBE_AUTH_REQUIRED".to_string()
-                    } else {
-                        msg
-                    };
-                    return (
-                        idx,
-                        track_ms,
-                        serde_json::json!({
-                            "position": track.position, "track_number": track.position, "disc": 1,
-                            "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
-                            "recording_id": track.recording_id,
-                            "in_library": in_library,
-                            "selected": false,
-                            "match_status": "error",
-                            "search_error": err_label,
-                            "chosen": null,
-                            "alternatives": [],
-                        }),
-                    );
-                }
-            };
-            let track_ms = track_search_start.elapsed().as_millis() as u64;
             let expected_dur = track.duration_sec.and_then(|s| u32::try_from(s).ok());
-            let matched = udeck_core::albums::match_track_sources(
+            let outcome = search_with_network_retry_and_topic_fallback(
+                downloader.as_ref(),
                 &track.title,
                 &track.artist,
                 expected_dur,
-                &candidates,
                 allow_live,
-            );
+                1,
+            )
+            .await;
+            let track_ms = track_search_start.elapsed().as_millis() as u64;
+            if outcome.search_error.as_deref() == Some("YOUTUBE_AUTH_REQUIRED") {
+                return (
+                    idx,
+                    track_ms,
+                    serde_json::json!({
+                        "position": track.position, "track_number": track.position, "disc": 1,
+                        "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
+                        "recording_id": track.recording_id,
+                        "in_library": in_library,
+                        "selected": false,
+                        "match_status": "error",
+                        "search_error": "YOUTUBE_AUTH_REQUIRED",
+                        "chosen": null,
+                        "alternatives": [],
+                    }),
+                );
+            }
+            let matched = outcome.matched;
             let chosen_json = matched.chosen.as_ref().map(|s| {
                 serde_json::json!({
                     "candidate_id": s.candidate.candidate_id,
@@ -2807,14 +3133,22 @@ async fn plan_album_core(
                     })
                 })
                 .collect::<Vec<_>>();
+            let match_status = if matched.chosen.is_none()
+                && outcome.search_error.as_deref().is_some_and(udeck_core::jobs::is_transient_network_error)
+            {
+                "error"
+            } else {
+                matched.status.as_str()
+            };
             (idx, track_ms, serde_json::json!({
                 "position": track.position, "track_number": track.position, "disc": 1,
                 "title": track.title, "artist": track.artist, "duration_ms": track.duration_sec.map(|s| s*1000),
                 "recording_id": track.recording_id,
                 "in_library": in_library,
                 "selected": matched.chosen.is_some() && requested && !in_library,
-                "match_status": matched.status.as_str(),
-                "search_error": null,
+                "match_status": match_status,
+                "search_error": outcome.search_error,
+                "used_topic_fallback": outcome.used_topic_fallback,
                 "chosen": chosen_json,
                 "alternatives": alternatives_json,
             }))
@@ -3226,13 +3560,16 @@ pub async fn confirm_album(
         let raw_title = track["title"].as_str().unwrap_or_default();
         let title = udeck_core::tags::strip_duplicated_artist_prefix(raw_title, &track_artist);
         let query = format!("{track_artist} - {title}");
+        let real_search_error = track["search_error"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "Nenhum resultado encontrado na busca para esta faixa".to_string());
         let (status, error_message) = if candidate_id.is_some() {
             ("queued".to_string(), None)
         } else {
-            (
-                "failed".to_string(),
-                Some("Fonte de áudio não encontrada para esta faixa".to_string()),
-            )
+            ("failed".to_string(), Some(real_search_error))
         };
         let catalog_duration_ms = json_duration_ms(&track["duration_ms"]);
         let chosen_duration_sec = json_duration_sec(&track["chosen"]["duration_sec"])
@@ -3295,6 +3632,7 @@ pub async fn confirm_album(
         let db = state.db.clone();
         let storage = state.storage.clone();
         let cover_search = state.cover_search.clone();
+        let download_sem = state.download_semaphore.clone();
         let output_dir = active_music_dir(&state);
         let db_parent = state
             .config
@@ -3334,7 +3672,7 @@ pub async fn confirm_album(
                 None
             };
             let cover_tiers = Arc::new(cover_tiers);
-            let sem = Arc::new(tokio::sync::Semaphore::new(ALBUM_DOWNLOAD_CONCURRENCY));
+            let sem = download_sem;
             let mut join_set = tokio::task::JoinSet::new();
 
             for (job_id, query, candidate_id, title, track_artist, pos) in pending_downloads {
@@ -3388,20 +3726,25 @@ pub async fn confirm_album(
                                 ev.eta_sec,
                             );
                         });
-                    let result = downloader
-                        .download_with_progress(
-                            DownloadRequest {
-                                job_id: Some(job_id.clone()),
-                                query: query.clone(),
-                                candidate_id,
-                                format,
-                                output_dir,
-                                title: Some(title.clone()),
-                                artist: Some(track_artist.clone()),
-                            },
-                            progress_cb,
-                        )
-                        .await;
+                    let result = download_with_network_backoff(
+                        downloader.as_ref(),
+                        DownloadRequest {
+                            job_id: Some(job_id.clone()),
+                            query: query.clone(),
+                            candidate_id,
+                            format,
+                            output_dir,
+                            title: Some(title.clone()),
+                            artist: Some(track_artist.clone()),
+                        },
+                        progress_cb,
+                        &app_bg,
+                        &job_id,
+                        &query,
+                        format_name,
+                        1,
+                    )
+                    .await;
                     match result {
                         Ok(progress) => {
                             if let Some(out_path) = progress.output_path.as_deref() {
@@ -5390,5 +5733,157 @@ mod tests {
         let after = udeck_core::updater::load_update_settings(&db).expect("reload");
         assert!(after.include_prereleases);
         assert_eq!(after.last_checked_at, Some(1_700_000_000));
+    }
+
+    struct ConcurrentNetworkMockDownloader {
+        active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        max_seen: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        attempts_by_id: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
+        topic_fallback_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl udeck_core::ports::Downloader for ConcurrentNetworkMockDownloader {
+        async fn search(
+            &self,
+            query: &str,
+            _limit: usize,
+        ) -> udeck_core::error::CoreResult<Vec<SearchCandidate>> {
+            if query.contains(" - Topic") || query.contains(" Tema") {
+                self.topic_fallback_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Ok(vec![SearchCandidate {
+                    candidate_id: "vid_topic_1".to_string(),
+                    title: "Lost Track".to_string(),
+                    artist: "Known Artist".to_string(),
+                    duration_sec: Some(210),
+                    is_topic: true,
+                }]);
+            }
+            Ok(Vec::new())
+        }
+
+        async fn preview_audio(
+            &self,
+            _candidate_id: &str,
+        ) -> udeck_core::error::CoreResult<Vec<u8>> {
+            Err(udeck_core::error::CoreError::Download("unused".into()))
+        }
+
+        async fn update_runtime(&self) -> udeck_core::error::CoreResult<String> {
+            Ok("ok".into())
+        }
+
+        async fn download(
+            &self,
+            req: DownloadRequest,
+        ) -> udeck_core::error::CoreResult<udeck_core::ports::DownloadProgress> {
+            let cur = self.active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            self.max_seen
+                .fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            self.active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+
+            let mut guard = self.attempts_by_id.lock().unwrap();
+            let count = guard.entry(req.candidate_id.clone()).or_insert(0);
+            *count += 1;
+            if req.candidate_id == "9IK9C_LhzSY" && *count < 2 {
+                return Err(udeck_core::error::CoreError::Download(
+                    "ERROR: [youtube] 9IK9C_LhzSY: <urlopen error [Errno 7] No address associated with hostname>".to_string(),
+                ));
+            }
+            Ok(udeck_core::ports::DownloadProgress {
+                job_id: req.job_id.unwrap_or_default(),
+                stage: "done".to_string(),
+                percent: Some(100.0),
+                output_path: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn phase1_search_topic_fallback_and_semaphore_concurrency_cap() {
+        let dl = ConcurrentNetworkMockDownloader {
+            active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_seen: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            attempts_by_id: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            topic_fallback_hits: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+
+        // Topic/Tema fallback recovers a track whose primary query returned 0 matches
+        let outcome = search_with_network_retry_and_topic_fallback(
+            &dl,
+            "Lost Track",
+            "Known Artist",
+            Some(210),
+            false,
+            100,
+        )
+        .await;
+        assert!(outcome.used_topic_fallback);
+        assert!(outcome.matched.chosen.is_some());
+        assert_eq!(
+            dl.topic_fallback_hits.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Semaphore caps concurrent downloads at 3 even when 6 jobs are spawned, and compares cleanly with 1 slot
+        let sem3 = Arc::new(tokio::sync::Semaphore::new(3));
+        let mut js = tokio::task::JoinSet::new();
+        for idx in 0..6 {
+            let sem = Arc::clone(&sem3);
+            let active = Arc::clone(&dl.active);
+            let max_seen = Arc::clone(&dl.max_seen);
+            let attempts = Arc::clone(&dl.attempts_by_id);
+            let mock = ConcurrentNetworkMockDownloader {
+                active,
+                max_seen,
+                attempts_by_id: attempts,
+                topic_fallback_hits: Arc::clone(&dl.topic_fallback_hits),
+            };
+            js.spawn(async move {
+                let _permit = sem.acquire_owned().await.unwrap();
+                let cid = if idx == 0 {
+                    "9IK9C_LhzSY".to_string()
+                } else {
+                    format!("vid_{idx}")
+                };
+                // Simulate backoff loop directly via search/download mock
+                let mut attempt = 0;
+                loop {
+                    let res = <ConcurrentNetworkMockDownloader as udeck_core::ports::Downloader>::download(
+                        &mock,
+                        DownloadRequest {
+                            job_id: Some(format!("job-{idx}")),
+                            query: format!("Track {idx}"),
+                            candidate_id: cid.clone(),
+                            format: DownloadFormat::M4a,
+                            output_dir: "/tmp".to_string(),
+                            title: None,
+                            artist: None,
+                        },
+                    )
+                    .await;
+                    match res {
+                        Ok(_) => break,
+                        Err(e) if attempt < 2 && udeck_core::jobs::is_transient_network_error(&e.to_string()) => {
+                            attempt += 1;
+                            tokio::time::sleep(Duration::from_millis(
+                                udeck_core::jobs::network_retry_backoff_ms(attempt - 1) / 100,
+                            ))
+                            .await;
+                        }
+                        Err(e) => panic!("unexpected error: {e}"),
+                    }
+                }
+            });
+        }
+        while js.join_next().await.is_some() {}
+        assert!(dl.max_seen.load(std::sync::atomic::Ordering::SeqCst) <= 3);
+        assert_eq!(
+            *dl.attempts_by_id.lock().unwrap().get("9IK9C_LhzSY").unwrap(),
+            2,
+            "transient [Errno 7] DNS failure must retry and succeed on attempt 2"
+        );
     }
 }

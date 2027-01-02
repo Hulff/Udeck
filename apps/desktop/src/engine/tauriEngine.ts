@@ -649,26 +649,17 @@ export function createTauriEngine(): PrototypePlaybackEngine {
     },
 
     async retryFailed(batchId: string) {
-      const targets = Array.from(knownJobs.values()).filter((job) => {
-        const jobBatch = job.album_batch_id ?? (job as { batch_id?: string | null }).batch_id ?? null;
-        const inBatch = !batchId || jobBatch === batchId;
-        const status = String(job.status ?? "").toLowerCase();
-        return inBatch && (status === "failed" || status === "cancelled" || status === "error");
-      });
-      if (targets.length === 0 && batchId) {
+      if (batchId) {
         const results = await tauriInvoke<DownloadJob[]>("batch_retry_failed", { batchId });
         return Array.isArray(results) ? results.map(trackJob) : [];
       }
-      const updated: DownloadJob[] = [];
-      for (const job of targets) {
-        try {
-          const res = await tauriInvoke<DownloadJob>("download_retry", { jobId: job.job_id });
-          updated.push(trackJob(res));
-        } catch {
-          // Continue retrying remaining jobs in the batch.
-        }
-      }
-      return updated;
+      const results = await tauriInvoke<DownloadJob[]>("downloads_retry_all_failed");
+      return Array.isArray(results) ? results.map(trackJob) : [];
+    },
+
+    async retryAllFailedDownloads() {
+      const results = await tauriInvoke<DownloadJob[]>("downloads_retry_all_failed");
+      return Array.isArray(results) ? results.map(trackJob) : [];
     },
 
     async skipJob(jobId) {

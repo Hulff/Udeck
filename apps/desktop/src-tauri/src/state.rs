@@ -158,6 +158,7 @@ pub struct CoreState {
     pub musicbrainz: Arc<MusicBrainzClient>,
     pub album_plan_lock: Arc<tokio::sync::Mutex<()>>,
     pub cover_extract_semaphore: Arc<tokio::sync::Semaphore>,
+    pub download_semaphore: Arc<tokio::sync::Semaphore>,
     pub cover_search: Arc<udeck_core::cover_search::CoverSearchClient>,
     pub cover_candidates_cache: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     pub cover_batch_cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -275,6 +276,9 @@ impl CoreState {
             musicbrainz,
             album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
             cover_extract_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                udeck_core::jobs::resolve_download_concurrency(),
+            )),
             cover_search,
             cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -328,6 +332,9 @@ impl CoreState {
             musicbrainz,
             album_plan_lock: Arc::new(tokio::sync::Mutex::new(())),
             cover_extract_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                udeck_core::jobs::resolve_download_concurrency(),
+            )),
             cover_search,
             cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),

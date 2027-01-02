@@ -323,4 +323,47 @@ describe("DownloadQueuePanel UX improvements", () => {
     expect(screen.getByTestId("download-job-st-tag")).toHaveTextContent("Aplicando tags");
     expect(screen.getByTestId("download-job-st-idx")).toHaveTextContent("Indexando");
   });
+
+  it("shows at most 3 Em andamento and the remainder Na fila, and exposes Tentar todas as falhas", () => {
+    const jobs: DownloadJob[] = Array.from({ length: 12 }, (_, i) =>
+      makeJob({
+        job_id: `b12-${i + 1}`,
+        query: `Artist - Faixa ${i + 1}`,
+        album_batch_id: "batch-12",
+        batchId: "batch-12",
+        album_title: "Álbum 12",
+        status: i < 3 ? "downloading" : i === 11 ? "failed" : "queued",
+        progress: i < 3 ? 45 : 0,
+        progress_pct: i < 3 ? 45 : 0,
+        error_message: i === 11 ? "ERROR: [Errno 7] No address associated with hostname" : null,
+      }),
+    );
+    const onRetryAllFailed = vi.fn();
+
+    render(
+      <DownloadQueuePanel
+        jobs={jobs}
+        busy={false}
+        hasOpenPlan={false}
+        jobActionId={null}
+        variant="page"
+        onClearLogs={vi.fn()}
+        onCancelJob={vi.fn()}
+        onRequestCancelBatch={vi.fn()}
+        onRetryAllFailed={onRetryAllFailed}
+        onCopyText={vi.fn()}
+      />,
+    );
+
+    const counters = screen.getByTestId("batch-counters-batch-12");
+    expect(counters).toHaveTextContent("Em andamento: 3");
+    expect(counters).not.toHaveTextContent("Em andamento: 11");
+    expect(counters).toHaveTextContent("Na fila: 8");
+    expect(counters).toHaveTextContent("Falhas: 1");
+
+    const retryAllBtn = screen.getByRole("button", { name: /Tentar todas as falhas/i });
+    expect(retryAllBtn.className).toMatch(/min-h-\[44px\]/);
+    fireEvent.click(retryAllBtn);
+    expect(onRetryAllFailed).toHaveBeenCalledTimes(1);
+  });
 });

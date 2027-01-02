@@ -21,6 +21,8 @@ export const DownloadBatchSchema = z.object({
   needsReview: z.number().int().min(0).optional(),
   skipped: z.number().int().min(0),
   active: z.number().int().min(0),
+  inProgress: z.number().int().min(0).optional(),
+  queued: z.number().int().min(0).optional(),
   progressPct: z.number().min(0).max(100),
   jobs: z.array(DownloadJobSchema),
 });
@@ -109,6 +111,8 @@ export const DownloadBatchJsonSchema = {
     needsReview: { type: "integer", minimum: 0 },
     skipped: { type: "integer", minimum: 0 },
     active: { type: "integer", minimum: 0 },
+    inProgress: { type: "integer", minimum: 0 },
+    queued: { type: "integer", minimum: 0 },
     progressPct: { type: "number", minimum: 0, maximum: 100 },
     jobs: { type: "array", items: DownloadJobJsonSchema },
   },
@@ -146,6 +150,8 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
   const needsReviewCount = children.filter((j) => j.status === "needs_review").length;
   const skipped = children.filter((j) => SKIPPED_STATUSES.has(j.status)).length;
   const active = children.filter((j) => ACTIVE_STATUSES.has(j.status)).length;
+  const queued = children.filter((j) => j.status === "queued").length;
+  const inProgress = Math.max(0, active - queued);
 
   let status: DownloadBatchStatus = "running";
   if (total === 0 || active > 0) {
@@ -184,6 +190,8 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
     needsReview: needsReviewCount,
     skipped,
     active,
+    inProgress,
+    queued,
     progressPct,
     jobs: children,
   };

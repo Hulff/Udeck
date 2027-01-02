@@ -230,6 +230,7 @@ pub fn run() {
             commands::chat_state_save,
             commands::batch_cancel,
             commands::batch_retry_failed,
+            commands::downloads_retry_all_failed,
             commands::chat_save_active_thread,
             commands::chat_archive_active_thread,
             commands::chat_clear_active_thread,

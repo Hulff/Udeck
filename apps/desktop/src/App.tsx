@@ -2623,6 +2623,45 @@ export function App({
     );
   }, [engine]);
 
+  async function retryAllFailedDownloads() {
+    setBusy(true);
+    try {
+      const updated = engine.retryAllFailedDownloads
+        ? await engine.retryAllFailedDownloads()
+        : await (async () => {
+            const targets = downloadJobsRef.current.filter((j) =>
+              ["failed", "error", "interrupted"].includes(j.status),
+            );
+            const results: DownloadJob[] = [];
+            for (const target of targets) {
+              results.push(await engine.retryJob(target.job_id));
+            }
+            return results;
+          })();
+      if (updated.length > 0) {
+        setDownloadJobs((current) => {
+          const byId = new Map(updated.map((j) => [j.job_id, j]));
+          return [
+            ...updated,
+            ...current.filter((j) => !byId.has(j.job_id)),
+          ].sort((a, b) => downloadCreatedAt(b) - downloadCreatedAt(a));
+        });
+        notify.success({
+          title: "Falhas reenfileiradas",
+          description: `${updated.length} ${updated.length === 1 ? "faixa" : "faixas"} na fila (máximo 3 simultâneas).`,
+        });
+      }
+    } catch (error) {
+      reportFailure(
+        "Não foi possível repetir as falhas",
+        error,
+        () => void retryAllFailedDownloads(),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function retryBatchJobs(batchId: string, messageId?: string) {
     if (messageId) {
       updateAppMessageById(messageId, (msg) => ({
@@ -4670,6 +4709,7 @@ export function App({
     onClearLogs: () => void clearDownloadLogs(),
     onCancelJob: (job: DownloadJob) => void cancelDownloadJob(job),
     onRetryJob: (job: DownloadJob) => void retrySingleDownloadJob(job),
+    onRetryAllFailed: () => void retryAllFailedDownloads(),
     onRequestCancelBatch: (batchId: string, title: string, activeCount: number) =>
       setPlan({ type: "cancel_batch", batchId, title, activeCount }),
     onCopyText: (label: string, text: string, id: string, setter: (value: string | null) => void) =>

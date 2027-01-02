@@ -8,6 +8,59 @@ use crate::db::{Database, DownloadJobRecord};
 use crate::error::{CoreError, CoreResult};
 
 pub const MUSICBRAINZ_DURATION_TOLERANCE_SEC: i64 = 15;
+pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+
+pub fn resolve_download_concurrency_from(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(1, MAX_CONCURRENT_DOWNLOADS))
+        .unwrap_or(MAX_CONCURRENT_DOWNLOADS)
+}
+
+pub fn resolve_download_concurrency() -> usize {
+    let raw = std::env::var("UDECK_DOWNLOAD_CONCURRENCY").ok();
+    resolve_download_concurrency_from(raw.as_deref())
+}
+
+pub fn is_transient_network_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "[errno 7]",
+        "no address associated with hostname",
+        "temporary failure in name resolution",
+        "getaddrinfo",
+        "timed out",
+        "timeout",
+        "connection reset",
+        "network is unreachable",
+        "eai_again",
+        "enotfound",
+        "http error 429",
+        "http error 503",
+        "ssl",
+        "eof",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+pub fn network_retry_backoff_ms(attempt_index: usize) -> u64 {
+    match attempt_index {
+        0 => 1000,
+        1 => 2000,
+        _ => 4000,
+    }
+}
+
+pub fn build_topic_fallback_query(artist: &str, title: &str) -> String {
+    let a = artist.trim();
+    let t = title.trim();
+    if a.is_empty() {
+        format!("{t} Tema").trim().to_string()
+    } else if t.is_empty() {
+        format!("{a} - Topic").trim().to_string()
+    } else {
+        format!("{a} - Topic {t}")
+    }
+}
 
 /// Compares a MusicBrainz catalog duration (in milliseconds) with an actual/candidate
 /// duration (in seconds), rounding the catalog value to the nearest second.
@@ -381,5 +434,33 @@ mod tests {
         assert_eq!(evaluate_musicbrainz_duration_match(Some(0), Some(260)), None);
         assert_eq!(evaluate_musicbrainz_duration_match(Some(260_000), Some(0)), None);
         assert_eq!(evaluate_musicbrainz_duration_match(Some(-1000), Some(260)), None);
+    }
+
+    #[test]
+    fn phase1_network_error_backoff_concurrency_and_topic_helpers() {
+        assert!(is_transient_network_error(
+            "ERROR: [youtube] 9IK9C_LhzSY: Unable to download API page: <urlopen error [Errno 7] No address associated with hostname>"
+        ));
+        assert!(is_transient_network_error("HTTP Error 429: Too Many Requests"));
+        assert!(is_transient_network_error("Temporary failure in name resolution"));
+        assert!(!is_transient_network_error("Nenhum resultado encontrado na busca"));
+        assert!(!is_transient_network_error("YOUTUBE_AUTH_REQUIRED"));
+
+        assert_eq!(network_retry_backoff_ms(0), 1000);
+        assert_eq!(network_retry_backoff_ms(1), 2000);
+        assert_eq!(network_retry_backoff_ms(2), 4000);
+        assert_eq!(network_retry_backoff_ms(5), 4000);
+
+        assert_eq!(resolve_download_concurrency_from(None), 3);
+        assert_eq!(resolve_download_concurrency_from(Some("1")), 1);
+        assert_eq!(resolve_download_concurrency_from(Some("0")), 1);
+        assert_eq!(resolve_download_concurrency_from(Some("12")), 3);
+        assert_eq!(resolve_download_concurrency_from(Some("invalid")), 3);
+
+        assert_eq!(
+            build_topic_fallback_query("Radiohead", "Jigsaw Falling Into Place"),
+            "Radiohead - Topic Jigsaw Falling Into Place"
+        );
+        assert_eq!(build_topic_fallback_query("", "Solo Track"), "Solo Track Tema");
     }
 }

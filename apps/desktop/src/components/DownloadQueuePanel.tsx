@@ -24,8 +24,20 @@ const ACTIVE_STATUSES = new Set([
   "indexing",
 ]);
 
+const IN_PROGRESS_STATUSES = new Set([
+  "resolving",
+  "downloading",
+  "converting",
+  "tagging",
+  "indexing",
+]);
+
 export function isActiveJobStatus(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
+}
+
+export function isInProgressJobStatus(status: string): boolean {
+  return IN_PROGRESS_STATUSES.has(status);
 }
 
 export function countActiveJobs(jobs: DownloadJob[]): number {
@@ -78,6 +90,7 @@ interface DownloadQueuePanelProps {
   onGoToChatMessage?: (chatId: string | null | undefined, batchId: string | null | undefined, jobId: string) => void;
   onReplaceJob?: (job: DownloadJob) => void;
   onRetryJob?: (job: DownloadJob) => void;
+  onRetryAllFailed?: () => void;
   onOpenCookiesSettings?: () => void;
   onConnectYoutubeAndRetry?: (job: DownloadJob) => void;
 }
@@ -271,6 +284,7 @@ export function DownloadQueuePanel({
   onGoToChatMessage,
   onReplaceJob,
   onRetryJob,
+  onRetryAllFailed,
   onOpenCookiesSettings,
   onConnectYoutubeAndRetry,
 }: DownloadQueuePanelProps) {
@@ -568,7 +582,18 @@ export function DownloadQueuePanel({
             {topLevelCount} {topLevelCount === 1 ? "item" : "itens"}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {onRetryAllFailed &&
+            jobs.some((job) => ["error", "failed", "interrupted"].includes(job.status)) && (
+              <button
+                type="button"
+                className="primary-button min-h-[44px] px-3 text-[12px] shrink-0"
+                onClick={onRetryAllFailed}
+                disabled={busy || hasOpenPlan}
+              >
+                Tentar todas as falhas
+              </button>
+            )}
           {jobs.some((job) => ["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(job.status)) && (
             <button type="button" className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0" onClick={onClearLogs} disabled={busy || hasOpenPlan}>
               Limpar
@@ -595,11 +620,21 @@ export function DownloadQueuePanel({
             title,
             completed: doneCount,
             active: activeCount,
+            inProgress: derivedInProgress,
+            queued: derivedQueued,
             failed: failedCount,
             needsReviewCount,
             skipped: skippedCount,
             progressPct: avgPct,
           } = derived;
+          const queuedCount =
+            typeof derivedQueued === "number"
+              ? derivedQueued
+              : batchJobs.filter((j) => j.status === "queued").length;
+          const inProgressCount =
+            typeof derivedInProgress === "number"
+              ? derivedInProgress
+              : batchJobs.filter((j) => isInProgressJobStatus(j.status)).length;
           const isOpen = expandedBatches[batchId] ?? (failedCount > 0 || needsReviewCount > 0);
 
           return (
@@ -613,7 +648,8 @@ export function DownloadQueuePanel({
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-text-muted mt-1" data-testid={`batch-counters-${batchId}`}>
                       <span className="text-accent">Concluídas: {doneCount}/{batchJobs.length}</span>
-                      {activeCount > 0 && <span>· Em andamento: {activeCount}</span>}
+                      {inProgressCount > 0 && <span>· Em andamento: {inProgressCount}</span>}
+                      {queuedCount > 0 && <span>· Na fila: {queuedCount}</span>}
                       {needsReviewCount > 0 && <span className="text-warning">· Revisar: {needsReviewCount}</span>}
                       {failedCount > 0 && <span className="text-warning">· Falhas: {failedCount}</span>}
                       {skippedCount > 0 && <span>· Ignoradas/Canceladas: {skippedCount}</span>}

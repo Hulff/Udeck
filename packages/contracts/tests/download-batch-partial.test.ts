@@ -56,4 +56,19 @@ describe("deriveDownloadBatch partial progress (wave1b)", () => {
     const batch = deriveDownloadBatch("batch-13", jobs);
     expect(batch.progressPct).toBe(30);
   });
+
+  it("separates inProgress downloads from queued tracks in a 12-track batch", () => {
+    const jobs: DownloadJob[] = Array.from({ length: 12 }, (_, i) =>
+      makeBatchJob(i + 1, {
+        status: i < 3 ? "downloading" : "queued",
+        progress: i < 3 ? 50 : 0,
+        progress_pct: i < 3 ? 50 : 0,
+      }),
+    );
+
+    const batch = deriveDownloadBatch("batch-13", jobs);
+    expect(batch.inProgress).toBe(3);
+    expect(batch.queued).toBe(9);
+    expect(batch.status).toBe("running");
+  });
 });

@@ -148,6 +148,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   confirmTrackBatch?: UdeckEngine["confirmTrackBatch"];
   cancelBatch(batchId: string): Promise<DownloadJob[]>;
   retryBatch(batchId: string): Promise<DownloadJob[]>;
+  retryAllFailedDownloads?(): Promise<DownloadJob[]>;
   setIntentMode?(mode: IntentEngineMode): Promise<ModelStatus>;
   setLlmIntentEnabled(enabled: boolean): Promise<ModelStatus>;
   getChatState(): Promise<ChatStateResponse>;
@@ -2040,12 +2041,23 @@ export const mockEngine: PrototypePlaybackEngine = {
   },
   async retryFailed(batchId) {
     const failed = mockJobs.filter(
-      (j) => (j.batchId ?? j.album_batch_id) === batchId && ["error", "failed"].includes(j.status)
+      (j) => (j.batchId ?? j.album_batch_id) === batchId && ["error", "failed", "interrupted"].includes(j.status)
     );
+    const results: DownloadJob[] = [];
     for (const j of failed) {
-      await this.retryJob(j.job_id);
+      results.push(await this.retryJob(j.job_id));
     }
-    return mockJobs.filter((j) => (j.batchId ?? j.album_batch_id) === batchId);
+    return results.length > 0
+      ? results
+      : mockJobs.filter((j) => (j.batchId ?? j.album_batch_id) === batchId);
+  },
+  async retryAllFailedDownloads() {
+    const targets = mockJobs.filter((j) => ["error", "failed", "interrupted"].includes(j.status));
+    const retried: DownloadJob[] = [];
+    for (const j of targets) {
+      retried.push(await this.retryJob(j.job_id));
+    }
+    return retried;
   },
   async skipJob(jobId) {
     const idx = mockJobs.findIndex((item) => item.job_id === jobId);
