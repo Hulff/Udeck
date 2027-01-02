@@ -3966,8 +3966,8 @@ html {
 }
 @keyframes now-playing-dock-in { from { opacity: 0; transform: translateY(16px); } }
 .now-playing-dock > :not(.now-playing-dock-backdrop) { position: relative; z-index: 1; }
-.now-playing-dock-backdrop { position: absolute; z-index: 0; inset: -30px; overflow: hidden; border-radius: inherit; opacity: .2; filter: blur(50px) saturate(1.4); pointer-events: none; }
-.now-playing-dock-backdrop img { width: 100%; height: 100%; object-fit: cover; }
+.now-playing-dock-backdrop { position: absolute; z-index: 0; inset: -30px; overflow: hidden; border-radius: inherit; opacity: 1; background: radial-gradient(ellipse at 20% 50%, rgba(var(--ambient-1), 0.24) 0%, rgba(var(--ambient-2), 0.10) 45%, transparent 75%); pointer-events: none; }
+.now-playing-dock-backdrop img { display: none; }
 
 .now-playing-dock-core {
   position: relative;

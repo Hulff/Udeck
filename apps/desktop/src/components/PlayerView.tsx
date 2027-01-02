@@ -513,14 +513,7 @@ export const PlayerView = memo(function PlayerView({
           data-testid="player-now-playing"
           className="player-now-playing glass-card relative flex flex-col gap-6 overflow-hidden p-5 sm:p-7"
         >
-          <span className="player-card-backdrop" aria-hidden="true">
-            <CoverImage
-              src={currentTrackMeta?.coverRef}
-              alt=""
-              className="h-full w-full object-cover"
-              fallback={<span />}
-            />
-          </span>
+          <span className="player-card-backdrop" aria-hidden="true" />
 
           <div className="relative z-10 flex w-full flex-col items-center gap-4">
             <div className="player-cover-stage relative flex w-full justify-center">

@@ -253,4 +253,23 @@ describe("Phase 2 — Performance optimizations", () => {
     });
     expect(screen.getByTestId("player-elapsed")).toHaveTextContent("0:12");
   });
+
+  it("Priority 5: replaces heavy 36-95px CSS blur filters in player with zero-blur radial gradients", () => {
+    const playerCss = fs.readFileSync(
+      path.resolve(__dirname, "../src/player-view.css"),
+      "utf8",
+    );
+    const stylesCss = fs.readFileSync(
+      path.resolve(__dirname, "../src/styles.css"),
+      "utf8",
+    );
+
+    expect(playerCss).not.toMatch(/(?:^|[\s;])filter:\s*blur\(/);
+    expect(playerCss).toContain("radial-gradient(");
+
+    const dockBackdropMatch = stylesCss.match(/\.now-playing-dock-backdrop\s*\{([^}]*)\}/);
+    expect(dockBackdropMatch).not.toBeNull();
+    expect(dockBackdropMatch?.[1]).not.toMatch(/(?:^|[\s;])filter:\s*blur\(/);
+    expect(dockBackdropMatch?.[1]).toContain("radial-gradient(");
+  });
 });
