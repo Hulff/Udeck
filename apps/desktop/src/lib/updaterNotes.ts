@@ -6,7 +6,7 @@ export function getInstalledAppVersionFallback(): string {
   if (typeof __UDECK_APP_VERSION__ === "string" && __UDECK_APP_VERSION__.trim()) {
     return __UDECK_APP_VERSION__.trim();
   }
-  return "4.8.0";
+  return "4.9.0";
 }
 
 export interface ReleaseNoteEntry {

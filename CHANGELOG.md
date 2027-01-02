@@ -2,6 +2,14 @@
 
 Todas as notas de versão do Udeck são mantidas neste arquivo em português.
 
+## [4.9.0] - 2027-01-02
+
+### Melhorias
+- Carregamento de capas em miniatura (`thumb`) nos modos Grade e Álbuns (desktop e mobile) e na fila do player, reduzindo o uso de memória durante a rolagem.
+- Lista de faixas no desktop passa a adiar o carregamento das capas durante rolagem rápida.
+- Preservação de memoização na Biblioteca e isolamento das atualizações do relógio no Player para evitar redesenhos desnecessários durante downloads e reprodução.
+- Substituição de desfoques pesados no player do desktop por gradientes suaves e virtualização automática da lista de faixas em álbuns expandidos com muitas músicas.
+
 ## [4.8.0] - 2027-01-02
 
 ### Novidades

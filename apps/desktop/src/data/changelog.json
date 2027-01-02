@@ -1,5 +1,10 @@
 [
   {
+    "version": "4.9.0",
+    "date": "2027-01-02",
+    "notes": "### Melhorias\n- Carregamento de capas em miniatura (`thumb`) nos modos Grade e Álbuns (desktop e mobile) e na fila do player, reduzindo o uso de memória durante a rolagem.\n- Lista de faixas no desktop passa a adiar o carregamento das capas durante rolagem rápida.\n- Preservação de memoização na Biblioteca e isolamento das atualizações do relógio no Player para evitar redesenhos desnecessários durante downloads e reprodução.\n- Substituição de desfoques pesados no player do desktop por gradientes suaves e virtualização automática da lista de faixas em álbuns expandidos com muitas músicas."
+  },
+  {
     "version": "4.8.0",
     "date": "2027-01-02",
     "notes": "### Novidades\n- Persistência da fila e histórico de downloads ao reiniciar o app: itens em aberto voltam como **Interrompido** com botão **Retomar**.\n- Botão **Tentar todas as falhas** para reenviar faixas com erro respeitando o limite de 3 downloads simultâneos.\n\n### Melhorias\n- Busca de álbum com até 3 faixas simultâneas, nova tentativa automática com espera crescente para erros de rede e busca alternativa pela versão Tema.\n- Exibição real das falhas de rede/DNS e dos casos sem resultado, separando downloads em andamento dos itens **Na fila**.\n- Estado vazio de filtro na biblioteca mobile agora mantém margens laterais, conteúdo centralizado e chips removíveis do filtro ativo.\n- Transições suaves de entrada e saída nos drawers e troca animada de cores nos seletores de abas.\n\n### Correções\n- Limite global de 3 downloads simultâneos inclusive ao repetir lotes, evitando falhas de DNS e todos os itens presos em \"Iniciando…\".\n- Correção no cartão \"Baixar álbum\" para listas longas (19+ faixas) com rolagem contida e posicionamento correto das caixas de seleção.\n- Contenção do player mobile em tela cheia e da bolha flutuante para impedir arrasto lateral ou vazamento fora da tela em 360 px.\n- A ação **Limpar** remove apenas o registro dos downloads, sem apagar arquivos de áudio do aparelho."
