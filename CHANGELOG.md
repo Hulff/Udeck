@@ -2,6 +2,18 @@
 
 Todas as notas de versão do Udeck são mantidas neste arquivo em português.
 
+## [4.10.0] - 2027-01-02
+
+### Novidades
+- Novo parser de títulos em Rust integrado ao núcleo (`udeck-core`) com comandos de prévia (`antes → depois`) para normalização segura antes de gravar qualquer faixa.
+
+### Melhorias
+- Regras mais precisas na identificação de versões musicais, separador `//` para artista/título, variação tolerante de artista (`Damerau-Levenshtein <= 1` a partir de 5 caracteres) e preservação de alfabetos não latinos e nomes com `/` ou `&` (como `AC/DC` e duplas).
+- Sem artista conhecido, títulos no formato `A - B` passam a aparecer apenas como sugestão, sem alterar automaticamente o nome da faixa.
+
+### Correções
+- Hidratação da fila de downloads ao iniciar o app não injeta mais resultados antigos ou falhas passadas dentro do Chat.
+
 ## [4.9.0] - 2027-01-02
 
 ### Melhorias
