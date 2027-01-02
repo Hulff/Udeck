@@ -161,6 +161,8 @@ pub struct CoreState {
     pub cover_search: Arc<udeck_core::cover_search::CoverSearchClient>,
     pub cover_candidates_cache: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
     pub cover_batch_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub update_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub update_cancel_notify: Arc<tokio::sync::Notify>,
     #[cfg(not(target_os = "android"))]
     pub desktop_llm: Arc<DesktopLlamaEngine>,
 }
@@ -276,6 +278,8 @@ impl CoreState {
             cover_search,
             cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_cancel_notify: Arc::new(tokio::sync::Notify::new()),
             desktop_llm,
         })
     }
@@ -327,6 +331,8 @@ impl CoreState {
             cover_search,
             cover_candidates_cache: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
             cover_batch_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_cancel_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 }

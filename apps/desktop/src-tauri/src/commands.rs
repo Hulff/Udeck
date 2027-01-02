@@ -4311,6 +4311,491 @@ pub async fn get_track_spectrum(
     .map_err(|e| e.to_string())
 }
 
+const GITHUB_RELEASES_API_URL: &str = "https://api.github.com/repos/Hulff/Udeck/releases?per_page=15";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterSettingsPayload {
+    pub current_version: String,
+    pub include_prereleases: bool,
+    pub last_checked_at: Option<i64>,
+    pub should_auto_check: bool,
+    pub cached_releases: Vec<udeck_core::updater::ReleaseNoteEntry>,
+    pub platform_install_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterProgressPayload {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterInstallRequest {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub version: String,
+    pub install_mode: String,
+    pub download_url: Option<String>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub sha256: Option<String>,
+    pub release_page_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterInstallResult {
+    pub status: String,
+    pub message: String,
+    pub release_page_url: String,
+}
+
+fn current_platform_install_mode() -> String {
+    #[cfg(target_os = "android")]
+    {
+        "android_apk".to_string()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let is_appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
+        udeck_core::updater::resolve_desktop_install_mode(std::env::consts::OS, is_appimage).to_string()
+    }
+}
+
+fn is_allowed_release_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://github.com/Hulff/Udeck/")
+}
+
+fn build_updater_settings_payload(state: &CoreState) -> Result<UpdaterSettingsPayload, String> {
+    let settings = udeck_core::updater::load_update_settings(&state.db).map_err(|e| e.to_string())?;
+    let cached_releases =
+        udeck_core::updater::load_cached_release_notes(&state.db).map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    Ok(UpdaterSettingsPayload {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        include_prereleases: settings.include_prereleases,
+        last_checked_at: settings.last_checked_at,
+        should_auto_check: udeck_core::updater::should_auto_check(settings.last_checked_at, now),
+        cached_releases,
+        platform_install_mode: current_platform_install_mode(),
+    })
+}
+
+fn friendly_updater_http_error(status: reqwest::StatusCode) -> String {
+    if status.as_u16() == 403 || status.as_u16() == 429 {
+        "Limite de consultas do GitHub atingido. Tente novamente mais tarde.".to_string()
+    } else {
+        format!("Não foi possível consultar atualizações agora (HTTP {}).", status.as_u16())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn open_release_page_external(url: &str) -> Result<(), String> {
+    if !is_allowed_release_url(url) {
+        return Err("URL de lançamento inválida.".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    let spawn_res = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let spawn_res = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let spawn_res: std::io::Result<std::process::Child> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Sistema não suportado para abrir link externo",
+    ));
+
+    spawn_res
+        .map(|_| ())
+        .map_err(|e| format!("Não foi possível abrir a página da versão: {e}"))
+}
+
+#[tauri::command]
+pub fn updater_get_settings(state: State<'_, CoreState>) -> Result<UpdaterSettingsPayload, String> {
+    build_updater_settings_payload(&state)
+}
+
+#[tauri::command]
+pub fn updater_set_include_prereleases(
+    state: State<'_, CoreState>,
+    include_prereleases: bool,
+) -> Result<UpdaterSettingsPayload, String> {
+    udeck_core::updater::save_include_prereleases(&state.db, include_prereleases)
+        .map_err(|e| e.to_string())?;
+    build_updater_settings_payload(&state)
+}
+
+#[tauri::command]
+pub async fn updater_check(
+    state: State<'_, CoreState>,
+    include_prereleases: Option<bool>,
+    auto_check: Option<bool>,
+) -> Result<udeck_core::updater::UpdateCheckResult, String> {
+    let settings = udeck_core::updater::load_update_settings(&state.db).map_err(|e| e.to_string())?;
+    let cached =
+        udeck_core::updater::load_cached_release_notes(&state.db).map_err(|e| e.to_string())?;
+    let effective_prereleases = include_prereleases.unwrap_or(settings.include_prereleases);
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let channel = udeck_core::updater::UpdateChannel::from_flag(effective_prereleases)
+        .as_str()
+        .to_string();
+    let now = chrono::Utc::now().timestamp();
+
+    if auto_check == Some(true)
+        && !udeck_core::updater::should_auto_check(settings.last_checked_at, now)
+    {
+        return Ok(udeck_core::updater::UpdateCheckResult {
+            current_version,
+            channel,
+            update: None,
+            checked_at: settings.last_checked_at.unwrap_or(now),
+            cached_releases: cached,
+            error: None,
+        });
+    }
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(format!("Udeck/{current_version}"))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = udeck_core::updater::save_last_checked_at(&state.db, now);
+            return Ok(udeck_core::updater::UpdateCheckResult {
+                current_version,
+                channel,
+                update: None,
+                checked_at: now,
+                cached_releases: cached,
+                error: Some(format!("Erro ao preparar cliente de atualização: {err}")),
+            });
+        }
+    };
+
+    let resp = match client
+        .get(GITHUB_RELEASES_API_URL)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            let _ = udeck_core::updater::save_last_checked_at(&state.db, now);
+            return Ok(udeck_core::updater::UpdateCheckResult {
+                current_version,
+                channel,
+                update: None,
+                checked_at: now,
+                cached_releases: cached,
+                error: Some("Sem conexão para verificar atualizações.".to_string()),
+            });
+        }
+    };
+
+    if !resp.status().is_success() {
+        let _ = udeck_core::updater::save_last_checked_at(&state.db, now);
+        return Ok(udeck_core::updater::UpdateCheckResult {
+            current_version,
+            channel,
+            update: None,
+            checked_at: now,
+            cached_releases: cached,
+            error: Some(friendly_updater_http_error(resp.status())),
+        });
+    }
+
+    let releases: Vec<udeck_core::updater::GitHubRelease> = match resp.json().await {
+        Ok(list) => list,
+        Err(_) => {
+            let _ = udeck_core::updater::save_last_checked_at(&state.db, now);
+            return Ok(udeck_core::updater::UpdateCheckResult {
+                current_version,
+                channel,
+                update: None,
+                checked_at: now,
+                cached_releases: cached,
+                error: Some("Resposta inválida do servidor de atualizações.".to_string()),
+            });
+        }
+    };
+
+    let _ = udeck_core::updater::save_last_checked_at(&state.db, now);
+    let incoming_notes = udeck_core::updater::release_notes_from_github(&releases);
+    let merged_notes = udeck_core::updater::merge_cached_release_notes(cached, incoming_notes);
+    let _ = udeck_core::updater::save_cached_release_notes(&state.db, &merged_notes);
+
+    let mut available_update: Option<udeck_core::updater::AvailableUpdate> = None;
+    if let Some(best) = udeck_core::updater::select_github_release(&releases, effective_prereleases) {
+        if udeck_core::updater::is_newer_version(&current_version, &best.tag_name) {
+            let version = udeck_core::updater::normalize_version(&best.tag_name);
+            let date = best
+                .published_at
+                .as_deref()
+                .and_then(|s| s.get(..10))
+                .map(str::to_string);
+            let fallback_notes = best.body.as_deref().unwrap_or("").trim().to_string();
+
+            #[cfg(target_os = "android")]
+            {
+                let mut install_mode = "external_release".to_string();
+                let mut download_url = None;
+                let mut sha256 = None;
+                let mut notes = fallback_notes;
+
+                if let Some(manifest_url) =
+                    udeck_core::updater::find_release_asset_url(best, "latest-android.json")
+                {
+                    if let Ok(manifest_resp) = client.get(&manifest_url).send().await {
+                        if manifest_resp.status().is_success() {
+                            if let Ok(manifest) = manifest_resp
+                                .json::<udeck_core::updater::AndroidUpdateManifest>()
+                                .await
+                            {
+                                if !manifest.url.trim().is_empty()
+                                    && !manifest.sha256.trim().is_empty()
+                                {
+                                    install_mode = "android_apk".to_string();
+                                    download_url = Some(manifest.url);
+                                    sha256 = Some(manifest.sha256);
+                                    if !manifest.notes.trim().is_empty() {
+                                        notes = manifest.notes.trim().to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                available_update = Some(udeck_core::updater::AvailableUpdate {
+                    version,
+                    current_version: current_version.clone(),
+                    date,
+                    notes,
+                    is_prerelease: best.prerelease,
+                    install_mode,
+                    download_url,
+                    sha256,
+                    release_page_url: best.html_url.clone(),
+                });
+            }
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let mode = current_platform_install_mode();
+                let latest_json_url = if mode == "tauri_updater" {
+                    udeck_core::updater::find_release_asset_url(best, "latest.json")
+                } else {
+                    None
+                };
+                let (install_mode, download_url) = if let Some(url) = latest_json_url {
+                    ("tauri_updater".to_string(), Some(url))
+                } else {
+                    ("external_release".to_string(), None)
+                };
+
+                available_update = Some(udeck_core::updater::AvailableUpdate {
+                    version,
+                    current_version: current_version.clone(),
+                    date,
+                    notes: fallback_notes,
+                    is_prerelease: best.prerelease,
+                    install_mode,
+                    download_url,
+                    sha256: None,
+                    release_page_url: best.html_url.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(udeck_core::updater::UpdateCheckResult {
+        current_version,
+        channel,
+        update: available_update,
+        checked_at: now,
+        cached_releases: merged_notes,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn updater_install(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+    input: UpdaterInstallRequest,
+) -> Result<UpdaterInstallResult, String> {
+    use std::sync::atomic::Ordering;
+    state.update_cancel.store(false, Ordering::SeqCst);
+
+    if input.install_mode == "external_release" {
+        #[cfg(not(target_os = "android"))]
+        {
+            open_release_page_external(&input.release_page_url)?;
+        }
+        return Ok(UpdaterInstallResult {
+            status: "opened_release_page".to_string(),
+            message: "Página da atualização aberta no navegador.".to_string(),
+            release_page_url: input.release_page_url,
+        });
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = app.emit(
+            "updater:progress",
+            UpdaterProgressPayload {
+                stage: "downloading".to_string(),
+                downloaded: 0,
+                total: None,
+                percent: Some(0),
+            },
+        );
+        let url = input
+            .download_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "URL do APK ausente para atualização.".to_string())?;
+        let sha256 = input
+            .sha256
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Hash SHA-256 ausente para atualização.".to_string())?;
+        let version = input.version.clone();
+        let app_handle = app.clone();
+        let status = tokio::task::spawn_blocking(move || {
+            use tauri_plugin_udeck_android::UdeckAndroidExt;
+            app_handle
+                .udeck_android()
+                .install_apk_update(url, sha256, version)
+        })
+        .await
+        .map_err(|e| format!("Falha ao preparar instalador Android: {e}"))??;
+
+        let message = if status == "permission_required" {
+            "Autorize a instalação de fontes desconhecidas e tente novamente.".to_string()
+        } else {
+            "Instalador do sistema aberto para concluir a atualização.".to_string()
+        };
+        return Ok(UpdaterInstallResult {
+            status,
+            message,
+            release_page_url: input.release_page_url,
+        });
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let endpoint_str = input
+            .download_url
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Manifesto de atualização ausente.".to_string())?;
+        let endpoint_url = tauri::Url::parse(endpoint_str)
+            .map_err(|e| format!("Endpoint de atualização inválido: {e}"))?;
+
+        let updater = app
+            .updater_builder()
+            .endpoints(vec![endpoint_url])
+            .map_err(|e| format!("Não foi possível configurar o atualizador: {e}"))?
+            .build()
+            .map_err(|e| format!("Não foi possível iniciar o atualizador: {e}"))?;
+
+        let update = updater
+            .check()
+            .await
+            .map_err(|e| format!("Não foi possível validar a assinatura da atualização: {e}"))?
+            .ok_or_else(|| "Nenhuma atualização instalável foi retornada pelo servidor.".to_string())?;
+
+        let app_dl = app.clone();
+        let app_done = app.clone();
+        let downloaded_total = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let downloaded_ref = std::sync::Arc::clone(&downloaded_total);
+
+        let install_fut = update.download_and_install(
+            move |chunk_len, content_len| {
+                let prev = downloaded_ref.fetch_add(chunk_len as u64, Ordering::Relaxed);
+                let downloaded = prev.saturating_add(chunk_len as u64);
+                let percent = content_len.and_then(|total| {
+                    if total == 0 {
+                        None
+                    } else {
+                        Some(((downloaded.saturating_mul(100) / total).min(100)) as u8)
+                    }
+                });
+                let _ = app_dl.emit(
+                    "updater:progress",
+                    UpdaterProgressPayload {
+                        stage: "downloading".to_string(),
+                        downloaded,
+                        total: content_len,
+                        percent,
+                    },
+                );
+            },
+            move || {
+                let _ = app_done.emit(
+                    "updater:progress",
+                    UpdaterProgressPayload {
+                        stage: "installing".to_string(),
+                        downloaded: 100,
+                        total: Some(100),
+                        percent: Some(100),
+                    },
+                );
+            },
+        );
+
+        tokio::select! {
+            _ = state.update_cancel_notify.notified() => {
+                return Ok(UpdaterInstallResult {
+                    status: "cancelled".to_string(),
+                    message: "Atualização cancelada.".to_string(),
+                    release_page_url: input.release_page_url,
+                });
+            }
+            res = install_fut => {
+                res.map_err(|e| format!("Falha ao baixar ou instalar atualização: {e}"))?;
+            }
+        }
+
+        if state.update_cancel.load(Ordering::SeqCst) {
+            return Ok(UpdaterInstallResult {
+                status: "cancelled".to_string(),
+                message: "Atualização cancelada.".to_string(),
+                release_page_url: input.release_page_url,
+            });
+        }
+
+        app.restart();
+    }
+}
+
+#[tauri::command]
+pub async fn updater_cancel(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    state.update_cancel.store(true, Ordering::SeqCst);
+    state.update_cancel_notify.notify_waiters();
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_udeck_android::UdeckAndroidExt;
+        let _ = app.udeck_android().cancel_apk_update();
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4889,5 +5374,25 @@ mod tests {
             udeck_core::jobs::evaluate_musicbrainz_duration_match(catalog_ms, chosen_sec),
             Some(true)
         );
+    }
+
+    #[test]
+    fn updater_release_url_validation_and_settings_roundtrip() {
+        assert!(is_allowed_release_url(
+            "https://github.com/Hulff/Udeck/releases/tag/v4.7.1"
+        ));
+        assert!(!is_allowed_release_url("https://evil.example/payload.exe"));
+        assert!(!is_allowed_release_url("file:///etc/passwd"));
+
+        let db = udeck_core::db::Database::open_in_memory().expect("db");
+        let initial = udeck_core::updater::load_update_settings(&db).expect("load");
+        assert!(!initial.include_prereleases);
+        assert!(initial.last_checked_at.is_none());
+
+        udeck_core::updater::save_include_prereleases(&db, true).expect("save channel");
+        udeck_core::updater::save_last_checked_at(&db, 1_700_000_000).expect("save ts");
+        let after = udeck_core::updater::load_update_settings(&db).expect("reload");
+        assert!(after.include_prereleases);
+        assert_eq!(after.last_checked_at, Some(1_700_000_000));
     }
 }

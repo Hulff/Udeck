@@ -42,8 +42,12 @@ pub fn run() {
         let _ = std::fs::write(&log_path, format!("Udeck panic: {info}\n"));
     }));
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_udeck_android::init())
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_udeck_android::init());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .register_asynchronous_uri_scheme_protocol("udeck", |ctx, req, responder| {
             let app_handle = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -254,6 +258,11 @@ pub fn run() {
             commands::batch_fetch_missing_covers,
             commands::cancel_batch_fetch_covers,
             commands::get_track_spectrum,
+            commands::updater_get_settings,
+            commands::updater_set_include_prereleases,
+            commands::updater_check,
+            commands::updater_install,
+            commands::updater_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Udeck Tauri application")
