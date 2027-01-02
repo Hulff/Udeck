@@ -401,7 +401,7 @@ mod tests {
         let state = CoreState::bootstrap(data_dir, music_dir, None).expect("bootstrap");
         let after = state.db.get_job(&j.job_id).unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(after.status, "failed");
+        assert_eq!(after.status, "interrupted");
         assert_eq!(after.progress_pct, 0.0);
     }
 }

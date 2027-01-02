@@ -2717,6 +2717,16 @@ pub fn download_delete_job(state: State<'_, CoreState>, job_id: String) -> Resul
 }
 
 #[tauri::command]
+pub fn downloads_list(state: State<'_, CoreState>) -> Result<Vec<DownloadJobRecord>, String> {
+    state.db.list_jobs().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn downloads_clear_logs(state: State<'_, CoreState>) -> Result<usize, String> {
+    state.db.delete_terminal_jobs().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn activity_clear(state: State<'_, CoreState>) -> Result<usize, String> {
     state.db.clear_activity().map_err(|e| e.to_string())
 }

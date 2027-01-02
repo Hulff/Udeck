@@ -125,6 +125,7 @@ export type PrototypeEngine = Pick<UdeckEngine,
   rejectCandidates?(chatId: string, rejectedIds: string[], refMessageId?: string, query?: string): Promise<ChatEvent>;
   deleteDownloadJob(jobId: string): Promise<void>;
   clearDownloadLogs(): Promise<void>;
+  listDownloads?(): Promise<DownloadJob[]>;
   refreshLibrary(): Promise<Track[]>;
   removeTrackFromIndex(trackId: string): Promise<void>;
   planTrashTracks?(trackIds: string[]): Promise<PlanCard>;
@@ -2411,13 +2412,16 @@ export const mockEngine: PrototypePlaybackEngine = {
     scheduleMockJobCompletion(queued.job_id);
     return queued;
   },
+  async listDownloads() {
+    return mockJobs.map((j) => structuredClone(j));
+  },
   async deleteDownloadJob(jobId) {
-    const index = mockJobs.findIndex((item) => item.job_id === jobId && ["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(item.status));
+    const index = mockJobs.findIndex((item) => item.job_id === jobId && ["done", "error", "failed", "needs_review", "canceled", "skipped", "interrupted"].includes(item.status));
     if (index >= 0) mockJobs.splice(index, 1);
   },
   async clearDownloadLogs() {
     for (let i = mockJobs.length - 1; i >= 0; i -= 1) {
-      if (["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(mockJobs[i].status)) mockJobs.splice(i, 1);
+      if (["done", "error", "failed", "needs_review", "canceled", "skipped", "interrupted"].includes(mockJobs[i].status)) mockJobs.splice(i, 1);
     }
   },
   subscribeDownloads(onEvent) {

@@ -701,6 +701,17 @@ impl Database {
         Ok(count > 0)
     }
 
+    pub fn delete_terminal_jobs(&self) -> CoreResult<usize> {
+        let conn = self.lock_conn()?;
+        let count = conn
+            .execute(
+                "DELETE FROM download_jobs WHERE status IN ('done', 'completed', 'failed', 'error', 'cancelled', 'canceled', 'skipped', 'interrupted', 'needs_review')",
+                [],
+            )
+            .map_err(|e| CoreError::Database(e.to_string()))?;
+        Ok(count)
+    }
+
     // --- Settings ---
 
     pub fn get_setting(&self, key: &str) -> CoreResult<Option<String>> {

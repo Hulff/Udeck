@@ -1822,6 +1822,32 @@ export function App({
   }, [engineMode, connection, streamRevision, liveEventsEnabled, engineOverride]);
 
   useEffect(() => {
+    let cancelled = false;
+    if (typeof engine.listDownloads !== "function") return;
+    void engine
+      .listDownloads()
+      .then((persisted) => {
+        if (cancelled || !Array.isArray(persisted) || persisted.length === 0) return;
+        setDownloadJobs((current) => {
+          const byId = new Map<string, DownloadJob>();
+          for (const item of persisted) {
+            if (item?.job_id) byId.set(item.job_id, item);
+          }
+          for (const item of current) {
+            if (item?.job_id) byId.set(item.job_id, item);
+          }
+          return Array.from(byId.values()).sort(
+            (a, b) => downloadCreatedAt(b) - downloadCreatedAt(a),
+          );
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [engine]);
+
+  useEffect(() => {
     if (isWideDesktop || !hasDownloads) setDownloadsDrawerOpen(false);
   }, [isWideDesktop, hasDownloads]);
 
@@ -2791,7 +2817,12 @@ export function App({
     try {
       await engine.clearDownloadLogs();
       setDownloadJobs((current) =>
-        current.filter((item) => !["done", "error", "failed", "needs_review", "canceled"].includes(item.status)),
+        current.filter(
+          (item) =>
+            !["done", "error", "failed", "interrupted", "needs_review", "canceled", "skipped"].includes(
+              item.status,
+            ),
+        ),
       );
     } catch (error) {
       reportFailure("Não foi possível limpar os logs de download", error, () => void clearDownloadLogs());

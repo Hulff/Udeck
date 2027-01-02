@@ -20,6 +20,7 @@ export const DownloadBatchSchema = z.object({
   needsReviewCount: z.number().int().min(0),
   needsReview: z.number().int().min(0).optional(),
   skipped: z.number().int().min(0),
+  interrupted: z.number().int().min(0).optional(),
   active: z.number().int().min(0),
   inProgress: z.number().int().min(0).optional(),
   queued: z.number().int().min(0).optional(),
@@ -50,6 +51,7 @@ export const DownloadJobJsonSchema = {
         "done",
         "error",
         "failed",
+        "interrupted",
         "needs_review",
         "canceled",
         "skipped",
@@ -110,6 +112,7 @@ export const DownloadBatchJsonSchema = {
     needsReviewCount: { type: "integer", minimum: 0 },
     needsReview: { type: "integer", minimum: 0 },
     skipped: { type: "integer", minimum: 0 },
+    interrupted: { type: "integer", minimum: 0 },
     active: { type: "integer", minimum: 0 },
     inProgress: { type: "integer", minimum: 0 },
     queued: { type: "integer", minimum: 0 },
@@ -149,6 +152,7 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
   const failed = children.filter((j) => FAILED_STATUSES.has(j.status)).length;
   const needsReviewCount = children.filter((j) => j.status === "needs_review").length;
   const skipped = children.filter((j) => SKIPPED_STATUSES.has(j.status)).length;
+  const interrupted = children.filter((j) => j.status === "interrupted").length;
   const active = children.filter((j) => ACTIVE_STATUSES.has(j.status)).length;
   const queued = children.filter((j) => j.status === "queued").length;
   const inProgress = Math.max(0, active - queued);
@@ -158,7 +162,7 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
     status = "running";
   } else if (needsReviewCount > 0) {
     status = "needs_review";
-  } else if (failed > 0) {
+  } else if (failed > 0 || interrupted > 0) {
     status = "completed_with_errors";
   } else if (completed + skipped === total) {
     status = "completed";
@@ -189,6 +193,7 @@ export function deriveDownloadBatch(batchId: string, jobs: DownloadJob[]): Downl
     needsReviewCount,
     needsReview: needsReviewCount,
     skipped,
+    interrupted,
     active,
     inProgress,
     queued,

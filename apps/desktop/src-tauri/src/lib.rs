@@ -223,6 +223,8 @@ pub fn run() {
             commands::llm_unload,
             commands::get_music_folder,
             commands::pick_music_folder,
+            commands::downloads_list,
+            commands::downloads_clear_logs,
             commands::download_delete_job,
             commands::activity_clear,
             commands::chat_get_state,

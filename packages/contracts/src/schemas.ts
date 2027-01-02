@@ -39,6 +39,7 @@ export const DownloadStatusSchema = z.enum([
   "done",
   "error",
   "failed",
+  "interrupted",
   "needs_review",
   "canceled",
   "skipped",

@@ -212,6 +212,7 @@ function downloadStatusLabel(stageOrStatus: string) {
     completed: "Concluído",
     error: "Falhou",
     failed: "Falhou",
+    interrupted: "Interrompido",
     needs_review: "Precisa de revisão",
     canceled: "Cancelado",
     cancelled: "Cancelado",
@@ -319,6 +320,7 @@ export function DownloadQueuePanel({
 
   const renderSingleCard = (job: DownloadJob) => {
     const isFailed = job.status === "error" || job.status === "failed";
+    const isInterrupted = job.status === "interrupted";
     const isNeedsReview = job.status === "needs_review";
     const logLines = (job.log_tail ?? []).map(sanitizeDiagnosticLine);
     const isLogExpanded = expandedLogs[job.job_id] ?? (isFailed && logLines.length > 0);
@@ -538,7 +540,7 @@ export function DownloadQueuePanel({
             </button>
           </div>
         )}
-        {isFailed && onRetryJob && (
+        {(isFailed || isInterrupted) && onRetryJob && (
           <div className="download-job-actions">
             <button
               type="button"
@@ -546,7 +548,7 @@ export function DownloadQueuePanel({
               onClick={() => onRetryJob(job)}
               disabled={jobActionId === job.job_id || hasOpenPlan || busy}
             >
-              Tentar novamente
+              {isInterrupted ? "Retomar" : "Tentar novamente"}
             </button>
           </div>
         )}
@@ -594,7 +596,7 @@ export function DownloadQueuePanel({
                 Tentar todas as falhas
               </button>
             )}
-          {jobs.some((job) => ["done", "error", "failed", "needs_review", "canceled", "skipped"].includes(job.status)) && (
+          {jobs.some((job) => ["done", "error", "failed", "interrupted", "needs_review", "canceled", "skipped"].includes(job.status)) && (
             <button type="button" className="secondary-button min-h-[44px] px-3 text-[12px] shrink-0" onClick={onClearLogs} disabled={busy || hasOpenPlan}>
               Limpar
             </button>

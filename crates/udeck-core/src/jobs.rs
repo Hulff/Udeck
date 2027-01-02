@@ -194,10 +194,10 @@ impl JobManager {
                 job.status.as_str(),
                 "queued" | "resolving" | "downloading" | "converting" | "tagging" | "indexing"
             ) {
-                job.status = "failed".to_string();
+                job.status = "interrupted".to_string();
                 job.progress_pct = 0.0;
                 job.error_message = Some(
-                    "Download interrompido ao fechar o app. Tente novamente.".to_string(),
+                    "Download interrompido ao fechar o app. Retome quando quiser.".to_string(),
                 );
                 self.db.save_job(&job)?;
                 let _ = self.events_tx.send(job);
@@ -392,12 +392,12 @@ mod tests {
         assert_eq!(recovered, 2);
 
         let q_after = db.get_job(&queued.job_id).unwrap().unwrap();
-        assert_eq!(q_after.status, "failed");
+        assert_eq!(q_after.status, "interrupted");
         assert_eq!(q_after.progress_pct, 0.0);
         assert!(q_after.error_message.as_deref().unwrap_or("").contains("interrompido"));
 
         let d_after = db.get_job(&downloading.job_id).unwrap().unwrap();
-        assert_eq!(d_after.status, "failed");
+        assert_eq!(d_after.status, "interrupted");
         assert_eq!(d_after.progress_pct, 0.0);
         assert!(d_after.error_message.is_some());
 
@@ -413,6 +413,34 @@ mod tests {
             emitted += 1;
         }
         assert_eq!(emitted, 2);
+    }
+
+    #[test]
+    fn delete_terminal_jobs_clears_only_terminal_rows_and_preserves_files() {
+        let dir = std::env::temp_dir().join(format!("udeck_clear_jobs_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let audio_file = dir.join("song.m4a");
+        std::fs::write(&audio_file, b"audio-bytes").expect("write audio file");
+
+        let db = Arc::new(Database::open_in_memory().expect("db"));
+        let mgr = JobManager::new(db.clone());
+
+        let done = mgr.create_job("Track Done", "m4a", None).unwrap();
+        mgr.update_status(&done.job_id, "done", 100.0, audio_file.to_str(), None).unwrap();
+        let failed = mgr.create_job("Track Failed", "m4a", None).unwrap();
+        mgr.update_status(&failed.job_id, "failed", 0.0, None, Some("err")).unwrap();
+        let interrupted = mgr.create_job("Track Interrupted", "m4a", None).unwrap();
+        mgr.update_status(&interrupted.job_id, "interrupted", 0.0, None, Some("interrupted")).unwrap();
+        let queued = mgr.create_job("Track Active", "m4a", None).unwrap();
+
+        let deleted = db.delete_terminal_jobs().expect("delete terminal");
+        assert_eq!(deleted, 3);
+        let remaining = db.list_jobs().expect("list");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].job_id, queued.job_id);
+        assert!(audio_file.exists(), "clearing download logs must never delete audio files");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

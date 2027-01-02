@@ -748,15 +748,36 @@ export function createTauriEngine(): PrototypePlaybackEngine {
       return this.listLibrary();
     },
 
+    async listDownloads() {
+      const rows = await tauriInvoke<Array<Record<string, unknown>>>("downloads_list");
+      const out: DownloadJob[] = [];
+      for (const raw of Array.isArray(rows) ? rows : []) {
+        const job = normalizeDownloadEvent(raw);
+        if (job) out.push(trackJob(job));
+      }
+      return out;
+    },
+
     async deleteDownloadJob(jobId: string) {
       await tauriInvoke<boolean>("download_delete_job", { jobId });
       knownJobs.delete(jobId);
     },
 
     async clearDownloadLogs() {
+      await tauriInvoke<number>("downloads_clear_logs");
       for (const [id, job] of knownJobs.entries()) {
         const status = String(job.status ?? "").toLowerCase();
-        if (status === "completed" || status === "failed" || status === "cancelled" || status === "skipped") {
+        if (
+          status === "done" ||
+          status === "completed" ||
+          status === "failed" ||
+          status === "error" ||
+          status === "cancelled" ||
+          status === "canceled" ||
+          status === "skipped" ||
+          status === "interrupted" ||
+          status === "needs_review"
+        ) {
           knownJobs.delete(id);
         }
       }
