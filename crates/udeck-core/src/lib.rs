@@ -23,6 +23,7 @@ pub mod security;
 pub mod spectrum;
 pub mod tags;
 pub mod trash;
+pub mod updater;
 
 pub use capabilities::{FolderPickerMode, MprisOverrideMode, RuntimeCapabilities};
 pub use config::AppConfig;
