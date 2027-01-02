@@ -52,7 +52,6 @@ import {
 import { useFavorites } from "../hooks/useFavorites";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { LIBRARY_PAGE_SIZE, usePaginatedLibrary } from "../hooks/usePaginatedLibrary";
-import { CoverImage } from "./CoverImage";
 import { DeferredCover } from "./DeferredCover";
 import { toCoverSizeUrl } from "../lib/media";
 import { LibraryAlbumsView } from "./LibraryAlbumsView";
