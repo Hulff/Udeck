@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
 import { ListPlus, Music2, Pencil, Play, RefreshCw, Trash2 } from "lucide-react";
 import { CoverImage } from "./CoverImage";
+import { toCoverSizeUrl } from "../lib/media";
 import {
   formatMissingTagsTooltip,
   getMissingTagFields,
@@ -128,7 +129,7 @@ export function LibraryAlbumsView({
             <div className="flex flex-wrap items-start gap-4">
               <div className="w-[88px] h-[88px] rounded-[8px] bg-surface-raised shrink-0 overflow-hidden grid place-items-center">
                 <CoverImage
-                  src={group.coverRef}
+                  src={toCoverSizeUrl(group.coverRef, "thumb")}
                   alt=""
                   className="h-full w-full object-cover"
                   fallback={<Music2 size={28} className="text-text-muted" aria-hidden="true" />}

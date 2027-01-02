@@ -5,7 +5,7 @@ import { ArrowLeft, Check, CheckSquare, Disc3, ImageIcon, ListPlus, Loader2, Mor
 import { cn } from "../../lib/cn";
 import { formatScorePercent } from "../../lib/score";
 import { groupTracksByAlbum, type AlbumGroup } from "../../lib/libraryViews";
-import { bumpCoverVersion, formatClock } from "../../lib/media";
+import { bumpCoverVersion, formatClock, toCoverSizeUrl } from "../../lib/media";
 import { notify } from "../../lib/notify";
 import { isTauriRuntime, tauriInvoke } from "../../lib/tauriBridge";
 import { CoverImage } from "../CoverImage";
@@ -362,7 +362,7 @@ export const MobileAlbumsView = memo(function MobileAlbumsView({
       >
         <div className="relative aspect-square w-full overflow-hidden bg-bg">
           <CoverImage
-            src={group.coverRef}
+            src={toCoverSizeUrl(group.coverRef, "thumb")}
             alt={group.title}
             className="absolute inset-0 h-full w-full object-cover"
             fallback={

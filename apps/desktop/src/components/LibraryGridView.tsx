@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type RefObject } from "react";
+import { memo, useEffect, useMemo, type RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { trackHasCompleteTags, type Track } from "@udeck/contracts";
 import { Music2, Plus } from "lucide-react";
@@ -7,6 +7,7 @@ import {
   getGridFillerSpan,
   getMissingTagFields,
 } from "../lib/libraryViews";
+import { toCoverSizeUrl } from "../lib/media";
 import { CoverImage } from "./CoverImage";
 
 export interface LibraryGridViewProps {
@@ -24,7 +25,7 @@ export interface LibraryGridViewProps {
   onNavigateNewDownload?: () => void;
 }
 
-export function LibraryGridView({
+export const LibraryGridView = memo(function LibraryGridView({
   tracks,
   totalCount,
   columns,
@@ -38,6 +39,7 @@ export function LibraryGridView({
   onPlayTracks,
   onNavigateNewDownload,
 }: LibraryGridViewProps) {
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const visibleTracks = useMemo(
     () => (typeof visibleCount === "number" ? tracks.slice(0, visibleCount) : tracks),
     [tracks, visibleCount],
@@ -95,7 +97,7 @@ export function LibraryGridView({
       >
         {slice.map((track) => {
           const isMissing = track.status === "missing";
-          const isSelected = selectedIds.includes(track.id);
+          const isSelected = selectedIdSet.has(track.id);
           const isCurrentTrack = Boolean(activeTrackId) && activeTrackId === track.id;
           const isIncomplete = !isMissing && !trackHasCompleteTags(track);
           const missingFields = isIncomplete ? getMissingTagFields(track) : [];
@@ -137,7 +139,7 @@ export function LibraryGridView({
                   }}
                 >
                   <CoverImage
-                    src={track.coverRef}
+                    src={toCoverSizeUrl(track.coverRef, "thumb")}
                     alt=""
                     className="h-full w-full object-cover"
                     fallback={<Music2 size={28} className="text-text-muted" aria-hidden="true" />}
@@ -221,4 +223,4 @@ export function LibraryGridView({
       </div>
     </div>
   );
-}
+});

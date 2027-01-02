@@ -25,7 +25,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useIsMobile } from "../hooks/useIsMobile";
-import { formatClock, formatQueueDuration, formatRemainingClock } from "../lib/media";
+import { formatClock, formatQueueDuration, formatRemainingClock, toCoverSizeUrl } from "../lib/media";
 import { CoverImage } from "./CoverImage";
 import { DesktopCrateQueue } from "./desktop/player/DesktopCrateQueue";
 import { DesktopDiscCarousel } from "./desktop/player/DesktopDiscCarousel";
@@ -797,7 +797,7 @@ export function PlayerView({
 
                       <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-raised text-text-muted">
                         <CoverImage
-                          src={itemTrack?.coverRef}
+                          src={toCoverSizeUrl(itemTrack?.coverRef, "thumb")}
                           alt=""
                           className="h-full w-full object-cover"
                           fallback={<Music2 size={16} aria-hidden="true" />}
